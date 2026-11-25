@@ -1,5 +1,12 @@
 # Massive Polishment — HRAgents Desktop
 
+> **Historical direction (2026-11-01).** This file records the original
+> desktop migration decision. It is not current status; several things it
+> promises were not built as written. Read
+> [`desktop-migration/13-implementation-status.md`](desktop-migration/13-implementation-status.md)
+> for the truth. The pre-build design drafts are under
+> [`docs/archive/desktop-plan/`](../archive/desktop-plan/README.md).
+
 **Status:** approved direction, draft for implementation · **Date:** 2026-11-01
 **Detailed plan:** [`docs/plan/desktop-migration/`](desktop-migration/README.md)
 
@@ -153,7 +160,7 @@ re-tested.
 A full Rust rewrite is not a two-week polish. The critical path is **~36–38 weeks**
 for one focused team; parallel tracks can compress wall-clock, but they cannot skip
 the gates. The detailed plan, tracks, branches, and gate evidence is
-[`09-sequence.md`](desktop-migration/09-sequence.md).
+[`09-sequence.md`](../archive/desktop-plan/09-sequence.md).
 
 | Phase | Weeks | Goal | Gate |
 |---|---|---|---|
@@ -227,7 +234,7 @@ The five journeys:
 - Calling a build “done” because the API compiles, not because a journey passes.
 - Adding employee/manager logins back into this edition.
 
-The mitigation is in [`11-risks.md`](desktop-migration/11-risks.md).
+The mitigation is in [`11-risks.md`](../archive/desktop-plan/11-risks.md).
 
 ---
 

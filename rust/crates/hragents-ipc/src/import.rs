@@ -269,6 +269,10 @@ fn map_leave_type(value: &serde_json::Value) -> Result<LeaveType, String> {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
         active: true,
+        paid: policy
+            .get("paid")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
     })
 }
 

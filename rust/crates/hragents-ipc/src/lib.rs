@@ -5,8 +5,9 @@
 use hragents_agents::{ExtractionRequest, Extractor, KeywordExtractor};
 use hragents_core::Role;
 use hragents_core::approvals::ApprovalRequest;
-use hragents_core::audit::AuditEntry;
+use hragents_core::audit::{AuditActor, AuditEntry};
 use hragents_core::auth::{AuthService, Operator, Session, SessionPolicy};
+use hragents_core::compensation::Compensation;
 use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{
@@ -21,15 +22,17 @@ use hragents_core::payroll::{
     PayrollInput, PayrollKind, PayrollRun, RateEntry, RateTable, RateTableKind,
 };
 use hragents_core::people::{
-    Document, DocumentOwnerType, DocumentStatus, Employee, OnboardingPlan, OnboardingStep,
+    Contract, ContractKind, ContractStatus, Document, DocumentOwnerType, DocumentStatus, Employee,
+    OnboardingPlan, OnboardingStep,
 };
-use hragents_core::policy::PolicyCorpus;
+use hragents_core::policy::{PolicyCorpus, PolicyDocument};
 use hragents_core::time::{BusinessDate, UtcInstant};
-use hragents_store::{Store, StoreError, document_crypto};
+use hragents_store::{Store, StoreError, StoreTx, document_crypto};
 
 pub mod agent_helpers;
 mod attendance_reports;
 pub mod backup_set;
+mod batch_stream;
 mod compliance_services;
 mod growth_services;
 mod hiring_services;
@@ -123,6 +126,48 @@ pub struct CreateEmployeeInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateEmployeeInput {
+    pub version: i64,
+    pub employee_no: String,
+    pub full_name: String,
+    pub preferred_name: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub job_title: String,
+    pub org_unit: String,
+    pub manager_id: Option<String>,
+    pub status: String,
+    pub hire_date: BusinessDate,
+    pub end_date: Option<BusinessDate>,
+    pub birth_date: Option<BusinessDate>,
+    pub ptkp_status: Option<String>,
+    pub dependents: u8,
+    pub jkk_risk_class: Option<u8>,
+    pub npwp: Option<String>,
+    pub bank_name: Option<String>,
+    pub bank_account: Option<String>,
+    pub bpjs_kesehatan_no: Option<String>,
+    pub bpjs_ketenagakerjaan_no: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetCompensationInput {
+    pub employee_id: EmployeeId,
+    pub effective_from: BusinessDate,
+    pub base_salary: i64,
+    pub fixed_allowances: i64,
+    pub variable_allowances: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateContractInput {
+    pub employee_id: EmployeeId,
+    pub kind: String,
+    pub start_date: BusinessDate,
+    pub end_date: Option<BusinessDate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportCandidateInput {
     pub full_name: String,
     pub email: Option<String>,
@@ -132,6 +177,73 @@ pub struct ImportCandidateInput {
     pub job_id: JobId,
     pub consent: ConsentStatus,
     pub document: Option<DocumentInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchFileInput {
+    pub filename: String,
+    pub mime_type: String,
+    pub base64: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchItemOutcome {
+    pub filename: String,
+    pub status: String,
+    pub candidate_id: Option<String>,
+    pub application_id: Option<String>,
+    pub document_id: Option<String>,
+    pub error_code: Option<String>,
+    pub error_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchOutcome {
+    pub batch_id: String,
+    pub imported: usize,
+    pub duplicates: usize,
+    pub failed: usize,
+    pub items: Vec<BatchItemOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchFileMeta {
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchStageProgress {
+    pub staged_bytes: i64,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportBatchItemView {
+    pub filename: String,
+    pub status: String,
+    pub sha256: Option<String>,
+    pub bytes: i64,
+    pub candidate_id: Option<String>,
+    pub application_id: Option<String>,
+    pub document_id: Option<String>,
+    pub error_code: Option<String>,
+    pub error_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportBatchView {
+    pub id: String,
+    pub source: String,
+    pub status: String,
+    pub total_files: i64,
+    pub total_bytes: i64,
+    pub created_at: i64,
+    pub completed_at: Option<i64>,
+    pub items: Vec<ImportBatchItemView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,6 +278,10 @@ pub struct RecordLeaveInput {
     pub end_date: BusinessDate,
     pub days_x2: i32,
     pub reason: String,
+    #[serde(default)]
+    pub half_day_start: bool,
+    #[serde(default)]
+    pub half_day_end: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +294,58 @@ pub struct LeaveView {
 pub struct PayrollView {
     pub run: PayrollRun,
     pub blocking: usize,
+}
+
+/// One employee's proposed payroll input for a period. Attendance-derived
+/// absence and overtime are shown separately and are never priced until an
+/// operator confirms them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollPreviewLine {
+    pub input: PayrollInput,
+    pub employee_no: String,
+    pub job_title: String,
+    pub working_days: u32,
+    pub eligible_workdays: u32,
+    pub non_employed_workdays: u32,
+    pub present_days: u32,
+    pub paid_leave_x2: i32,
+    pub unpaid_leave_x2: i32,
+    pub missing_checkin_x2: i32,
+    pub proposed_absence_x2: i32,
+    pub proposed_overtime_minutes: i64,
+    pub requires_confirmation: bool,
+    pub anomalies: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollPreview {
+    pub period: BusinessDate,
+    pub lines: Vec<PayrollPreviewLine>,
+    pub blocking: usize,
+    pub requires_confirmation: bool,
+    pub thr_policy: String,
+    pub thr_policy_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollPeriodInfo {
+    pub period: BusinessDate,
+    pub working_days: u32,
+    pub holidays: Vec<hragents_core::calendar::PublicHoliday>,
+}
+
+/// The only renderer-supplied payroll input on the company path. The preview
+/// is rebuilt server-side, so a caller cannot change salaries, working days, or
+/// leave by editing this object.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollDecision {
+    pub employee_id: EmployeeId,
+    #[serde(default)]
+    pub deduct_missing_checkin_x2: i32,
+    #[serde(default)]
+    pub approved_overtime_minutes: i64,
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,12 +393,182 @@ pub struct OperatorView {
     pub created_at: UtcInstant,
 }
 
+pub(crate) struct ApprovalTarget<'a> {
+    pub kind: hragents_core::approvals::ApprovalKind,
+    pub subject_type: &'a str,
+    pub subject_id: &'a str,
+}
+
+pub(crate) struct ApprovalDecision<'a> {
+    pub approve: bool,
+    pub note: &'a str,
+    pub operator_id: OperatorId,
+}
+
+pub fn search_store(store: &Store, query: &str) -> AppResult<Vec<SearchHit>> {
+    let mut hits = Vec::new();
+    for employee in store.search_employees(query, 10)? {
+        hits.push(SearchHit {
+            kind: "employee".into(),
+            id: employee.id.to_string(),
+            title: employee.full_name,
+            subtitle: format!("{} · {}", employee.job_title, employee.org_unit),
+            parent_kind: None,
+            parent_id: None,
+        });
+    }
+    for candidate in store.search_candidates(query, 10)? {
+        hits.push(SearchHit {
+            kind: "candidate".into(),
+            id: candidate.id.to_string(),
+            title: candidate.full_name,
+            subtitle: candidate
+                .headline
+                .unwrap_or_else(|| candidate.source.clone()),
+            parent_kind: None,
+            parent_id: None,
+        });
+    }
+    for (document_id, owner_type, owner_id, filename) in store.search_documents(query, 10)? {
+        hits.push(SearchHit {
+            kind: "document".into(),
+            id: document_id,
+            title: filename,
+            subtitle: format!("{owner_type} document"),
+            parent_kind: Some(owner_type),
+            parent_id: Some(owner_id),
+        });
+    }
+    // Jobs and policy docs make search useful beyond names.
+    let q = query.to_lowercase();
+    if q.len() >= 2 {
+        for job in store.list_jobs()? {
+            if job.title.to_lowercase().contains(&q) || job.org_unit.to_lowercase().contains(&q) {
+                hits.push(SearchHit {
+                    kind: "job".into(),
+                    id: job.id.to_string(),
+                    title: job.title.clone(),
+                    subtitle: format!("{} · {:?}", job.org_unit, job.status),
+                    parent_kind: None,
+                    parent_id: None,
+                });
+            }
+            if hits.len() >= 30 {
+                break;
+            }
+        }
+        if hits.len() < 30 {
+            for doc in store.list_policy_documents()? {
+                let hay = format!("{} {}", doc.title, doc.body).to_lowercase();
+                if hay.contains(&q) {
+                    hits.push(SearchHit {
+                        kind: "policy".into(),
+                        id: doc.slug.clone(),
+                        title: doc.title.clone(),
+                        subtitle: doc.body.chars().take(80).collect(),
+                        parent_kind: None,
+                        parent_id: None,
+                    });
+                }
+                if hits.len() >= 30 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
+fn decoded_base64_len(value: &str) -> i64 {
+    let padding = value.bytes().rev().take_while(|byte| *byte == b'=').count();
+    ((value.len() / 4) * 3).saturating_sub(padding) as i64
+}
+
+fn open_approval_in(
+    tx: &mut StoreTx<'_>,
+    actor: &AuditActor,
+    target: ApprovalTarget<'_>,
+    title: String,
+    summary: String,
+    priority: hragents_core::approvals::Priority,
+    now: UtcInstant,
+) -> hragents_store::StoreResult<Option<ApprovalRequest>> {
+    if tx.list_approvals(false)?.iter().any(|approval| {
+        approval.kind == target.kind
+            && approval.subject_type == target.subject_type
+            && approval.subject_id == target.subject_id
+            && approval.status == hragents_core::approvals::ApprovalStatus::Open
+    }) {
+        return Ok(None);
+    }
+    let mut approval = ApprovalRequest::new(
+        target.kind,
+        title,
+        summary,
+        target.subject_type,
+        target.subject_id,
+        now,
+    );
+    approval.priority = priority;
+    tx.save_approval(&approval)?;
+    tx.append_audit(
+        actor,
+        "approval.created",
+        "approval",
+        &approval.id,
+        serde_json::json!({"kind": format!("{:?}", target.kind), "subject": approval.subject_id}),
+        now,
+    )?;
+    Ok(Some(approval))
+}
+
+fn close_approval_in(
+    tx: &mut StoreTx<'_>,
+    actor: &AuditActor,
+    target: ApprovalTarget<'_>,
+    decision: ApprovalDecision<'_>,
+    now: UtcInstant,
+) -> hragents_store::StoreResult<()> {
+    let existing = tx.list_approvals(false)?.into_iter().find(|approval| {
+        approval.kind == target.kind
+            && approval.subject_type == target.subject_type
+            && approval.subject_id == target.subject_id
+            && approval.status == hragents_core::approvals::ApprovalStatus::Open
+    });
+    let Some(mut approval) = existing else {
+        return Ok(());
+    };
+    if decision.approve {
+        approval.approve(decision.operator_id, decision.note, now)?;
+    } else {
+        approval.reject(decision.operator_id, decision.note, now)?;
+    }
+    tx.save_approval(&approval)?;
+    tx.append_audit(
+        actor,
+        if decision.approve {
+            "approval.approved"
+        } else {
+            "approval.rejected"
+        },
+        "approval",
+        &approval.id,
+        serde_json::json!({"subject": target.subject_id, "note": decision.note}),
+        now,
+    )?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHit {
     pub kind: String,
     pub id: String,
     pub title: String,
     pub subtitle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 /// One operator, one company, one unlocked session. Every consequential method
@@ -344,6 +682,7 @@ impl AppService {
             .join("documents");
         std::fs::create_dir_all(&documents_dir)
             .map_err(|error| AppError::Export(error.to_string()))?;
+        hragents_store::security::protect_dir(&documents_dir).map_err(AppError::Export)?;
         let document_key = passphrase.map(document_crypto::derive_key);
         if let Some(key) = &document_key {
             encrypt_legacy_documents(&documents_dir, key)?;
@@ -365,6 +704,7 @@ impl AppService {
             std::env::temp_dir().join(format!("hragents-docs-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&documents_dir)
             .map_err(|error| AppError::Export(error.to_string()))?;
+        hragents_store::security::protect_dir(&documents_dir).map_err(AppError::Export)?;
         Ok(Self {
             store: Store::open_in_memory()?,
             documents_dir,
@@ -448,6 +788,7 @@ impl AppService {
             serde_json::json!({"name": input.company_name}),
             now,
         )?;
+        self.purge_ask_history().ok();
         Ok(SessionView::from_session(
             &outcome.session,
             self.auth.policy(),
@@ -471,11 +812,153 @@ impl AppService {
             serde_json::json!({"result": "ok"}),
             now,
         )?;
+        self.purge_ask_history().ok();
         Ok(SessionView::from_session(
             &outcome.session,
             self.auth.policy(),
             now,
         ))
+    }
+
+    /// Login after the key vault has already authenticated the password. The
+    /// vault unwrap is the password proof; this checks the account is present
+    /// and active, then opens a session without a second Argon2 pass.
+    pub fn login_verified(&mut self, username: &str) -> AppResult<SessionView> {
+        let operator = self
+            .store
+            .operator_by_username(&username.trim().to_lowercase())?
+            .ok_or(AppError::Unauthenticated)?;
+        if !operator.active {
+            return Err(AppError::Domain(DomainError::Forbidden));
+        }
+        let now = UtcInstant::now();
+        let session = Session {
+            id: hragents_core::ids::SessionId::new(),
+            operator_id: operator.id,
+            operator_name: operator.display_name.clone(),
+            role: operator.role,
+            started_at: now,
+            last_activity_at: now,
+            last_reauth_at: Some(now),
+            locked: false,
+        };
+        self.session = Some(session.clone());
+        self.operator = Some(operator);
+        self.append_audit(
+            "session.login",
+            "operator",
+            &session.operator_id.to_string(),
+            serde_json::json!({"result": "ok", "method": "key_vault"}),
+            now,
+        )?;
+        self.purge_ask_history().ok();
+        Ok(SessionView::from_session(&session, self.auth.policy(), now))
+    }
+
+    /// Restore a locked session after the vault re-authenticated the operator.
+    /// The original absolute start time is preserved.
+    pub fn restore_session(
+        &mut self,
+        username: &str,
+        started_at: UtcInstant,
+    ) -> AppResult<SessionView> {
+        let operator = self
+            .store
+            .operator_by_username(&username.trim().to_lowercase())?
+            .ok_or(AppError::Unauthenticated)?;
+        if !operator.active {
+            return Err(AppError::Domain(DomainError::Forbidden));
+        }
+        let now = UtcInstant::now();
+        let policy = self.auth.policy();
+        if now.seconds_since(started_at) >= policy.absolute_timeout_seconds {
+            return Err(AppError::Unauthenticated);
+        }
+        let session = Session {
+            id: hragents_core::ids::SessionId::new(),
+            operator_id: operator.id,
+            operator_name: operator.display_name.clone(),
+            role: operator.role,
+            started_at,
+            last_activity_at: now,
+            last_reauth_at: Some(now),
+            locked: false,
+        };
+        self.session = Some(session.clone());
+        self.operator = Some(operator);
+        self.append_audit(
+            "session.unlock",
+            "operator",
+            &session.operator_id.to_string(),
+            serde_json::json!({"method": "key_vault"}),
+            now,
+        )?;
+        self.purge_ask_history().ok();
+        Ok(SessionView::from_session(&session, policy, now))
+    }
+
+    pub fn session_username(&self) -> Option<&str> {
+        self.operator
+            .as_ref()
+            .map(|operator| operator.username.as_str())
+    }
+
+    /// Recovery-key path: the data key already opened the database, so the
+    /// recovery key is the authority. Set a new password hash for the named
+    /// operator, write the audit row, and let the caller rebuild the vault.
+    pub fn reset_password_for_recovery(
+        &mut self,
+        username: &str,
+        new_password: &str,
+    ) -> AppResult<()> {
+        let mut operator = self
+            .store
+            .operator_by_username(&username.trim().to_lowercase())?
+            .ok_or(AppError::Unauthenticated)?;
+        let hash = hash_password(new_password).map_err(|error| AppError::Setup {
+            code: "E_PASSWORD",
+            message: error.to_string(),
+        })?;
+        operator.password_hash = hash;
+        self.store.save_operator(&operator)?;
+        self.operator = Some(operator.clone());
+        let now = UtcInstant::now();
+        // The recovery caller sets a session with login_verified before this.
+        self.append_audit(
+            "security.recovery_password_reset",
+            "operator",
+            &operator.id.to_string(),
+            serde_json::json!({"method": "recovery_key"}),
+            now,
+        )?;
+        Ok(())
+    }
+
+    pub fn update_operator_password(&mut self, new_password: &str) -> AppResult<()> {
+        self.require_reauth()?;
+        let username = self
+            .session_username()
+            .ok_or(AppError::Unauthenticated)?
+            .to_owned();
+        let mut operator = self
+            .store
+            .operator_by_username(&username)?
+            .ok_or(AppError::Unauthenticated)?;
+        let hash = hash_password(new_password).map_err(|error| AppError::Setup {
+            code: "E_PASSWORD",
+            message: error.to_string(),
+        })?;
+        operator.password_hash = hash;
+        self.store.save_operator(&operator)?;
+        self.operator = Some(operator.clone());
+        self.append_audit(
+            "operator.password_changed",
+            "operator",
+            &operator.id.to_string(),
+            serde_json::json!({}),
+            UtcInstant::now(),
+        )?;
+        Ok(())
     }
 
     pub fn logout(&mut self) -> AppResult<()> {
@@ -538,11 +1021,15 @@ impl AppService {
 
     pub fn current_session(&self) -> AppResult<SessionView> {
         let session = self.session.as_ref().ok_or(AppError::Unauthenticated)?;
-        Ok(SessionView::from_session(
-            session,
-            self.auth.policy(),
-            UtcInstant::now(),
-        ))
+        let now = UtcInstant::now();
+        let policy = self.auth.policy();
+        // A locked session still returns its view so the UI can show the lock
+        // screen. An absolutely-expired session is unauthenticated so the UI
+        // returns to login instead of failing every command silently.
+        if !session.locked && !session.is_active(now, policy) {
+            return Err(AppError::Unauthenticated);
+        }
+        Ok(SessionView::from_session(session, policy, now))
     }
 
     fn require_active(&mut self) -> AppResult<&mut Session> {
@@ -633,7 +1120,8 @@ impl AppService {
             Some(&old_document),
             &new_document,
         )?;
-        hragents_store::keyfile::write_key(&data_dir, &new_key)?;
+        // Key custody is updated by the command layer (keys.json). Writing a
+        // legacy DPAPI key file here would silently re-introduce auto-unlock.
         self.previous_document_key = None;
 
         let operator_id = self.require_active()?.operator_id.to_string();
@@ -660,10 +1148,22 @@ impl AppService {
         Ok(())
     }
 
+    /// Audit a security event from the command layer (vault creation, lock,
+    /// migration) without exposing the generic audit API.
+    pub fn record_security_event(
+        &mut self,
+        action: &str,
+        payload: serde_json::Value,
+    ) -> AppResult<()> {
+        let operator_id = self.require_active()?.operator_id.to_string();
+        self.append_audit(action, "operator", &operator_id, payload, UtcInstant::now())?;
+        Ok(())
+    }
+
     fn require_reauth(&mut self) -> AppResult<&Session> {
         let now = UtcInstant::now();
         self.require_active()?;
-        let session = self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        let session = self.require_read()?;
         self.auth.require_reauth(session, now)?;
         Ok(session)
     }
@@ -676,8 +1176,18 @@ impl AppService {
             .actor())
     }
 
+    /// Read gate: a read requires a session that is unlocked and inside the
+    /// absolute (and optional idle) window. Presence alone is not enough.
+    pub(crate) fn require_read(&self) -> AppResult<&Session> {
+        let session = self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        if !session.is_active(UtcInstant::now(), self.auth.policy()) {
+            return Err(AppError::Unauthenticated);
+        }
+        Ok(session)
+    }
+
     pub(crate) fn require_session_pub(&self) -> AppResult<&Session> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)
+        self.require_read()
     }
 
     pub(crate) fn require_active_pub(&mut self) -> AppResult<&mut Session> {
@@ -736,33 +1246,443 @@ impl AppService {
         employee.bank_name = input.bank_name;
         employee.bank_account = input.bank_account;
         employee.validate()?;
-        self.store.save_employee(&employee)?;
-        self.append_audit(
-            "employee.created",
-            "employee",
-            &employee.id.to_string(),
-            serde_json::json!({
-                "employee_no": employee.employee_no,
-                "name": employee.full_name,
-                "org_unit": employee.org_unit,
-            }),
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_employee(&employee)?;
+            tx.append_audit(
+                &actor,
+                "employee.created",
+                "employee",
+                &employee.id.to_string(),
+                serde_json::json!({
+                    "employee_no": employee.employee_no,
+                    "name": employee.full_name,
+                    "org_unit": employee.org_unit,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(employee)
+    }
+
+    pub fn set_compensation(&mut self, input: SetCompensationInput) -> AppResult<Compensation> {
+        let now = UtcInstant::now();
+        let operator_name = self.require_active()?.operator_name.clone();
+        self.store.employee(input.employee_id)?;
+        let compensation = Compensation::new(
+            input.employee_id,
+            input.effective_from,
+            Money::from_sen(input.base_salary),
+            Money::from_sen(input.fixed_allowances),
+            Money::from_sen(input.variable_allowances),
+            operator_name,
             now,
         )?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_compensation(&compensation)?;
+            tx.append_audit(
+                &actor,
+                "compensation.saved",
+                "employee",
+                &input.employee_id.to_string(),
+                serde_json::json!({
+                    "effective_from": input.effective_from.to_string(),
+                    "base_salary_sen": input.base_salary,
+                    "fixed_allowances_sen": input.fixed_allowances,
+                    "variable_allowances_sen": input.variable_allowances,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(compensation)
+    }
+
+    pub fn list_compensations(&self, employee_id: EmployeeId) -> AppResult<Vec<Compensation>> {
+        self.require_read()?;
+        Ok(self.store.list_compensations(employee_id)?)
+    }
+
+    pub fn compensation_for(
+        &self,
+        employee_id: EmployeeId,
+        on: BusinessDate,
+    ) -> AppResult<Option<Compensation>> {
+        self.require_read()?;
+        Ok(self.store.compensation_for(employee_id, on)?)
+    }
+
+    /// The company payroll path. The preview is rebuilt server-side; a decision
+    /// can only confirm or reject attendance-derived amounts, never change a
+    /// salary, working day, leave balance, or service month.
+    pub fn compute_payroll_from_preview(
+        &mut self,
+        kind: PayrollKind,
+        period: BusinessDate,
+        decisions: Vec<PayrollDecision>,
+    ) -> AppResult<PayrollView> {
+        self.require_active()?;
+        let preview = self.payroll_preview(period)?;
+        let (policy, confirmed) = self.thr_policy_state()?;
+        if kind == PayrollKind::Thr && !confirmed {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_THR_POLICY_REQUIRED",
+                "confirm whether absence prorates THR before running a THR payroll",
+            )));
+        }
+        let mut by_employee = BTreeMap::new();
+        for decision in decisions {
+            if by_employee.insert(decision.employee_id, decision).is_some() {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_DUPLICATE_DECISION",
+                    "an employee has more than one payroll decision",
+                )));
+            }
+        }
+        let mut inputs = Vec::with_capacity(preview.lines.len());
+        let mut applied = Vec::new();
+        for line in &preview.lines {
+            let decision = by_employee.remove(&line.input.employee_id);
+            if line.requires_confirmation && decision.is_none() {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_CONFIRMATION_REQUIRED",
+                    format!(
+                        "confirm the attendance advisory for {} before running payroll",
+                        line.input.employee_name
+                    ),
+                )));
+            }
+            let deduct = decision
+                .as_ref()
+                .map_or(0, |decision| decision.deduct_missing_checkin_x2);
+            let overtime = decision
+                .as_ref()
+                .map_or(0, |decision| decision.approved_overtime_minutes);
+            let note = decision
+                .as_ref()
+                .map_or("", |decision| decision.note.trim());
+            if deduct < 0 || deduct > line.missing_checkin_x2 {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_DEDUCTION",
+                    format!(
+                        "{}: deduct between 0 and {} missing half-day(s)",
+                        line.input.employee_name, line.missing_checkin_x2
+                    ),
+                )));
+            }
+            if overtime < 0 || overtime > line.proposed_overtime_minutes {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_OVERTIME",
+                    format!(
+                        "{}: approved overtime must be between 0 and {} minute(s)",
+                        line.input.employee_name, line.proposed_overtime_minutes
+                    ),
+                )));
+            }
+            if (deduct > 0 || overtime > 0) && note.len() < 10 {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_NOTE",
+                    format!(
+                        "{}: a deduction or approved overtime needs a reason of at least 10 characters",
+                        line.input.employee_name
+                    ),
+                )));
+            }
+            let mut input = line.input.clone();
+            let deterministic_x2 =
+                i64::from(input.absence_days) * 2 + i64::from(input.absence_half_days);
+            let total_x2 = deterministic_x2 + i64::from(deduct);
+            if total_x2 > i64::from(input.working_days) * 2 {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_ABSENCE",
+                    format!(
+                        "{}: the confirmed deduction exceeds the period's working days",
+                        line.input.employee_name
+                    ),
+                )));
+            }
+            input.absence_days = u32::try_from(total_x2 / 2).unwrap_or(u32::MAX);
+            input.absence_half_days = u32::try_from(total_x2 % 2).unwrap_or(0);
+            input.overtime_minutes = overtime;
+            input.thr_absence_proration = policy == "prorate_by_absence";
+            if !note.is_empty() {
+                input.note = Some(note.to_owned());
+            }
+            if let Some(decision) = decision {
+                applied.push(decision);
+            }
+            inputs.push(input);
+        }
+        if !by_employee.is_empty() {
+            let ids = by_employee
+                .keys()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppError::Domain(DomainError::validation(
+                "E_PAYROLL_UNKNOWN_EMPLOYEE",
+                format!("payroll decisions reference unknown employee(s): {ids}"),
+            )));
+        }
+        self.compute_payroll_with_confirmations(kind, period, inputs, &applied, Some(&policy))
+    }
+
+    fn thr_policy_state(&self) -> AppResult<(String, bool)> {
+        let policy = self
+            .store()
+            .setting("payroll.thr_policy")?
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "no_absence_proration".to_owned());
+        if !matches!(
+            policy.as_str(),
+            "no_absence_proration" | "prorate_by_absence"
+        ) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_THR_POLICY",
+                "payroll.thr_policy must be no_absence_proration or prorate_by_absence",
+            )));
+        }
+        let confirmed = self
+            .store()
+            .setting("payroll.thr_policy_confirmed")?
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        Ok((policy, confirmed))
+    }
+
+    /// Confirm the THR policy once. The choice is consequential, so the caller
+    /// must reauthenticate and the change is audited in the same transaction.
+    pub fn set_thr_policy(&mut self, policy: &str) -> AppResult<()> {
+        self.require_reauth()?;
+        if !matches!(policy, "no_absence_proration" | "prorate_by_absence") {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_THR_POLICY",
+                "policy must be no_absence_proration or prorate_by_absence",
+            )));
+        }
+        let actor = self.actor()?;
+        let now = UtcInstant::now();
+        let policy_value = serde_json::json!(policy);
+        let confirmed = serde_json::json!(true);
+        self.store.transact(|tx| {
+            tx.set_setting("payroll.thr_policy", &policy_value, now)?;
+            tx.set_setting("payroll.thr_policy_confirmed", &confirmed, now)?;
+            tx.append_audit(
+                &actor,
+                "payroll.thr_policy_set",
+                "setting",
+                "payroll.thr_policy",
+                serde_json::json!({"policy": policy}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub fn create_contract(&mut self, input: CreateContractInput) -> AppResult<Contract> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        self.store.employee(input.employee_id)?;
+        let kind = match input.kind.as_str() {
+            "permanent" => ContractKind::Permanent,
+            "fixed_term" => ContractKind::FixedTerm,
+            "probation" => ContractKind::Probation,
+            "intern" => ContractKind::Intern,
+            other => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_CONTRACT_KIND",
+                    format!("unknown contract kind {other}"),
+                )));
+            }
+        };
+        if input.end_date.is_some_and(|end| end < input.start_date) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONTRACT_DATES",
+                "contract end date cannot precede the start date",
+            )));
+        }
+        let mut contract = Contract {
+            id: hragents_core::ids::ContractId::new(),
+            employee_id: input.employee_id,
+            kind,
+            start_date: input.start_date,
+            end_date: input.end_date,
+            status: ContractStatus::Draft,
+            document_id: None,
+            created_at: now,
+        };
+        contract.activate()?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_contract(&contract)?;
+            tx.append_audit(
+                &actor,
+                "contract.created",
+                "contract",
+                &contract.id.to_string(),
+                serde_json::json!({
+                    "employee_id": contract.employee_id.to_string(),
+                    "kind": contract.kind,
+                    "start_date": contract.start_date.to_string(),
+                    "end_date": contract.end_date.map(|date| date.to_string()),
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(contract)
+    }
+
+    pub fn list_contracts(&self, employee_id: Option<EmployeeId>) -> AppResult<Vec<Contract>> {
+        self.require_read()?;
+        let mut contracts = self.store.list_contracts()?;
+        if let Some(employee_id) = employee_id {
+            contracts.retain(|contract| contract.employee_id == employee_id);
+        }
+        Ok(contracts)
+    }
+
+    pub fn terminate_contract(
+        &mut self,
+        id: hragents_core::ids::ContractId,
+        on: BusinessDate,
+    ) -> AppResult<Contract> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let mut contract = self
+            .store
+            .list_contracts()?
+            .into_iter()
+            .find(|contract| contract.id == id)
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "contract",
+                    id: id.to_string(),
+                })
+            })?;
+        contract.terminate(on)?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_contract(&contract)?;
+            tx.append_audit(
+                &actor,
+                "contract.terminated",
+                "contract",
+                &contract.id.to_string(),
+                serde_json::json!({
+                    "employee_id": contract.employee_id.to_string(),
+                    "on": on.to_string(),
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(contract)
+    }
+
+    pub fn update_employee(
+        &mut self,
+        id: EmployeeId,
+        input: UpdateEmployeeInput,
+    ) -> AppResult<Employee> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let mut employee = self.store.employee(id)?;
+        if employee.version != input.version {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_EMPLOYEE_VERSION",
+                "this record changed since it was opened; reopen it and try again",
+            )));
+        }
+        let status = match input.status.as_str() {
+            "active" => hragents_core::people::EmploymentStatus::Active,
+            "probation" => hragents_core::people::EmploymentStatus::Probation,
+            "notice" => hragents_core::people::EmploymentStatus::Notice,
+            "exited" => hragents_core::people::EmploymentStatus::Exited,
+            other => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_EMPLOYEE_STATUS",
+                    format!("unknown employment status {other}"),
+                )));
+            }
+        };
+        employee.employee_no = input.employee_no;
+        employee.full_name = input.full_name;
+        employee.preferred_name = input.preferred_name;
+        employee.email = input.email;
+        employee.phone = input.phone;
+        employee.job_title = input.job_title;
+        employee.org_unit = input.org_unit;
+        employee.manager_id = input
+            .manager_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| {
+                value.parse().map_err(|_| {
+                    AppError::Domain(DomainError::validation("E_MANAGER", "invalid manager id"))
+                })
+            })
+            .transpose()?;
+        employee.status = status;
+        employee.hire_date = input.hire_date;
+        employee.end_date = input.end_date;
+        employee.birth_date = input.birth_date;
+        employee.ptkp_status = input.ptkp_status;
+        employee.dependents = input.dependents;
+        employee.jkk_risk_class = input.jkk_risk_class;
+        employee.npwp = input.npwp;
+        employee.bank_name = input.bank_name;
+        employee.bank_account = input.bank_account;
+        employee.bpjs_kesehatan_no = input.bpjs_kesehatan_no;
+        employee.bpjs_ketenagakerjaan_no = input.bpjs_ketenagakerjaan_no;
+        employee.updated_at = now;
+        employee.version += 1;
+        employee.validate()?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_employee(&employee)?;
+            tx.append_audit(
+                &actor,
+                "employee.updated",
+                "employee",
+                &employee.id.to_string(),
+                serde_json::json!({
+                    "employee_no": employee.employee_no,
+                    "status": employee.status.as_str(),
+                    "version": employee.version,
+                    "payroll_profile": {
+                        "ptkp": employee.ptkp_status,
+                        "dependents": employee.dependents,
+                        "jkk": employee.jkk_risk_class,
+                        "npwp": employee.npwp.is_some(),
+                        "bank": employee.bank_name,
+                        "bank_account": employee.bank_account.is_some(),
+                        "bpjs_kesehatan": employee.bpjs_kesehatan_no.is_some(),
+                        "bpjs_ketenagakerjaan": employee.bpjs_ketenagakerjaan_no.is_some(),
+                    }
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(employee)
     }
 
     pub fn employee(&self, id: EmployeeId) -> AppResult<Employee> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.employee(id)?)
     }
 
     pub fn list_employees(&self) -> AppResult<Vec<Employee>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_employees()?)
     }
 
     pub fn search_employees(&self, query: &str, limit: usize) -> AppResult<Vec<Employee>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.search_employees(query, limit)?)
     }
 
@@ -777,23 +1697,28 @@ impl AppService {
         let template = template.unwrap_or("Standard onboarding");
         let steps = default_onboarding_steps(template);
         let plan = OnboardingPlan::start(employee.id, template, steps, now)?;
-        self.store.save_onboarding_plan(&plan)?;
-        self.append_audit(
-            "onboarding.started",
-            "onboarding_plan",
-            &plan.id.to_string(),
-            serde_json::json!({
-                "employee_id": employee.id.to_string(),
-                "employee_name": employee.full_name,
-                "steps": plan.steps.len(),
-            }),
-            now,
-        )?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_onboarding_plan(&plan)?;
+            tx.append_audit(
+                &actor,
+                "onboarding.started",
+                "onboarding_plan",
+                &plan.id.to_string(),
+                serde_json::json!({
+                    "employee_id": employee.id.to_string(),
+                    "employee_name": employee.full_name,
+                    "steps": plan.steps.len(),
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(plan)
     }
 
     pub fn onboarding_for(&self, employee_id: EmployeeId) -> AppResult<Option<OnboardingPlan>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.onboarding_plan_for(employee_id)?)
     }
 
@@ -817,14 +1742,19 @@ impl AppService {
                 })
             })?;
         plan.complete_step(step_key, &actor_name, now)?;
-        self.store.save_onboarding_plan(&plan)?;
-        self.append_audit(
-            "onboarding.step_completed",
-            "onboarding_plan",
-            &plan.id.to_string(),
-            serde_json::json!({"employee_id": employee_id.to_string(), "step": step_key}),
-            now,
-        )?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_onboarding_plan(&plan)?;
+            tx.append_audit(
+                &actor,
+                "onboarding.step_completed",
+                "onboarding_plan",
+                &plan.id.to_string(),
+                serde_json::json!({"employee_id": employee_id.to_string(), "step": step_key}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(plan)
     }
 
@@ -907,22 +1837,30 @@ impl AppService {
             rejection_reason: None,
             tags: Vec::new(),
         };
-        self.store
-            .save_document(&document, &path.display().to_string())?;
-        self.append_audit(
-            "document.uploaded",
-            "document",
-            &document.id.to_string(),
-            serde_json::json!({
-                "filename": document.filename,
-                "mime_type": document.mime_type,
-                "size_bytes": document.size_bytes,
-                "sha256": document.sha256,
-                "owner_type": format!("{owner_type:?}"),
-                "owner_id": owner_id,
-            }),
-            now,
-        )?;
+        let actor = self.actor()?;
+        let storage_path = path.display().to_string();
+        if let Err(error) = self.store.transact(|tx| {
+            tx.save_document(&document, &storage_path)?;
+            tx.append_audit(
+                &actor,
+                "document.uploaded",
+                "document",
+                &document.id.to_string(),
+                serde_json::json!({
+                    "filename": document.filename,
+                    "mime_type": document.mime_type,
+                    "size_bytes": document.size_bytes,
+                    "sha256": document.sha256,
+                    "owner_type": format!("{owner_type:?}"),
+                    "owner_id": owner_id,
+                }),
+                now,
+            )?;
+            Ok(())
+        }) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
         Ok(document)
     }
 
@@ -931,7 +1869,7 @@ impl AppService {
         owner_type: DocumentOwnerType,
         owner_id: &str,
     ) -> AppResult<Vec<Document>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_documents(owner_type, owner_id)?)
     }
 
@@ -966,16 +1904,41 @@ impl AppService {
         let now = UtcInstant::now();
         let actor_name = self.require_active()?.operator_name.clone();
         let mut document = self.store.document(id)?;
-        document.verify(actor_name, now)?;
         let path = self.store.document_path(id)?;
-        self.store.save_document(&document, &path)?;
-        self.append_audit(
-            "document.verified",
-            "document",
-            &document.id.to_string(),
-            serde_json::json!({"filename": document.filename}),
-            now,
-        )?;
+        let stored = std::fs::read(&path)
+            .map_err(|error| AppError::Export(format!("read document: {error}")))?;
+        let bytes = match &self.document_key {
+            Some(current) => match document_crypto::decrypt(current, &stored) {
+                Ok(bytes) => bytes,
+                Err(error) => match &self.previous_document_key {
+                    Some(previous) => document_crypto::decrypt(previous, &stored)?,
+                    None => return Err(error.into()),
+                },
+            },
+            None => stored,
+        };
+        let actual = hragents_core::audit::hex_sha256(&bytes);
+        if actual != document.sha256 {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_DOCUMENT_HASH",
+                "the stored bytes do not match the hash recorded at upload",
+            )));
+        }
+        document.verify(actor_name, now)?;
+        let actor = self.actor()?;
+        let subject_id = document.id.to_string();
+        self.store.transact(|tx| {
+            tx.save_document(&document, &path)?;
+            tx.append_audit(
+                &actor,
+                "document.verified",
+                "document",
+                &subject_id,
+                serde_json::json!({"filename": document.filename}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(document)
     }
 
@@ -997,20 +1960,101 @@ impl AppService {
             rubric_id: None,
             created_at: now,
         };
-        self.store.save_job(&job)?;
-        self.append_audit(
-            "job.created",
-            "job",
-            &job.id.to_string(),
-            serde_json::json!({"title": job.title, "org_unit": job.org_unit}),
-            now,
-        )?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_job(&job)?;
+            tx.append_audit(
+                &actor,
+                "job.created",
+                "job",
+                &job.id.to_string(),
+                serde_json::json!({"title": job.title, "org_unit": job.org_unit}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(job)
     }
 
     pub fn list_jobs(&self) -> AppResult<Vec<Job>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_jobs()?)
+    }
+
+    pub fn job_rubric(&self, job_id: JobId) -> AppResult<Option<Rubric>> {
+        self.require_read()?;
+        Ok(self.store.job_rubric(job_id)?)
+    }
+
+    pub fn save_job_rubric(&mut self, job_id: JobId, rubric: Rubric) -> AppResult<Rubric> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        // Fail closed on unknown jobs; validate before writing.
+        let _ = self.store.job(job_id)?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_job_rubric(job_id, &rubric)?;
+            tx.append_audit(
+                &actor,
+                "job.rubric_saved",
+                "job",
+                &job_id.to_string(),
+                serde_json::json!({
+                    "rubric_id": rubric.id,
+                    "dimensions": rubric.dimensions.len(),
+                    "merit_floor_bp": rubric.merit_floor_bp,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(rubric)
+    }
+
+    pub fn list_policy_documents(&self) -> AppResult<Vec<PolicyDocument>> {
+        self.require_read()?;
+        Ok(self.store.list_policy_documents()?)
+    }
+
+    pub fn save_policy_document(&mut self, doc: PolicyDocument) -> AppResult<PolicyDocument> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        // Normalise slug the same way the store does for idempotency.
+        let mut normalised = doc.clone();
+        normalised.slug = normalised.slug.trim().to_lowercase();
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_policy_document(&normalised)?;
+            tx.append_audit(
+                &actor,
+                "policy.saved",
+                "policy_document",
+                &normalised.slug,
+                serde_json::json!({"title": normalised.title}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(normalised)
+    }
+
+    pub fn delete_policy_document(&mut self, slug: &str) -> AppResult<()> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.delete_policy_document(slug)?;
+            tx.append_audit(
+                &actor,
+                "policy.deleted",
+                "policy_document",
+                slug,
+                serde_json::json!({}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(())
     }
 
     pub fn import_candidate(
@@ -1024,15 +2068,39 @@ impl AppService {
         candidate.phone = input.phone;
         candidate.headline = input.headline;
         candidate.consent = input.consent;
+        let mut document_file: Option<(Document, std::path::PathBuf)> = None;
         if let Some(document) = input.document {
+            if document.bytes.is_empty() || document.bytes.len() > 25 * 1024 * 1024 {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_DOCUMENT_SIZE",
+                    "documents must be between 1 byte and 25 MB",
+                )));
+            }
             let sha256 = hragents_core::audit::hex_sha256(&document.bytes);
             let size_bytes = document.bytes.len() as i64;
             let document_id = DocumentId::new();
+            let safe_name = std::path::Path::new(&document.filename)
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("document");
+            let extension = std::path::Path::new(safe_name)
+                .extension()
+                .and_then(std::ffi::OsStr::to_str)
+                .map(|ext| format!(".{}", ext.to_lowercase()))
+                .unwrap_or_default();
+            let path = self.documents_dir.join(format!("{document_id}{extension}"));
+            let on_disk = match &self.document_key {
+                Some(key) => document_crypto::encrypt(key, &document.bytes)?,
+                None => document.bytes.clone(),
+            };
+            std::fs::write(&path, &on_disk)
+                .map_err(|error| AppError::Export(format!("write document: {error}")))?;
             let stored = Document {
                 id: document_id,
                 owner_type: DocumentOwnerType::Candidate,
                 owner_id: candidate.id.to_string(),
-                filename: document.filename,
+                filename: safe_name.to_owned(),
                 mime_type: document.mime_type,
                 sha256,
                 size_bytes,
@@ -1044,27 +2112,87 @@ impl AppService {
                 rejection_reason: None,
                 tags: document.tags,
             };
-            let storage_path = format!("documents/{}.bin", stored.id);
-            self.store.save_document(&stored, &storage_path)?;
             candidate.document_ids.push(stored.id);
+            document_file = Some((stored, path));
         }
-        self.store.save_candidate(&candidate)?;
+        let actor = self.actor()?;
         let mut application = Application::new(candidate.id, input.job_id, now);
         application.stage = ApplicationStage::Imported;
-        self.store.save_application(&application)?;
-        self.append_audit(
-            "candidate.imported",
-            "candidate",
-            &candidate.id.to_string(),
-            serde_json::json!({
-                "name": candidate.full_name,
-                "application_id": application.id.to_string(),
-                "job_id": input.job_id.to_string(),
-                "documents": candidate.document_ids.len(),
-            }),
-            now,
-        )?;
+        let result = self.store.transact(|tx| {
+            if let Some((stored, path)) = &document_file {
+                tx.save_document(stored, &path.display().to_string())?;
+            }
+            tx.save_candidate(&candidate)?;
+            tx.save_application(&application)?;
+            tx.append_audit(
+                &actor,
+                "candidate.imported",
+                "candidate",
+                &candidate.id.to_string(),
+                serde_json::json!({
+                    "name": candidate.full_name,
+                    "application_id": application.id.to_string(),
+                    "job_id": input.job_id.to_string(),
+                    "documents": candidate.document_ids.len(),
+                }),
+                now,
+            )?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            if let Some((_, path)) = &document_file {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
         Ok((candidate, application))
+    }
+
+    /// Legacy base64 batch entry point. It now feeds the same encrypted,
+    /// resumable staging pipeline as the chunked UI path; there is no second
+    /// implementation of validation, dedupe, or document writes.
+    pub fn import_candidates_batch(
+        &mut self,
+        job_id: JobId,
+        files: Vec<BatchFileInput>,
+    ) -> AppResult<BatchOutcome> {
+        use base64::Engine;
+        if files.is_empty() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_BATCH_EMPTY",
+                "a batch needs at least one file",
+            )));
+        }
+        if files.len() > 100 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_BATCH_TOO_LARGE",
+                "a batch is capped at 100 files",
+            )));
+        }
+        let meta = files
+            .iter()
+            .map(|file| BatchFileMeta {
+                filename: file.filename.clone(),
+                mime_type: file.mime_type.clone(),
+                size_bytes: decoded_base64_len(&file.base64),
+            })
+            .collect();
+        let batch_id = self.begin_import_batch(job_id, meta)?;
+        for (position, file) in files.iter().enumerate() {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&file.base64)
+                .map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_DOCUMENT_ENCODING",
+                        format!("{} is not valid base64", file.filename),
+                    ))
+                })?;
+            if bytes.is_empty() {
+                continue;
+            }
+            self.stage_import_bytes(&batch_id, position as i64, 0, &bytes, true)?;
+        }
+        self.commit_import_batch(&batch_id)
     }
 
     pub fn evaluate_candidate(&mut self, input: EvaluateInput) -> AppResult<EvaluationView> {
@@ -1079,22 +2207,27 @@ impl AppService {
             input.evidence,
             now,
         )?;
-        self.store.save_evaluation(&evaluation)?;
         let policy = evaluate_policy(candidate.consent, Some(&evaluation), &input.rubric);
-        self.append_audit(
-            "candidate.evaluated",
-            "application",
-            &application.id.to_string(),
-            serde_json::json!({
-                "candidate_id": candidate.id.to_string(),
-                "overall_bp": evaluation.overall_bp,
-                "sigma_bp": evaluation.sigma_bp,
-                "runs": evaluation.runs,
-                "flags": evaluation.flags,
-                "policy": format!("{policy:?}"),
-            }),
-            now,
-        )?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_evaluation(&evaluation)?;
+            tx.append_audit(
+                &actor,
+                "candidate.evaluated",
+                "application",
+                &application.id.to_string(),
+                serde_json::json!({
+                    "candidate_id": candidate.id.to_string(),
+                    "overall_bp": evaluation.overall_bp,
+                    "sigma_bp": evaluation.sigma_bp,
+                    "runs": evaluation.runs,
+                    "flags": evaluation.flags,
+                    "policy": format!("{policy:?}"),
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(EvaluationView {
             evaluation,
             policy,
@@ -1123,8 +2256,8 @@ impl AppService {
         }
         // Pasted text still gets a document row and a hash, so every evidence
         // quote points at an auditable source instead of a transient string.
-        let document_id = match candidate.document_ids.first().copied() {
-            Some(id) => Some(id),
+        let (document_id, new_document) = match candidate.document_ids.first().copied() {
+            Some(id) => (Some(id), None),
             None => {
                 let document = Document {
                     id: DocumentId::new(),
@@ -1142,11 +2275,13 @@ impl AppService {
                     rejection_reason: None,
                     tags: vec!["pasted-text".into()],
                 };
-                self.store
-                    .save_document(&document, &format!("inline://{}", document.id))?;
+                let path = self.documents_dir.join(format!("{}.txt", document.id));
+                let on_disk = match &self.document_key {
+                    Some(key) => document_crypto::encrypt(key, document_text.as_bytes())?,
+                    None => document_text.as_bytes().to_vec(),
+                };
                 candidate.document_ids.push(document.id);
-                self.store.save_candidate(&candidate)?;
-                Some(document.id)
+                (Some(document.id), Some((document, path, on_disk)))
             }
         };
         let request = ExtractionRequest {
@@ -1164,38 +2299,128 @@ impl AppService {
             extracted.evidence,
             now,
         )?;
-        self.store.save_evaluation(&evaluation)?;
         let policy = evaluate_policy(candidate.consent, Some(&evaluation), &rubric);
-        self.append_audit(
-            "candidate.extracted",
-            "application",
-            &application.id.to_string(),
-            serde_json::json!({
-                "candidate_id": candidate.id.to_string(),
-                "runs": evaluation.runs,
-                "overall_bp": evaluation.overall_bp,
-                "sigma_bp": evaluation.sigma_bp,
-                "evidence": evaluation.evidence.len(),
-                "extractor": "keyword-offline-v1",
-            }),
-            now,
-        )?;
-        self.append_audit(
-            "candidate.evaluated",
-            "application",
-            &application.id.to_string(),
-            serde_json::json!({
-                "overall_bp": evaluation.overall_bp,
-                "sigma_bp": evaluation.sigma_bp,
-                "policy": format!("{policy:?}"),
-            }),
-            now,
-        )?;
+        let actor = self.actor()?;
+        if let Some((_, path, on_disk)) = &new_document {
+            std::fs::write(path, on_disk)
+                .map_err(|error| AppError::Export(format!("write pasted CV: {error}")))?;
+        }
+        let candidate_for_save = candidate.clone();
+        let result = self.store.transact(|tx| {
+            if let Some((document, path, _)) = &new_document {
+                tx.save_document(document, &path.display().to_string())?;
+                tx.save_candidate(&candidate_for_save)?;
+            }
+            tx.save_evaluation(&evaluation)?;
+            tx.append_audit(
+                &actor,
+                "candidate.extracted",
+                "application",
+                &application.id.to_string(),
+                serde_json::json!({
+                    "candidate_id": candidate.id.to_string(),
+                    "runs": evaluation.runs,
+                    "overall_bp": evaluation.overall_bp,
+                    "sigma_bp": evaluation.sigma_bp,
+                    "evidence": evaluation.evidence.len(),
+                    "extractor": "keyword-offline-v1",
+                }),
+                now,
+            )?;
+            tx.append_audit(
+                &actor,
+                "candidate.evaluated",
+                "application",
+                &application.id.to_string(),
+                serde_json::json!({
+                    "overall_bp": evaluation.overall_bp,
+                    "sigma_bp": evaluation.sigma_bp,
+                    "policy": format!("{policy:?}"),
+                }),
+                now,
+            )?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            if let Some((_, path, _)) = &new_document {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
         Ok(EvaluationView {
             evaluation,
             policy,
             candidate_name: candidate.full_name,
         })
+    }
+
+    /// Create the override request for an above-floor rejection. Returns None
+    /// when the candidate is below the floor, has no evaluation, or already has
+    /// an open/approved request.
+    pub fn request_rejection_override(
+        &mut self,
+        application_id: ApplicationId,
+        reason: &str,
+    ) -> AppResult<Option<ApprovalRequest>> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let application = self.store.application(application_id)?;
+        let candidate = self.store.candidate(application.candidate_id)?;
+        let Some(evaluation) = self.store.evaluation_for(application_id)? else {
+            return Ok(None);
+        };
+        let rubric = self
+            .store
+            .job_rubric(application.job_id)?
+            .unwrap_or_else(default_rubric);
+        if evaluation.overall_bp < rubric.merit_floor_bp {
+            return Ok(None);
+        }
+        let existing = self
+            .store
+            .list_approvals(false)?
+            .into_iter()
+            .find(|approval| {
+                approval.kind == hragents_core::approvals::ApprovalKind::RejectionOverride
+                    && approval.subject_type == "application"
+                    && approval.subject_id == application.id.to_string()
+                    && approval.status == hragents_core::approvals::ApprovalStatus::Open
+            });
+        if let Some(existing) = existing {
+            return Ok(Some(existing));
+        }
+        let mut approval = ApprovalRequest::new(
+            hragents_core::approvals::ApprovalKind::RejectionOverride,
+            format!("Reject {} above the merit floor", candidate.full_name),
+            format!(
+                "Score {} bp is at or above the {} bp floor; reason: {}",
+                evaluation.overall_bp,
+                rubric.merit_floor_bp,
+                reason.trim()
+            ),
+            "application",
+            application.id.to_string(),
+            now,
+        );
+        approval.priority = hragents_core::approvals::Priority::High;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_approval(&approval)?;
+            tx.append_audit(
+                &actor,
+                "approval.rejection_override_requested",
+                "approval",
+                &approval.id,
+                serde_json::json!({
+                    "application_id": application.id.to_string(),
+                    "overall_bp": evaluation.overall_bp,
+                    "merit_floor_bp": rubric.merit_floor_bp,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(Some(approval))
     }
 
     /// Rejection is a named-human, re-authenticated action with a reason. It is
@@ -1215,39 +2440,70 @@ impl AppService {
                 "consent is withdrawn; the record cannot be processed",
             )));
         }
+        if let Some(evaluation) = self.store.evaluation_for(application_id)? {
+            let rubric = self
+                .store
+                .job_rubric(application.job_id)?
+                .unwrap_or_else(default_rubric);
+            if evaluation.overall_bp >= rubric.merit_floor_bp {
+                let approved = self
+                    .store
+                    .list_approvals(false)?
+                    .into_iter()
+                    .any(|approval| {
+                        approval.kind == hragents_core::approvals::ApprovalKind::RejectionOverride
+                            && approval.subject_type == "application"
+                            && approval.subject_id == application.id.to_string()
+                            && approval.status == hragents_core::approvals::ApprovalStatus::Approved
+                    });
+                if !approved {
+                    return Err(AppError::Domain(DomainError::conflict(
+                        "E_APPROVAL_REQUIRED",
+                        "this score is at or above the merit floor; request and sign the rejection override first",
+                    )));
+                }
+            }
+        }
         application.reject(operator_id, reason, now)?;
-        self.store.save_application(&application)?;
-        self.append_audit(
-            "candidate.rejected",
-            "application",
-            &application.id.to_string(),
-            serde_json::json!({
-                "candidate_id": candidate.id.to_string(),
-                "reason": reason,
-                "reauth": true,
-            }),
-            now,
-        )?;
+        let actor = self.actor()?;
+        let subject_id = application.id.to_string();
+        let candidate_id = candidate.id.to_string();
+        self.store.transact(|tx| {
+            tx.save_application(&application)?;
+            tx.append_audit(
+                &actor,
+                "candidate.rejected",
+                "application",
+                &subject_id,
+                serde_json::json!({
+                    "candidate_id": candidate_id,
+                    "reason": reason,
+                    "reauth": true,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(application)
     }
 
     pub fn evaluation_for(&self, application_id: ApplicationId) -> AppResult<Option<Evaluation>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.evaluation_for(application_id)?)
     }
 
     pub fn list_candidates(&self) -> AppResult<Vec<Candidate>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_candidates()?)
     }
 
     pub fn candidate(&self, id: CandidateId) -> AppResult<Candidate> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.candidate(id)?)
     }
 
     pub fn list_applications(&self, job_id: Option<JobId>) -> AppResult<Vec<Application>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_applications(job_id)?)
     }
 
@@ -1256,29 +2512,251 @@ impl AppService {
     // ------------------------------------------------------------------
 
     pub fn create_leave_type(&mut self, name: &str, days: i32) -> AppResult<LeaveType> {
+        self.create_leave_type_full(name, days, true)
+    }
+
+    pub fn create_leave_type_full(
+        &mut self,
+        name: &str,
+        days: i32,
+        paid: bool,
+    ) -> AppResult<LeaveType> {
+        let now = UtcInstant::now();
         self.require_active()?;
-        let leave_type = LeaveType::annual(name, days);
-        self.store.save_leave_type(&leave_type)?;
+        if name.trim().len() < 2 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_LEAVE_TYPE_NAME",
+                "a leave type needs a name",
+            )));
+        }
+        if !(1..=365).contains(&days) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_LEAVE_TYPE_DAYS",
+                "annual leave days must be between 1 and 365",
+            )));
+        }
+        let mut leave_type = LeaveType::annual(name.trim(), days);
+        leave_type.paid = paid;
+        let actor = self.actor()?;
+        let subject_id = leave_type.id.to_string();
+        let name_label = leave_type.name.clone();
+        self.store.transact(|tx| {
+            tx.save_leave_type(&leave_type)?;
+            tx.append_audit(
+                &actor,
+                "leave.type_created",
+                "leave_type",
+                &subject_id,
+                serde_json::json!({"name": name_label, "days": days, "paid": paid}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(leave_type)
     }
 
     pub fn list_leave_types(&self) -> AppResult<Vec<LeaveType>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_leave_types()?)
     }
 
+    pub fn public_holidays(&self) -> AppResult<Vec<hragents_core::calendar::PublicHoliday>> {
+        self.require_read()?;
+        Ok(self.store.list_public_holidays()?)
+    }
+
+    pub fn add_public_holiday(
+        &mut self,
+        date: BusinessDate,
+        name: &str,
+    ) -> AppResult<hragents_core::calendar::PublicHoliday> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        if name.trim().len() < 2 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_HOLIDAY_NAME",
+                "a public holiday needs a name",
+            )));
+        }
+        let holiday = hragents_core::calendar::PublicHoliday {
+            date,
+            name: name.trim().to_owned(),
+        };
+        let actor = self.actor()?;
+        let date_label = date.to_string();
+        let name_label = holiday.name.clone();
+        self.store.transact(|tx| {
+            tx.save_public_holiday(&holiday, now)?;
+            tx.append_audit(
+                &actor,
+                "calendar.holiday_added",
+                "public_holiday",
+                &date_label,
+                serde_json::json!({"name": name_label}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(holiday)
+    }
+
+    pub fn remove_public_holiday(&mut self, date: BusinessDate) -> AppResult<bool> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let actor = self.actor()?;
+        let date_label = date.to_string();
+        let removed = self.store.transact(|tx| {
+            let removed = tx.remove_public_holiday(date)?;
+            if removed {
+                tx.append_audit(
+                    &actor,
+                    "calendar.holiday_removed",
+                    "public_holiday",
+                    &date_label,
+                    serde_json::json!({}),
+                    now,
+                )?;
+            }
+            Ok(removed)
+        })?;
+        Ok(removed)
+    }
+
     pub fn list_leave_requests(&self, status: Option<LeaveStatus>) -> AppResult<Vec<LeaveRequest>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_leave_requests(status)?)
     }
 
     pub fn leave_balances(&self, year: i32) -> AppResult<Vec<LeaveBalance>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_leave_balances(year)?)
     }
 
+    /// Add a second or third local operator. Reauth is required; the caller
+    /// must also add the vault wrap before the account can unlock the database.
+    pub fn create_operator(
+        &mut self,
+        display_name: &str,
+        username: &str,
+        password: &str,
+    ) -> AppResult<OperatorView> {
+        let now = UtcInstant::now();
+        self.require_reauth()?;
+        if self.store.operator_count()? >= 3 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_OPERATOR_LIMIT",
+                "this installation supports at most three HR operators",
+            )));
+        }
+        let username = username.trim().to_lowercase();
+        if username.len() < 2 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_OPERATOR_USERNAME",
+                "a username needs at least two characters",
+            )));
+        }
+        if self.store.operator_by_username(&username)?.is_some() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OPERATOR_EXISTS",
+                "that username already exists",
+            )));
+        }
+        let hash = hash_password(password).map_err(|error| AppError::Setup {
+            code: "E_PASSWORD",
+            message: error.to_string(),
+        })?;
+        let operator = Operator::new(username, display_name.trim(), hash, now);
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.insert_operator(&operator)?;
+            tx.append_audit(
+                &actor,
+                "operator.created",
+                "operator",
+                &operator.id.to_string(),
+                serde_json::json!({"username": operator.username, "role": "hr_operator"}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(OperatorView {
+            id: operator.id.to_string(),
+            username: operator.username,
+            display_name: operator.display_name,
+            role: operator.role,
+            active: operator.active,
+            created_at: operator.created_at,
+        })
+    }
+
+    pub fn set_operator_active(
+        &mut self,
+        operator_id: OperatorId,
+        active: bool,
+    ) -> AppResult<OperatorView> {
+        let now = UtcInstant::now();
+        let current_id = self.require_reauth()?.operator_id;
+        if operator_id == current_id && !active {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_SELF_DISABLE",
+                "you cannot disable the operator you are signed in as",
+            )));
+        }
+        let mut operator = self
+            .store
+            .list_operators()?
+            .into_iter()
+            .find(|operator| operator.id == operator_id)
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "operator",
+                    id: operator_id.to_string(),
+                })
+            })?;
+        if !active && operator.active {
+            let active_count = self
+                .store
+                .list_operators()?
+                .iter()
+                .filter(|operator| operator.active)
+                .count();
+            if active_count <= 1 {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_LAST_OPERATOR",
+                    "the last active operator cannot be disabled",
+                )));
+            }
+        }
+        operator.active = active;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_operator(&operator)?;
+            tx.append_audit(
+                &actor,
+                if active {
+                    "operator.enabled"
+                } else {
+                    "operator.disabled"
+                },
+                "operator",
+                &operator.id.to_string(),
+                serde_json::json!({"username": operator.username}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(OperatorView {
+            id: operator.id.to_string(),
+            username: operator.username,
+            display_name: operator.display_name,
+            role: operator.role,
+            active: operator.active,
+            created_at: operator.created_at,
+        })
+    }
+
     pub fn list_operators(&self) -> AppResult<Vec<OperatorView>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self
             .store
             .list_operators()?
@@ -1303,29 +2781,31 @@ impl AppService {
     ) -> AppResult<LeaveBalance> {
         let now = UtcInstant::now();
         self.require_active()?;
-        if let Some(existing) = self.store.leave_balance(employee_id, leave_type_id, year)? {
-            let mut balance = existing;
-            let delta = days * 2 - balance.entitled_x2;
-            balance.adjust(delta, "operator entitlement update")?;
-            self.store.save_leave_balance(&balance)?;
-            self.append_audit(
-                "leave.entitlement_updated",
+        let (balance, action) =
+            if let Some(existing) = self.store.leave_balance(employee_id, leave_type_id, year)? {
+                let mut balance = existing;
+                let delta = days * 2 - balance.entitled_x2;
+                balance.adjust(delta, "operator entitlement update")?;
+                (balance, "leave.entitlement_updated")
+            } else {
+                (
+                    LeaveBalance::new(employee_id, leave_type_id, year, days * 2),
+                    "leave.entitlement_set",
+                )
+            };
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_leave_balance(&balance)?;
+            tx.append_audit(
+                &actor,
+                action,
                 "leave_balance",
                 &format!("{employee_id}:{leave_type_id}:{year}"),
                 serde_json::json!({"days": days}),
                 now,
             )?;
-            return Ok(balance);
-        }
-        let balance = LeaveBalance::new(employee_id, leave_type_id, year, days * 2);
-        self.store.save_leave_balance(&balance)?;
-        self.append_audit(
-            "leave.entitlement_set",
-            "leave_balance",
-            &format!("{employee_id}:{leave_type_id}:{year}"),
-            serde_json::json!({"days": days}),
-            now,
-        )?;
+            Ok(())
+        })?;
         Ok(balance)
     }
 
@@ -1355,20 +2835,46 @@ impl AppService {
             &input.reason,
             now,
         )?;
+        request.half_day_start = input.half_day_start;
+        request.half_day_end = input.half_day_end;
         request.submit(&mut balance)?;
-        self.store.save_balance_and_request(&balance, &request)?;
-        self.append_audit(
-            "leave.recorded",
-            "leave_request",
-            &request.id.to_string(),
-            serde_json::json!({
-                "employee_id": input.employee_id.to_string(),
-                "days_x2": input.days_x2,
-                "start": input.start_date.to_string(),
-                "end": input.end_date.to_string(),
-            }),
-            now,
-        )?;
+        let actor = self.actor()?;
+        let subject_id = request.id.to_string();
+        let title = format!("Leave request · {} day(s)", f64::from(input.days_x2) / 2.0);
+        let summary = format!(
+            "{} → {} · {}",
+            input.start_date, input.end_date, input.reason
+        );
+        self.store.transact(|tx| {
+            tx.save_balance_and_request(&balance, &request)?;
+            tx.append_audit(
+                &actor,
+                "leave.recorded",
+                "leave_request",
+                &subject_id,
+                serde_json::json!({
+                    "employee_id": input.employee_id.to_string(),
+                    "days_x2": input.days_x2,
+                    "start": input.start_date.to_string(),
+                    "end": input.end_date.to_string(),
+                }),
+                now,
+            )?;
+            open_approval_in(
+                tx,
+                &actor,
+                ApprovalTarget {
+                    kind: hragents_core::approvals::ApprovalKind::Leave,
+                    subject_type: "leave_request",
+                    subject_id: &subject_id,
+                },
+                title,
+                summary,
+                hragents_core::approvals::Priority::Normal,
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(LeaveView { request, balance })
     }
 
@@ -1400,18 +2906,25 @@ impl AppService {
             hragents_core::leave::LeaveDecision::Reject
         };
         request.decide(&mut balance, decision, operator_id, note, now)?;
-        self.store.save_balance_and_request(&balance, &request)?;
-        self.append_audit(
-            if approve {
-                "leave.approved"
-            } else {
-                "leave.rejected"
-            },
-            "leave_request",
-            &request.id.to_string(),
-            serde_json::json!({"note": note, "employee_id": request.employee_id.to_string()}),
-            now,
-        )?;
+        let actor = self.actor()?;
+        let subject_id = request.id.to_string();
+        let employee_id = request.employee_id.to_string();
+        self.store.transact(|tx| {
+            tx.save_balance_and_request(&balance, &request)?;
+            tx.append_audit(
+                &actor,
+                if approve {
+                    "leave.approved"
+                } else {
+                    "leave.rejected"
+                },
+                "leave_request",
+                &subject_id,
+                serde_json::json!({"note": note, "employee_id": employee_id}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(LeaveView { request, balance })
     }
 
@@ -1419,23 +2932,302 @@ impl AppService {
     // Payroll
     // ------------------------------------------------------------------
 
-    pub fn upsert_rate_table(&mut self, table: RateTable) -> AppResult<()> {
+    /// Save an operator-entered rate table as **unverified**. Verification is a
+    /// separate, re-authenticated action with a source note; a client can never
+    /// mark its own table verified.
+    pub fn upsert_rate_table(&mut self, mut table: RateTable) -> AppResult<RateTable> {
         let now = UtcInstant::now();
         self.require_active()?;
-        self.store.save_rate_table(&table)?;
-        self.append_audit(
-            "rate_table.saved",
-            "rate_table",
-            &table.id.to_string(),
-            serde_json::json!({
-                "kind": table.kind.as_str(),
-                "effective_from": table.effective_from.to_string(),
-                "verified": table.verified,
-                "entries": table.entries.len(),
-            }),
-            now,
-        )?;
-        Ok(())
+        table.verified = false;
+        table.verified_by = None;
+        table.verified_at = None;
+        for entry in &table.entries {
+            entry.validate()?;
+        }
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_rate_table(&table)?;
+            tx.append_audit(
+                &actor,
+                "rate_table.saved",
+                "rate_table",
+                &table.id.to_string(),
+                serde_json::json!({
+                    "kind": table.kind.as_str(),
+                    "effective_from": table.effective_from.to_string(),
+                    "entries": table.entries.len(),
+                    "verified": false,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        let table = self
+            .store
+            .all_rate_tables()?
+            .into_iter()
+            .find(|saved| saved.kind == table.kind && saved.effective_from == table.effective_from)
+            .ok_or_else(|| {
+                AppError::Store(hragents_store::StoreError::Corrupt(
+                    "saved rate table could not be reloaded".into(),
+                ))
+            })?;
+        Ok(table)
+    }
+
+    pub fn verify_rate_table(
+        &mut self,
+        id: RateTableId,
+        source_note: &str,
+    ) -> AppResult<RateTable> {
+        let now = UtcInstant::now();
+        let operator_name = self.require_reauth()?.operator_name.clone();
+        let mut table = self
+            .store
+            .all_rate_tables()?
+            .into_iter()
+            .find(|table| table.id == id)
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "rate_table",
+                    id: id.to_string(),
+                })
+            })?;
+        table.verify(operator_name, source_note, now)?;
+        let actor = self.actor()?;
+        let subject_id = table.id.to_string();
+        self.store.transact(|tx| {
+            tx.save_rate_table(&table)?;
+            tx.append_audit(
+                &actor,
+                "rate_table.verified",
+                "rate_table",
+                &subject_id,
+                serde_json::json!({
+                    "kind": table.kind.as_str(),
+                    "effective_from": table.effective_from.to_string(),
+                    "source_note": source_note,
+                    "reauth": true,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(table)
+    }
+
+    pub fn work_calendar(&self) -> AppResult<hragents_core::calendar::WorkCalendar> {
+        self.require_read()?;
+        let mask = self
+            .store
+            .setting("payroll.workweek_mask")?
+            .and_then(|value| value.as_u64())
+            .unwrap_or(u64::from(hragents_core::calendar::MON_FRI_MASK)) as u8;
+        let holidays = self
+            .store
+            .list_public_holidays()?
+            .into_iter()
+            .map(|holiday| holiday.date);
+        Ok(hragents_core::calendar::WorkCalendar::new(mask, holidays))
+    }
+
+    /// Build a payroll proposal for every employee in the period. Hire/exit
+    /// proration, approved unpaid leave, and holidays are deterministic and go
+    /// into the input. Missing check-ins and overtime are evidence only: they
+    /// are reported and never priced until a named operator confirms them.
+    pub fn payroll_period_info(&self, period: BusinessDate) -> AppResult<PayrollPeriodInfo> {
+        self.require_read()?;
+        let calendar = self.work_calendar()?;
+        Ok(PayrollPeriodInfo {
+            period,
+            working_days: calendar.working_days_in_month(period.start_of_month()),
+            holidays: self.store().list_public_holidays()?,
+        })
+    }
+
+    pub fn payroll_preview(&self, period: BusinessDate) -> AppResult<PayrollPreview> {
+        self.require_read()?;
+        let (thr_policy, thr_policy_confirmed) = self.thr_policy_state()?;
+        let calendar = self.work_calendar()?;
+        let month_start = period.start_of_month();
+        let month_end = period.end_of_month();
+        let working_days = calendar.working_days_in_month(month_start);
+        let shifts = self.store.list_shifts()?;
+        let shift = shifts.first();
+        let leave_types: HashMap<LeaveTypeId, LeaveType> = self
+            .store
+            .list_leave_types()?
+            .into_iter()
+            .map(|leave_type| (leave_type.id, leave_type))
+            .collect();
+        let approved_leave = self
+            .store
+            .list_leave_requests(Some(LeaveStatus::Approved))?;
+        let mut lines = Vec::new();
+        let mut missing_compensation = Vec::new();
+        for employee in self.store.list_employees()? {
+            if employee.hire_date > month_end {
+                continue;
+            }
+            if employee.end_date.is_some_and(|end| end < month_start) {
+                continue;
+            }
+            let Some(compensation) = self.store.compensation_for(employee.id, period)? else {
+                missing_compensation.push(employee.full_name.clone());
+                continue;
+            };
+            let eligible_start = employee.hire_date.max(month_start);
+            let eligible_end = employee.end_date.unwrap_or(month_end).min(month_end);
+            let eligible_workdays = calendar.working_days_between(eligible_start, eligible_end);
+            let non_employed_workdays = working_days.saturating_sub(eligible_workdays);
+
+            let checkins = self
+                .store
+                .list_checkins(&employee.id, eligible_start, eligible_end)?;
+            let mut per_day: BTreeMap<BusinessDate, (i64, i64)> = BTreeMap::new();
+            for checkin in &checkins {
+                per_day
+                    .entry(checkin.date)
+                    .and_modify(|slot| {
+                        slot.0 = slot.0.min(checkin.in_minute);
+                        slot.1 = slot.1.max(checkin.out_minute);
+                    })
+                    .or_insert((checkin.in_minute, checkin.out_minute));
+            }
+            let present_days = per_day.len() as u32;
+            let proposed_overtime_minutes = match shift {
+                Some(shift) => per_day
+                    .values()
+                    .map(|(_, out_minute)| shift.overtime_minutes(*out_minute))
+                    .sum(),
+                None => 0,
+            };
+
+            let mut paid_leave_x2 = 0_i32;
+            let mut unpaid_leave_x2 = 0_i32;
+            let mut anomalies = Vec::new();
+            for request in &approved_leave {
+                if request.employee_id != employee.id
+                    || request.end_date < eligible_start
+                    || request.start_date > eligible_end
+                {
+                    continue;
+                }
+                let overlap_start = request.start_date.max(eligible_start);
+                let overlap_end = request.end_date.min(eligible_end);
+                let overlap_x2 = calendar.leave_workdays_x2(
+                    overlap_start,
+                    overlap_end,
+                    request.half_day_start,
+                    request.half_day_end,
+                );
+                let full_x2 = calendar.leave_workdays_x2(
+                    request.start_date,
+                    request.end_date,
+                    request.half_day_start,
+                    request.half_day_end,
+                );
+                if request.days_x2 != full_x2 {
+                    anomalies.push(format!(
+                        "approved leave {} records {} half-day(s) but the work calendar gives {}",
+                        request.id, request.days_x2, full_x2
+                    ));
+                }
+                match leave_types.get(&request.leave_type_id) {
+                    Some(leave_type) if leave_type.paid => paid_leave_x2 += overlap_x2,
+                    Some(_) => unpaid_leave_x2 += overlap_x2,
+                    None => {
+                        unpaid_leave_x2 += overlap_x2;
+                        anomalies.push(format!(
+                            "leave type {} is missing; treated as unpaid",
+                            request.leave_type_id
+                        ));
+                    }
+                }
+            }
+
+            let missing_checkin_x2 = (i64::from(eligible_workdays) * 2
+                - i64::from(present_days) * 2
+                - i64::from(paid_leave_x2)
+                - i64::from(unpaid_leave_x2))
+            .max(0) as i32;
+            let deterministic_absence_x2 =
+                i32::try_from(non_employed_workdays).unwrap_or(i32::MAX) * 2 + unpaid_leave_x2;
+            let proposed_absence_x2 = deterministic_absence_x2 + missing_checkin_x2;
+
+            if missing_checkin_x2 > 0 {
+                anomalies.push(format!(
+                    "{} half-day(s) have no check-in and no approved leave; confirm before deducting",
+                    missing_checkin_x2
+                ));
+            }
+            if proposed_overtime_minutes > 0 {
+                anomalies.push(format!(
+                    "{} overtime minute(s) need approval before they can be paid",
+                    proposed_overtime_minutes
+                ));
+            }
+            if shift.is_none() {
+                anomalies.push(
+                    "no shift is defined; lateness and overtime cannot be measured".to_owned(),
+                );
+            }
+
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                compensation.base_salary,
+            );
+            input.fixed_allowances = compensation.fixed_allowances;
+            input.variable_allowances = compensation.variable_allowances;
+            input.working_days = working_days;
+            input.absence_days = u32::try_from(deterministic_absence_x2 / 2).unwrap_or(u32::MAX);
+            input.absence_half_days = u32::try_from(deterministic_absence_x2 % 2).unwrap_or(0);
+            let months = employee.hire_date.days_between(period).max(0) / 30;
+            input.service_months = u32::try_from(months).unwrap_or(u32::MAX);
+            // Attendance and overtime stay out of the priced input by default.
+            input.overtime_minutes = 0;
+            input.thr_absence_proration = false;
+
+            let requires_confirmation = missing_checkin_x2 > 0 || proposed_overtime_minutes > 0;
+            lines.push(PayrollPreviewLine {
+                input,
+                employee_no: employee.employee_no.clone(),
+                job_title: employee.job_title.clone(),
+                working_days,
+                eligible_workdays,
+                non_employed_workdays,
+                present_days,
+                paid_leave_x2,
+                unpaid_leave_x2,
+                missing_checkin_x2,
+                proposed_absence_x2,
+                proposed_overtime_minutes,
+                requires_confirmation,
+                anomalies,
+            });
+        }
+        if !missing_compensation.is_empty() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_COMPENSATION_MISSING",
+                format!(
+                    "set compensation before previewing payroll for: {}",
+                    missing_compensation.join(", ")
+                ),
+            )));
+        }
+        let blocking = lines
+            .iter()
+            .filter(|line| line.requires_confirmation)
+            .count();
+        Ok(PayrollPreview {
+            period,
+            lines,
+            blocking,
+            requires_confirmation: blocking > 0,
+            thr_policy,
+            thr_policy_confirmed,
+        })
     }
 
     pub fn compute_payroll(
@@ -1444,8 +3236,20 @@ impl AppService {
         period: BusinessDate,
         inputs: Vec<PayrollInput>,
     ) -> AppResult<PayrollView> {
+        self.compute_payroll_with_confirmations(kind, period, inputs, &[], None)
+    }
+
+    fn compute_payroll_with_confirmations(
+        &mut self,
+        kind: PayrollKind,
+        period: BusinessDate,
+        inputs: Vec<PayrollInput>,
+        confirmations: &[PayrollDecision],
+        thr_policy: Option<&str>,
+    ) -> AppResult<PayrollView> {
         let now = UtcInstant::now();
         self.require_active()?;
+        let actor = self.actor()?;
         let tables = self.store.rate_tables(period)?;
         let mut employees = BTreeMap::new();
         for employee in self.store.list_employees()? {
@@ -1454,57 +3258,168 @@ impl AppService {
         let run =
             hragents_core::payroll::compute_run(kind, period, &inputs, &employees, &tables, now)?;
         let blocking = run.blocking_count();
-        self.store.save_payroll_run(&run)?;
-        self.append_audit(
-            "payroll.computed",
-            "payroll_run",
-            &run.id.to_string(),
-            serde_json::json!({
-                "kind": run.kind,
-                "period": period.to_string(),
-                "employees": run.lines.len(),
-                "gross_sen": run.totals.gross.sen(),
-                "net_sen": run.totals.net.sen(),
-                "blocking": blocking,
-            }),
-            now,
-        )?;
+        let subject_id = run.id.to_string();
+        let title = format!("Sign off {:?} {}", kind, period).to_lowercase();
+        let summary = format!("{} line(s), net {}", run.lines.len(), run.totals.net);
+        let confirmation_payload = confirmations
+            .iter()
+            .map(|decision| {
+                serde_json::json!({
+                    "employee_id": decision.employee_id.to_string(),
+                    "deduct_missing_checkin_x2": decision.deduct_missing_checkin_x2,
+                    "approved_overtime_minutes": decision.approved_overtime_minutes,
+                    "note": decision.note,
+                })
+            })
+            .collect::<Vec<_>>();
+        self.store.transact(|tx| {
+            tx.save_payroll_run(&run)?;
+            tx.append_audit(
+                &actor,
+                "payroll.computed",
+                "payroll_run",
+                &subject_id,
+                serde_json::json!({
+                    "kind": kind,
+                    "period": period.to_string(),
+                    "employees": run.lines.len(),
+                    "gross_sen": run.totals.gross.sen(),
+                    "net_sen": run.totals.net.sen(),
+                    "blocking": blocking,
+                    "thr_policy": thr_policy,
+                    "confirmations": confirmation_payload,
+                }),
+                now,
+            )?;
+            open_approval_in(
+                tx,
+                &actor,
+                ApprovalTarget {
+                    kind: hragents_core::approvals::ApprovalKind::PayrollSignOff,
+                    subject_type: "payroll_run",
+                    subject_id: &subject_id,
+                },
+                title,
+                summary,
+                hragents_core::approvals::Priority::High,
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(PayrollView { run, blocking })
+    }
+
+    /// Resolve one blocking payroll anomaly with a named, re-authenticated
+    /// exception. This is not a silent override: the note is mandatory and the
+    /// audit row records the code, employee, and reason. The line remains as
+    /// computed; the human owns the treatment.
+    pub fn resolve_payroll_anomaly(
+        &mut self,
+        run_id: PayrollRunId,
+        code: &str,
+        note: &str,
+    ) -> AppResult<PayrollRun> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth()?.operator_id;
+        if note.trim().len() < 10 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ANOMALY_NOTE",
+                "resolving a blocking anomaly needs a reason of at least 10 characters",
+            )));
+        }
+        let mut run = self.store.payroll_run(run_id)?;
+        if run.approved_at.is_some() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_RUN_APPROVED",
+                "an approved run cannot be changed; supersede it instead",
+            )));
+        }
+        let before = run.anomalies.len();
+        run.anomalies.retain(|anomaly| {
+            anomaly.code != code || anomaly.severity != hragents_core::payroll::Severity::Error
+        });
+        if run.anomalies.len() == before {
+            return Err(AppError::Domain(DomainError::NotFound {
+                entity: "payroll_anomaly",
+                id: code.to_owned(),
+            }));
+        }
+        let actor = self.actor()?;
+        let subject_id = run.id.to_string();
+        self.store.transact(|tx| {
+            tx.save_payroll_run(&run)?;
+            tx.append_audit(
+                &actor,
+                "payroll.anomaly_resolved",
+                "payroll_run",
+                &subject_id,
+                serde_json::json!({
+                    "code": code,
+                    "note": note,
+                    "operator": operator_id.to_string(),
+                    "reauth": true,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(run)
     }
 
     pub fn approve_payroll(&mut self, run_id: PayrollRunId) -> AppResult<PayrollRun> {
         let now = UtcInstant::now();
         let operator_id = self.require_reauth()?.operator_id;
+        let actor = self.actor()?;
         let mut run = self.store.payroll_run(run_id)?;
         run.approve(operator_id, now)?;
-        self.store.save_payroll_run(&run)?;
-        self.append_audit(
-            "payroll.approved",
-            "payroll_run",
-            &run.id.to_string(),
-            serde_json::json!({
-                "period": run.period.to_string(),
-                "employees": run.lines.len(),
-                "net_sen": run.totals.net.sen(),
-                "reauth": true,
-            }),
-            now,
-        )?;
+        let subject_id = run.id.to_string();
+        self.store.transact(|tx| {
+            tx.save_payroll_run(&run)?;
+            tx.append_audit(
+                &actor,
+                "payroll.approved",
+                "payroll_run",
+                &subject_id,
+                serde_json::json!({
+                    "period": run.period.to_string(),
+                    "employees": run.lines.len(),
+                    "net_sen": run.totals.net.sen(),
+                    "reauth": true,
+                }),
+                now,
+            )?;
+            close_approval_in(
+                tx,
+                &actor,
+                ApprovalTarget {
+                    kind: hragents_core::approvals::ApprovalKind::PayrollSignOff,
+                    subject_type: "payroll_run",
+                    subject_id: &subject_id,
+                },
+                ApprovalDecision {
+                    approve: true,
+                    note: "payroll signed off",
+                    operator_id,
+                },
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(run)
     }
 
     pub fn rate_tables(&self) -> AppResult<Vec<RateTable>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.all_rate_tables()?)
     }
 
     pub fn payroll_runs(&self) -> AppResult<Vec<PayrollRun>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_payroll_runs()?)
     }
 
     pub fn payroll_run(&self, id: PayrollRunId) -> AppResult<PayrollRun> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.payroll_run(id)?)
     }
 
@@ -1515,7 +3430,7 @@ impl AppService {
         run_id: PayrollRunId,
         employee_id: EmployeeId,
     ) -> AppResult<PayslipView> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         let run = self.store.payroll_run(run_id)?;
         let line = run
             .lines
@@ -1602,6 +3517,23 @@ impl AppService {
         run_id: PayrollRunId,
         path: impl AsRef<Path>,
     ) -> AppResult<u64> {
+        self.export_payroll_xlsx_with_progress(run_id, path, |_, _| {}, || false)
+    }
+
+    /// Export with a per-line progress callback and a cooperative cancel check.
+    /// Cancellation is checked before each line is written; no partial workbook
+    /// is installed because the workbook is saved only after the loop.
+    pub fn export_payroll_xlsx_with_progress<F, G>(
+        &mut self,
+        run_id: PayrollRunId,
+        path: impl AsRef<Path>,
+        mut progress: F,
+        cancelled: G,
+    ) -> AppResult<u64>
+    where
+        F: FnMut(usize, usize),
+        G: Fn() -> bool,
+    {
         let now = UtcInstant::now();
         self.require_active()?;
         let run = self.store.payroll_run(run_id)?;
@@ -1699,7 +3631,11 @@ impl AppService {
                     .map_err(|error| AppError::Export(error.to_string()))?;
             }
             sheet.set_column_width(0, 28).ok();
+            progress(0, run.lines.len());
             for (index, line) in run.lines.iter().enumerate() {
+                if cancelled() {
+                    return Err(AppError::Export("payroll export cancelled".into()));
+                }
                 let row = (index + 1) as u32;
                 sheet
                     .write_string(row, 0, &line.employee_name)
@@ -1728,6 +3664,7 @@ impl AppService {
                         )
                         .map_err(|error| AppError::Export(error.to_string()))?;
                 }
+                progress(index + 1, run.lines.len());
             }
         }
         workbook
@@ -1756,7 +3693,7 @@ impl AppService {
     // ------------------------------------------------------------------
 
     pub fn today(&self) -> AppResult<TodayView> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         let approvals = self.store.list_approvals(true)?;
         let employees = self.store.list_employees()?;
         let mut latest_plans = HashMap::new();
@@ -1776,10 +3713,17 @@ impl AppService {
             }
         }
         let recent_audit = self.store.audit_recent(8)?;
+        let expiring_documents = self
+            .store
+            .expiring_documents(BusinessDate::today().add_days(30))?
+            .into_iter()
+            .map(|(doc, _)| doc)
+            .take(10)
+            .collect();
         Ok(TodayView {
             approvals,
             open_onboarding,
-            expiring_documents: Vec::new(),
+            expiring_documents,
             recent_audit,
             headcount: employees
                 .iter()
@@ -1794,7 +3738,7 @@ impl AppService {
     }
 
     pub fn reminders(&self) -> AppResult<Vec<hragents_core::reminders::Reminder>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         let today = BusinessDate::today();
         let approvals = self.store.list_approvals(true)?;
         let employees = self.store.list_employees()?;
@@ -1856,7 +3800,7 @@ impl AppService {
     /// edition, so the sweep reports what waits for manual send instead of
     /// silently dropping it. A future transport will dispatch from this list.
     pub fn outbox_pending(&self) -> AppResult<Vec<hragents_core::hiring_comms::CandidateMessage>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self
             .store
             .list_messages(None)?
@@ -1887,22 +3831,53 @@ impl AppService {
         Ok(0)
     }
 
+    pub(crate) fn open_approval(
+        &mut self,
+        target: ApprovalTarget<'_>,
+        title: String,
+        summary: String,
+        priority: hragents_core::approvals::Priority,
+        now: UtcInstant,
+    ) -> AppResult<Option<ApprovalRequest>> {
+        let actor = self.actor()?;
+        Ok(self
+            .store
+            .transact(|tx| open_approval_in(tx, &actor, target, title, summary, priority, now))?)
+    }
+
+    pub(crate) fn close_approval(
+        &mut self,
+        target: ApprovalTarget<'_>,
+        decision: ApprovalDecision<'_>,
+        now: UtcInstant,
+    ) -> AppResult<()> {
+        let actor = self.actor()?;
+        self.store
+            .transact(|tx| close_approval_in(tx, &actor, target, decision, now))?;
+        Ok(())
+    }
+
     pub fn list_approvals(&self, open_only: bool) -> AppResult<Vec<ApprovalRequest>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.list_approvals(open_only)?)
     }
 
     pub fn create_approval(&mut self, approval: ApprovalRequest) -> AppResult<ApprovalRequest> {
         let now = UtcInstant::now();
         self.require_active()?;
-        self.store.save_approval(&approval)?;
-        self.append_audit(
-            "approval.created",
-            "approval",
-            &approval.id,
-            serde_json::json!({"kind": approval.kind, "title": approval.title}),
-            now,
-        )?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_approval(&approval)?;
+            tx.append_audit(
+                &actor,
+                "approval.created",
+                "approval",
+                &approval.id,
+                serde_json::json!({"kind": approval.kind, "title": approval.title}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(approval)
     }
 
@@ -1930,19 +3905,33 @@ impl AppService {
         } else {
             approval.reject(operator_id, note, now)?;
         }
-        self.store.save_approval(&approval)?;
-        self.append_audit(
-            if approve {
-                "approval.approved"
-            } else {
-                "approval.rejected"
-            },
-            "approval",
-            &approval.id,
-            serde_json::json!({"note": note, "reauth": true}),
-            now,
-        )?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_approval(&approval)?;
+            tx.append_audit(
+                &actor,
+                if approve {
+                    "approval.approved"
+                } else {
+                    "approval.rejected"
+                },
+                "approval",
+                &approval.id,
+                serde_json::json!({"note": note, "reauth": true}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(approval)
+    }
+
+    pub fn consent_for(
+        &self,
+        subject: SubjectType,
+        subject_id: &str,
+    ) -> AppResult<Option<ConsentRecord>> {
+        self.require_read()?;
+        Ok(self.store.consent_for(subject, subject_id)?)
     }
 
     pub fn grant_consent(
@@ -1956,14 +3945,33 @@ impl AppService {
         self.require_active()?;
         let mut consent = ConsentRecord::new(subject, subject_id, purpose, source, now);
         consent.grant(now)?;
-        self.store.save_consent(&consent)?;
-        self.append_audit(
-            "consent.granted",
-            "consent",
-            &consent.id.to_string(),
-            serde_json::json!({"subject_id": subject_id, "purpose": format!("{purpose:?}")}),
-            now,
-        )?;
+        let mut candidate = if subject == SubjectType::Candidate {
+            subject_id
+                .parse::<CandidateId>()
+                .ok()
+                .and_then(|id| self.store.candidate(id).ok())
+        } else {
+            None
+        };
+        let actor = self.actor()?;
+        let subject_id_owned = subject_id.to_owned();
+        let purpose_label = format!("{purpose:?}");
+        self.store.transact(|tx| {
+            tx.save_consent(&consent)?;
+            if let Some(candidate) = candidate.as_mut() {
+                candidate.consent = ConsentStatus::Granted;
+                tx.save_candidate(candidate)?;
+            }
+            tx.append_audit(
+                &actor,
+                "consent.granted",
+                "consent",
+                &consent.id.to_string(),
+                serde_json::json!({"subject_id": subject_id_owned, "purpose": purpose_label}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(consent)
     }
 
@@ -1985,19 +3993,37 @@ impl AppService {
                 })
             })?;
         consent.withdraw(reason, now)?;
-        self.store.save_consent(&consent)?;
-        self.append_audit(
-            "consent.withdrawn",
-            "consent",
-            &consent.id.to_string(),
-            serde_json::json!({"subject_id": subject_id, "reason": reason}),
-            now,
-        )?;
+        let mut candidate = if subject == SubjectType::Candidate {
+            subject_id
+                .parse::<CandidateId>()
+                .ok()
+                .and_then(|id| self.store.candidate(id).ok())
+        } else {
+            None
+        };
+        let actor = self.actor()?;
+        let subject_id_owned = subject_id.to_owned();
+        self.store.transact(|tx| {
+            tx.save_consent(&consent)?;
+            if let Some(candidate) = candidate.as_mut() {
+                candidate.consent = ConsentStatus::Withdrawn;
+                tx.save_candidate(candidate)?;
+            }
+            tx.append_audit(
+                &actor,
+                "consent.withdrawn",
+                "consent",
+                &consent.id.to_string(),
+                serde_json::json!({"subject_id": subject_id_owned, "reason": reason}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(consent)
     }
 
     pub fn audit_verify(&self) -> AppResult<hragents_core::audit::AuditVerification> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.verify_audit()?)
     }
 
@@ -2042,7 +4068,7 @@ impl AppService {
     }
 
     pub fn audit_recent(&self, limit: usize) -> AppResult<Vec<AuditEntry>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        self.require_read()?;
         Ok(self.store.audit_recent(limit)?)
     }
 
@@ -2085,27 +4111,12 @@ impl AppService {
     }
 
     pub fn search(&self, query: &str) -> AppResult<Vec<SearchHit>> {
-        self.session.as_ref().ok_or(AppError::Unauthenticated)?;
-        let mut hits = Vec::new();
-        for employee in self.store.search_employees(query, 10)? {
-            hits.push(SearchHit {
-                kind: "employee".into(),
-                id: employee.id.to_string(),
-                title: employee.full_name,
-                subtitle: format!("{} · {}", employee.job_title, employee.org_unit),
-            });
-        }
-        for candidate in self.store.search_candidates(query, 10)? {
-            hits.push(SearchHit {
-                kind: "candidate".into(),
-                id: candidate.id.to_string(),
-                title: candidate.full_name,
-                subtitle: candidate
-                    .headline
-                    .unwrap_or_else(|| candidate.source.clone()),
-            });
-        }
-        Ok(hits)
+        self.require_read()?;
+        search_store(self.store(), query)
+    }
+
+    pub fn database_key(&self) -> Option<&str> {
+        self.database_key.as_deref()
     }
 
     pub fn backup(&mut self, path: impl AsRef<Path>) -> AppResult<u64> {
@@ -2123,7 +4134,8 @@ impl AppService {
     }
 
     /// Complete backup set: encrypted database, encrypted documents, and the
-    /// OS-protected key file. Restore verifies every hash before opening.
+    /// password-bound key vault. The raw install key is omitted. Restore
+    /// verifies every hash before opening.
     pub fn backup_set(&mut self, path: impl AsRef<Path>) -> AppResult<u64> {
         let now = UtcInstant::now();
         self.require_active()?;
@@ -2134,44 +4146,73 @@ impl AppService {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let key_file = data_dir.join(hragents_store::keyfile::KEY_FILE_NAME);
+        let keys_file = hragents_store::keyvault::KeyVault::path(data_dir);
         let size = backup_set::create(
             path.as_ref(),
             self.store.path(),
             &self.documents_dir,
             Some(&key_file),
+            Some(&keys_file),
             self.database_key.as_deref(),
         )?;
-        self.append_audit(
+        if let Err(error) = self.append_audit(
             "backup.set_created",
             "system",
             &path.as_ref().display().to_string(),
-            serde_json::json!({"size_bytes": size, "includes": ["database", "documents", "key"]}),
+            serde_json::json!({
+                "size_bytes": size,
+                "includes": ["database", "documents", "key_vault"],
+                "key_included": false,
+            }),
             now,
-        )?;
+        ) {
+            let _ = std::fs::remove_file(path.as_ref());
+            return Err(error);
+        }
         Ok(size)
     }
 
     pub fn policy_corpus(&self) -> PolicyCorpus {
-        PolicyCorpus::default()
+        PolicyCorpus::new(self.store.list_policy_documents().unwrap_or_default())
     }
 
-    /// Seed the demo/verification fixture rate tables. Every table is marked
-    /// verified with a source note; real installs require the operator to enter
-    /// and verify their own statutory figures before payroll will compute.
+    /// Seed demo/verification fixture rate tables. They are deliberately saved
+    /// **unverified** so they cannot satisfy the payroll gate; the operator must
+    /// enter/confirm the source and verify each table before a real run.
     pub fn seed_demo_rate_tables(&mut self, effective_from: BusinessDate) -> AppResult<()> {
         let now = UtcInstant::now();
         self.require_active()?;
-        for table in demo_rate_tables(effective_from, now) {
-            self.store.save_rate_table(&table)?;
-        }
-        self.append_audit(
-            "rate_tables.seeded_demo",
-            "system",
-            "demo",
-            serde_json::json!({"effective_from": effective_from.to_string()}),
-            now,
-        )?;
+        let tables = demo_rate_tables(effective_from, now);
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            for table in &tables {
+                tx.save_rate_table(table)?;
+            }
+            tx.append_audit(
+                &actor,
+                "rate_tables.seeded_demo",
+                "system",
+                "demo",
+                serde_json::json!({"effective_from": effective_from.to_string()}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(())
+    }
+}
+
+fn default_rubric() -> Rubric {
+    Rubric {
+        id: "default-v1".into(),
+        name: "General".into(),
+        dimensions: vec![hragents_core::hiring::Dimension {
+            key: "general".into(),
+            label: "General".into(),
+            weight_bp: 10_000,
+        }],
+        merit_floor_bp: 6_000,
+        sigma_limit_bp: 500,
     }
 }
 
@@ -2199,23 +4240,22 @@ fn default_onboarding_steps(template: &str) -> Vec<OnboardingStep> {
     }
 }
 
-fn demo_rate_tables(effective_from: BusinessDate, now: UtcInstant) -> Vec<RateTable> {
+fn demo_rate_tables(effective_from: BusinessDate, _now: UtcInstant) -> Vec<RateTable> {
     let mut tables = Vec::new();
     let mut table = |kind, entries| {
-        let mut table = RateTable {
+        let table = RateTable {
             id: RateTableId::new(),
             kind,
             effective_from,
             effective_to: None,
-            verified: true,
-            verified_by: Some("Demo fixture".into()),
-            verified_at: Some(now),
+            verified: false,
+            verified_by: None,
+            verified_at: None,
             source_note: Some(
                 "demo fixture — verify against the current regulation before production use".into(),
             ),
             entries,
         };
-        table.verified = true;
         tables.push(table);
     };
 
@@ -2412,6 +4452,27 @@ mod tests {
         service
     }
 
+    fn confirm_zero(preview: &PayrollPreview) -> Vec<PayrollDecision> {
+        preview
+            .lines
+            .iter()
+            .map(|line| PayrollDecision {
+                employee_id: line.input.employee_id,
+                deduct_missing_checkin_x2: 0,
+                approved_overtime_minutes: 0,
+                note: String::new(),
+            })
+            .collect()
+    }
+
+    fn verify_all_rates(service: &mut AppService) {
+        for table in service.rate_tables().unwrap() {
+            service
+                .verify_rate_table(table.id, "test source: statutory regulation fixture")
+                .unwrap();
+        }
+    }
+
     fn employee_input() -> CreateEmployeeInput {
         CreateEmployeeInput {
             employee_no: "E-001".into(),
@@ -2515,6 +4576,21 @@ mod tests {
         assert_eq!(view.evaluation.overall_bp, 8_100);
         assert!(matches!(view.policy, PolicyOutcome::GatedRejection { .. }));
         assert!(service.reject_candidate(application.id, "short").is_err());
+        assert!(matches!(
+            service.reject_candidate(application.id, "lacks the required on-call experience"),
+            Err(AppError::Domain(DomainError::Conflict { .. }))
+        ));
+        let approval = service
+            .request_rejection_override(application.id, "lacks the required on-call experience")
+            .unwrap()
+            .expect("above-floor rejection needs an approval");
+        service
+            .decide_approval(
+                &approval.id,
+                true,
+                "reviewed the evidence with the hiring manager",
+            )
+            .unwrap();
         // Re-auth is fresh from setup/login in this fixture.
         service
             .reject_candidate(application.id, "lacks the required on-call experience")
@@ -2600,6 +4676,8 @@ mod tests {
                 end_date: BusinessDate::parse("2026-11-10").unwrap(),
                 days_x2: 4,
                 reason: "family event".into(),
+                half_day_start: false,
+                half_day_end: false,
             })
             .unwrap();
         assert_eq!(view.balance.available_x2(), 20);
@@ -2609,12 +4687,263 @@ mod tests {
     }
 
     #[test]
+    fn retention_purge_executes_due_candidates_after_reauth() {
+        let mut service = service();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let (candidate, _application) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Old Candidate".into(),
+                email: Some("old@example.com".into()),
+                phone: None,
+                source: "Referral".into(),
+                headline: None,
+                job_id: job.id,
+                consent: ConsentStatus::Granted,
+                document: None,
+            })
+            .unwrap();
+        let old_ms = UtcInstant::now()
+            .plus_seconds(-3 * 365 * 24 * 60 * 60)
+            .millis();
+        service
+            .store_mut()
+            .execute_batch(&format!(
+                "UPDATE candidates SET created_at = {old_ms} WHERE id = '{}'",
+                candidate.id
+            ))
+            .unwrap();
+        service.seed_retention_policies().unwrap();
+        let due = service.retention_sweep(BusinessDate::today()).unwrap();
+        assert!(
+            due.iter()
+                .any(|item| item.subject_id == candidate.id.to_string() && !item.blocked_by_hold)
+        );
+        service.reauth("correct horse battery staple").unwrap();
+        let purged = service.purge_retention_due(BusinessDate::today()).unwrap();
+        assert!(purged.iter().any(|name| name == "Old Candidate"));
+        assert!(service.candidate(candidate.id).is_err());
+        assert!(
+            service
+                .audit_recent(50)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "retention.purged")
+        );
+    }
+
+    #[test]
+    fn operator_add_and_disable_keep_a_named_last_operator() {
+        let mut service = service();
+        let budi = service
+            .create_operator("Budi", "budi", "another correct horse")
+            .unwrap();
+        assert_eq!(service.list_operators().unwrap().len(), 2);
+        let disabled = service
+            .set_operator_active(budi.id.parse().unwrap(), false)
+            .unwrap();
+        assert!(!disabled.active);
+        let me = service.current_session().unwrap();
+        let me_id: hragents_core::ids::OperatorId = me.operator_id.parse().unwrap();
+        assert!(service.set_operator_active(me_id, false).is_err());
+    }
+
+    #[test]
+    fn employee_update_bumps_version_and_rejects_stale_writes() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        let updated = service
+            .update_employee(
+                employee.id,
+                UpdateEmployeeInput {
+                    version: employee.version,
+                    employee_no: employee.employee_no.clone(),
+                    full_name: "Ayu Lestari Putri".into(),
+                    preferred_name: Some("Ayu".into()),
+                    email: Some("ayu.putri@example.com".into()),
+                    phone: Some("+62 812 0000 0000".into()),
+                    job_title: "Senior Engineer".into(),
+                    org_unit: "Product".into(),
+                    manager_id: None,
+                    status: "active".into(),
+                    hire_date: employee.hire_date,
+                    end_date: None,
+                    birth_date: None,
+                    ptkp_status: Some("TK/1".into()),
+                    dependents: 1,
+                    jkk_risk_class: Some(2),
+                    npwp: Some("01.234.567.8-901.000".into()),
+                    bank_name: Some("BCA".into()),
+                    bank_account: Some("1234567890".into()),
+                    bpjs_kesehatan_no: Some("0001234567890".into()),
+                    bpjs_ketenagakerjaan_no: Some("0009876543210".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.full_name, "Ayu Lestari Putri");
+        assert_eq!(updated.version, employee.version + 1);
+        assert!(
+            service
+                .update_employee(
+                    employee.id,
+                    UpdateEmployeeInput {
+                        version: employee.version,
+                        employee_no: employee.employee_no,
+                        full_name: "Stale".into(),
+                        preferred_name: None,
+                        email: None,
+                        phone: None,
+                        job_title: employee.job_title,
+                        org_unit: employee.org_unit,
+                        manager_id: None,
+                        status: "active".into(),
+                        hire_date: employee.hire_date,
+                        end_date: None,
+                        birth_date: None,
+                        ptkp_status: None,
+                        dependents: 0,
+                        jkk_risk_class: None,
+                        npwp: None,
+                        bank_name: None,
+                        bank_account: None,
+                        bpjs_kesehatan_no: None,
+                        bpjs_ketenagakerjaan_no: None,
+                    },
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn company_payroll_uses_effective_compensation_and_fails_closed() {
+        let mut service = service();
+        let ayu = service.create_employee(employee_input()).unwrap();
+        let mut second = employee_input();
+        second.employee_no = "E-002".into();
+        second.full_name = "Budi Santoso".into();
+        second.email = Some("budi@example.com".into());
+        let budi = service.create_employee(second).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let ayu_id = ayu.id;
+        assert!(
+            service.payroll_preview(period).is_err(),
+            "payroll must not guess a missing salary"
+        );
+        for (employee, base) in [(ayu, 10_000_000_i64), (budi, 8_000_000_i64)] {
+            service
+                .set_compensation(SetCompensationInput {
+                    employee_id: employee.id,
+                    effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                    base_salary: base * 100,
+                    fixed_allowances: 2_000_000 * 100,
+                    variable_allowances: 0,
+                })
+                .unwrap();
+        }
+        let preview = service.payroll_preview(period).unwrap();
+        let view = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        assert_eq!(view.run.lines.len(), 2);
+        assert_eq!(
+            service
+                .compensation_for(ayu_id, period)
+                .unwrap()
+                .unwrap()
+                .base_salary,
+            Money::from_rupiah(10_000_000).unwrap()
+        );
+    }
+
+    #[test]
+    fn demo_rates_are_unverified_and_client_verified_is_rejected() {
+        let mut service = service();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        let tables = service.rate_tables().unwrap();
+        assert!(!tables.is_empty());
+        assert!(tables.iter().all(|table| !table.verified));
+
+        let mut table = tables
+            .into_iter()
+            .find(|table| table.kind == RateTableKind::BpjsKesehatan)
+            .unwrap();
+        table.verified = true;
+        table.verified_by = Some("attacker".into());
+        let saved = service.upsert_rate_table(table).unwrap();
+        assert!(!saved.verified);
+        assert!(saved.verified_by.is_none());
+
+        let verified = service
+            .verify_rate_table(saved.id, "Permenaker test source")
+            .unwrap();
+        assert!(verified.verified);
+        assert_eq!(verified.verified_by.as_deref(), Some("Rina"));
+        assert!(
+            service
+                .audit_recent(20)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "rate_table.verified")
+        );
+    }
+
+    #[test]
+    fn thr_blocking_anomaly_can_be_resolved_by_a_named_exception() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let mut input = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(10_000_000).unwrap(),
+        );
+        input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+        input.service_months = 30;
+        input.working_days = 22;
+        let view = service
+            .compute_payroll(
+                PayrollKind::Thr,
+                BusinessDate::parse("2026-03-01").unwrap(),
+                vec![input],
+            )
+            .unwrap();
+        assert!(view.blocking > 0);
+        assert!(service.approve_payroll(view.run.id).is_err());
+
+        let resolved = service
+            .resolve_payroll_anomaly(
+                view.run.id,
+                "thr_bpjs_unmodelled",
+                "Reviewed with finance: no BPJS on this THR payout.",
+            )
+            .unwrap();
+        assert_eq!(resolved.blocking_count(), 0);
+        assert!(service.approve_payroll(view.run.id).is_ok());
+        assert!(
+            service
+                .audit_recent(20)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "payroll.anomaly_resolved")
+        );
+    }
+
+    #[test]
     fn payslip_reconciles_line_and_rejects_unknown_employee() {
         let mut service = service();
         let employee = service.create_employee(employee_input()).unwrap();
         service
             .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
             .unwrap();
+        verify_all_rates(&mut service);
         let mut input = PayrollInput::new(
             employee.id,
             employee.full_name.clone(),
@@ -2667,12 +4996,1088 @@ mod tests {
     }
 
     #[test]
+    fn compute_payroll_rolls_back_when_the_audit_receipt_fails() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let mut input = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(10_000_000).unwrap(),
+        );
+        input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+        input.service_months = 30;
+
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_payroll_compute BEFORE INSERT ON audit_log
+                 BEGIN
+                   SELECT RAISE(ABORT, 'audit unavailable');
+                 END;",
+            )
+            .unwrap();
+        let result = service.compute_payroll(
+            PayrollKind::Monthly,
+            BusinessDate::parse("2026-11-01").unwrap(),
+            vec![input.clone()],
+        );
+        assert!(result.is_err());
+        assert!(
+            service.payroll_runs().unwrap().is_empty(),
+            "a payroll run must not survive a failed receipt"
+        );
+        assert!(
+            service.list_approvals(false).unwrap().is_empty(),
+            "the sign-off approval must roll back with the run"
+        );
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_payroll_compute;")
+            .unwrap();
+
+        let view = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![input],
+            )
+            .unwrap();
+        assert_eq!(service.payroll_runs().unwrap().len(), 1);
+        assert_eq!(service.list_approvals(false).unwrap().len(), 1);
+        assert_eq!(view.run.status, hragents_core::payroll::RunStatus::Computed);
+    }
+
+    #[test]
+    fn payroll_approval_rolls_back_when_the_audit_receipt_fails() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let mut input = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(10_000_000).unwrap(),
+        );
+        input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+        input.service_months = 30;
+        let view = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![input],
+            )
+            .unwrap();
+        let run_id = view.run.id;
+
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_payroll_approve BEFORE INSERT ON audit_log
+                 BEGIN
+                   SELECT RAISE(ABORT, 'audit unavailable');
+                 END;",
+            )
+            .unwrap();
+        assert!(service.approve_payroll(run_id).is_err());
+        let reloaded = service.payroll_run(run_id).unwrap();
+        assert_eq!(
+            reloaded.status,
+            hragents_core::payroll::RunStatus::Computed,
+            "the run must remain unapproved"
+        );
+        assert!(reloaded.approved_at.is_none());
+        assert!(reloaded.approved_by.is_none());
+        let approval = service
+            .list_approvals(false)
+            .unwrap()
+            .into_iter()
+            .find(|approval| approval.subject_id == run_id.to_string())
+            .unwrap();
+        assert_eq!(
+            approval.status,
+            hragents_core::approvals::ApprovalStatus::Open,
+            "the sign-off approval must remain open"
+        );
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_payroll_approve;")
+            .unwrap();
+
+        let approved = service.approve_payroll(run_id).unwrap();
+        assert_eq!(approved.status, hragents_core::payroll::RunStatus::Approved);
+        let approval = service
+            .list_approvals(false)
+            .unwrap()
+            .into_iter()
+            .find(|approval| approval.subject_id == run_id.to_string())
+            .unwrap();
+        assert_eq!(
+            approval.status,
+            hragents_core::approvals::ApprovalStatus::Approved
+        );
+    }
+
+    #[test]
+    fn payroll_preview_prorates_a_mid_month_hire() {
+        let mut service = service();
+        let mut input = employee_input();
+        input.employee_no = "E-002".into();
+        input.hire_date = BusinessDate::parse("2026-11-20").unwrap();
+        let employee = service.create_employee(input).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-11-01").unwrap(),
+                base_salary: Money::from_rupiah(22_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap();
+        let line = &preview.lines[0];
+        assert_eq!(line.working_days, 21);
+        assert_eq!(line.eligible_workdays, 7);
+        assert_eq!(line.non_employed_workdays, 14);
+        assert_eq!(line.input.absence_days, 14);
+        assert_eq!(line.input.absence_half_days, 0);
+        assert!(
+            line.requires_confirmation,
+            "missing check-ins must be confirmed"
+        );
+        assert_eq!(line.input.overtime_minutes, 0);
+    }
+
+    #[test]
+    fn payroll_preview_keeps_approved_paid_leave_out_of_absence() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        let leave_type = service.create_leave_type("Annual", 12).unwrap();
+        service
+            .set_leave_entitlement(employee.id, leave_type.id, 2026, 12)
+            .unwrap();
+        let request = service
+            .record_leave(RecordLeaveInput {
+                employee_id: employee.id,
+                leave_type_id: leave_type.id,
+                start_date: BusinessDate::parse("2026-11-25").unwrap(),
+                end_date: BusinessDate::parse("2026-11-25").unwrap(),
+                days_x2: 2,
+                reason: "Family appointment".into(),
+                half_day_start: false,
+                half_day_end: false,
+            })
+            .unwrap();
+        service
+            .decide_leave(request.request.id, true, "approved")
+            .unwrap();
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap();
+        let line = &preview.lines[0];
+        assert_eq!(line.paid_leave_x2, 2);
+        assert_eq!(line.unpaid_leave_x2, 0);
+        assert_eq!(line.input.absence_days, 0);
+        assert_eq!(line.input.absence_half_days, 0);
+    }
+
+    #[test]
+    fn payroll_preview_counts_a_half_day_unpaid_leave_precisely() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        let unpaid = LeaveType::unpaid("Unpaid leave");
+        service.store_mut().save_leave_type(&unpaid).unwrap();
+        service
+            .set_leave_entitlement(employee.id, unpaid.id, 2026, 1)
+            .unwrap();
+        let request = service
+            .record_leave(RecordLeaveInput {
+                employee_id: employee.id,
+                leave_type_id: unpaid.id,
+                start_date: BusinessDate::parse("2026-11-25").unwrap(),
+                end_date: BusinessDate::parse("2026-11-25").unwrap(),
+                days_x2: 1,
+                reason: "Personal errand".into(),
+                half_day_start: true,
+                half_day_end: false,
+            })
+            .unwrap();
+        service
+            .decide_leave(request.request.id, true, "approved")
+            .unwrap();
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap();
+        let line = &preview.lines[0];
+        assert_eq!(line.unpaid_leave_x2, 1);
+        assert_eq!(line.input.absence_days, 0);
+        assert_eq!(line.input.absence_half_days, 1);
+
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let view = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        let expected = Money::from_rupiah(10_000_000)
+            .unwrap()
+            .mul_ratio(41, 42)
+            .unwrap();
+        assert_eq!(view.run.lines[0].base_salary, expected);
+    }
+
+    #[test]
+    fn batch_intake_imports_valid_files_and_reports_failures() {
+        use base64::Engine;
+        let mut service = service();
+        let job = service.create_job("Engineer", "Product").unwrap();
+        let pdf = b"%PDF-1.4 fake cv".to_vec();
+        let bad = b"not a pdf".to_vec();
+        let outcome = service
+            .import_candidates_batch(
+                job.id,
+                vec![
+                    BatchFileInput {
+                        filename: "ayu-pratama.pdf".into(),
+                        mime_type: "application/pdf".into(),
+                        base64: base64::engine::general_purpose::STANDARD.encode(&pdf),
+                        tags: vec![],
+                    },
+                    BatchFileInput {
+                        filename: "broken.pdf".into(),
+                        mime_type: "application/pdf".into(),
+                        base64: base64::engine::general_purpose::STANDARD.encode(&bad),
+                        tags: vec![],
+                    },
+                    BatchFileInput {
+                        filename: "empty.txt".into(),
+                        mime_type: "text/plain".into(),
+                        base64: base64::engine::general_purpose::STANDARD.encode(b""),
+                        tags: vec![],
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(outcome.imported, 1);
+        assert_eq!(outcome.failed, 2);
+        assert_eq!(outcome.items.len(), 3);
+        assert_eq!(outcome.items[0].status, "imported");
+        // Dedupe: importing the same bytes again is reported, not duplicated.
+        let again = service
+            .import_candidates_batch(
+                job.id,
+                vec![BatchFileInput {
+                    filename: "ayu-pratama.pdf".into(),
+                    mime_type: "application/pdf".into(),
+                    base64: base64::engine::general_purpose::STANDARD.encode(&pdf),
+                    tags: vec![],
+                }],
+            )
+            .unwrap();
+        assert_eq!(again.imported, 0);
+        assert_eq!(again.duplicates, 1);
+    }
+
+    #[test]
+    fn contract_onboarding_job_policy_and_approval_roll_back_when_the_receipt_fails() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        let start = BusinessDate::parse("2026-01-01").unwrap();
+        let now = UtcInstant::now();
+
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_contract BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .create_contract(CreateContractInput {
+                    employee_id: employee.id,
+                    kind: "permanent".into(),
+                    start_date: start,
+                    end_date: None,
+                })
+                .is_err()
+        );
+        assert!(
+            service
+                .list_contracts(Some(employee.id))
+                .unwrap()
+                .is_empty()
+        );
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_contract;")
+            .unwrap();
+
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_onboarding BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(service.start_onboarding(employee.id, None).is_err());
+        assert!(service.onboarding_for(employee.id).unwrap().is_none());
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_onboarding;")
+            .unwrap();
+
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_job BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(service.create_job("Engineer", "Product").is_err());
+        assert!(service.list_jobs().unwrap().is_empty());
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_job;")
+            .unwrap();
+
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_policy BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .save_policy_document(hragents_core::policy::PolicyDocument {
+                    slug: "rollback-policy".into(),
+                    title: "Rollback policy".into(),
+                    body: "This document must not survive a failed receipt.".into(),
+                    effective_from: None,
+                    owner: Some("HR".into()),
+                })
+                .is_err()
+        );
+        assert!(service.list_policy_documents().unwrap().is_empty());
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_policy;")
+            .unwrap();
+
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_approval BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .create_approval(hragents_core::approvals::ApprovalRequest::new(
+                    hragents_core::approvals::ApprovalKind::PayrollSignOff,
+                    "Sign off",
+                    "Rollback test",
+                    "payroll_run",
+                    "rollback-test",
+                    now,
+                ))
+                .is_err()
+        );
+        assert!(service.list_approvals(false).unwrap().is_empty());
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_approval;")
+            .unwrap();
+    }
+
+    #[test]
+    fn evaluate_from_text_rolls_back_document_and_evaluation_on_audit_failure() {
+        let mut service = service();
+        let job = service.create_job("Engineer", "Product").unwrap();
+        let (_candidate, application) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Budi Santoso".into(),
+                email: Some("budi@example.com".into()),
+                phone: None,
+                source: "LinkedIn".into(),
+                headline: None,
+                job_id: job.id,
+                consent: ConsentStatus::Granted,
+                document: None,
+            })
+            .unwrap();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_pasted_eval BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .evaluate_from_text(
+                    application.id,
+                    "Built Rust services and improved p99 latency.",
+                    default_rubric(),
+                )
+                .is_err()
+        );
+        assert!(service.evaluation_for(application.id).unwrap().is_none());
+        assert_eq!(service.store().query_count("documents").unwrap(), 0);
+    }
+
+    #[test]
+    fn candidate_import_leave_and_rate_writes_roll_back_when_the_receipt_fails() {
+        let mut service = service();
+        let job = service.create_job("Engineer", "Product").unwrap();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_import_candidate BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .import_candidate(ImportCandidateInput {
+                    full_name: "Budi Santoso".into(),
+                    email: Some("budi@example.com".into()),
+                    phone: None,
+                    source: "LinkedIn".into(),
+                    headline: None,
+                    job_id: job.id,
+                    consent: ConsentStatus::Granted,
+                    document: Some(DocumentInput {
+                        filename: "budi.txt".into(),
+                        mime_type: "text/plain".into(),
+                        bytes: b"candidate text".to_vec(),
+                        expires_on: None,
+                        tags: vec![],
+                    }),
+                })
+                .is_err()
+        );
+        assert_eq!(service.store().query_count("candidates").unwrap(), 0);
+        assert_eq!(service.store().query_count("documents").unwrap(), 0);
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_import_candidate;")
+            .unwrap();
+
+        let employee = service.create_employee(employee_input()).unwrap();
+        let leave_type = LeaveType::unpaid("Unpaid leave");
+        service.store_mut().save_leave_type(&leave_type).unwrap();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_leave_entitlement BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .set_leave_entitlement(employee.id, leave_type.id, 2026, 5)
+                .is_err()
+        );
+        assert!(service.leave_balances(2026).unwrap().is_empty());
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_leave_entitlement;")
+            .unwrap();
+
+        let table = demo_rate_tables(
+            BusinessDate::parse("2026-01-01").unwrap(),
+            UtcInstant::now(),
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_rate_table BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(service.upsert_rate_table(table).is_err());
+        assert!(service.rate_tables().unwrap().is_empty());
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_rate_table;")
+            .unwrap();
+    }
+
+    #[test]
+    fn employee_and_compensation_writes_roll_back_when_the_receipt_fails() {
+        let mut service = service();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_employee BEFORE INSERT ON audit_log
+                 BEGIN
+                   SELECT RAISE(ABORT, 'audit unavailable');
+                 END;",
+            )
+            .unwrap();
+        assert!(service.create_employee(employee_input()).is_err());
+        assert_eq!(service.store().query_count("employees").unwrap(), 0);
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_employee;")
+            .unwrap();
+
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_compensation BEFORE INSERT ON audit_log
+                 BEGIN
+                   SELECT RAISE(ABORT, 'audit unavailable');
+                 END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .set_compensation(SetCompensationInput {
+                    employee_id: employee.id,
+                    effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                    base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                    fixed_allowances: 0,
+                    variable_allowances: 0,
+                })
+                .is_err()
+        );
+        assert!(service.list_compensations(employee.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chunked_batch_resumes_stores_sha256_and_commits() {
+        use base64::Engine;
+        let mut service = service();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let pdf = b"%PDF-1.4 fake cv";
+        let txt = b"plain text cv";
+        let batch_id = service
+            .begin_import_batch(
+                job.id,
+                vec![
+                    BatchFileMeta {
+                        filename: "ayu.pdf".into(),
+                        mime_type: "application/pdf".into(),
+                        size_bytes: pdf.len() as i64,
+                    },
+                    BatchFileMeta {
+                        filename: "budi.txt".into(),
+                        mime_type: "text/plain".into(),
+                        size_bytes: txt.len() as i64,
+                    },
+                ],
+            )
+            .unwrap();
+
+        let split = 6;
+        service
+            .stage_import_batch_chunk(
+                &batch_id,
+                0,
+                0,
+                &base64::engine::general_purpose::STANDARD.encode(&pdf[..split]),
+                false,
+            )
+            .unwrap();
+        service
+            .stage_import_batch_chunk(
+                &batch_id,
+                0,
+                split as i64,
+                &base64::engine::general_purpose::STANDARD.encode(&pdf[split..]),
+                true,
+            )
+            .unwrap();
+        let pending = service.list_import_batches().unwrap();
+        let staging = pending.iter().find(|batch| batch.id == batch_id).unwrap();
+        assert_eq!(staging.status, "staging");
+        assert_eq!(staging.items[0].status, "staged");
+
+        // This is the resume point: the second file arrives after the first.
+        service
+            .stage_import_batch_chunk(
+                &batch_id,
+                1,
+                0,
+                &base64::engine::general_purpose::STANDARD.encode(txt),
+                true,
+            )
+            .unwrap();
+        let outcome = service.commit_import_batch(&batch_id).unwrap();
+        assert_eq!(outcome.imported, 2);
+        assert_eq!(outcome.failed, 0);
+
+        let completed = service.list_import_batches().unwrap();
+        let batch = completed.iter().find(|batch| batch.id == batch_id).unwrap();
+        assert_eq!(batch.status, "completed");
+        assert!(batch.items.iter().all(|item| item.status == "imported"));
+        assert!(batch.items.iter().all(|item| item.sha256.is_some()));
+        assert!(
+            service
+                .audit_recent(20)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "candidates.batch_imported")
+        );
+    }
+
+    #[test]
+    fn chunked_batch_reports_one_bad_file_without_aborting_the_rest() {
+        use base64::Engine;
+        let mut service = service();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let good = b"%PDF-1.4 good cv";
+        let bad = b"this is not a pdf";
+        let batch_id = service
+            .begin_import_batch(
+                job.id,
+                vec![
+                    BatchFileMeta {
+                        filename: "good.pdf".into(),
+                        mime_type: "application/pdf".into(),
+                        size_bytes: good.len() as i64,
+                    },
+                    BatchFileMeta {
+                        filename: "bad.pdf".into(),
+                        mime_type: "application/pdf".into(),
+                        size_bytes: bad.len() as i64,
+                    },
+                ],
+            )
+            .unwrap();
+        service
+            .stage_import_batch_chunk(
+                &batch_id,
+                0,
+                0,
+                &base64::engine::general_purpose::STANDARD.encode(good),
+                true,
+            )
+            .unwrap();
+        service
+            .stage_import_batch_chunk(
+                &batch_id,
+                1,
+                0,
+                &base64::engine::general_purpose::STANDARD.encode(bad),
+                true,
+            )
+            .unwrap();
+        let outcome = service.commit_import_batch(&batch_id).unwrap();
+        assert_eq!(outcome.imported, 1);
+        assert_eq!(outcome.failed, 1);
+        let failed = outcome
+            .items
+            .iter()
+            .find(|item| item.filename == "bad.pdf")
+            .unwrap();
+        assert_eq!(failed.status, "failed");
+        assert_eq!(failed.error_code.as_deref(), Some("E_DOCUMENT_TYPE"));
+    }
+
+    #[test]
+    fn provider_config_is_validated_and_audited() {
+        let mut service = service();
+        let password = "correct horse battery staple";
+        let bad = hragents_agents::provider::ProviderConfig {
+            provider: "unknown".into(),
+            base_url: None,
+            model: "x".into(),
+            api_key_env: "OPENCODE_API_KEY".into(),
+        };
+        assert!(service.set_provider_config(Some(bad), password).is_err());
+        let spoofed = hragents_agents::provider::ProviderConfig {
+            provider: "openai_compatible".into(),
+            base_url: Some("http://127.0.0.1.evil.example/v1".into()),
+            model: "test-model".into(),
+            api_key_env: "OPENAI_API_KEY".into(),
+        };
+        assert!(
+            service
+                .set_provider_config(Some(spoofed), password)
+                .is_err()
+        );
+        let good = hragents_agents::provider::ProviderConfig {
+            provider: "openai_compatible".into(),
+            base_url: Some("https://api.example.com/v1".into()),
+            model: "test-model".into(),
+            api_key_env: "OPENAI_API_KEY".into(),
+        };
+        let view = service
+            .set_provider_config(Some(good), password)
+            .unwrap()
+            .unwrap();
+        assert_eq!(view.provider, "openai_compatible");
+        assert!(service.provider_config().unwrap().is_some());
+        assert!(
+            service
+                .audit_recent(10)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "provider.configured")
+        );
+        assert!(
+            service
+                .set_provider_config(None, password)
+                .unwrap()
+                .is_none()
+        );
+        assert!(service.provider_config().unwrap().is_none());
+        assert!(
+            service
+                .audit_recent(10)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "provider.cleared")
+        );
+        assert_eq!(
+            service.test_provider_connection().unwrap_err().code(),
+            "E_PROVIDER_NOT_CONFIGURED"
+        );
+    }
+
+    #[test]
+    fn provider_extraction_requires_server_config_and_writes_no_inline_document() {
+        let mut service = service();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let (_candidate, application) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Budi Santoso".into(),
+                email: Some("budi@example.com".into()),
+                phone: None,
+                source: "LinkedIn".into(),
+                headline: Some("Backend engineer".into()),
+                job_id: job.id,
+                consent: ConsentStatus::Granted,
+                document: None,
+            })
+            .unwrap();
+        let rubric = Rubric {
+            id: "backend-v1".into(),
+            name: "Backend".into(),
+            dimensions: vec![
+                Dimension {
+                    key: "skills".into(),
+                    label: "Skills".into(),
+                    weight_bp: 6_000,
+                },
+                Dimension {
+                    key: "impact".into(),
+                    label: "Impact".into(),
+                    weight_bp: 4_000,
+                },
+            ],
+            merit_floor_bp: 6_000,
+            sigma_limit_bp: 500,
+        };
+        let documents_before = service.store().query_count("documents").unwrap();
+        let error = service
+            .extract_with_provider(application.id, "This is a candidate CV.", rubric)
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PROVIDER_NOT_CONFIGURED");
+        assert_eq!(
+            service.store().query_count("documents").unwrap(),
+            documents_before,
+            "a provider call must not create an inline document"
+        );
+        assert!(service.evaluation_for(application.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn ask_history_persists_and_clears() {
+        let mut service = service();
+        service
+            .save_policy_document(hragents_core::policy::PolicyDocument {
+                slug: "leave-test".into(),
+                title: "Leave".into(),
+                body: "Employees receive 12 days of annual leave per year.".into(),
+                effective_from: None,
+                owner: None,
+            })
+            .unwrap();
+        let answer = service
+            .ask_assistant("How many days of annual leave?")
+            .unwrap();
+        assert!(answer.matched);
+        let history = service.ask_history().unwrap();
+        assert_eq!(history.len(), 1);
+        assert!(history[0].question.contains("annual leave"));
+        assert_eq!(service.ask_clear().unwrap(), 1);
+        assert!(service.ask_history().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ask_retention_purges_old_turns_and_audits_it() {
+        let mut service = service();
+        service
+            .ask_assistant("How many days of annual leave?")
+            .unwrap();
+        assert_eq!(service.ask_history().unwrap().len(), 1);
+        // Age both the operator question and the assistant answer.
+        service
+            .store()
+            .execute_batch("UPDATE chat_messages SET created_at = 0;")
+            .unwrap();
+        assert_eq!(service.purge_ask_history().unwrap(), 2);
+        assert!(service.ask_history().unwrap().is_empty());
+        assert!(
+            service
+                .audit_recent(10)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "ask.retention_purged")
+        );
+    }
+
+    #[test]
+    fn payroll_preview_excludes_public_holidays_and_does_not_price_overtime() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        service
+            .store_mut()
+            .save_public_holiday(
+                &hragents_core::calendar::PublicHoliday {
+                    date: BusinessDate::parse("2026-11-26").unwrap(),
+                    name: "Company holiday".into(),
+                },
+                UtcInstant::now(),
+            )
+            .unwrap();
+        let shift = service
+            .create_shift("Pagi", 480, 1020, 10, 0b0001_1111)
+            .unwrap();
+        service
+            .record_checkin(
+                employee.id,
+                BusinessDate::parse("2026-11-25").unwrap(),
+                480,
+                1200,
+                hragents_core::attendance::CheckinSource::Manual,
+                None,
+            )
+            .unwrap();
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap();
+        let line = &preview.lines[0];
+        assert_eq!(line.working_days, 20);
+        assert!(line.proposed_overtime_minutes > 0);
+        assert_eq!(line.input.overtime_minutes, 0);
+        assert!(line.requires_confirmation);
+        assert!(
+            line.anomalies
+                .iter()
+                .any(|anomaly| anomaly.contains("overtime"))
+        );
+        let _ = shift;
+
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let view = service
+            .compute_payroll_from_preview(
+                PayrollKind::Monthly,
+                period,
+                vec![PayrollDecision {
+                    employee_id: employee.id,
+                    deduct_missing_checkin_x2: 0,
+                    approved_overtime_minutes: line.proposed_overtime_minutes,
+                    note: "manager approved the recorded overtime".into(),
+                }],
+            )
+            .unwrap();
+        assert!(
+            view.run.lines[0].overtime_pay.sen() > 0,
+            "confirmed overtime must be priced"
+        );
+        let receipt = service.audit_recent(20).unwrap();
+        assert!(receipt.iter().any(|entry| {
+            entry.action == "payroll.computed"
+                && entry
+                    .payload
+                    .to_string()
+                    .contains("approved_overtime_minutes")
+        }));
+    }
+
+    #[test]
+    fn attendance_reports_exclude_public_holidays() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        let shift = service
+            .create_shift("Pagi", 480, 1020, 10, 0b0001_1111)
+            .unwrap();
+        service
+            .store_mut()
+            .save_public_holiday(
+                &hragents_core::calendar::PublicHoliday {
+                    date: BusinessDate::parse("2026-11-26").unwrap(),
+                    name: "Company holiday".into(),
+                },
+                UtcInstant::now(),
+            )
+            .unwrap();
+
+        let summary = service
+            .attendance_summary(employee.id, Some(shift.id), 2026, 11)
+            .unwrap();
+        assert_eq!(summary.workdays, 20);
+        assert_eq!(summary.absent_days, 20);
+
+        let findings = service.attendance_findings(employee.id, 2026, 11).unwrap();
+        assert!(findings.iter().any(|finding| {
+            finding.kind == "absent" && finding.detail.contains("20 of 20 workdays")
+        }));
+        assert!(!findings.iter().any(|finding| {
+            finding.kind == "absent" && finding.detail.contains("21 of 21 workdays")
+        }));
+    }
+
+    #[test]
+    fn payroll_command_requires_a_decision_for_attendance_advisories() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        assert!(preview.requires_confirmation);
+
+        let error = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, vec![])
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_CONFIRMATION_REQUIRED");
+
+        let view = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        assert_eq!(view.run.lines.len(), 1);
+
+        let error = service
+            .compute_payroll_from_preview(
+                PayrollKind::Monthly,
+                period,
+                vec![PayrollDecision {
+                    employee_id: employee.id,
+                    deduct_missing_checkin_x2: preview.lines[0].missing_checkin_x2 + 1,
+                    approved_overtime_minutes: 0,
+                    note: "too many half-days".into(),
+                }],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_DEDUCTION");
+    }
+
+    #[test]
+    fn thr_requires_a_confirmed_policy_and_records_it() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        assert_eq!(preview.thr_policy, "no_absence_proration");
+        assert!(!preview.thr_policy_confirmed);
+        let decisions = confirm_zero(&preview);
+
+        let error = service
+            .compute_payroll_from_preview(PayrollKind::Thr, period, decisions.clone())
+            .unwrap_err();
+        assert_eq!(error.code(), "E_THR_POLICY_REQUIRED");
+
+        service.reauth("correct horse battery staple").unwrap();
+        service.set_thr_policy("prorate_by_absence").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        assert!(preview.thr_policy_confirmed);
+        assert_eq!(preview.thr_policy, "prorate_by_absence");
+        let view = service
+            .compute_payroll_from_preview(PayrollKind::Thr, period, decisions)
+            .unwrap();
+        assert_eq!(view.run.kind, PayrollKind::Thr);
+        assert!(
+            service
+                .audit_recent(20)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "payroll.thr_policy_set")
+        );
+    }
+
+    #[test]
     fn payroll_computes_blocks_on_missing_tables_and_approves_with_reauth() {
         let mut service = service();
         let employee = service.create_employee(employee_input()).unwrap();
         service
             .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
             .unwrap();
+        verify_all_rates(&mut service);
         let mut input = PayrollInput::new(
             employee.id,
             employee.full_name.clone(),
@@ -2700,6 +6105,7 @@ mod tests {
         service
             .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
             .unwrap();
+        verify_all_rates(&mut service);
         let mut inputs = Vec::with_capacity(1_000);
         for index in 0..1_000 {
             let mut employee = Employee::new(
@@ -2747,12 +6153,44 @@ mod tests {
     }
 
     #[test]
+    fn payroll_export_can_be_cancelled_before_installing_a_file() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let mut input = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(10_000_000).unwrap(),
+        );
+        input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+        input.service_months = 30;
+        let view = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![input],
+            )
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cancelled.xlsx");
+        let error = service
+            .export_payroll_xlsx_with_progress(view.run.id, &path, |_, _| {}, || true)
+            .unwrap_err();
+        assert_eq!(error.code(), "E_EXPORT");
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn payroll_export_writes_an_xlsx_packet() {
         let mut service = service();
         let employee = service.create_employee(employee_input()).unwrap();
         service
             .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
             .unwrap();
+        verify_all_rates(&mut service);
         let mut input = PayrollInput::new(
             employee.id,
             employee.full_name.clone(),
@@ -2828,6 +6266,11 @@ mod tests {
         service.reauth("correct horse battery staple").unwrap();
         let completed = service.execute_erasure(request.id).unwrap();
         assert_eq!(format!("{:?}", completed.status), "Completed");
+        assert!(completed.decided_by.is_some(), "the approver must survive");
+        assert!(
+            completed.executed_by.is_some(),
+            "the executor must be recorded"
+        );
         assert!(service.candidate(candidate.id).is_err());
 
         // A hold blocks execution.
@@ -2917,6 +6360,14 @@ mod tests {
             .unwrap();
         let confirmed = service.confirm_schedule(proposal.id, 0).unwrap();
         assert_eq!(format!("{:?}", confirmed.status), "Confirmed");
+        let ics = service.interview_ics(proposal.id).unwrap();
+        assert!(ics.contains("BEGIN:VCALENDAR\r\n"));
+
+        assert!(ics.contains("DTSTART:") && ics.contains("DTEND:"));
+        assert!(
+            !ics.contains("DURATION:PT30M"),
+            "calendar uses explicit DTEND"
+        );
 
         let offer = service
             .create_offer(
@@ -2933,6 +6384,20 @@ mod tests {
         let offer = service.approve_offer(offer.id).unwrap();
         let offer = service.send_offer(offer.id).unwrap();
         assert_eq!(format!("{:?}", offer.status), "Sent");
+        let accepted = service.accept_offer(offer.id).unwrap();
+        assert_eq!(format!("{:?}", accepted.status), "Accepted");
+        let hired = service.onboard_accepted_offer(offer.id).unwrap();
+        assert_eq!(hired.full_name, "Dimas Pratama");
+        assert_eq!(hired.job_title, "Backend Engineer");
+        let again = service.onboard_accepted_offer(offer.id).unwrap();
+        assert_eq!(
+            again.id, hired.id,
+            "onboarding an accepted offer is idempotent"
+        );
+        assert!(
+            service.onboarding_for(hired.id).unwrap().is_some(),
+            "the hire gets an onboarding plan"
+        );
 
         let message = service
             .draft_message(
@@ -3205,7 +6670,26 @@ mod tests {
         }
         assert!(service.finish_offboarding(employee.id).is_err());
         service
-            .record_offboarding_final_pay(employee.id, PayrollRunId::new())
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let mut input = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(10_000_000).unwrap(),
+        );
+        input.working_days = 22;
+        input.service_months = 18;
+        let view = service
+            .compute_payroll(
+                PayrollKind::Final,
+                BusinessDate::parse("2026-12-01").unwrap(),
+                vec![input],
+            )
+            .unwrap();
+        service.approve_payroll(view.run.id).unwrap();
+        service
+            .record_offboarding_final_pay(employee.id, view.run.id)
             .unwrap();
         let finished = service.finish_offboarding(employee.id).unwrap();
         assert_eq!(format!("{:?}", finished.status), "Completed");
@@ -3674,7 +7158,7 @@ mod tests {
             assert!(!text.contains(secret), "bundle leaks {secret:?}");
         }
         assert_eq!(bundle["tables"]["employees"], serde_json::Value::from(1));
-        assert_eq!(bundle["schema_version"], serde_json::Value::from(5));
+        assert_eq!(bundle["schema_version"], serde_json::Value::from(12));
         assert_eq!(bundle["integrity"], serde_json::Value::from("ok"));
         assert!(bundle["audit"]["entries"].as_u64().unwrap() >= 2);
     }
@@ -3851,10 +7335,6 @@ mod tests {
             .rotate_database_key("correct horse battery staple")
             .unwrap();
         assert_ne!(new_key, old_key);
-        assert_eq!(
-            hragents_store::keyfile::read_key(&dir.path().join("hragents.key")).unwrap(),
-            new_key
-        );
         assert!(!hragents_store::rotation::journal_path(dir.path()).exists());
         assert!(!dir.path().join("hragents.db.pre-rotate").exists());
         assert!(AppService::open_encrypted(&db, &old_key).is_err());
@@ -3901,7 +7381,7 @@ mod tests {
         std::fs::remove_file(&key_file).unwrap();
         assert!(!key_file.exists());
 
-        let mut recovered = recover_encrypted_database(
+        let recovered = recover_encrypted_database(
             dir.path(),
             &db,
             &key,
@@ -3981,7 +7461,7 @@ mod tests {
             service.company_name().unwrap().as_deref(),
             Some("Nusantara Labs")
         );
-        assert_eq!(service.store().schema_version().unwrap(), 5);
+        assert_eq!(service.store().schema_version().unwrap(), 12);
         assert!(AppService::open_encrypted(&db, "wrong key").is_err());
 
         assert!(service.recovery_key("wrong password").is_err());
@@ -4022,13 +7502,33 @@ mod tests {
         let (_, bytes) = service.read_document(document_id).unwrap();
         assert_eq!(bytes, b"top secret legacy document");
 
+        let operator = service
+            .store()
+            .operator_by_username("rina")
+            .unwrap()
+            .unwrap();
+        hragents_store::keyvault::KeyVault::create(
+            dir.path(),
+            Some("Nusantara Labs"),
+            hragents_store::keyvault::VaultOperator {
+                operator_id: operator.id.to_string(),
+                username: operator.username,
+                display_name: operator.display_name,
+            },
+            "correct horse battery staple",
+            Some(&key),
+            hragents_store::keyvault::KdfParams::test(),
+        )
+        .unwrap();
         let set = dir.path().join("full.hrbackup");
         let set_size = service.backup_set(&set).unwrap();
         assert!(set_size > 0);
         let restored_dir = dir.path().join("restored-set");
-        let manifest = crate::backup_set::restore(&set, &restored_dir, None).unwrap();
+        let manifest = crate::backup_set::restore(&set, &restored_dir, Some(&key)).unwrap();
         assert_eq!(manifest.documents, 1);
-        assert!(manifest.key_included);
+        assert!(!manifest.key_included);
+        assert!(manifest.keys_included);
+        assert_eq!(manifest.key_protection, "omitted");
         let mut restored =
             AppService::open_encrypted(restored_dir.join("hragents.db"), &key).unwrap();
         restored
@@ -4090,5 +7590,86 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "audit.exported")
         );
+    }
+
+    #[test]
+    fn job_rubric_saved_audited_and_rejected_when_invalid() {
+        let mut service = service();
+        let job = service.create_job("Finance Staff", "Finance").unwrap();
+        assert!(service.job_rubric(job.id).unwrap().is_none());
+        let rubric = Rubric {
+            id: "finance-v1".into(),
+            name: "Finance Staff".into(),
+            dimensions: vec![
+                Dimension {
+                    key: "skills".into(),
+                    label: "Accounting".into(),
+                    weight_bp: 5_000,
+                },
+                Dimension {
+                    key: "experience".into(),
+                    label: "Experience".into(),
+                    weight_bp: 5_000,
+                },
+            ],
+            merit_floor_bp: 6_000,
+            sigma_limit_bp: 500,
+        };
+        let saved = service.save_job_rubric(job.id, rubric).unwrap();
+        assert_eq!(saved.id, "finance-v1");
+        assert!(service.job_rubric(job.id).unwrap().is_some());
+        assert!(
+            service
+                .save_job_rubric(JobId::new(), saved.clone())
+                .is_err()
+        );
+        let bad = Rubric {
+            id: "bad".into(),
+            name: "Bad".into(),
+            dimensions: vec![Dimension {
+                key: "a".into(),
+                label: "A".into(),
+                weight_bp: 5_000,
+            }],
+            merit_floor_bp: 6_000,
+            sigma_limit_bp: 500,
+        };
+        assert!(service.save_job_rubric(job.id, bad).is_err());
+        assert!(
+            service
+                .audit_recent(10)
+                .unwrap()
+                .iter()
+                .any(|e| e.action == "job.rubric_saved")
+        );
+    }
+
+    #[test]
+    fn policy_documents_crud_and_ask_uses_them() {
+        let mut service = service();
+        assert!(service.list_policy_documents().unwrap().is_empty());
+        let doc = PolicyDocument {
+            slug: "cuti-tahunan".into(),
+            title: "Cuti tahunan".into(),
+            body: "Karyawan mendapat 12 hari cuti tahunan. HR mencatat cuti.".into(),
+            effective_from: None,
+            owner: Some("HR".into()),
+        };
+        service.save_policy_document(doc).unwrap();
+        assert_eq!(service.list_policy_documents().unwrap().len(), 1);
+        let answer = service.ask_assistant("berapa hari cuti tahunan").unwrap();
+        assert!(answer.matched);
+        assert!(!answer.citations.is_empty());
+        service.delete_policy_document("cuti-tahunan").unwrap();
+        assert!(service.list_policy_documents().unwrap().is_empty());
+        assert!(service.delete_policy_document("missing").is_err());
+        let bad = PolicyDocument {
+            slug: "x".into(),
+            title: "".into(),
+            body: "short".into(),
+            effective_from: None,
+            owner: None,
+        };
+        assert!(service.save_policy_document(bad).is_err());
     }
 }

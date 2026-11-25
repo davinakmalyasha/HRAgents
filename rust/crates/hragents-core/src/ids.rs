@@ -80,6 +80,7 @@ id_type!(EvaluationId, "EV");
 id_type!(ConsentId, "CO");
 id_type!(ErasureRequestId, "ER");
 id_type!(ContractId, "CT");
+id_type!(CompensationId, "CP");
 id_type!(RateTableId, "RT");
 id_type!(SessionId, "S");
 id_type!(ReviewCycleId, "RC");

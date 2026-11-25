@@ -42,6 +42,15 @@ fn job_status_from_str(raw: &str) -> AppResult<JobStatus> {
     }
 }
 
+fn ics_escape(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace('\r', "")
+        .replace('\n', "\\n")
+}
+
 fn mailto_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -158,9 +167,15 @@ impl AppService {
                     "month must be 1..=12",
                 ))
             })?;
-        let workdays = month_start.working_days_in_month();
+        let calendar = self.work_calendar()?;
+        let workdays = calendar.working_days_in_month(month_start);
         let end = month_start.add_days(31);
-        let checkins = self.store().list_checkins(&employee_id, month_start, end)?;
+        let checkins: Vec<_> = self
+            .store()
+            .list_checkins(&employee_id, month_start, end)?
+            .into_iter()
+            .filter(|checkin| calendar.is_workday(checkin.date))
+            .collect();
         Ok(attendance::summarize_month(
             employee_id,
             year,
@@ -257,8 +272,8 @@ impl AppService {
                 continue;
             }
             payroll_cost.push(PayrollCostRow {
-                year: 0,
-                month: 0,
+                year: run.period.year(),
+                month: run.period.month(),
                 employees: run.totals.employees as u32,
                 net_sen: run.totals.net.sen(),
             });
@@ -382,19 +397,40 @@ impl AppService {
                     id: proposal_id.to_string(),
                 })
             })?;
-        let slot = proposal.slots.first().ok_or_else(|| {
+        let index = proposal.confirmed_index.ok_or_else(|| {
+            AppError::Domain(hragents_core::error::DomainError::validation(
+                "E_NOT_CONFIRMED",
+                "confirm an interview slot before exporting a calendar file",
+            ))
+        })?;
+        let slot = proposal.slots.get(index).ok_or_else(|| {
             AppError::Domain(hragents_core::error::DomainError::validation(
                 "E_NO_SLOT",
                 "this proposal has no time slot yet",
             ))
         })?;
-        Ok(format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//HRAgents//Interview//EN\r\nBEGIN:VEVENT\r\nUID:{}\r\nDTSTAMP:{}\r\nDTSTART:{}\r\nDURATION:PT30M\r\nSUMMARY:Interview\r\nLOCATION:{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
-            proposal.id,
-            slot.starts_at.millis(),
-            slot.starts_at.millis(),
-            slot.location.as_deref().unwrap_or(""),
-        ))
+        let starts = chrono::DateTime::from_timestamp_millis(slot.starts_at.millis())
+            .ok_or_else(|| AppError::Export("invalid interview timestamp".into()))?;
+        let ends = starts + chrono::Duration::minutes(i64::from(slot.duration_minutes));
+        let stamp = chrono::DateTime::from_timestamp_millis(UtcInstant::now().millis())
+            .ok_or_else(|| AppError::Export("invalid clock".into()))?;
+        let mut ics = String::new();
+        ics.push_str("BEGIN:VCALENDAR\r\n");
+        ics.push_str("VERSION:2.0\r\n");
+        ics.push_str("PRODID:-//HRAgents//Interview//EN\r\n");
+        ics.push_str("CALSCALE:GREGORIAN\r\n");
+        ics.push_str("BEGIN:VEVENT\r\n");
+        ics.push_str(&format!("UID:{}@hragents.local\r\n", proposal.id));
+        ics.push_str(&format!("DTSTAMP:{}\r\n", stamp.format("%Y%m%dT%H%M%SZ")));
+        ics.push_str(&format!("DTSTART:{}\r\n", starts.format("%Y%m%dT%H%M%SZ")));
+        ics.push_str(&format!("DTEND:{}\r\n", ends.format("%Y%m%dT%H%M%SZ")));
+        ics.push_str(&format!("SUMMARY:{}\r\n", ics_escape("Interview")));
+        ics.push_str(&format!(
+            "LOCATION:{}\r\n",
+            ics_escape(slot.location.as_deref().unwrap_or(""))
+        ));
+        ics.push_str("END:VEVENT\r\nEND:VCALENDAR\r\n");
+        Ok(ics)
     }
 
     pub fn employee_file(&self, employee_id: EmployeeId) -> AppResult<serde_json::Value> {

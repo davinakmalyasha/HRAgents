@@ -3,7 +3,7 @@ import type { Metadata } from 'next'
 export const metadata: Metadata = {
   title: 'Work with the author',
   description:
-    'Freelance integration for HRAgents: installation, WhatsApp and calendar wiring, provider configuration, compliance setup, staff training and handover.',
+    'Freelance integration for HRAgents: desktop installation, recovery and backup drill, provider configuration, compliance setup, staff training and handover.',
   alternates: { canonical: '/work-with-me/' },
 }
 
@@ -17,10 +17,10 @@ export default function WorkWithMe() {
           <p className="eyebrow">Freelance integration</p>
           <h1>The software is free. The hand-holding is the service.</h1>
           <p className="lede">
-            HRAgents is built to be self-hosted, but &ldquo;self-hosted&rdquo;
-            still means Docker, a domain, provider keys and a first payroll
-            review. If you want it running without doing that work yourself, the
-            author takes on a small number of integration engagements.
+            HRAgents is a local desktop app, but a first payroll review, a
+            recovery-key drill, and a provider decision still take care. If you
+            want it running without doing that work yourself, the author takes
+            on a small number of integration engagements.
           </p>
         </div>
       </section>
@@ -32,17 +32,17 @@ export default function WorkWithMe() {
             <article className="card">
               <h3>Installation and hardening</h3>
               <p>
-                Compose stack on your server or laptop, Postgres/RLS verified,
-                backups and the restore drill, a TLS reverse proxy, and the
-                operator keys bound per person.
+                Per-user Windows install, encrypted local database, recovery
+                key filed offline, backup and restore drill, and a named
+                operator account on the laptop. No server or TLS proxy.
               </p>
             </article>
             <article className="card">
               <h3>Provider wiring</h3>
               <p>
-                A model you are allowed to use (local Ollama or your own API),
-                your mailbox, optional WhatsApp manual links and a calendar path.
-                Every choice is recorded on the provider page.
+                DeepSeek through OpenCode Go, or the offline extractor. The key stays
+                in the shell environment; the app records which provider was used
+                and never stores the key.
               </p>
             </article>
             <article className="card">

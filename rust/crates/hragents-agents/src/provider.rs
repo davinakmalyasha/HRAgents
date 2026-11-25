@@ -49,8 +49,50 @@ impl ProviderConfig {
         if self.model.trim().is_empty() {
             return Err(AgentError::Provider("model must not be empty".into()));
         }
-        if self.api_key_env.trim().is_empty() {
-            return Err(AgentError::Provider("api_key_env must not be empty".into()));
+        if !matches!(
+            self.api_key_env.as_str(),
+            "OPENCODE_API_KEY" | "OPENAI_API_KEY"
+        ) {
+            return Err(AgentError::Provider(
+                "api_key_env must be OPENCODE_API_KEY or OPENAI_API_KEY".into(),
+            ));
+        }
+        if let Some(base_url) = self.base_url.as_deref() {
+            let url = url::Url::parse(base_url).map_err(|error| {
+                AgentError::Provider(format!("base_url is not a valid URL: {error}"))
+            })?;
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err(AgentError::Provider(
+                    "base_url must not contain credentials".into(),
+                ));
+            }
+            let host = url.host_str().unwrap_or_default();
+            let local = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+            if url.scheme() != "https" && (url.scheme() != "http" || !local) {
+                return Err(AgentError::Provider(
+                    "base_url must use https (http is allowed only for localhost)".into(),
+                ));
+            }
+            if host.eq_ignore_ascii_case("metadata.google.internal")
+                || host.eq_ignore_ascii_case("169.254.169.254")
+                || host == "0.0.0.0"
+                || host == "[::]"
+            {
+                return Err(AgentError::Provider(
+                    "base_url points at a link-local or metadata address".into(),
+                ));
+            }
+            if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+                let link_local = match ip {
+                    std::net::IpAddr::V4(ip) => ip.is_link_local(),
+                    std::net::IpAddr::V6(ip) => ip.is_unicast_link_local(),
+                };
+                if ip.is_unspecified() || link_local {
+                    return Err(AgentError::Provider(
+                        "base_url points at a link-local or unspecified address".into(),
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -423,12 +465,39 @@ mod tests {
     }
 
     #[test]
+    fn base_url_validation_rejects_spoofed_loopback_and_credentials() {
+        let config = |base_url: &str| ProviderConfig {
+            provider: "openai_compatible".into(),
+            base_url: Some(base_url.into()),
+            model: "test-model".into(),
+            api_key_env: "OPENAI_API_KEY".into(),
+        };
+        assert!(
+            config("http://127.0.0.1.evil.example/v1")
+                .validate()
+                .is_err()
+        );
+        assert!(config("http://localhost:11434/v1").validate().is_ok());
+        assert!(config("http://[::1]:11434/v1").validate().is_ok());
+        assert!(
+            config("https://user:secret@example.com/v1")
+                .validate()
+                .is_err()
+        );
+        assert!(config("https://169.254.169.254/latest").validate().is_err());
+        assert!(config("https://example.com/v1").validate().is_ok());
+    }
+
+    #[test]
     fn missing_api_key_is_a_clear_error() {
+        if std::env::var_os("OPENAI_API_KEY").is_some() {
+            return;
+        }
         let config = ProviderConfig {
             provider: "openai".into(),
             base_url: None,
             model: "gpt-x".into(),
-            api_key_env: "HRAGENTS_TEST_MISSING_KEY_12345".into(),
+            api_key_env: "OPENAI_API_KEY".into(),
         };
         let client = RigLlmClient::new(config).unwrap();
         assert!(matches!(

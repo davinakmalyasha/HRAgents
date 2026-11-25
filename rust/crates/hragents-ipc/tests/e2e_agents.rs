@@ -145,6 +145,11 @@ fn pay_helper_readiness_explains_run() {
     service
         .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
         .unwrap();
+    for table in service.rate_tables().unwrap() {
+        service
+            .verify_rate_table(table.id, "test source: statutory regulation fixture")
+            .unwrap();
+    }
     let mut input = hragents_core::payroll::PayrollInput::new(
         employee.id,
         employee.full_name.clone(),

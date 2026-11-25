@@ -175,12 +175,21 @@ export function EmptyState({ title, body }: { title: string; body: string }) {
   );
 }
 
-export function ScoreBar({ value, tone = "" }: { value: number; tone?: "" | "ok" | "warn" | "bad" }) {
+export function ScoreBar({
+  value,
+  tone = "",
+  label = "Score",
+}: {
+  value: number;
+  tone?: "" | "ok" | "warn" | "bad";
+  label?: string;
+}) {
   const pct = Math.max(0, Math.min(100, value / 100));
   return (
     <div
       className={`bar ${tone}`}
       role="progressbar"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(pct)}

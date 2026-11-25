@@ -10,6 +10,7 @@ import type {
   RetentionPolicy,
 } from "../types";
 import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
+import { VirtualList } from "../components/VirtualList";
 
 function message(caught: unknown): string {
   if (typeof caught === "object" && caught && "message" in caught) {
@@ -25,6 +26,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
   const [breachOpen, setBreachOpen] = useState(false);
   const [holdOpen, setHoldOpen] = useState(false);
   const [executeOpen, setExecuteOpen] = useState<ErasureRequest | null>(null);
+  const [purgeOpen, setPurgeOpen] = useState(false);
 
   const policies = useQuery({
     queryKey: ["retention-policies"],
@@ -98,6 +100,11 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 Seed default policies
               </button>
             ) : null}
+            {unblocked.length > 0 ? (
+              <button className="btn sm danger" disabled={busy} onClick={() => setPurgeOpen(true)}>
+                Purge due ({unblocked.length})
+              </button>
+            ) : null}
             <button className="btn sm" disabled={busy} onClick={() => setHoldOpen(true)}>
               <Plus size={13} /> Hold
             </button>
@@ -128,48 +135,62 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         {due.length > 0 ? (
           <div className="card-pad" style={{ borderTop: "1px solid var(--line)" }}>
             <div style={{ fontWeight: 600, marginBottom: 6 }}>Due under policy</div>
-            {due.map((item) => (
-              <div className="list-row" key={`${item.record_type}-${item.subject_id}`}>
-                <span className={`icon-box ${item.blocked_by_hold ? "warn" : ""}`}>
-                  <AlertTriangle size={15} />
-                </span>
-                <div className="grow">
-                  <div className="title">{item.subject_name}</div>
-                  <div className="meta">
-                    {item.record_type} · created {item.record_created} · due {item.due_on} ·{" "}
-                    {item.action}
+            <VirtualList
+              items={due}
+              getKey={(item) => `${item.record_type}-${item.subject_id}`}
+              ariaLabel="Retention-due records"
+              height={300}
+              estimateSize={62}
+              renderRow={(item) => (
+                <div className="list-row">
+                  <span className={`icon-box ${item.blocked_by_hold ? "warn" : ""}`}>
+                    <AlertTriangle size={15} />
+                  </span>
+                  <div className="grow">
+                    <div className="title">{item.subject_name}</div>
+                    <div className="meta">
+                      {item.record_type} · created {item.record_created} · due {item.due_on} ·{" "}
+                      {item.action}
+                    </div>
                   </div>
+                  {item.blocked_by_hold ? (
+                    <StatusPill tone="warn" label="on hold" />
+                  ) : (
+                    <StatusPill tone="bad" label="due" />
+                  )}
                 </div>
-                {item.blocked_by_hold ? (
-                  <StatusPill tone="warn" label="on hold" />
-                ) : (
-                  <StatusPill tone="bad" label="due" />
-                )}
-              </div>
-            ))}
+              )}
+            />
           </div>
         ) : null}
         {(holds.data ?? []).length > 0 ? (
           <div className="card-pad" style={{ borderTop: "1px solid var(--line)" }}>
             <div style={{ fontWeight: 600, marginBottom: 6 }}>Holds</div>
-            {(holds.data ?? []).map((hold) => (
-              <div className="list-row" key={hold.id}>
-                <div className="grow">
-                  <div className="title">{hold.reason}</div>
-                  <div className="meta">
-                    {hold.subject_type} {hold.subject_id.slice(0, 8)} · by {hold.created_by.slice(0, 8)}
-                    {hold.until ? ` · until ${hold.until}` : " · indefinite"}
+            <VirtualList
+              items={holds.data ?? []}
+              getKey={(hold) => hold.id}
+              ariaLabel="Retention holds"
+              height={220}
+              estimateSize={58}
+              renderRow={(hold) => (
+                <div className="list-row">
+                  <div className="grow">
+                    <div className="title">{hold.reason}</div>
+                    <div className="meta">
+                      {hold.subject_type} {hold.subject_id.slice(0, 8)} · by {hold.created_by.slice(0, 8)}
+                      {hold.until ? ` · until ${hold.until}` : " · indefinite"}
+                    </div>
                   </div>
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => act(() => command("release_retention_hold", { hold_id: hold.id }))}
+                  >
+                    Release
+                  </button>
                 </div>
-                <button
-                  className="btn sm"
-                  disabled={busy}
-                  onClick={() => act(() => command("release_retention_hold", { hold_id: hold.id }))}
-                >
-                  Release
-                </button>
-              </div>
-            ))}
+              )}
+            />
           </div>
         ) : null}
       </section>
@@ -188,46 +209,53 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
             fields); audit rows and payroll records always survive.
           </div>
         ) : (
-          (erasures.data ?? []).map((request) => (
-            <div className="list-row" key={request.id}>
-              <div className="grow">
-                <div className="title">
-                  {request.subject_type} · {request.subject_id.slice(0, 8)}
+          <VirtualList
+            items={erasures.data ?? []}
+            getKey={(request) => request.id}
+            ariaLabel="Erasure requests"
+            height={300}
+            estimateSize={76}
+            renderRow={(request) => (
+              <div className="list-row">
+                <div className="grow">
+                  <div className="title">
+                    {request.subject_type} · {request.subject_id.slice(0, 8)}
+                  </div>
+                  <div className="meta">
+                    {request.reason} · requested {formatDateTime(request.requested_at)}
+                    {request.retained.length > 0 ? ` · retained: ${request.retained.join(", ")}` : ""}
+                  </div>
                 </div>
-                <div className="meta">
-                  {request.reason} · requested {formatDateTime(request.requested_at)}
-                  {request.retained.length > 0 ? ` · retained: ${request.retained.join(", ")}` : ""}
-                </div>
+                <StatusPill
+                  tone={
+                    request.status === "completed"
+                      ? "ok"
+                      : request.status === "pending"
+                        ? "warn"
+                        : request.status === "approved"
+                          ? "info"
+                          : "bad"
+                  }
+                  label={request.status}
+                />
+                {request.status === "pending" ? (
+                  <span className="row" style={{ gap: 6 }}>
+                    <button className="btn sm primary" disabled={busy} onClick={() => act(() => command("approve_erasure", { request_id: request.id }))}>
+                      Approve
+                    </button>
+                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("reject_erasure", { request_id: request.id, reason: "not eligible for erasure" }))}>
+                      Reject
+                    </button>
+                  </span>
+                ) : null}
+                {request.status === "approved" ? (
+                  <button className="btn sm primary" disabled={busy} onClick={() => setExecuteOpen(request)}>
+                    Execute
+                  </button>
+                ) : null}
               </div>
-              <StatusPill
-                tone={
-                  request.status === "completed"
-                    ? "ok"
-                    : request.status === "pending"
-                      ? "warn"
-                      : request.status === "approved"
-                        ? "info"
-                        : "bad"
-                }
-                label={request.status}
-              />
-              {request.status === "pending" ? (
-                <span className="row" style={{ gap: 6 }}>
-                  <button className="btn sm primary" disabled={busy} onClick={() => act(() => command("approve_erasure", { request_id: request.id }))}>
-                    Approve
-                  </button>
-                  <button className="btn sm" disabled={busy} onClick={() => act(() => command("reject_erasure", { request_id: request.id, reason: "not eligible for erasure" }))}>
-                    Reject
-                  </button>
-                </span>
-              ) : null}
-              {request.status === "approved" ? (
-                <button className="btn sm primary" disabled={busy} onClick={() => setExecuteOpen(request)}>
-                  Execute
-                </button>
-              ) : null}
-            </div>
-          ))
+            )}
+          />
         )}
       </section>
 
@@ -242,40 +270,47 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         {(breaches.data ?? []).length === 0 ? (
           <div className="card-pad small muted">No incidents reported.</div>
         ) : (
-          (breaches.data ?? []).map((breach) => (
-            <div className="list-row" key={breach.id}>
-              <span className={`icon-box ${breach.severity === "critical" || breach.severity === "high" ? "urgent" : breach.severity === "medium" ? "warn" : ""}`}>
-                <AlertTriangle size={15} />
-              </span>
-              <div className="grow">
-                <div className="title">{breach.title}</div>
-                <div className="meta">
-                  {breach.severity} · {breach.description} · {breach.steps.length} containment step(s)
+          <VirtualList
+            items={breaches.data ?? []}
+            getKey={(breach) => breach.id}
+            ariaLabel="Breach incidents"
+            height={300}
+            estimateSize={70}
+            renderRow={(breach) => (
+              <div className="list-row">
+                <span className={`icon-box ${breach.severity === "critical" || breach.severity === "high" ? "urgent" : breach.severity === "medium" ? "warn" : ""}`}>
+                  <AlertTriangle size={15} />
+                </span>
+                <div className="grow">
+                  <div className="title">{breach.title}</div>
+                  <div className="meta">
+                    {breach.severity} · {breach.description} · {breach.steps.length} containment step(s)
+                  </div>
                 </div>
+                <StatusPill
+                  tone={breach.status === "closed" ? "ok" : breach.status === "open" ? "bad" : "info"}
+                  label={breach.status}
+                />
+                <span className="row" style={{ gap: 6 }}>
+                  {breach.status === "open" ? (
+                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("contain_breach", { breach_id: breach.id, step: "Device locked and credentials rotated" }))}>
+                      Contain
+                    </button>
+                  ) : null}
+                  {breach.status === "contained" ? (
+                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("mark_breach_notified", { breach_id: breach.id }))}>
+                      Mark notified
+                    </button>
+                  ) : null}
+                  {(breach.status === "contained" || breach.status === "notified") && (
+                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("close_breach", { breach_id: breach.id }))}>
+                      Close
+                    </button>
+                  )}
+                </span>
               </div>
-              <StatusPill
-                tone={breach.status === "closed" ? "ok" : breach.status === "open" ? "bad" : "info"}
-                label={breach.status}
-              />
-              <span className="row" style={{ gap: 6 }}>
-                {breach.status === "open" ? (
-                  <button className="btn sm" disabled={busy} onClick={() => act(() => command("contain_breach", { breach_id: breach.id, step: "Device locked and credentials rotated" }))}>
-                    Contain
-                  </button>
-                ) : null}
-                {breach.status === "contained" ? (
-                  <button className="btn sm" disabled={busy} onClick={() => act(() => command("mark_breach_notified", { breach_id: breach.id }))}>
-                    Mark notified
-                  </button>
-                ) : null}
-                {(breach.status === "contained" || breach.status === "notified") && (
-                  <button className="btn sm" disabled={busy} onClick={() => act(() => command("close_breach", { breach_id: breach.id }))}>
-                    Close
-                  </button>
-                )}
-              </span>
-            </div>
-          ))
+            )}
+          />
         )}
       </section>
 
@@ -309,6 +344,16 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
           onError={onError}
         />
       ) : null}
+      {purgeOpen ? (
+        <PurgeRetentionModal
+          onClose={() => setPurgeOpen(false)}
+          onPurged={async () => {
+            setPurgeOpen(false);
+            await refresh();
+          }}
+        />
+      ) : null}
+
       {executeOpen ? (
         <ExecuteDialog
           request={executeOpen}
@@ -386,6 +431,71 @@ function ErasureDialog({
         <Field label="Reason">
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} style={{ minHeight: 80 }} />
         </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function PurgeRetentionModal({
+  onClose,
+  onPurged,
+}: {
+  onClose: () => void;
+  onPurged: () => Promise<void>;
+}) {
+  const [password, setPassword] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command<string[]>("purge_retention", {
+        today: businessToday(),
+        password,
+      });
+      await onPurged();
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Purge retention-due candidates"
+      subtitle="Every subject is purged through the erasure lifecycle and audited individually."
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn danger" form="purge-retention" type="submit" disabled={busy || !password || !confirmed}>
+            {busy ? "Purging…" : "Purge due subjects"}
+          </button>
+        </>
+      }
+    >
+      <form id="purge-retention" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <div className="notice">
+          <ShieldCheck size={15} />
+          <div>
+            This deletes candidate profiles, documents, communications, evaluations
+            and applications whose retention window has elapsed. Holds are skipped.
+            Audit rows and payroll records survive.
+          </div>
+        </div>
+        <Field label="Confirm your password">
+          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
+        </Field>
+        <label className="row small" style={{ gap: 8 }}>
+          <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+          I have reviewed the due list and authorise this irreversible purge.
+        </label>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
     </Modal>
@@ -598,6 +708,26 @@ export function ConsentLine({ candidateId, consent }: { candidateId: string; con
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  async function grant() {
+    const source = window.prompt("Where did the consent come from? (email, signed form, date)");
+    if (!source || source.trim().length < 3) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await command("grant_consent", {
+        subject_type: "candidate",
+        subject_id: candidateId,
+        purpose: "recruitment",
+        source,
+      });
+      window.location.reload();
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function withdraw() {
     const reason = window.prompt("Why is consent being withdrawn? (min 5 characters)");
     if (!reason || reason.trim().length < 5) return;
@@ -627,7 +757,11 @@ export function ConsentLine({ candidateId, consent }: { candidateId: string; con
         <button className="btn sm ghost" disabled={busy} onClick={withdraw}>
           Withdraw
         </button>
-      ) : null}
+      ) : (
+        <button className="btn sm" disabled={busy} onClick={grant}>
+          Record consent
+        </button>
+      )}
       {error ? <span className="small" style={{ color: "var(--danger)" }}>{error}</span> : null}
     </span>
   );

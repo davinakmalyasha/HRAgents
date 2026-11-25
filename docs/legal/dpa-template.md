@@ -1,5 +1,10 @@
 # Data processing agreement (template)
 
+> **Server-edition template only.** The desktop free edition is a local,
+> single-company application: the company operates it on its own machine and no
+> processor hosts the data. This template is retained for a future server
+> edition where a processor operates the instance. It is not legal advice.
+
 > **Template, not legal advice.** Have a lawyer review it before use. Replace
 > every `[…]` placeholder; delete rows that do not apply. The controller and
 > processor roles depend on who operates the instance and for whom.

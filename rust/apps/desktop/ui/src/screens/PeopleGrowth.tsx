@@ -20,10 +20,10 @@ export function GrowthTab({
   onError: (error: string | null) => void;
 }) {
   const queryClient = useQueryClient();
-  const [cycleName, setCycleName] = useState("2026 H2 review");
+  const [cycleName, setCycleName] = useState("");
   const [startsOn, setStartsOn] = useState("2026-07-01");
   const [endsOn, setEndsOn] = useState("2026-12-31");
-  const [reviewer, setReviewer] = useState("Budi Santoso");
+  const [reviewer, setReviewer] = useState("");
   const [goalTitle, setGoalTitle] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -198,23 +198,24 @@ export function GrowthTab({
                   <button
                     className="btn sm"
                     disabled={busy}
-                    onClick={() =>
+                    onClick={() => {
+                      const text = window.prompt("Response summary from the reviewer");
+                      if (!text || text.trim().length < 10) return;
+                      const ratingRaw = window.prompt("Collaboration rating, 1–5", "4");
+                      const rating = Number(ratingRaw);
+                      if (!Number.isInteger(rating) || rating < 1 || rating > 5) return;
                       void run(() =>
                         command("submit_review_response", {
                           assignment_id: assignment.id,
                           answers: {
-                            outcomes: {
-                              rating: null,
-                              text: "Signed off the desktop migration and mentored two engineers.",
-                              yes_no: null,
-                            },
-                            collaboration: { rating: 4, text: null, yes_no: null },
+                            outcomes: { rating: null, text, yes_no: null },
+                            collaboration: { rating, text: null, yes_no: null },
                           },
                         }),
-                      )
-                    }
+                      );
+                    }}
                   >
-                    Import response
+                    Record response
                   </button>
                 ) : null}
                 {assignment.status === "submitted" ? (
@@ -249,14 +250,18 @@ export function GrowthTab({
                 <button
                   className="btn sm"
                   disabled={busy}
-                  onClick={() =>
-                    run(() =>
+                  onClick={() => {
+                    const raw = window.prompt("Progress percent (0–100)", String(Math.round(goal.progress_bp / 100)));
+                    if (raw === null) return;
+                    const percent = Number(raw);
+                    if (!Number.isFinite(percent) || percent < 0 || percent > 100) return;
+                    void run(() =>
                       command("update_goal_progress", {
                         goal_id: goal.id,
-                        progress_bp: Math.min(10_000, goal.progress_bp + 2_500),
+                        progress_bp: Math.round(percent * 100),
                       }),
-                    )
-                  }
+                    );
+                  }}
                 >
                   Update progress
                 </button>
@@ -415,7 +420,9 @@ export function OffboardingTab({
           style={{ height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 8px", flex: 1 }}
         >
           <option value="">Record final payroll run…</option>
-          {(runs.data ?? []).map((run) => (
+          {(runs.data ?? [])
+            .filter((run) => run.kind === "final" && run.status === "approved")
+            .map((run) => (
             <option key={run.id} value={run.id}>
               {run.kind} {run.period.slice(0, 7)} · {formatIdr(run.totals.net)}
             </option>

@@ -62,7 +62,7 @@ jobs:
       - run: cargo test -p hragents-ipc --features sqlcipher
 
   ui:
-    name: Desktop UI typecheck and build
+    name: Desktop UI checks
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -77,6 +77,15 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run check:tokens
+      - run: npm test
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('rust/apps/desktop/ui/package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - run: npm run a11y
 
   parity:
     name: Parity fixtures frozen

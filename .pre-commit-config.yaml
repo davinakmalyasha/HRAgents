@@ -1,11 +1,5 @@
 default_install_hook_types: [pre-commit]
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.7
-    hooks:
-      - id: ruff
-        args: [--fix]
-      - id: ruff-format
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
@@ -15,11 +9,14 @@ repos:
       - id: check-toml
       - id: check-yaml
         # mkdocs.yml uses the `!!python/name:` tag Material documents for
-        # Mermaid fences; PyYAML's safe loader cannot resolve it, and the
-        # pre-commit environment does not have pymdownx installed.
+        # Mermaid fences; PyYAML's safe loader cannot resolve it.
         exclude: ^mkdocs\.yml$
       - id: detect-private-key
       - id: end-of-file-fixer
       - id: mixed-line-ending
         args: ["--fix=lf"]
       - id: trailing-whitespace
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks

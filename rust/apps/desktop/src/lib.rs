@@ -2,24 +2,32 @@
 //! business rule lives here. The state is a single `AppService`, which owns the
 //! only SQLite connection and the unlocked operator session.
 
+mod session_guard;
+
 use hragents_core::approvals::ApprovalRequest;
 use hragents_core::hiring::{Application, Evidence, Rubric, RunScores};
 use hragents_core::ids::{
     ApplicationId, DocumentId, EmployeeId, JobId, LeaveRequestId, LeaveTypeId, PayrollRunId,
+    RateTableId,
 };
 use hragents_core::leave::{LeaveBalance, LeaveType};
-use hragents_core::payroll::{PayrollInput, PayrollKind, PayrollRun};
+use hragents_core::payroll::{PayrollInput, PayrollKind, PayrollRun, RateTable};
 use hragents_core::people::{Document, DocumentOwnerType, Employee, OnboardingPlan};
 use hragents_core::time::BusinessDate;
 use hragents_ipc::{
-    AppError, AppService, CreateEmployeeInput, EvaluationView, ImportCandidateInput, LeaveView,
-    PayrollView, PayslipView, RecordLeaveInput, SearchHit, SessionView, SetupInput, TodayView,
+    AppError, AppService, BatchFileMeta, BatchOutcome, BatchStageProgress, CreateContractInput,
+    CreateEmployeeInput, EvaluationView, ImportBatchView, ImportCandidateInput, LeaveView,
+    PayrollDecision, PayrollPeriodInfo, PayrollView, PayslipView, RecordLeaveInput, SearchHit,
+    SessionView, SetCompensationInput, SetupInput, TodayView, UpdateEmployeeInput,
 };
 use serde::Serialize;
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
-use tauri::{Manager, State};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 mod growth_commands;
 use growth_commands::*;
@@ -30,24 +38,303 @@ use hiring_commands::*;
 
 type ServiceSlot = Arc<Mutex<Option<AppService>>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppMode {
+    Setup,
+    Login,
+    Legacy,
+    Recovery,
+    Locked,
+    Unlocked,
+}
+
+struct LockedSession {
+    session: SessionView,
+    username: String,
+}
+
 pub(crate) struct AppState {
+    inner: Arc<AppStateInner>,
+}
+
+pub(crate) struct AppStateInner {
     service: ServiceSlot,
     data_dir: PathBuf,
     db_path: PathBuf,
+    mode: Mutex<AppMode>,
+    locked: Mutex<Option<LockedSession>>,
+    company: Mutex<Option<String>>,
+    app_handle: OnceLock<AppHandle>,
+    last_activity: Mutex<Instant>,
+    idle_limit_minutes: AtomicU64,
+    pending_legacy_import: Mutex<Option<PathBuf>>,
+    database_key: Mutex<Option<String>>,
+    read_store: Mutex<Option<hragents_store::Store>>,
+    operations: Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = AppStateInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl AppState {
+    pub(crate) fn handle(&self) -> Arc<AppStateInner> {
+        Arc::clone(&self.inner)
+    }
+}
+
+impl AppStateInner {
+    fn mode(&self) -> AppMode {
+        *self.mode.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn set_mode(&self, mode: AppMode) {
+        if let Ok(mut guard) = self.mode.lock() {
+            *guard = mode;
+        }
+        if mode == AppMode::Unlocked {
+            self.touch();
+        }
+    }
+
+    fn company(&self) -> Option<String> {
+        self.company.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    fn set_company(&self, company: Option<String>) {
+        if let Ok(mut guard) = self.company.lock() {
+            *guard = company;
+        }
+    }
+
+    /// Lock the session in Rust. Used by the manual command, the idle guard,
+    /// and the OS suspend/session-lock callbacks, which may run while the
+    /// webview is frozen and cannot receive an event. The lock state is set
+    /// before the audit receipt; an audit failure must never leave the app
+    /// unlocked.
+    pub(crate) fn lock_now(&self, reason: &str) -> Result<(), String> {
+        let mut guard = self
+            .service
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(mut service) = guard.take() else {
+            if let Ok(mut key) = self.database_key.lock() {
+                *key = None;
+            }
+            if let Ok(mut store) = self.read_store.lock() {
+                *store = None;
+            }
+            if let Ok(mut operations) = self.operations.lock() {
+                operations.clear();
+            }
+            if self.mode() == AppMode::Unlocked {
+                self.set_mode(AppMode::Login);
+            }
+            return Ok(());
+        };
+        let session = service.current_session().ok();
+        let username = service.session_username().unwrap_or_default().to_owned();
+        let locked = if let Some(mut session) = session {
+            session.locked = true;
+            *self
+                .locked
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) =
+                Some(LockedSession { session, username });
+            self.set_mode(AppMode::Locked);
+            true
+        } else {
+            *self
+                .locked
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = None;
+            self.set_mode(AppMode::Login);
+            false
+        };
+        // Best effort: the lock state and closed service are the security
+        // boundary, not the receipt.
+        let _ =
+            service.record_security_event("session.lock", serde_json::json!({"trigger": reason}));
+        if let Ok(mut key) = self.database_key.lock() {
+            *key = None;
+        }
+        if let Ok(mut store) = self.read_store.lock() {
+            *store = None;
+        }
+        if let Ok(mut operations) = self.operations.lock() {
+            operations.clear();
+        }
+        drop(service);
+        drop(guard);
+        self.emit_locked(reason, !locked);
+        Ok(())
+    }
+
+    fn emit_locked(&self, reason: &str, reauth_required: bool) {
+        if let Some(app) = self.app_handle.get() {
+            let _ = app.emit(
+                "session-locked",
+                serde_json::json!({
+                    "reason": reason,
+                    "reauth_required": reauth_required,
+                }),
+            );
+        }
+    }
+
+    fn touch(&self) {
+        if let Ok(mut last) = self.last_activity.lock() {
+            *last = Instant::now();
+        }
+    }
+
+    fn remember_database_key(&self, key: &str) {
+        if let Ok(mut guard) = self.database_key.lock() {
+            *guard = Some(key.to_owned());
+        }
+    }
+
+    fn idle_limit(&self) -> Duration {
+        let minutes = match self.idle_limit_minutes.load(Ordering::Relaxed) {
+            0 => 15,
+            value => value,
+        };
+        Duration::from_secs(minutes.saturating_mul(60))
+    }
+
+    fn idle_elapsed(&self) -> Duration {
+        self.last_activity
+            .lock()
+            .map(|last| last.elapsed())
+            .unwrap_or_default()
+    }
+
+    fn should_idle_lock(&self) -> bool {
+        self.mode() == AppMode::Unlocked && self.idle_elapsed() >= self.idle_limit()
+    }
+
+    fn locked_session(&self) -> Option<SessionView> {
+        self.locked
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|locked| locked.session.clone()))
+    }
+
+    fn with_read_store<T>(
+        &self,
+        action: impl FnOnce(&hragents_store::Store) -> Result<T, AppError>,
+    ) -> CmdResult<T> {
+        if self.mode() != AppMode::Unlocked {
+            return Err(CommandError {
+                code: "E_LOCKED".into(),
+                message: "the app is locked; unlock it first".into(),
+            });
+        }
+        let mut guard = self.read_store.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "read store is poisoned".into(),
+        })?;
+        if guard.is_none() {
+            let key = self
+                .database_key
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            let store = match key.as_deref() {
+                Some(key) => hragents_store::Store::open_read_only_encrypted(&self.db_path, key),
+                None => hragents_store::Store::open_read_only(&self.db_path),
+            }
+            .map_err(|error| CommandError {
+                code: "E_READ_STORE".into(),
+                message: format!("open read-only database: {error}"),
+            })?;
+            *guard = Some(store);
+        }
+        action(guard.as_ref().expect("read store")).map_err(Into::into)
+    }
+
+    pub(crate) fn search_readonly(&self, query: &str) -> CmdResult<Vec<SearchHit>> {
+        self.with_read_store(|store| hragents_ipc::search_store(store, query))
+    }
+
+    pub(crate) fn with_service_sync<T>(
+        &self,
+        action: impl FnOnce(&mut AppService) -> Result<T, AppError>,
+    ) -> CmdResult<T> {
+        let mut guard = self.service.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?;
+        let service = guard.as_mut().ok_or_else(|| {
+            let mode = self.mode();
+            if mode == AppMode::Recovery {
+                CommandError {
+                    code: "E_RECOVERY_REQUIRED".into(),
+                    message: "the database is locked; recover it with the recovery key".into(),
+                }
+            } else if mode == AppMode::Locked {
+                CommandError {
+                    code: "E_LOCKED".into(),
+                    message: "the app is locked; unlock it first".into(),
+                }
+            } else {
+                CommandError {
+                    code: "E_UNAUTHENTICATED".into(),
+                    message: "sign in to open the database".into(),
+                }
+            }
+        })?;
+        if self
+            .database_key
+            .lock()
+            .map(|key| key.is_none())
+            .unwrap_or(false)
+        {
+            let key = service.database_key().map(str::to_owned);
+            if let Ok(mut guard) = self.database_key.lock()
+                && guard.is_none()
+            {
+                *guard = key;
+            }
+        }
+        if self.idle_limit_minutes.load(Ordering::Relaxed) == 0 {
+            let minutes = service
+                .store()
+                .setting("security.idle_lock_minutes")
+                .ok()
+                .flatten()
+                .and_then(|value| value.as_u64())
+                .unwrap_or(15)
+                .clamp(1, 120);
+            self.idle_limit_minutes.store(minutes, Ordering::Relaxed);
+        }
+        self.touch();
+        action(service).map_err(Into::into)
+    }
 }
 
 /// Shared handle that lets the background scheduler drive the same
 /// single-connection AppService the commands use. Jobs run under the
 /// unlocked operator session when one exists; when the app is locked they
 /// fail fast and log, never blocking the loop.
-struct SharedBackend(ServiceSlot);
+struct SharedBackend {
+    service: ServiceSlot,
+    data_dir: PathBuf,
+}
 
 impl SharedBackend {
     fn with<T>(
         &mut self,
         action: impl FnOnce(&mut AppService) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut guard = self.0.lock().map_err(|_| "state is poisoned".to_owned())?;
+        let mut guard = self
+            .service
+            .lock()
+            .map_err(|_| "state is poisoned".to_owned())?;
         let service = guard
             .as_mut()
             .ok_or_else(|| "database is locked for recovery".to_owned())?;
@@ -74,11 +361,14 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
     }
 
     fn run_backup(&mut self) -> Result<u64, String> {
-        Err("backup directory is not configured".to_owned())
+        auto_backup_path(&self.data_dir).and_then(|dest| self.run_backup_to(&dest))
     }
 
     fn run_backup_to(&mut self, dest: &std::path::Path) -> Result<u64, String> {
-        self.with(|service| service.backup(dest).map_err(|error| error.to_string()))
+        // Auto backups are full sets: encrypted DB, encrypted documents and
+        // the password-bound key vault. A DB-only copy is not restorable on a
+        // clean machine.
+        self.with(|service| service.backup_set(dest).map_err(|error| error.to_string()))
     }
 
     fn run_reminders(&mut self) -> Result<usize, String> {
@@ -104,7 +394,10 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
     }
 
     fn verify_audit(&self) -> Result<usize, String> {
-        let mut guard = self.0.lock().map_err(|_| "state is poisoned".to_owned())?;
+        let mut guard = self
+            .service
+            .lock()
+            .map_err(|_| "state is poisoned".to_owned())?;
         let service = guard
             .as_mut()
             .ok_or_else(|| "database is locked for recovery".to_owned())?;
@@ -112,6 +405,105 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
             .audit_verify()
             .map(|verification| verification.entries)
             .map_err(|error| error.to_string())
+    }
+}
+
+fn auto_backup_path(data_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let dir = data_dir.join("backups");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("create backup dir {}: {error}", dir.display()))?;
+    hragents_store::security::protect_dir(&dir)?;
+    Ok(dir.join(format!(
+        "hragents-auto-{}.hrbackup",
+        hragents_core::time::BusinessDate::today()
+    )))
+}
+
+/// Run at unlock/setup when the newest full backup is older than 24 hours.
+/// Errors are logged, never allowed to block sign-in.
+fn maybe_auto_backup(state: &AppState) {
+    drain_effects_best_effort(state);
+    let dir = state.data_dir.join("backups");
+    let newest = std::fs::read_dir(&dir).ok().and_then(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = path.file_name()?.to_string_lossy().to_string();
+                if !name.ends_with(".hrbackup") {
+                    return None;
+                }
+                let modified = entry.metadata().ok()?.modified().ok()?;
+                Some((modified, path))
+            })
+            .max_by_key(|(modified, _)| *modified)
+    });
+    if let Some((modified, _)) = &newest
+        && let Ok(age) = std::time::SystemTime::now().duration_since(*modified)
+        && age.as_secs() < 24 * 60 * 60
+    {
+        return;
+    }
+    let Ok(dest) = auto_backup_path(&state.data_dir) else {
+        return;
+    };
+    let result = (|| -> Result<(), String> {
+        let mut guard = state
+            .service
+            .lock()
+            .map_err(|_| "state is poisoned".to_owned())?;
+        let service = guard
+            .as_mut()
+            .ok_or_else(|| "database is not open".to_owned())?;
+        service
+            .backup_set(&dest)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("[backup] automatic backup skipped: {error}");
+        return;
+    }
+    prune_auto_backups(&dir, 7);
+}
+
+fn drain_effects_best_effort(state: &AppState) {
+    let result = (|| -> Result<usize, String> {
+        let mut guard = state
+            .service
+            .lock()
+            .map_err(|_| "state is poisoned".to_owned())?;
+        let service = guard
+            .as_mut()
+            .ok_or_else(|| "database is not open".to_owned())?;
+        service
+            .drain_pending_effects(hragents_core::time::UtcInstant::now())
+            .map_err(|error| error.to_string())
+    })();
+    if let Err(error) = result {
+        eprintln!("[outbox] drain skipped: {error}");
+    }
+}
+
+fn prune_auto_backups(dir: &std::path::Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_string_lossy().to_string();
+            if !name.starts_with("hragents-auto-") || !name.ends_with(".hrbackup") {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (_, path) in files.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -134,21 +526,22 @@ impl From<AppError> for CommandError {
     }
 }
 
+impl From<hragents_store::StoreError> for CommandError {
+    fn from(error: hragents_store::StoreError) -> Self {
+        Self {
+            code: "E_KEY".into(),
+            message: error.to_string(),
+        }
+    }
+}
+
 pub(crate) type CmdResult<T> = Result<T, CommandError>;
 
 pub(crate) fn with_service<T>(
     state: &State<'_, AppState>,
     action: impl FnOnce(&mut AppService) -> Result<T, AppError>,
 ) -> CmdResult<T> {
-    let mut guard = state.service.lock().map_err(|_| CommandError {
-        code: "E_STATE".into(),
-        message: "state is poisoned".into(),
-    })?;
-    let service = guard.as_mut().ok_or_else(|| CommandError {
-        code: "E_RECOVERY_REQUIRED".into(),
-        message: "the database is locked; recover it with the recovery key".into(),
-    })?;
-    action(service).map_err(Into::into)
+    state.with_service_sync(action)
 }
 
 pub(crate) fn parse_id<T: FromStr>(raw: &str) -> CmdResult<T>
@@ -171,130 +564,660 @@ struct AppInfo {
     recovery_required: bool,
 }
 
-#[tauri::command]
-fn app_info(state: State<'_, AppState>) -> CmdResult<AppInfo> {
-    let mut guard = state.service.lock().map_err(|_| CommandError {
-        code: "E_STATE".into(),
-        message: "state is poisoned".into(),
-    })?;
-    match guard.as_mut() {
-        Some(service) => Ok(AppInfo {
-            name: "HRAgents",
-            version: env!("CARGO_PKG_VERSION"),
-            company: service.company_name()?,
-            setup_required: service.setup_required()?,
-            role: "hr_operator",
-            recovery_required: false,
-        }),
-        None => Ok(AppInfo {
-            name: "HRAgents",
-            version: env!("CARGO_PKG_VERSION"),
-            company: None,
-            setup_required: false,
-            role: "hr_operator",
-            recovery_required: true,
-        }),
-    }
+#[derive(Debug, Serialize)]
+struct RestoreOutcome {
+    snapshot_path: String,
+    audit_entries: usize,
+    documents: usize,
 }
 
-#[tauri::command]
+fn install_restored_data(
+    staging: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> Result<(), String> {
+    for name in [
+        "hragents.db",
+        "hragents.db-wal",
+        "hragents.db-shm",
+        "hragents.keys.json",
+        "hragents.key",
+    ] {
+        let source = staging.join(name);
+        if source.exists() {
+            let destination = data_dir.join(name);
+            std::fs::rename(&source, &destination)
+                .map_err(|error| format!("install {name}: {error}"))?;
+            hragents_store::security::protect_path(&destination)?;
+        }
+    }
+    let source_docs = staging.join("documents");
+    let dest_docs = data_dir.join("documents");
+    if source_docs.exists() {
+        if dest_docs.exists() {
+            std::fs::remove_dir_all(&dest_docs)
+                .map_err(|error| format!("replace documents: {error}"))?;
+        }
+        std::fs::rename(&source_docs, &dest_docs)
+            .map_err(|error| format!("install documents: {error}"))?;
+        hragents_store::security::protect_dir(&dest_docs)?;
+    } else {
+        hragents_store::security::protect_dir(&dest_docs)?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn restore_backup_set(
+    state: State<'_, AppState>,
+    archive: String,
+    recovery_key: String,
+) -> CmdResult<RestoreOutcome> {
+    if state
+        .service
+        .lock()
+        .map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?
+        .is_some()
+    {
+        return Err(CommandError {
+            code: "E_LOCKED_REQUIRED".into(),
+            message: "lock the app before restoring a backup".into(),
+        });
+    }
+    if !hragents_store::keyvault::is_valid_recovery_key(&recovery_key) {
+        return Err(CommandError {
+            code: "E_RECOVERY_KEY".into(),
+            message: "the recovery key must be 64 hexadecimal characters".into(),
+        });
+    }
+    let key = hragents_store::keyvault::normalize_recovery_key(&recovery_key);
+    let archive = std::path::PathBuf::from(archive);
+    if !archive.is_file() {
+        return Err(CommandError {
+            code: "E_ARCHIVE".into(),
+            message: format!("backup archive not found: {}", archive.display()),
+        });
+    }
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let parent = state.data_dir.parent().unwrap_or(std::path::Path::new("."));
+    let name = state
+        .data_dir
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("hragents");
+    let staging = parent.join(format!("{name}-restore-{epoch}"));
+    let snapshot = parent.join(format!("{name}-pre-restore-{epoch}"));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(|error| CommandError {
+            code: "E_RESTORE".into(),
+            message: format!("clear staging: {error}"),
+        })?;
+    }
+    // Verify the archive and extract it beside the live data first.
+    let manifest = hragents_ipc::backup_set::restore(&archive, &staging, Some(&key))?;
+    std::fs::create_dir_all(&snapshot).map_err(|error| CommandError {
+        code: "E_RESTORE".into(),
+        message: format!("create snapshot dir: {error}"),
+    })?;
+    hragents_store::security::protect_dir(&snapshot).map_err(|error| CommandError {
+        code: "E_RESTORE".into(),
+        message: format!("protect snapshot dir: {error}"),
+    })?;
+    for name in [
+        "hragents.db",
+        "hragents.db-wal",
+        "hragents.db-shm",
+        "hragents.keys.json",
+        "hragents.key",
+    ] {
+        let source = state.data_dir.join(name);
+        if source.exists() {
+            let destination = snapshot.join(name);
+            std::fs::rename(&source, &destination).map_err(|error| CommandError {
+                code: "E_RESTORE".into(),
+                message: format!("snapshot {name}: {error}"),
+            })?;
+            hragents_store::security::protect_path(&destination).map_err(|error| CommandError {
+                code: "E_RESTORE".into(),
+                message: format!("protect snapshot {name}: {error}"),
+            })?;
+        }
+    }
+    let live_docs = state.data_dir.join("documents");
+    if live_docs.exists() {
+        let snapshot_docs = snapshot.join("documents");
+        std::fs::rename(&live_docs, &snapshot_docs).map_err(|error| CommandError {
+            code: "E_RESTORE".into(),
+            message: format!("snapshot documents: {error}"),
+        })?;
+        hragents_store::security::protect_dir(&snapshot_docs).map_err(|error| CommandError {
+            code: "E_RESTORE".into(),
+            message: format!("protect snapshot documents: {error}"),
+        })?;
+    }
+    if let Err(error) = install_restored_data(&staging, &state.data_dir) {
+        // Best effort rollback: put the snapshot back before returning.
+        let _ = std::fs::remove_file(state.data_dir.join("hragents.db"));
+        let _ = std::fs::remove_file(state.data_dir.join("hragents.keys.json"));
+        let _ = std::fs::rename(
+            snapshot.join("hragents.db"),
+            state.data_dir.join("hragents.db"),
+        );
+        let _ = std::fs::rename(
+            snapshot.join("hragents.keys.json"),
+            state.data_dir.join("hragents.keys.json"),
+        );
+        let _ = std::fs::rename(snapshot.join("documents"), state.data_dir.join("documents"));
+        return Err(CommandError {
+            code: "E_RESTORE".into(),
+            message: format!(
+                "{error}; the pre-restore snapshot was kept at {}",
+                snapshot.display()
+            ),
+        });
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    // Write a post-restore receipt into the restored chain and rebase document
+    // paths to this machine before the app opens the data.
+    if let Ok(mut store) = hragents_store::Store::open_encrypted(&state.db_path, &key) {
+        let _ = store.rebase_document_paths(&state.data_dir.join("documents"));
+        let _ = store.append_audit(
+            &hragents_core::audit::AuditActor::system("restore"),
+            "backup.restored",
+            "installation",
+            &archive.display().to_string(),
+            serde_json::json!({
+                "snapshot": snapshot.display().to_string(),
+                "audit_entries": manifest.audit_entries,
+                "documents": manifest.documents,
+            }),
+            hragents_core::time::UtcInstant::now(),
+        );
+    }
+    let vault = hragents_store::keyvault::KeyVault::load(&state.data_dir)
+        .ok()
+        .flatten();
+    state.set_company(
+        vault
+            .as_ref()
+            .and_then(|vault| vault.company().map(str::to_owned)),
+    );
+    state.set_mode(if vault.is_some() {
+        AppMode::Login
+    } else if hragents_store::keyfile::key_path(&state.data_dir).exists() {
+        AppMode::Legacy
+    } else {
+        AppMode::Recovery
+    });
+    if let Ok(mut locked) = state.locked.lock() {
+        *locked = None;
+    }
+    Ok(RestoreOutcome {
+        snapshot_path: snapshot.display().to_string(),
+        audit_entries: manifest.audit_entries,
+        documents: manifest.documents,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn app_info(state: State<'_, AppState>) -> CmdResult<AppInfo> {
+    Ok(AppInfo {
+        name: "HRAgents",
+        version: env!("CARGO_PKG_VERSION"),
+        company: state.company(),
+        setup_required: state.mode() == AppMode::Setup,
+        role: "hr_operator",
+        recovery_required: state.mode() == AppMode::Recovery,
+    })
+}
+
+fn vault_operator(
+    service: &AppService,
+    username: &str,
+) -> CmdResult<hragents_store::keyvault::VaultOperator> {
+    let operator = service
+        .store()
+        .operator_by_username(username)?
+        .ok_or(CommandError {
+            code: "E_OPERATOR".into(),
+            message: "operator not found".into(),
+        })?;
+    Ok(hragents_store::keyvault::VaultOperator {
+        operator_id: operator.id.to_string(),
+        username: operator.username,
+        display_name: operator.display_name,
+    })
+}
+
+fn install_vault(
+    state: &AppState,
+    service: &mut AppService,
+    username: &str,
+    password: &str,
+    db_key: &str,
+    company: Option<&str>,
+) -> CmdResult<()> {
+    let operator = vault_operator(service, username)?;
+    hragents_store::keyvault::KeyVault::create(
+        &state.data_dir,
+        company,
+        operator,
+        password,
+        Some(db_key),
+        hragents_store::keyvault::KdfParams::default(),
+    )?;
+    let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
+    service.record_security_event(
+        "security.key_vault_created",
+        serde_json::json!({"format": hragents_store::keyvault::KEYS_FORMAT}),
+    )?;
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn recover_with_key(
     state: State<'_, AppState>,
     key: String,
     username: String,
     password: String,
 ) -> CmdResult<SessionView> {
-    let mut guard = state.service.lock().map_err(|_| CommandError {
-        code: "E_STATE".into(),
-        message: "state is poisoned".into(),
-    })?;
-    if guard.is_some() {
+    if state.mode() == AppMode::Unlocked {
         return Err(CommandError {
             code: "E_ALREADY_OPEN".into(),
             message: "the database is already open".into(),
         });
     }
-    let service = hragents_ipc::recover_encrypted_database(
+    if !hragents_store::keyvault::is_valid_recovery_key(&key) {
+        return Err(CommandError {
+            code: "E_RECOVERY_KEY".into(),
+            message: "the recovery key must be 64 hexadecimal characters".into(),
+        });
+    }
+    let key = hragents_store::keyvault::normalize_recovery_key(&key);
+    let mut service = AppService::open_encrypted(&state.db_path, &key)?;
+    state.remember_database_key(&key);
+    // The recovery key is the authority. The password field is the new local
+    // password: the operator may have forgotten the old one entirely.
+    let operator = service
+        .store()
+        .operator_by_username(username.trim())?
+        .ok_or(CommandError {
+            code: "E_OPERATOR".into(),
+            message: "no operator with that username exists in this database".into(),
+        })?;
+    let username = operator.username;
+    service.login_verified(&username)?;
+    service.reset_password_for_recovery(&username, &password)?;
+    let company = service.company_name()?;
+    let operator = vault_operator(&service, &username)?;
+    hragents_store::keyvault::KeyVault::rebuild(
         &state.data_dir,
-        &state.db_path,
-        &key,
-        &username,
+        company.as_deref(),
+        operator,
         &password,
+        &key,
+        hragents_store::keyvault::KdfParams::default(),
     )?;
+    let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
+    service.record_recovery_event()?;
     let session = service.current_session()?;
-    *guard = Some(service);
+    state.set_company(company);
+    if let Ok(mut locked) = state.locked.lock() {
+        *locked = None;
+    }
+    state.set_mode(AppMode::Unlocked);
+    *state.service.lock().map_err(|_| CommandError {
+        code: "E_STATE".into(),
+        message: "state is poisoned".into(),
+    })? = Some(service);
+    maybe_auto_backup(&state);
     Ok(session)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn setup_first_run(state: State<'_, AppState>, input: SetupInput) -> CmdResult<SessionView> {
-    with_service(&state, |service| service.setup_first_run(input))
+    if state.mode() != AppMode::Setup {
+        return Err(CommandError {
+            code: "E_ALREADY_SETUP".into(),
+            message: "this installation already has a key vault".into(),
+        });
+    }
+    let username = input.username.trim().to_lowercase();
+    let password = input.password.clone();
+    let company = input.company_name.trim().to_owned();
+    let db_key = hragents_store::keyvault::generate_key()?;
+    // Keep a legacy fallback until the vault is committed. It is removed before
+    // the command returns, so the steady state has no auto-unlock file.
+    hragents_store::keyfile::write_key(&state.data_dir, &db_key)?;
+    let mut service = AppService::open_encrypted(&state.db_path, &db_key)?;
+    state.remember_database_key(&db_key);
+    let session = service.setup_first_run(input)?;
+    install_vault(
+        &state,
+        &mut service,
+        &username,
+        &password,
+        &db_key,
+        Some(&company),
+    )?;
+    state.set_company(Some(company));
+    state.set_mode(AppMode::Unlocked);
+    *state.service.lock().map_err(|_| CommandError {
+        code: "E_STATE".into(),
+        message: "state is poisoned".into(),
+    })? = Some(service);
+    maybe_auto_backup(&state);
+    Ok(session)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn login(state: State<'_, AppState>, username: String, password: String) -> CmdResult<SessionView> {
-    with_service(&state, |service| service.login(&username, &password))
+    if state.mode() == AppMode::Unlocked {
+        let still_active = state
+            .service
+            .lock()
+            .map_err(|_| CommandError {
+                code: "E_STATE".into(),
+                message: "state is poisoned".into(),
+            })?
+            .as_ref()
+            .and_then(|service| service.current_session().ok())
+            .is_some();
+        if still_active {
+            return Err(CommandError {
+                code: "E_ALREADY_OPEN".into(),
+                message: "the database is already open".into(),
+            });
+        }
+        *state.service.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })? = None;
+        state.set_mode(AppMode::Login);
+    }
+    let mode = state.mode();
+    let service = match mode {
+        AppMode::Legacy => {
+            // Converts a legacy plaintext database in place and returns the
+            // DPAPI-wrapped install key. It is removed once the vault is written.
+            let key = hragents_ipc::unlock_encrypted_database(&state.data_dir, &state.db_path)?;
+            let mut service = AppService::open_encrypted(&state.db_path, &key)?;
+            state.remember_database_key(&key);
+            service.login(&username, &password)?;
+            let company = service.company_name()?;
+            let username = username.trim().to_lowercase();
+            install_vault(
+                &state,
+                &mut service,
+                &username,
+                &password,
+                &key,
+                company.as_deref(),
+            )?;
+            state.set_company(company);
+            service
+        }
+        AppMode::Login | AppMode::Locked => {
+            let mut vault =
+                hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+                    code: "E_VAULT".into(),
+                    message: "the key vault is missing; recover with the 64-hex key".into(),
+                })?;
+            let unlocked = vault.unlock(&username, &password)?;
+            let mut service = AppService::open_encrypted(&state.db_path, &unlocked.db_key)?;
+            state.remember_database_key(&unlocked.db_key);
+            service.login_verified(&unlocked.username)?;
+            state.set_company(
+                vault
+                    .company()
+                    .map(str::to_owned)
+                    .or(service.company_name()?),
+            );
+            service
+        }
+        AppMode::Setup => {
+            return Err(CommandError {
+                code: "E_SETUP".into(),
+                message: "create the installation before signing in".into(),
+            });
+        }
+        AppMode::Recovery => {
+            return Err(CommandError {
+                code: "E_RECOVERY_REQUIRED".into(),
+                message: "recover the installation with the 64-hex key".into(),
+            });
+        }
+        AppMode::Unlocked => {
+            return Err(CommandError {
+                code: "E_ALREADY_OPEN".into(),
+                message: "the database is already open".into(),
+            });
+        }
+    };
+    let session = service.current_session()?;
+    if state.locked_session().is_some()
+        && let Ok(mut locked) = state.locked.lock()
+    {
+        *locked = None;
+    }
+    state.set_mode(AppMode::Unlocked);
+    *state.service.lock().map_err(|_| CommandError {
+        code: "E_STATE".into(),
+        message: "state is poisoned".into(),
+    })? = Some(service);
+    maybe_auto_backup(&state);
+    Ok(session)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn logout(state: State<'_, AppState>) -> CmdResult<()> {
-    with_service(&state, AppService::logout)
+    let mut guard = state.service.lock().map_err(|_| CommandError {
+        code: "E_STATE".into(),
+        message: "state is poisoned".into(),
+    })?;
+    if let Some(service) = guard.as_mut() {
+        service.logout()?;
+    }
+    *guard = None;
+    if let Ok(mut locked) = state.locked.lock() {
+        *locked = None;
+    }
+    if let Ok(mut key) = state.database_key.lock() {
+        *key = None;
+    }
+    if let Ok(mut store) = state.read_store.lock() {
+        *store = None;
+    }
+    if let Ok(mut operations) = state.operations.lock() {
+        operations.clear();
+    }
+    state.set_mode(
+        if hragents_store::keyvault::KeyVault::exists(&state.data_dir) {
+            AppMode::Login
+        } else if state.db_path.exists() {
+            AppMode::Recovery
+        } else {
+            AppMode::Setup
+        },
+    );
+    Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn lock(state: State<'_, AppState>) -> CmdResult<()> {
-    with_service(&state, AppService::lock)
+    state.lock_now("manual").map_err(|message| CommandError {
+        code: "E_LOCK".into(),
+        message,
+    })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<SessionView> {
-    with_service(&state, |service| service.unlock(&password))
+    if state.mode() != AppMode::Locked {
+        return Err(CommandError {
+            code: "E_NOT_LOCKED".into(),
+            message: "the app is not locked".into(),
+        });
+    }
+    let locked = state
+        .locked
+        .lock()
+        .map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?
+        .take()
+        .ok_or(CommandError {
+            code: "E_LOCKED".into(),
+            message: "no locked session to resume".into(),
+        })?;
+    let mut vault =
+        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+            code: "E_VAULT".into(),
+            message: "the key vault is missing; recover with the 64-hex key".into(),
+        })?;
+    let unlocked = match vault.unlock(&locked.username, &password) {
+        Ok(unlocked) => unlocked,
+        Err(error) => {
+            // Put the locked session back so a typo does not sign the operator
+            // out of the lock screen.
+            if let Ok(mut guard) = state.locked.lock() {
+                *guard = Some(locked);
+            }
+            return Err(error.into());
+        }
+    };
+    let mut service = AppService::open_encrypted(&state.db_path, &unlocked.db_key)?;
+    state.remember_database_key(&unlocked.db_key);
+    let session = service.restore_session(&unlocked.username, locked.session.started_at)?;
+    state.set_mode(AppMode::Unlocked);
+    *state.service.lock().map_err(|_| CommandError {
+        code: "E_STATE".into(),
+        message: "state is poisoned".into(),
+    })? = Some(service);
+    maybe_auto_backup(&state);
+    Ok(session)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn reauth(state: State<'_, AppState>, password: String) -> CmdResult<SessionView> {
     with_service(&state, |service| service.reauth(&password))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn recovery_key(state: State<'_, AppState>, password: String) -> CmdResult<String> {
     with_service(&state, |service| service.recovery_key(&password))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn rotate_database_key(state: State<'_, AppState>, password: String) -> CmdResult<String> {
-    with_service(&state, |service| service.rotate_database_key(&password))
+    let (new_key, username) = with_service(&state, |service| {
+        let key = service.rotate_database_key(&password)?;
+        let username = service.session_username().unwrap_or_default().to_owned();
+        Ok((key, username))
+    })?;
+    let mut vault =
+        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+            code: "E_VAULT".into(),
+            message: "the key vault is missing".into(),
+        })?;
+    vault.set_db_key(&new_key, &username, &password)?;
+    Ok(new_key)
 }
 
-#[tauri::command]
-fn rewrap_install_key(state: State<'_, AppState>, password: String) -> CmdResult<()> {
+#[tauri::command(rename_all = "snake_case")]
+fn change_password(
+    state: State<'_, AppState>,
+    current_password: String,
+    new_password: String,
+) -> CmdResult<()> {
+    let username = with_service(&state, |service| {
+        Ok(service.session_username().unwrap_or_default().to_owned())
+    })?;
+    // Rewrap the vault first: if the DB hash update then fails, the new
+    // password still opens the vault and the operator is not locked out.
+    let mut vault =
+        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+            code: "E_VAULT".into(),
+            message: "the key vault is missing".into(),
+        })?;
+    vault.change_password(&username, &current_password, &new_password)?;
     with_service(&state, |service| {
-        service.rewrap_install_key(&password)?;
+        service.reauth(&current_password)?;
+        service.update_operator_password(&new_password)?;
         Ok(())
+    })?;
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn rewrap_install_key(_state: State<'_, AppState>, _password: String) -> CmdResult<()> {
+    Err(CommandError {
+        code: "E_DEPRECATED".into(),
+        message: "key-file rewrapping is retired; use Change password".into(),
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn current_session(state: State<'_, AppState>) -> CmdResult<SessionView> {
-    with_service(&state, |service| service.current_session())
+    if let Some(view) = state.locked_session() {
+        return Ok(view);
+    }
+    let mut guard = state.service.lock().map_err(|_| CommandError {
+        code: "E_STATE".into(),
+        message: "state is poisoned".into(),
+    })?;
+    let Some(service) = guard.as_mut() else {
+        return Err(CommandError {
+            code: "E_UNAUTHENTICATED".into(),
+            message: "sign in to open the database".into(),
+        });
+    };
+    match service.current_session() {
+        Ok(view) => Ok(view),
+        Err(error) => {
+            if error.code() == "E_UNAUTHENTICATED" {
+                *guard = None;
+                state.set_mode(AppMode::Login);
+            }
+            Err(error.into())
+        }
+    }
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn today(state: State<'_, AppState>) -> CmdResult<TodayView> {
     with_service(&state, |service| service.today())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn create_employee(state: State<'_, AppState>, input: CreateEmployeeInput) -> CmdResult<Employee> {
     with_service(&state, |service| service.create_employee(input))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+fn update_employee(
+    state: State<'_, AppState>,
+    employee_id: String,
+    input: UpdateEmployeeInput,
+) -> CmdResult<Employee> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    with_service(&state, |service| {
+        service.update_employee(employee_id, input)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn list_employees(state: State<'_, AppState>) -> CmdResult<Vec<Employee>> {
     with_service(&state, |service| service.list_employees())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn start_onboarding(
     state: State<'_, AppState>,
     employee_id: String,
@@ -306,7 +1229,7 @@ fn start_onboarding(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn onboarding_for(
     state: State<'_, AppState>,
     employee_id: String,
@@ -315,7 +1238,7 @@ fn onboarding_for(
     with_service(&state, |service| service.onboarding_for(employee_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn complete_onboarding_step(
     state: State<'_, AppState>,
     employee_id: String,
@@ -327,7 +1250,43 @@ fn complete_onboarding_step(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+fn create_contract(
+    state: State<'_, AppState>,
+    input: CreateContractInput,
+) -> CmdResult<hragents_core::people::Contract> {
+    with_service(&state, |service| service.create_contract(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_contracts(
+    state: State<'_, AppState>,
+    employee_id: Option<String>,
+) -> CmdResult<Vec<hragents_core::people::Contract>> {
+    let employee_id = employee_id
+        .as_deref()
+        .map(parse_id::<EmployeeId>)
+        .transpose()?;
+    with_service(&state, |service| service.list_contracts(employee_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn terminate_contract(
+    state: State<'_, AppState>,
+    contract_id: String,
+    on: String,
+) -> CmdResult<hragents_core::people::Contract> {
+    let contract_id: hragents_core::ids::ContractId = parse_id(&contract_id)?;
+    let on = BusinessDate::parse(&on).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| {
+        service.terminate_contract(contract_id, on)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn create_job(
     state: State<'_, AppState>,
     title: String,
@@ -336,12 +1295,51 @@ fn create_job(
     with_service(&state, |service| service.create_job(&title, &org_unit))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_jobs(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::hiring::Job>> {
     with_service(&state, |service| service.list_jobs())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+fn job_rubric(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> CmdResult<Option<hragents_core::hiring::Rubric>> {
+    let job_id: JobId = parse_id(&job_id)?;
+    with_service(&state, |service| service.job_rubric(job_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_job_rubric(
+    state: State<'_, AppState>,
+    job_id: String,
+    rubric: Rubric,
+) -> CmdResult<hragents_core::hiring::Rubric> {
+    let job_id: JobId = parse_id(&job_id)?;
+    with_service(&state, |service| service.save_job_rubric(job_id, rubric))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_policy_documents(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<hragents_core::policy::PolicyDocument>> {
+    with_service(&state, |service| service.list_policy_documents())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_policy_document(
+    state: State<'_, AppState>,
+    doc: hragents_core::policy::PolicyDocument,
+) -> CmdResult<hragents_core::policy::PolicyDocument> {
+    with_service(&state, |service| service.save_policy_document(doc))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn delete_policy_document(state: State<'_, AppState>, slug: String) -> CmdResult<()> {
+    with_service(&state, |service| service.delete_policy_document(&slug))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn import_candidate(
     state: State<'_, AppState>,
     input: ImportCandidateInput,
@@ -349,7 +1347,328 @@ fn import_candidate(
     with_service(&state, |service| service.import_candidate(input))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+async fn import_candidates_batch(
+    state: State<'_, AppState>,
+    job_id: String,
+    files: Vec<hragents_ipc::BatchFileInput>,
+) -> CmdResult<hragents_ipc::BatchOutcome> {
+    let job_id: JobId = parse_id(&job_id)?;
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.import_candidates_batch(job_id, files))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("batch import task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn begin_import_batch(
+    state: State<'_, AppState>,
+    job_id: String,
+    files: Vec<BatchFileMeta>,
+) -> CmdResult<String> {
+    let job_id: JobId = parse_id(&job_id)?;
+    with_service(&state, |service| service.begin_import_batch(job_id, files))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn stage_import_batch_chunk(
+    state: State<'_, AppState>,
+    batch_id: String,
+    position: i64,
+    offset: i64,
+    chunk_base64: String,
+    last: bool,
+) -> CmdResult<BatchStageProgress> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| {
+            service.stage_import_batch_chunk(&batch_id, position, offset, &chunk_base64, last)
+        })
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("batch stage task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn commit_import_batch(
+    state: State<'_, AppState>,
+    batch_id: String,
+) -> CmdResult<BatchOutcome> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.commit_import_batch(&batch_id))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("batch commit task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_import_batches(state: State<'_, AppState>) -> CmdResult<Vec<ImportBatchView>> {
+    with_service(&state, |service| service.list_import_batches())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn cancel_import_batch(state: State<'_, AppState>, batch_id: String) -> CmdResult<()> {
+    with_service(&state, |service| service.cancel_import_batch(&batch_id))
+}
+
+fn validate_legacy_import_path(
+    data_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> CmdResult<()> {
+    let canonical = std::fs::canonicalize(path).map_err(|error| CommandError {
+        code: "E_IMPORT_PATH".into(),
+        message: format!("resolve import file: {error}"),
+    })?;
+    let metadata = std::fs::metadata(&canonical).map_err(|error| CommandError {
+        code: "E_IMPORT_PATH".into(),
+        message: format!("read import file: {error}"),
+    })?;
+    if !metadata.is_file() {
+        return Err(CommandError {
+            code: "E_IMPORT_PATH".into(),
+            message: "the legacy import must be a regular JSON file".into(),
+        });
+    }
+    if metadata.len() > 100 * 1024 * 1024 {
+        return Err(CommandError {
+            code: "E_IMPORT_PATH".into(),
+            message: "the legacy import is larger than 100 MB".into(),
+        });
+    }
+    let protected = [
+        data_dir.join("hragents.db"),
+        data_dir.join("hragents.key"),
+        data_dir.join("hragents.keys.json"),
+        data_dir.join("documents"),
+    ];
+    for path in protected {
+        let Ok(path) = std::fs::canonicalize(path) else {
+            continue;
+        };
+        if canonical == path || canonical.starts_with(&path) {
+            return Err(CommandError {
+                code: "E_IMPORT_PATH".into(),
+                message: "the import path points at live HRAgents data".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn legacy_import_pick(
+    state: State<'_, AppState>,
+) -> CmdResult<Option<hragents_ipc::import::ImportOutcome>> {
+    let Some(app) = state.app_handle.get().cloned() else {
+        return Err(CommandError {
+            code: "E_IMPORT_PATH".into(),
+            message: "the application window is not ready".into(),
+        });
+    };
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("HRAgents export", &["json"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_IMPORT_PATH".into(),
+        message: format!("file picker failed: {error}"),
+    })?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|error| CommandError {
+        code: "E_IMPORT_PATH".into(),
+        message: format!("file picker path: {error}"),
+    })?;
+    validate_legacy_import_path(&state.data_dir, &path)?;
+    let canonical = std::fs::canonicalize(&path).map_err(|error| CommandError {
+        code: "E_IMPORT_PATH".into(),
+        message: format!("resolve import file: {error}"),
+    })?;
+    let preview = with_service(&state, |service| {
+        hragents_ipc::import::dry_run(service.store(), &canonical)
+    })?;
+    *state
+        .pending_legacy_import
+        .lock()
+        .map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })? = Some(canonical);
+    Ok(Some(preview))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn legacy_import_commit(
+    state: State<'_, AppState>,
+    password: String,
+) -> CmdResult<hragents_ipc::import::ImportOutcome> {
+    let path = state
+        .pending_legacy_import
+        .lock()
+        .map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?
+        .take()
+        .ok_or_else(|| CommandError {
+            code: "E_IMPORT_PATH".into(),
+            message: "choose a legacy export first".into(),
+        })?;
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| {
+            service.reauth(&password)?;
+            let backups = handle.data_dir.join("backups");
+            hragents_store::security::protect_dir(&backups).map_err(AppError::Export)?;
+            let backup = backups.join(format!(
+                "pre-import-{}.hrbackup",
+                hragents_core::time::UtcInstant::now().millis()
+            ));
+            service.backup_set(&backup)?;
+            hragents_ipc::import::commit(service.store_mut(), &path, "legacy-import-ui")
+        })
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("legacy import task failed: {error}"),
+    })?
+}
+
+fn setting_is_readable(key: &str) -> bool {
+    matches!(
+        key,
+        "ui.theme"
+            | "ui.language"
+            | "security.idle_lock_minutes"
+            | "payroll.workweek_mask"
+            | "ask.retention_days"
+    )
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn setting_get(state: State<'_, AppState>, key: String) -> CmdResult<Option<serde_json::Value>> {
+    if !setting_is_readable(&key) {
+        return Err(CommandError {
+            code: "E_SETTING_READONLY".into(),
+            message: format!("{key} is not a renderer-readable preference"),
+        });
+    }
+    with_service(&state, |service| Ok(service.store().setting(&key)?))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn setting_set(state: State<'_, AppState>, key: String, value: serde_json::Value) -> CmdResult<()> {
+    let valid = match key.as_str() {
+        "ui.theme" => value
+            .as_str()
+            .is_some_and(|value| matches!(value, "light" | "dark" | "system")),
+        "ui.language" => value
+            .as_str()
+            .is_some_and(|value| matches!(value, "en" | "id")),
+        "payroll.workweek_mask" => value.as_u64().is_some_and(|mask| (1..=127).contains(&mask)),
+        "ask.retention_days" => value
+            .as_u64()
+            .is_some_and(|days| (1..=3_650).contains(&days)),
+        _ => false,
+    };
+    if !valid {
+        return Err(CommandError {
+            code: "E_SETTING_READONLY".into(),
+            message: format!("{key} is not a writable UI preference"),
+        });
+    }
+    with_service(&state, |service| {
+        let now = hragents_core::time::UtcInstant::now();
+        service.store_mut().transact(|tx| {
+            tx.set_setting(&key, &value, now)?;
+            Ok(())
+        })?;
+        Ok(())
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_idle_lock_minutes(state: State<'_, AppState>, minutes: u64) -> CmdResult<()> {
+    if !(1..=120).contains(&minutes) {
+        return Err(CommandError {
+            code: "E_IDLE_LOCK".into(),
+            message: "idle lock must be between 1 and 120 minutes".into(),
+        });
+    }
+    let now = hragents_core::time::UtcInstant::now();
+    let value = serde_json::json!(minutes);
+    with_service(&state, |service| {
+        service.store_mut().transact(|tx| {
+            tx.set_setting("security.idle_lock_minutes", &value, now)?;
+            Ok(())
+        })?;
+        Ok(())
+    })?;
+    state.idle_limit_minutes.store(minutes, Ordering::Relaxed);
+    state.touch();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn provider_config(
+    state: State<'_, AppState>,
+) -> CmdResult<Option<hragents_ipc::agent_helpers::ProviderConfigView>> {
+    with_service(&state, |service| service.provider_config())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_provider_config(
+    state: State<'_, AppState>,
+    config: Option<hragents_agents::provider::ProviderConfig>,
+    password: String,
+) -> CmdResult<Option<hragents_ipc::agent_helpers::ProviderConfigView>> {
+    with_service(&state, |service| {
+        service.set_provider_config(config, &password)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn provider_last_check(
+    state: State<'_, AppState>,
+) -> CmdResult<Option<hragents_ipc::agent_helpers::ProviderCheckView>> {
+    with_service(&state, |service| service.provider_last_check())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn test_provider_connection(
+    state: State<'_, AppState>,
+) -> CmdResult<hragents_ipc::agent_helpers::ProviderCheckView> {
+    with_service(&state, |service| service.test_provider_connection())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn ask_history(state: State<'_, AppState>) -> CmdResult<Vec<hragents_ipc::agent_helpers::AskTurn>> {
+    with_service(&state, |service| service.ask_history())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn ask_clear(state: State<'_, AppState>) -> CmdResult<u64> {
+    with_service(&state, |service| service.ask_clear())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn evaluate_candidate(
     state: State<'_, AppState>,
     input: hragents_ipc::EvaluateInput,
@@ -357,7 +1676,7 @@ fn evaluate_candidate(
     with_service(&state, |service| service.evaluate_candidate(input))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn evaluate_from_text(
     state: State<'_, AppState>,
     application_id: String,
@@ -370,7 +1689,7 @@ fn evaluate_from_text(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn extract_and_evaluate(
     state: State<'_, AppState>,
     application_id: String,
@@ -384,21 +1703,20 @@ fn extract_and_evaluate(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn extract_with_provider(
     state: State<'_, AppState>,
     application_id: String,
     document_text: String,
     rubric: Rubric,
-    provider: hragents_agents::provider::ProviderConfig,
 ) -> CmdResult<EvaluationView> {
     let application_id: ApplicationId = parse_id(&application_id)?;
     with_service(&state, |service| {
-        service.extract_with_provider(application_id, &document_text, rubric, provider)
+        service.extract_with_provider(application_id, &document_text, rubric)
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn evaluation_for(
     state: State<'_, AppState>,
     application_id: String,
@@ -407,7 +1725,31 @@ fn evaluation_for(
     with_service(&state, |service| service.evaluation_for(application_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+fn request_rejection_override(
+    state: State<'_, AppState>,
+    application_id: String,
+    reason: String,
+) -> CmdResult<Option<hragents_core::approvals::ApprovalRequest>> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| {
+        service.request_rejection_override(application_id, &reason)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn decide_approval(
+    state: State<'_, AppState>,
+    approval_id: String,
+    approve: bool,
+    note: String,
+) -> CmdResult<hragents_core::approvals::ApprovalRequest> {
+    with_service(&state, |service| {
+        service.decide_approval(&approval_id, approve, &note)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn reject_candidate(
     state: State<'_, AppState>,
     application_id: String,
@@ -419,12 +1761,12 @@ fn reject_candidate(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_candidates(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::hiring::Candidate>> {
     with_service(&state, |service| service.list_candidates())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn candidate(
     state: State<'_, AppState>,
     candidate_id: String,
@@ -433,7 +1775,7 @@ fn candidate(
     with_service(&state, |service| service.candidate(candidate_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_applications(
     state: State<'_, AppState>,
     job_id: Option<String>,
@@ -442,17 +1784,24 @@ fn list_applications(
     with_service(&state, |service| service.list_applications(job_id))
 }
 
-#[tauri::command]
-fn create_leave_type(state: State<'_, AppState>, name: String, days: i32) -> CmdResult<LeaveType> {
-    with_service(&state, |service| service.create_leave_type(&name, days))
+#[tauri::command(rename_all = "snake_case")]
+fn create_leave_type(
+    state: State<'_, AppState>,
+    name: String,
+    days: i32,
+    paid: Option<bool>,
+) -> CmdResult<LeaveType> {
+    with_service(&state, |service| {
+        service.create_leave_type_full(&name, days, paid.unwrap_or(true))
+    })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_leave_types(state: State<'_, AppState>) -> CmdResult<Vec<LeaveType>> {
     with_service(&state, |service| service.list_leave_types())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_leave_requests(
     state: State<'_, AppState>,
     status: Option<String>,
@@ -473,22 +1822,76 @@ fn list_leave_requests(
     with_service(&state, |service| service.list_leave_requests(status))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn leave_balances(state: State<'_, AppState>, year: i32) -> CmdResult<Vec<LeaveBalance>> {
     with_service(&state, |service| service.leave_balances(year))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_operators(state: State<'_, AppState>) -> CmdResult<Vec<hragents_ipc::OperatorView>> {
     with_service(&state, |service| service.list_operators())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+fn create_operator(
+    state: State<'_, AppState>,
+    display_name: String,
+    username: String,
+    password: String,
+    current_password: String,
+) -> CmdResult<hragents_ipc::OperatorView> {
+    let (view, current_username) = with_service(&state, |service| {
+        service.reauth(&current_password)?;
+        let current_username = service.session_username().unwrap_or_default().to_owned();
+        let view = service.create_operator(&display_name, &username, &password)?;
+        Ok((view, current_username))
+    })?;
+    let mut vault =
+        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+            code: "E_VAULT".into(),
+            message: "the key vault is missing".into(),
+        })?;
+    let wrap = hragents_store::keyvault::VaultOperator {
+        operator_id: view.id.clone(),
+        username: view.username.clone(),
+        display_name: view.display_name.clone(),
+    };
+    if let Err(error) = vault.add_operator(wrap, &password, &current_username, &current_password) {
+        let operator_id: hragents_core::ids::OperatorId = parse_id(&view.id)?;
+        let _ = with_service(&state, |service| {
+            service.set_operator_active(operator_id, false)
+        });
+        return Err(error.into());
+    }
+    Ok(view)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn disable_operator(
+    state: State<'_, AppState>,
+    operator_id: String,
+    current_password: String,
+) -> CmdResult<hragents_ipc::OperatorView> {
+    let operator_id_parsed: hragents_core::ids::OperatorId = parse_id(&operator_id)?;
+    let view = with_service(&state, |service| {
+        service.reauth(&current_password)?;
+        service.set_operator_active(operator_id_parsed, false)
+    })?;
+    let mut vault =
+        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+            code: "E_VAULT".into(),
+            message: "the key vault is missing".into(),
+        })?;
+    vault.remove_operator(&operator_id)?;
+    Ok(view)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn rate_tables(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::payroll::RateTable>> {
     with_service(&state, |service| service.rate_tables())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn set_leave_entitlement(
     state: State<'_, AppState>,
     employee_id: String,
@@ -503,12 +1906,12 @@ fn set_leave_entitlement(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn record_leave(state: State<'_, AppState>, input: RecordLeaveInput) -> CmdResult<LeaveView> {
     with_service(&state, |service| service.record_leave(input))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn decide_leave(
     state: State<'_, AppState>,
     request_id: String,
@@ -521,7 +1924,53 @@ fn decide_leave(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+fn public_holidays(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<hragents_core::calendar::PublicHoliday>> {
+    with_service(&state, |service| service.public_holidays())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn add_public_holiday(
+    state: State<'_, AppState>,
+    date: String,
+    name: String,
+) -> CmdResult<hragents_core::calendar::PublicHoliday> {
+    let date = BusinessDate::parse(&date).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| service.add_public_holiday(date, &name))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn remove_public_holiday(state: State<'_, AppState>, date: String) -> CmdResult<bool> {
+    let date = BusinessDate::parse(&date).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| service.remove_public_holiday(date))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn upsert_rate_table(state: State<'_, AppState>, table: RateTable) -> CmdResult<RateTable> {
+    with_service(&state, |service| service.upsert_rate_table(table))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn verify_rate_table(
+    state: State<'_, AppState>,
+    table_id: String,
+    source_note: String,
+) -> CmdResult<RateTable> {
+    let table_id: RateTableId = parse_id(&table_id)?;
+    with_service(&state, |service| {
+        service.verify_rate_table(table_id, &source_note)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn seed_demo_rate_tables(state: State<'_, AppState>, effective_from: String) -> CmdResult<()> {
     let effective_from = BusinessDate::parse(&effective_from).map_err(|error| CommandError {
         code: "E_DATE".into(),
@@ -532,8 +1981,101 @@ fn seed_demo_rate_tables(state: State<'_, AppState>, effective_from: String) -> 
     })
 }
 
-#[tauri::command]
-fn compute_payroll(
+#[tauri::command(rename_all = "snake_case")]
+fn set_compensation(
+    state: State<'_, AppState>,
+    input: SetCompensationInput,
+) -> CmdResult<hragents_core::compensation::Compensation> {
+    with_service(&state, |service| service.set_compensation(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_compensations(
+    state: State<'_, AppState>,
+    employee_id: String,
+) -> CmdResult<Vec<hragents_core::compensation::Compensation>> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    with_service(&state, |service| service.list_compensations(employee_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn compensation_for(
+    state: State<'_, AppState>,
+    employee_id: String,
+    on: String,
+) -> CmdResult<Option<hragents_core::compensation::Compensation>> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    let on = BusinessDate::parse(&on).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| service.compensation_for(employee_id, on))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn compute_payroll_from_preview(
+    state: State<'_, AppState>,
+    kind: String,
+    period: String,
+    decisions: Vec<PayrollDecision>,
+) -> CmdResult<PayrollView> {
+    let kind = match kind.as_str() {
+        "monthly" => PayrollKind::Monthly,
+        "thr" => PayrollKind::Thr,
+        "final" => PayrollKind::Final,
+        "adjustment" => PayrollKind::Adjustment,
+        other => {
+            return Err(CommandError {
+                code: "E_PAYROLL_KIND".into(),
+                message: format!("unknown payroll kind {other}"),
+            });
+        }
+    };
+    let period = BusinessDate::parse(&period).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| {
+            service.compute_payroll_from_preview(kind, period, decisions)
+        })
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("payroll task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_thr_policy(state: State<'_, AppState>, policy: String) -> CmdResult<()> {
+    with_service(&state, |service| service.set_thr_policy(&policy))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn payroll_period_info(state: State<'_, AppState>, period: String) -> CmdResult<PayrollPeriodInfo> {
+    let period = BusinessDate::parse(&period).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| service.payroll_period_info(period))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn payroll_preview(
+    state: State<'_, AppState>,
+    period: String,
+) -> CmdResult<hragents_ipc::PayrollPreview> {
+    let period = BusinessDate::parse(&period).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| service.payroll_preview(period))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn compute_payroll(
     state: State<'_, AppState>,
     kind: String,
     period: String,
@@ -555,35 +2097,130 @@ fn compute_payroll(
         code: "E_DATE".into(),
         message: error.to_string(),
     })?;
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.compute_payroll(kind, period, inputs))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("payroll task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn export_payroll(
+    state: State<'_, AppState>,
+    run_id: String,
+    path: String,
+    operation_id: String,
+) -> CmdResult<u64> {
+    let run_id: PayrollRunId = parse_id(&run_id)?;
+    if operation_id.trim().is_empty() {
+        return Err(CommandError {
+            code: "E_OPERATION".into(),
+            message: "an export needs an operation id".into(),
+        });
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut operations = state.operations.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "operation registry is poisoned".into(),
+        })?;
+        if operations.contains_key(&operation_id) {
+            return Err(CommandError {
+                code: "E_OPERATION".into(),
+                message: "that operation id is already running".into(),
+            });
+        }
+        operations.insert(operation_id.clone(), Arc::clone(&cancel));
+    }
+    let handle = state.handle();
+    let app = state.app_handle.get().cloned();
+    let progress_id = operation_id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let progress_app = app;
+        let progress_id = progress_id;
+        handle.with_service_sync(|service| {
+            service.export_payroll_xlsx_with_progress(
+                run_id,
+                path,
+                move |current, total| {
+                    if let Some(app) = &progress_app {
+                        let _ = app.emit(
+                            "operation-progress",
+                            serde_json::json!({
+                                "operation_id": progress_id,
+                                "kind": "payroll_export",
+                                "current": current,
+                                "total": total,
+                            }),
+                        );
+                    }
+                },
+                || cancel.load(Ordering::Relaxed),
+            )
+        })
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("payroll export task failed: {error}"),
+    });
+    if let Ok(mut operations) = state.operations.lock() {
+        operations.remove(&operation_id);
+    }
+    result?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn cancel_operation(state: State<'_, AppState>, operation_id: String) -> CmdResult<()> {
+    let operations = state.operations.lock().map_err(|_| CommandError {
+        code: "E_STATE".into(),
+        message: "operation registry is poisoned".into(),
+    })?;
+    let Some(cancel) = operations.get(&operation_id) else {
+        return Err(CommandError {
+            code: "E_OPERATION".into(),
+            message: "no running operation with that id".into(),
+        });
+    };
+    cancel.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn resolve_payroll_anomaly(
+    state: State<'_, AppState>,
+    run_id: String,
+    code: String,
+    note: String,
+) -> CmdResult<PayrollRun> {
+    let run_id: PayrollRunId = parse_id(&run_id)?;
     with_service(&state, |service| {
-        service.compute_payroll(kind, period, inputs)
+        service.resolve_payroll_anomaly(run_id, &code, &note)
     })
 }
 
-#[tauri::command]
-fn export_payroll(state: State<'_, AppState>, run_id: String, path: String) -> CmdResult<u64> {
-    let run_id: PayrollRunId = parse_id(&run_id)?;
-    with_service(&state, |service| service.export_payroll_xlsx(run_id, path))
-}
-
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn approve_payroll(state: State<'_, AppState>, run_id: String) -> CmdResult<PayrollRun> {
     let run_id: PayrollRunId = parse_id(&run_id)?;
     with_service(&state, |service| service.approve_payroll(run_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn payroll_runs(state: State<'_, AppState>) -> CmdResult<Vec<PayrollRun>> {
     with_service(&state, |service| service.payroll_runs())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn payroll_run(state: State<'_, AppState>, run_id: String) -> CmdResult<PayrollRun> {
     let run_id: PayrollRunId = parse_id(&run_id)?;
     with_service(&state, |service| service.payroll_run(run_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn payslip(
     state: State<'_, AppState>,
     run_id: String,
@@ -594,29 +2231,29 @@ fn payslip(
     with_service(&state, |service| service.payslip(run_id, employee_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn reminders(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::reminders::Reminder>> {
     with_service(&state, |service| service.reminders())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn outbox_pending(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<hragents_core::hiring_comms::CandidateMessage>> {
     with_service(&state, |service| service.outbox_pending())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn poll_replies(state: State<'_, AppState>) -> CmdResult<usize> {
     with_service(&state, |service| service.poll_replies())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_approvals(state: State<'_, AppState>, open_only: bool) -> CmdResult<Vec<ApprovalRequest>> {
     with_service(&state, |service| service.list_approvals(open_only))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn create_shift(
     state: State<'_, AppState>,
     name: String,
@@ -636,12 +2273,12 @@ fn create_shift(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_shifts(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::attendance::Shift>> {
     with_service(&state, |service| service.list_shifts())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn record_checkin(
     state: State<'_, AppState>,
     employee_id: String,
@@ -671,7 +2308,7 @@ fn record_checkin(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn attendance_summary(
     state: State<'_, AppState>,
     employee_id: String,
@@ -689,17 +2326,17 @@ fn attendance_summary(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn company_report(state: State<'_, AppState>) -> CmdResult<hragents_core::reports::CompanyReport> {
     with_service(&state, |service| service.company_report())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn org_tree(state: State<'_, AppState>) -> CmdResult<Vec<(String, String, String)>> {
     with_service(&state, |service| service.org_tree())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn set_job_status(
     state: State<'_, AppState>,
     job_id: String,
@@ -709,7 +2346,7 @@ fn set_job_status(
     with_service(&state, |service| service.set_job_status(job_id, &status))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn advance_application(
     state: State<'_, AppState>,
     application_id: String,
@@ -721,25 +2358,25 @@ fn advance_application(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn message_mailto(state: State<'_, AppState>, message_id: String) -> CmdResult<String> {
     let message_id: hragents_core::ids::MessageId = parse_id(&message_id)?;
     with_service(&state, |service| service.message_mailto(message_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn interview_ics(state: State<'_, AppState>, proposal_id: String) -> CmdResult<String> {
     let proposal_id: hragents_core::ids::ScheduleId = parse_id(&proposal_id)?;
     with_service(&state, |service| service.interview_ics(proposal_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn employee_file(state: State<'_, AppState>, employee_id: String) -> CmdResult<serde_json::Value> {
     let employee_id: hragents_core::ids::EmployeeId = parse_id(&employee_id)?;
     with_service(&state, |service| service.employee_file(employee_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn rank_applications(
     state: State<'_, AppState>,
     job_id: String,
@@ -748,7 +2385,7 @@ fn rank_applications(
     with_service(&state, |service| service.rank_applications(job_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn payroll_readiness(
     state: State<'_, AppState>,
     run_id: String,
@@ -757,7 +2394,7 @@ fn payroll_readiness(
     with_service(&state, |service| service.payroll_readiness(run_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn attendance_findings(
     state: State<'_, AppState>,
     employee_id: String,
@@ -770,21 +2407,21 @@ fn attendance_findings(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn document_health(
     state: State<'_, AppState>,
 ) -> CmdResult<hragents_ipc::agent_helpers::DocumentHealth> {
     with_service(&state, |service| service.document_health())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn daily_briefing(
     state: State<'_, AppState>,
 ) -> CmdResult<hragents_ipc::agent_helpers::DailyBriefing> {
     with_service(&state, |service| service.daily_briefing())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn ask_assistant(
     state: State<'_, AppState>,
     question: String,
@@ -792,12 +2429,22 @@ fn ask_assistant(
     with_service(&state, |service| service.ask_assistant(&question))
 }
 
-#[tauri::command]
-fn audit_verify(state: State<'_, AppState>) -> CmdResult<hragents_core::audit::AuditVerification> {
-    with_service(&state, |service| service.audit_verify())
+#[tauri::command(rename_all = "snake_case")]
+async fn audit_verify(
+    state: State<'_, AppState>,
+) -> CmdResult<hragents_core::audit::AuditVerification> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.audit_verify())
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("audit task failed: {error}"),
+    })?
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn audit_recent(
     state: State<'_, AppState>,
     limit: usize,
@@ -812,8 +2459,8 @@ struct DocumentBytes {
     size_bytes: usize,
 }
 
-#[tauri::command]
-fn upload_document(
+#[tauri::command(rename_all = "snake_case")]
+async fn upload_document(
     state: State<'_, AppState>,
     owner_type: String,
     owner_id: String,
@@ -840,12 +2487,26 @@ fn upload_document(
             });
         }
     };
-    with_service(&state, |service| {
-        service.upload_document(owner, &owner_id, &filename, &mime_type, bytes)
+    if bytes.len() > 25 * 1024 * 1024 {
+        return Err(CommandError {
+            code: "E_DOCUMENT_TOO_LARGE".into(),
+            message: "documents are capped at 25 MB".into(),
+        });
+    }
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| {
+            service.upload_document(owner, &owner_id, &filename, &mime_type, bytes)
+        })
     })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("upload task failed: {error}"),
+    })?
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_documents(
     state: State<'_, AppState>,
     owner_type: String,
@@ -866,47 +2527,121 @@ fn list_documents(
     with_service(&state, |service| service.list_documents(owner, &owner_id))
 }
 
-#[tauri::command]
-fn read_document(state: State<'_, AppState>, document_id: String) -> CmdResult<DocumentBytes> {
+#[tauri::command(rename_all = "snake_case")]
+async fn read_document(
+    state: State<'_, AppState>,
+    document_id: String,
+) -> CmdResult<DocumentBytes> {
     use base64::Engine;
     let document_id: DocumentId = parse_id(&document_id)?;
-    with_service(&state, |service| {
-        let (document, bytes) = service.read_document(document_id)?;
-        Ok(DocumentBytes {
-            document,
-            base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-            size_bytes: bytes.len(),
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| {
+            let (document, bytes) = service.read_document(document_id)?;
+            Ok(DocumentBytes {
+                document,
+                base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                size_bytes: bytes.len(),
+            })
         })
     })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("document read task failed: {error}"),
+    })?
 }
 
-#[tauri::command]
-fn verify_document(state: State<'_, AppState>, document_id: String) -> CmdResult<Document> {
+#[tauri::command(rename_all = "snake_case")]
+async fn read_document_raw(
+    state: State<'_, AppState>,
+    document_id: String,
+) -> CmdResult<tauri::ipc::Response> {
     let document_id: DocumentId = parse_id(&document_id)?;
-    with_service(&state, |service| service.verify_document(document_id))
+    let handle = state.handle();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| {
+            let (_document, bytes) = service.read_document(document_id)?;
+            Ok::<Vec<u8>, AppError>(bytes)
+        })
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("document read task failed: {error}"),
+    })??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
-#[tauri::command]
-fn export_audit(state: State<'_, AppState>, path: String, limit: Option<usize>) -> CmdResult<u64> {
-    with_service(&state, |service| service.export_audit(path, limit))
+#[tauri::command(rename_all = "snake_case")]
+async fn verify_document(state: State<'_, AppState>, document_id: String) -> CmdResult<Document> {
+    let document_id: DocumentId = parse_id(&document_id)?;
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.verify_document(document_id))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("verify task failed: {error}"),
+    })?
 }
 
-#[tauri::command]
-fn search(state: State<'_, AppState>, query: String) -> CmdResult<Vec<SearchHit>> {
-    with_service(&state, |service| service.search(&query))
+#[tauri::command(rename_all = "snake_case")]
+async fn export_audit(
+    state: State<'_, AppState>,
+    path: String,
+    limit: Option<usize>,
+) -> CmdResult<u64> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.export_audit(path, limit))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("export task failed: {error}"),
+    })?
 }
 
-#[tauri::command]
-fn backup(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
-    with_service(&state, |service| service.backup(path))
+#[tauri::command(rename_all = "snake_case")]
+async fn search(state: State<'_, AppState>, query: String) -> CmdResult<Vec<SearchHit>> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || handle.search_readonly(&query))
+        .await
+        .map_err(|error| CommandError {
+            code: "E_JOIN".into(),
+            message: format!("search task failed: {error}"),
+        })?
 }
 
-#[tauri::command]
-fn backup_set(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
-    with_service(&state, |service| service.backup_set(path))
+#[tauri::command(rename_all = "snake_case")]
+async fn backup(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.backup(path))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("backup task failed: {error}"),
+    })?
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+async fn backup_set(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.backup_set(path))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("backup task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn evaluate_input_schema() -> CmdResult<serde_json::Value> {
     Ok(serde_json::json!({
         "rubric": {"id": "string", "name": "string", "dimensions": [{"key":"string","label":"string","weight_bp":6000}], "merit_floor_bp": 6000, "sigma_limit_bp": 500},
@@ -922,6 +2657,7 @@ fn _types(_: JobId, _: Evidence, _: Rubric, _: RunScores) {}
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         // One process owns the database and scheduler. A second launch focuses
         // the running window instead of opening a second connection.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -937,39 +2673,83 @@ pub fn run() {
                 .app_local_data_dir()
                 .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
             std::fs::create_dir_all(&data_dir)?;
+            hragents_store::security::protect_dir(&data_dir)
+                .map_err(Box::<dyn std::error::Error>::from)?;
             let db_path = data_dir.join("hragents.db");
-            // The shell always opens SQLCipher. A legacy plaintext file is
-            // converted in place. If the database is encrypted but its key is
-            // missing or wrong, keep the window alive and let the operator
-            // recover with the exported recovery key instead of aborting.
-            let initial = match hragents_ipc::unlock_encrypted_database(&data_dir, &db_path) {
-                Ok(key) => Some(
-                    AppService::open_encrypted(&db_path, &key)
-                        .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?,
-                ),
-                Err(error) => {
-                    let recoverable =
-                        hragents_ipc::database_needs_recovery(&db_path).unwrap_or(false);
-                    if recoverable {
-                        eprintln!("HRAgents recovery required: {error}");
-                        None
+            // Do not open the database before a password or recovery key
+            // unwraps the vault. The mode tells the UI which gate to show.
+            let vault = hragents_store::keyvault::KeyVault::load(&data_dir);
+            let (mode, company) = match vault {
+                Ok(Some(vault)) => {
+                    if db_path.exists() {
+                        (AppMode::Login, vault.company().map(str::to_owned))
                     } else {
-                        return Err(Box::<dyn std::error::Error>::from(error.to_string()));
+                        (AppMode::Recovery, vault.company().map(str::to_owned))
+                    }
+                }
+                Ok(None) if db_path.exists() => {
+                    if hragents_store::keyfile::key_path(&data_dir).exists() {
+                        (AppMode::Legacy, None)
+                    } else {
+                        (AppMode::Recovery, None)
+                    }
+                }
+                Ok(None) => (AppMode::Setup, None),
+                Err(error) => {
+                    eprintln!("HRAgents key vault is unreadable: {error}");
+                    if db_path.exists() {
+                        (AppMode::Recovery, None)
+                    } else {
+                        (AppMode::Setup, None)
                     }
                 }
             };
-            let service: ServiceSlot = Arc::new(Mutex::new(initial));
-            app.manage(AppState {
-                service: Arc::clone(&service),
-                data_dir: data_dir.clone(),
-                db_path: db_path.clone(),
+            let service: ServiceSlot = Arc::new(Mutex::new(None));
+            let state = AppState {
+                inner: Arc::new(AppStateInner {
+                    service: Arc::clone(&service),
+                    data_dir: data_dir.clone(),
+                    db_path: db_path.clone(),
+                    mode: Mutex::new(mode),
+                    locked: Mutex::new(None),
+                    company: Mutex::new(company),
+                    app_handle: OnceLock::new(),
+                    last_activity: Mutex::new(Instant::now()),
+                    idle_limit_minutes: AtomicU64::new(0),
+                    pending_legacy_import: Mutex::new(None),
+                    database_key: Mutex::new(None),
+                    read_store: Mutex::new(None),
+                    operations: Mutex::new(std::collections::HashMap::new()),
+                }),
+            };
+            let _ = state.app_handle.set(app.handle().clone());
+            let hwnd = app
+                .get_webview_window("main")
+                .and_then(|window| window.hwnd().ok())
+                .map(|hwnd| hwnd.0 as isize);
+            session_guard::install(state.handle(), hwnd);
+            let idle_state = state.handle();
+            app.manage(state);
+            // Idle guard: lock in Rust even if the webview is frozen or no
+            // command arrives. The UI also reacts to `session-locked`, but the
+            // security boundary is here, not in React.
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    if idle_state.should_idle_lock() {
+                        let _ = idle_state.lock_now("idle");
+                    }
+                }
             });
             // Background jobs: retention sweep, offer-expiry sweep, daily
             // backup, audit verification. Read-only until an operator unlocks;
             // writes land under the unlocked session and are audited.
             let (shutdown_tx, shutdown_rx) = hragents_ipc::scheduler::shutdown_trigger();
             let backend: Arc<tokio::sync::Mutex<dyn hragents_ipc::scheduler::JobBackend>> =
-                Arc::new(tokio::sync::Mutex::new(SharedBackend(Arc::clone(&service))));
+                Arc::new(tokio::sync::Mutex::new(SharedBackend {
+                    service: Arc::clone(&service),
+                    data_dir: data_dir.clone(),
+                }));
             let config = hragents_ipc::scheduler::SchedulerConfig {
                 backup_dir: Some(data_dir.join("backups")),
                 ..hragents_ipc::scheduler::SchedulerConfig::default()
@@ -996,28 +2776,61 @@ pub fn run() {
             reauth,
             recovery_key,
             rotate_database_key,
+            change_password,
+            restore_backup_set,
             rewrap_install_key,
             current_session,
             today,
             create_employee,
+            update_employee,
             list_employees,
             start_onboarding,
             onboarding_for,
             complete_onboarding_step,
             create_job,
+            create_contract,
+            list_contracts,
+            terminate_contract,
             list_jobs,
+            job_rubric,
+            save_job_rubric,
+            list_policy_documents,
+            save_policy_document,
+            delete_policy_document,
             list_candidates,
             candidate,
             list_applications,
             import_candidate,
+            import_candidates_batch,
+            begin_import_batch,
+            stage_import_batch_chunk,
+            commit_import_batch,
+            list_import_batches,
+            cancel_import_batch,
+            legacy_import_pick,
+            legacy_import_commit,
+            provider_config,
+            setting_get,
+            setting_set,
+            set_idle_lock_minutes,
+            set_provider_config,
+            provider_last_check,
+            test_provider_connection,
+            ask_history,
+            ask_clear,
             evaluate_candidate,
             evaluate_from_text,
             extract_and_evaluate,
             extract_with_provider,
             evaluation_for,
+            request_rejection_override,
+            decide_approval,
             reject_candidate,
             create_leave_type,
             list_leave_types,
+            public_holidays,
+            add_public_holiday,
+            remove_public_holiday,
             list_leave_requests,
             create_review_cycle,
             list_review_cycles,
@@ -1043,6 +2856,7 @@ pub fn run() {
             approve_offer,
             send_offer,
             accept_offer,
+            onboard_accepted_offer,
             decline_offer,
             sweep_expired_offers,
             list_offers,
@@ -1060,6 +2874,7 @@ pub fn run() {
             release_retention_hold,
             list_retention_holds,
             retention_sweep,
+            purge_retention,
             create_erasure_request,
             grant_consent,
             withdraw_consent,
@@ -1081,14 +2896,27 @@ pub fn run() {
             reject_document_request,
             leave_balances,
             list_operators,
+            create_operator,
+            disable_operator,
             rate_tables,
+            upsert_rate_table,
+            verify_rate_table,
             set_leave_entitlement,
             record_leave,
             decide_leave,
             seed_demo_rate_tables,
+            set_compensation,
+            list_compensations,
+            compensation_for,
+            compute_payroll_from_preview,
+            payroll_preview,
+            payroll_period_info,
+            set_thr_policy,
             compute_payroll,
+            resolve_payroll_anomaly,
             approve_payroll,
             export_payroll,
+            cancel_operation,
             payroll_runs,
             payroll_run,
             payslip,
@@ -1119,6 +2947,7 @@ pub fn run() {
             upload_document,
             list_documents,
             read_document,
+            read_document_raw,
             verify_document,
             search,
             backup,
@@ -1127,4 +2956,95 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running HRAgents Desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unlocked_state() -> AppStateInner {
+        let mut service = AppService::open_in_memory().unwrap();
+        service
+            .setup_first_run(SetupInput {
+                company_name: "Nusantara Labs".into(),
+                operator_name: "Rina".into(),
+                username: "rina".into(),
+                password: "correct horse battery staple".into(),
+            })
+            .unwrap();
+        AppStateInner {
+            service: Arc::new(Mutex::new(Some(service))),
+            data_dir: PathBuf::from("."),
+            db_path: PathBuf::from(":memory:"),
+            mode: Mutex::new(AppMode::Unlocked),
+            locked: Mutex::new(None),
+            company: Mutex::new(Some("Nusantara Labs".into())),
+            app_handle: OnceLock::new(),
+            last_activity: Mutex::new(Instant::now()),
+            idle_limit_minutes: AtomicU64::new(15),
+            pending_legacy_import: Mutex::new(None),
+            database_key: Mutex::new(None),
+            read_store: Mutex::new(None),
+            operations: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn lock_succeeds_when_the_audit_receipt_fails() {
+        let state = unlocked_state();
+        {
+            let slot = state.service.lock().unwrap();
+            slot.as_ref()
+                .unwrap()
+                .store()
+                .execute_batch(
+                    "CREATE TRIGGER audit_abort_lock BEFORE INSERT ON audit_log
+                     WHEN NEW.action = 'session.lock'
+                     BEGIN
+                       SELECT RAISE(ABORT, 'audit unavailable');
+                     END;",
+                )
+                .unwrap();
+        }
+
+        state.lock_now("manual").unwrap();
+
+        assert_eq!(state.mode(), AppMode::Locked);
+        assert!(state.locked_session().is_some());
+        assert!(state.service.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn lock_without_a_session_returns_to_login() {
+        let state = unlocked_state();
+        state
+            .service
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .logout()
+            .unwrap();
+
+        state.lock_now("manual").unwrap();
+
+        assert_eq!(state.mode(), AppMode::Login);
+        assert!(state.locked_session().is_none());
+        assert!(state.service.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn idle_guard_uses_the_threshold_and_resets_on_activity() {
+        let state = unlocked_state();
+        state.idle_limit_minutes.store(15, Ordering::Relaxed);
+        *state.last_activity.lock().unwrap() = Instant::now() - Duration::from_secs(16 * 60);
+        assert!(state.should_idle_lock());
+
+        state.touch();
+        assert!(!state.should_idle_lock());
+
+        state.set_mode(AppMode::Locked);
+        *state.last_activity.lock().unwrap() = Instant::now() - Duration::from_secs(16 * 60);
+        assert!(!state.should_idle_lock());
+    }
 }

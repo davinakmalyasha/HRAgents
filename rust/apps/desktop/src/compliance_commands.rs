@@ -21,17 +21,17 @@ fn parse_subject_type(raw: &str) -> CmdResult<SubjectType> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn seed_retention_policies(state: State<'_, AppState>) -> CmdResult<Vec<RetentionPolicy>> {
     with_service(&state, |service| service.seed_retention_policies())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_retention_policies(state: State<'_, AppState>) -> CmdResult<Vec<RetentionPolicy>> {
     with_service(&state, |service| service.list_retention_policies())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn create_retention_hold(
     state: State<'_, AppState>,
     subject_type: String,
@@ -45,17 +45,17 @@ pub fn create_retention_hold(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn release_retention_hold(state: State<'_, AppState>, hold_id: String) -> CmdResult<()> {
     with_service(&state, |service| service.release_retention_hold(&hold_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_retention_holds(state: State<'_, AppState>) -> CmdResult<Vec<RetentionHold>> {
     with_service(&state, |service| service.list_retention_holds())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn retention_sweep(
     state: State<'_, AppState>,
     today: BusinessDate,
@@ -63,7 +63,24 @@ pub fn retention_sweep(
     with_service(&state, |service| service.retention_sweep(today))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+pub fn purge_retention(
+    state: State<'_, AppState>,
+    today: String,
+    password: String,
+) -> CmdResult<Vec<String>> {
+    let today =
+        hragents_core::time::BusinessDate::parse(&today).map_err(|error| super::CommandError {
+            code: "E_DATE".into(),
+            message: error.to_string(),
+        })?;
+    with_service(&state, |service| {
+        service.reauth(&password)?;
+        service.purge_retention_due(today)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn create_erasure_request(
     state: State<'_, AppState>,
     subject_type: String,
@@ -76,7 +93,7 @@ pub fn create_erasure_request(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn approve_erasure(
     state: State<'_, AppState>,
     request_id: String,
@@ -85,7 +102,7 @@ pub fn approve_erasure(
     with_service(&state, |service| service.approve_erasure(request_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn grant_consent(
     state: State<'_, AppState>,
     subject_type: String,
@@ -113,7 +130,7 @@ pub fn grant_consent(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn withdraw_consent(
     state: State<'_, AppState>,
     subject_type: String,
@@ -126,7 +143,7 @@ pub fn withdraw_consent(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn consent_for(
     state: State<'_, AppState>,
     subject_type: String,
@@ -134,11 +151,11 @@ pub fn consent_for(
 ) -> CmdResult<Option<hragents_core::compliance::ConsentRecord>> {
     let subject_type = parse_subject_type(&subject_type)?;
     with_service(&state, |service| {
-        Ok(service.store().consent_for(subject_type, &subject_id)?)
+        service.consent_for(subject_type, &subject_id)
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn reject_erasure(
     state: State<'_, AppState>,
     request_id: String,
@@ -150,7 +167,7 @@ pub fn reject_erasure(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn execute_erasure(
     state: State<'_, AppState>,
     request_id: String,
@@ -159,12 +176,12 @@ pub fn execute_erasure(
     with_service(&state, |service| service.execute_erasure(request_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_erasure_requests(state: State<'_, AppState>) -> CmdResult<Vec<ErasureRequest>> {
     with_service(&state, |service| service.list_erasure_requests())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn erasure_blockers(
     state: State<'_, AppState>,
     subject_id: String,
@@ -172,7 +189,7 @@ pub fn erasure_blockers(
     with_service(&state, |service| service.erasure_blockers(&subject_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn report_breach(
     state: State<'_, AppState>,
     title: String,
@@ -196,7 +213,7 @@ pub fn report_breach(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn contain_breach(
     state: State<'_, AppState>,
     breach_id: String,
@@ -205,7 +222,7 @@ pub fn contain_breach(
     with_service(&state, |service| service.contain_breach(&breach_id, &step))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn mark_breach_notified(
     state: State<'_, AppState>,
     breach_id: String,
@@ -213,12 +230,12 @@ pub fn mark_breach_notified(
     with_service(&state, |service| service.mark_breach_notified(&breach_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn close_breach(state: State<'_, AppState>, breach_id: String) -> CmdResult<BreachIncident> {
     with_service(&state, |service| service.close_breach(&breach_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_breaches(state: State<'_, AppState>) -> CmdResult<Vec<BreachIncident>> {
     with_service(&state, |service| service.list_breaches())
 }

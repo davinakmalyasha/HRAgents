@@ -4,7 +4,7 @@
 //! core AppService. Every consequential transition is named and audited.
 
 use super::{AppError, AppResult, AppService, EvaluationView};
-use hragents_agents::provider::{ProviderConfig, ProviderExtractor, RigLlmClient};
+use hragents_agents::provider::{ProviderExtractor, RigLlmClient};
 use hragents_agents::{ExtractionRequest, Extractor, KeywordExtractor, documents_text};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{Evaluation, Rubric, evaluate_policy};
@@ -14,6 +14,7 @@ use hragents_core::hiring_comms::{
 };
 use hragents_core::ids::{ApplicationId, CandidateId, DocumentId, MessageId, OfferId, ScheduleId};
 use hragents_core::money::Money;
+use hragents_core::people::OnboardingPlan;
 use hragents_core::time::{BusinessDate, UtcInstant};
 
 impl AppService {
@@ -192,22 +193,106 @@ impl AppService {
     pub fn accept_offer(&mut self, id: OfferId) -> AppResult<Offer> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
+        let actor = self.require_active_pub()?.actor();
         let mut offer = self.offer(id)?;
         offer.accept(now)?;
-        self.store_mut().save_offer(&offer)?;
         // Acceptance starts onboarding: the application moves to hired.
         let mut application = self.store().application(offer.application_id)?;
         application.stage = hragents_core::hiring::ApplicationStage::Hired;
         application.updated_at = now;
-        self.store_mut().save_application(&application)?;
-        self.append_audit_pub(
-            "offer.accepted",
-            "offer",
-            &offer.id.to_string(),
-            serde_json::json!({"application_id": offer.application_id.to_string()}),
+        let subject_id = offer.id.to_string();
+        let application_id = offer.application_id.to_string();
+        self.store_mut().transact(|tx| {
+            tx.save_offer(&offer)?;
+            tx.save_application(&application)?;
+            tx.append_audit(
+                &actor,
+                "offer.accepted",
+                "offer",
+                &subject_id,
+                serde_json::json!({"application_id": application_id}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(offer)
+    }
+
+    /// Turn an accepted offer into a People record and an onboarding plan.
+    /// Idempotent on the derived employee number: re-running returns the same
+    /// record instead of creating a duplicate.
+    pub fn onboard_accepted_offer(
+        &mut self,
+        id: OfferId,
+    ) -> AppResult<hragents_core::people::Employee> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let offer = self.offer(id)?;
+        if offer.status != hragents_core::hiring_comms::OfferStatus::Accepted {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_NOT_ACCEPTED",
+                "only an accepted offer can create an employee record",
+            )));
+        }
+        let application = self.store().application(offer.application_id)?;
+        let candidate = self.store().candidate(application.candidate_id)?;
+        let job = self.store().job(application.job_id)?;
+        let employee_no = format!(
+            "E-{}",
+            application
+                .id
+                .to_string()
+                .replace('-', "")
+                .chars()
+                .take(6)
+                .collect::<String>()
+                .to_uppercase()
+        );
+        if let Some(existing) = self.store().employee_by_no(&employee_no)? {
+            return Ok(existing);
+        }
+        let hire_date = offer.start_date.unwrap_or_else(BusinessDate::today);
+        let mut employee = hragents_core::people::Employee::new(
+            employee_no.clone(),
+            candidate.full_name.clone(),
+            job.title.clone(),
+            job.org_unit.clone(),
+            hire_date,
+            now,
+        );
+        employee.email = candidate.email.clone();
+        employee.phone = candidate.phone.clone();
+        let plan = OnboardingPlan::start(
+            employee.id,
+            "Hired from offer",
+            super::default_onboarding_steps("Standard onboarding"),
             now,
         )?;
-        Ok(offer)
+        let actor = self.require_active_pub()?.actor();
+        let employee_subject = employee.id.to_string();
+        let plan_id = plan.id.to_string();
+        let offer_id = offer.id.to_string();
+        let application_id = application.id.to_string();
+        let employee_no_for_audit = employee_no.clone();
+        self.store_mut().transact(|tx| {
+            tx.save_employee(&employee)?;
+            tx.save_onboarding_plan(&plan)?;
+            tx.append_audit(
+                &actor,
+                "offer.onboarded",
+                "employee",
+                &employee_subject,
+                serde_json::json!({
+                    "offer_id": offer_id,
+                    "application_id": application_id,
+                    "employee_no": employee_no_for_audit,
+                    "onboarding_plan_id": plan_id,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(employee)
     }
 
     pub fn decline_offer(&mut self, id: OfferId, reason: &str) -> AppResult<Offer> {
@@ -441,42 +526,44 @@ impl AppService {
         application_id: ApplicationId,
         document_text: &str,
         rubric: Rubric,
-        provider: ProviderConfig,
     ) -> AppResult<EvaluationView> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
+        if document_text.trim().is_empty() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_DOCUMENT_EMPTY",
+                "document text is empty",
+            )));
+        }
+        if document_text.len() > 20_000 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_DOCUMENT_TOO_LARGE",
+                "provider extraction is limited to 20,000 characters per run",
+            )));
+        }
+        rubric.validate()?;
         let application = self.store().application(application_id)?;
-        let mut candidate = self.store().candidate(application.candidate_id)?;
+        let candidate = self.store().candidate(application.candidate_id)?;
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_CONSENT_REQUIRED",
                 "consent is not granted; extraction and scoring are blocked",
             )));
         }
-        let document = hragents_core::people::Document {
-            id: DocumentId::new(),
-            owner_type: hragents_core::people::DocumentOwnerType::Candidate,
-            owner_id: candidate.id.to_string(),
-            filename: "provider-input.txt".into(),
-            mime_type: "text/plain".into(),
-            sha256: hragents_core::audit::hex_sha256(document_text.as_bytes()),
-            size_bytes: document_text.len() as i64,
-            status: hragents_core::people::DocumentStatus::Pending,
-            expires_on: None,
-            uploaded_at: now,
-            verified_at: None,
-            verified_by: None,
-            rejection_reason: None,
-            tags: vec!["provider-input".into()],
-        };
-        self.store_mut()
-            .save_document(&document, &format!("inline://{}", document.id))?;
-        candidate.document_ids.push(document.id);
-        self.store_mut().save_candidate(&candidate)?;
-        let client = RigLlmClient::new(provider.clone())
-            .map_err(|error| AppError::Agent(error.to_string()))?;
+        let provider = self.stored_provider_config()?.ok_or_else(|| {
+            AppError::Domain(DomainError::validation(
+                "E_PROVIDER_NOT_CONFIGURED",
+                "configure a provider before using live extraction",
+            ))
+        })?;
+        let provider_name = provider.provider.clone();
+        let model_name = provider.model.clone();
+        let client =
+            RigLlmClient::new(provider).map_err(|error| AppError::Agent(error.to_string()))?;
+        // Pasted text is not a user document. Do not create an `inline://`
+        // row; there is no file to read, verify, or erase.
         let extracted = ProviderExtractor::new(client)
-            .extract_structured(document_text, Some(document.id), &rubric.dimensions)
+            .extract_structured(document_text, None, &rubric.dimensions)
             .map_err(|error| AppError::Agent(error.to_string()))?;
         let evaluation = Evaluation::from_runs(
             application.id,
@@ -485,34 +572,40 @@ impl AppService {
             extracted.evidence,
             now,
         )?;
-        self.store_mut().save_evaluation(&evaluation)?;
         let policy = evaluate_policy(candidate.consent, Some(&evaluation), &rubric);
-        self.append_audit_pub(
-            "candidate.extracted",
-            "application",
-            &application.id.to_string(),
-            serde_json::json!({
-                "candidate_id": candidate.id.to_string(),
-                "runs": evaluation.runs,
-                "overall_bp": evaluation.overall_bp,
-                "sigma_bp": evaluation.sigma_bp,
-                "evidence": evaluation.evidence.len(),
-                "extractor": format!("provider:{}", provider.provider),
-                "model": provider.model,
-            }),
-            now,
-        )?;
-        self.append_audit_pub(
-            "candidate.evaluated",
-            "application",
-            &application.id.to_string(),
-            serde_json::json!({
-                "overall_bp": evaluation.overall_bp,
-                "sigma_bp": evaluation.sigma_bp,
-                "policy": format!("{policy:?}"),
-            }),
-            now,
-        )?;
+        let actor = self.require_active_pub()?.actor();
+        self.store_mut().transact(|tx| {
+            tx.save_evaluation(&evaluation)?;
+            tx.append_audit(
+                &actor,
+                "candidate.extracted",
+                "application",
+                &application.id.to_string(),
+                serde_json::json!({
+                    "candidate_id": candidate.id.to_string(),
+                    "runs": evaluation.runs,
+                    "overall_bp": evaluation.overall_bp,
+                    "sigma_bp": evaluation.sigma_bp,
+                    "evidence": evaluation.evidence.len(),
+                    "extractor": format!("provider:{provider_name}"),
+                    "model": model_name,
+                }),
+                now,
+            )?;
+            tx.append_audit(
+                &actor,
+                "candidate.evaluated",
+                "application",
+                &application.id.to_string(),
+                serde_json::json!({
+                    "overall_bp": evaluation.overall_bp,
+                    "sigma_bp": evaluation.sigma_bp,
+                    "policy": format!("{policy:?}"),
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(EvaluationView {
             evaluation,
             policy,

@@ -291,11 +291,19 @@ pub struct PayrollInput {
     pub variable_allowances: Money,
     pub overtime_minutes: i64,
     pub absence_days: u32,
+    /// Extra half-day of unpaid absence. `absence_days * 2 + absence_half_days`
+    /// is the exact deduction in half-days.
+    #[serde(default)]
+    pub absence_half_days: u32,
     pub working_days: u32,
     pub bonus: Money,
     pub other_deductions: Money,
     pub loan_deduction: Money,
     pub service_months: u32,
+    /// Whether absence prorates THR. Defaults to false: THR is service-month
+    /// based, and any absence policy is an explicit operator decision.
+    #[serde(default)]
+    pub thr_absence_proration: bool,
     pub severance_pay: Money,
     pub unused_leave_days_x2: i32,
     pub leave_payout_per_day: Money,
@@ -316,11 +324,13 @@ impl PayrollInput {
             variable_allowances: Money::ZERO,
             overtime_minutes: 0,
             absence_days: 0,
+            absence_half_days: 0,
             working_days: 22,
             bonus: Money::ZERO,
             other_deductions: Money::ZERO,
             loan_deduction: Money::ZERO,
             service_months: 0,
+            thr_absence_proration: false,
             severance_pay: Money::ZERO,
             unused_leave_days_x2: 0,
             leave_payout_per_day: Money::ZERO,
@@ -339,6 +349,19 @@ impl PayrollInput {
             return Err(DomainError::validation(
                 "E_ABSENCE_DAYS",
                 "absence days cannot exceed the working days in the period",
+            ));
+        }
+        if self.absence_half_days > 1 {
+            return Err(DomainError::validation(
+                "E_ABSENCE_HALF_DAYS",
+                "absence half-days must be zero or one",
+            ));
+        }
+        let absence_x2 = i64::from(self.absence_days) * 2 + i64::from(self.absence_half_days);
+        if absence_x2 > i64::from(self.working_days) * 2 {
+            return Err(DomainError::validation(
+                "E_ABSENCE_DAYS",
+                "absence cannot exceed the working days in the period",
             ));
         }
         for (name, amount) in [
@@ -704,8 +727,10 @@ pub fn compute_monthly_line(
     tables.require_monthly(on)?;
     let mut anomalies = Vec::new();
 
-    let paid_fraction_num = i64::from(input.working_days - input.absence_days);
-    let paid_fraction_den = i64::from(input.working_days);
+    let paid_fraction_num = i64::from(input.working_days) * 2
+        - i64::from(input.absence_days) * 2
+        - i64::from(input.absence_half_days);
+    let paid_fraction_den = i64::from(input.working_days) * 2;
     let wage = input.base_salary.checked_add(input.fixed_allowances)?;
 
     let base_paid = input
@@ -724,13 +749,7 @@ pub fn compute_monthly_line(
         Some(table) if table.is_usable(on) => {
             match (monthly_hours(table), overtime_multipliers(table)) {
                 (Some(hours), Some((first_bp, rest_bp))) => {
-                    let paid_num = i64::from(input.working_days) - i64::from(input.absence_days);
-                    let days_worked = i64::max(
-                        1,
-                        (i64::from(input.working_days) * paid_num
-                            + i64::from(input.working_days) / 2)
-                            / i64::from(input.working_days),
-                    );
+                    let days_worked = i64::max(1, (paid_fraction_num + 1) / 2);
                     let first_minutes = input.overtime_minutes.min(days_worked * 60);
                     let rest_minutes = input.overtime_minutes - first_minutes;
                     // Round once at the end, like the Python oracle. Quantising
@@ -955,10 +974,16 @@ pub fn compute_thr_line(
             ),
         }
     })?;
-    let paid_fraction_num = i64::from(input.working_days - input.absence_days);
-    let paid_fraction_den = i64::from(input.working_days);
+    let paid_fraction_num = i64::from(input.working_days) * 2
+        - i64::from(input.absence_days) * 2
+        - i64::from(input.absence_half_days);
+    let paid_fraction_den = i64::from(input.working_days) * 2;
     let entitlement = monthly_wage.mul_ratio(months_bp, 10_000)?;
-    let thr_pay = entitlement.mul_ratio(paid_fraction_num, paid_fraction_den)?;
+    let thr_pay = if input.thr_absence_proration {
+        entitlement.mul_ratio(paid_fraction_num, paid_fraction_den)?
+    } else {
+        entitlement
+    };
     let other = input.other_deductions.checked_add(input.loan_deduction)?;
     let net = thr_pay.checked_sub(other)?;
     if net.is_negative() {

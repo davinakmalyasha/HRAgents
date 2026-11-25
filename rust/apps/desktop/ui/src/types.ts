@@ -49,6 +49,32 @@ export interface Employee {
   version: number;
 }
 
+export interface Compensation {
+  id: string;
+  employee_id: string;
+  effective_from: string;
+  base_salary: number;
+  fixed_allowances: number;
+  variable_allowances: number;
+  currency: string;
+  created_at: string;
+  created_by: string;
+}
+
+export type ContractKind = "permanent" | "fixed_term" | "probation" | "intern";
+export type ContractStatus = "draft" | "active" | "expired" | "terminated";
+
+export interface Contract {
+  id: string;
+  employee_id: string;
+  kind: ContractKind;
+  start_date: string;
+  end_date: string | null;
+  status: ContractStatus;
+  document_id: string | null;
+  created_at: string;
+}
+
 export interface OnboardingStep {
   key: string;
   title: string;
@@ -231,7 +257,7 @@ export interface Reminder {
 export interface TodayView {
   approvals: ApprovalRequest[];
   open_onboarding: string[];
-  expiring_documents: unknown[];
+  expiring_documents: Document[];
   recent_audit: AuditEntry[];
   headcount: number;
 }
@@ -243,6 +269,7 @@ export interface LeaveType {
   carry_over_max_x2: number;
   requires_attachment: boolean;
   active: boolean;
+  paid?: boolean;
 }
 
 export interface LeaveBalance {
@@ -372,6 +399,8 @@ export interface SearchHit {
   id: string;
   title: string;
   subtitle: string;
+  parent_kind?: string | null;
+  parent_id?: string | null;
 }
 
 export interface OperatorView {
@@ -383,6 +412,19 @@ export interface OperatorView {
   created_at: string;
 }
 
+export interface RateEntry {
+  key: string | null;
+  employee_share_bp: number;
+  employer_share_bp: number;
+  wage_cap: number | null;
+  flat_amount: number | null;
+  multiplier_bp: number | null;
+  lower_bound: number | null;
+  upper_bound: number | null;
+  hours_per_month: number | null;
+  note: string | null;
+}
+
 export interface RateTable {
   id: string;
   kind: string;
@@ -392,7 +434,7 @@ export interface RateTable {
   verified_by: string | null;
   verified_at: string | null;
   source_note: string | null;
-  entries: unknown[];
+  entries: RateEntry[];
 }
 
 export interface PayrollInput {
@@ -403,15 +445,84 @@ export interface PayrollInput {
   variable_allowances: Money;
   overtime_minutes: number;
   absence_days: number;
+  absence_half_days?: number;
   working_days: number;
   bonus: Money;
   other_deductions: Money;
   loan_deduction: Money;
   service_months: number;
+  thr_absence_proration?: boolean;
   severance_pay: Money;
   unused_leave_days_x2: number;
   leave_payout_per_day: Money;
   note: string | null;
+}
+
+export interface PayrollPreviewLine {
+  input: PayrollInput;
+  employee_no: string;
+  job_title: string;
+  working_days: number;
+  eligible_workdays: number;
+  non_employed_workdays: number;
+  present_days: number;
+  paid_leave_x2: number;
+  unpaid_leave_x2: number;
+  missing_checkin_x2: number;
+  proposed_absence_x2: number;
+  proposed_overtime_minutes: number;
+  requires_confirmation: boolean;
+  anomalies: string[];
+}
+
+export interface PayrollPreview {
+  period: string;
+  lines: PayrollPreviewLine[];
+  blocking: number;
+  requires_confirmation: boolean;
+  thr_policy: "no_absence_proration" | "prorate_by_absence";
+  thr_policy_confirmed: boolean;
+}
+
+export interface PayrollDecision {
+  employee_id: string;
+  deduct_missing_checkin_x2: number;
+  approved_overtime_minutes: number;
+  note: string;
+}
+
+export interface PayrollPeriodInfo {
+  period: string;
+  working_days: number;
+  holidays: { date: string; name: string }[];
+}
+
+export interface ImportTableOutcome {
+  table: string;
+  rows: number;
+  inserted: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface ImportOutcome {
+  source_hash: string;
+  committed: boolean;
+  tables: ImportTableOutcome[];
+  skipped_tables: { table: string; rows: number }[];
+  managers_linked: number;
+  managers_unresolved: number;
+  drafts_skipped: number;
+  non_final_skipped: number;
+  already_imported: boolean;
+}
+
+export interface ProviderCheckView {
+  ok: boolean;
+  code: string;
+  message: string;
+  latency_ms: number;
+  checked_at: string;
 }
 
 
@@ -665,6 +776,21 @@ export interface ConsentRecord {
   note: string | null;
 }
 
+export interface PolicyDocument {
+  slug: string;
+  title: string;
+  body: string;
+  effective_from: string | null;
+  owner: string | null;
+}
+
+export interface ProviderConfig {
+  provider: string;
+  base_url: string | null;
+  model: string;
+  api_key_env: string;
+}
+
 export interface RankedApplication {
   application_id: string;
   candidate_name: string;
@@ -711,4 +837,21 @@ export interface AskResponse {
   citations: PolicyHit[];
   matched: boolean;
   provider_used: boolean;
+}
+
+export interface AskTurn {
+  question: string;
+  answer: string;
+  citations: PolicyHit[];
+  asked_at: string;
+  answered_at: string;
+}
+
+export interface ProviderConfigView {
+  provider: string;
+  base_url: string | null;
+  model: string;
+  api_key_env: string;
+  updated_at: string;
+  updated_by: string;
 }

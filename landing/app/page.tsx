@@ -187,15 +187,14 @@ export default function Home() {
         <div className="container">
           <h2>Run it on your own machine</h2>
           <p className="section-lede">
-            Docker Desktop, no cloud account. The offline model and local mail
-            server are the defaults; nothing leaves your host until you configure
-            a provider.
+            A per-user Windows installer. No server, no Docker, no cloud
+            account, no admin rights. The offline extractor is the default;
+            nothing leaves your laptop until you configure a provider.
           </p>
           <pre>
-            <code>{`git clone https://github.com/davinakmalyasha/HRAgents
-cd HRAgents
-uv run python scripts/setup.py
-docker compose up --build -d`}</code>
+            <code>{`# Download the per-user installer from the releases page.
+# Run it, complete the first-run wizard, file the recovery key,
+# then create the first encrypted backup set.`}</code>
           </pre>
           <div className="actions">
             <a className="button primary" href={`${DOCS}quickstart/`}>

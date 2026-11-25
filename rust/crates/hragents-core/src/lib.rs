@@ -9,6 +9,8 @@ pub mod approvals;
 pub mod attendance;
 pub mod audit;
 pub mod auth;
+pub mod calendar;
+pub mod compensation;
 pub mod compliance;
 pub mod documents;
 pub mod error;

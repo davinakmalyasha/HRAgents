@@ -9,7 +9,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { businessToday, command, formatDate, formatDateTime, formatDays } from "../api";
-import type { CandidateMessage, Reminder, SessionView, TodayView } from "../types";
+import type { CandidateMessage, Employee, LeaveBalance, Reminder, SessionView, TodayView } from "../types";
 import type { Surface } from "../nav";
 import { Avatar, EmptyState, ErrorBox, StatusPill, errorMessage } from "../components/ui";
 
@@ -272,26 +272,52 @@ export function Today({
             </div>
           </section>
 
-          <section className="card card-pad">
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <div>
-                <div style={{ fontWeight: 600 }}>Leave balance snapshot</div>
-                <div className="small muted">Ayu Lestari · 2026</div>
-              </div>
-              <span className="pill">{formatDays(20)}</span>
-            </div>
-            <div className="bar" style={{ marginTop: 14 }}>
-              <span style={{ width: "83%" }} />
-            </div>
-            <div className="small muted" style={{ marginTop: 8 }}>
-              10 of 12 days remaining after one approved request.
-            </div>
-            <button className="btn sm" style={{ marginTop: 12 }} onClick={() => onNavigate("people")}>
-              Record leave
-            </button>
-          </section>
+          <LeaveSnapshot onNavigate={onNavigate} />
+          {(data?.expiring_documents ?? []).length > 0 ? (
+            <section className="card card-pad">
+              <div style={{ fontWeight: 620, marginBottom: 6 }}>Expiring documents · {(data?.expiring_documents ?? []).length}</div>
+              <ul className="small muted" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
+                {(data?.expiring_documents ?? []).slice(0, 5).map((doc) => (
+                  <li key={doc.id}>{doc.filename}{doc.expires_on ? ` — expires ${formatDate(doc.expires_on)}` : ""}</li>
+                ))}
+              </ul>
+              <button className="btn sm" style={{ marginTop: 10 }} onClick={() => onNavigate("people")}>Open vault</button>
+            </section>
+          ) : null}
         </aside>
       </div>
     </>
+  );
+}
+
+function LeaveSnapshot({ onNavigate }: { onNavigate: (surface: Surface) => void }) {
+  const year = Number(businessToday().slice(0, 4));
+  const employees = useQuery({ queryKey: ["employees"], queryFn: () => command<Employee[]>("list_employees") });
+  const balances = useQuery({ queryKey: ["leave-balances", year], queryFn: () => command<LeaveBalance[]>("leave_balances", { year }) });
+  const first = (employees.data ?? [])[0];
+  const mine = (balances.data ?? []).filter((b) => !first || b.employee_id === first.id);
+  const total = mine.reduce((s, b) => s + b.entitled_x2 + b.adjustment_x2, 0);
+  const used = mine.reduce((s, b) => s + b.used_x2 + b.pending_x2, 0);
+  const remaining = Math.max(total - used, 0);
+  const pct = total > 0 ? Math.round((remaining / total) * 100) : 0;
+  return (
+    <section className="card card-pad">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <div>
+          <div style={{ fontWeight: 600 }}>Leave balance snapshot</div>
+          <div className="small muted">{first ? `${first.full_name} · ${year}` : `No employees yet · ${year}`}</div>
+        </div>
+        <span className="pill">{formatDays(remaining)}</span>
+      </div>
+      <div className="bar" style={{ marginTop: 14 }}>
+        <span style={{ width: `${pct}%` }} />
+      </div>
+      <div className="small muted" style={{ marginTop: 8 }}>
+        {mine.length === 0 ? "No entitlement recorded yet. Open People to set one." : `${formatDays(remaining)} of ${formatDays(total)} remaining across ${mine.length} leave type(s).`}
+      </div>
+      <button className="btn sm" style={{ marginTop: 12 }} onClick={() => onNavigate("people")}>
+        Record leave
+      </button>
+    </section>
   );
 }

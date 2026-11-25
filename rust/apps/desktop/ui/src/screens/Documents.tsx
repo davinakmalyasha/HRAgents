@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Download, Eye, FileText, Plus, ShieldCheck, Upload } from "lucide-react";
-import { command, formatDateTime } from "../api";
+import { CheckCircle2, Download, Eye, FileText, Plus, Upload } from "lucide-react";
+import { command, commandRaw, formatDateTime } from "../api";
 import type { Document, DocumentBytes, DocumentOwnerType, DocumentRequest } from "../types";
 import { ErrorBox, Field, StatusPill } from "../components/ui";
 
@@ -31,7 +31,7 @@ export function DocumentVault({
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<DocumentBytes | null>(null);
+  const [preview, setPreview] = useState<PreviewBytes | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const documents = useQuery({
@@ -77,10 +77,20 @@ export function DocumentVault({
     setBusy(true);
     onError(null);
     try {
-      const bytes = await command<DocumentBytes>("read_document", {
-        document_id: document.id,
-      });
-      setPreview(bytes);
+      let bytes: Uint8Array;
+      try {
+        bytes = await commandRaw("read_document_raw", { document_id: document.id });
+      } catch {
+        const fallback = await command<DocumentBytes>("read_document", {
+          document_id: document.id,
+        });
+        const binary = atob(fallback.base64);
+        bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) {
+          bytes[index] = binary.charCodeAt(index);
+        }
+      }
+      setPreview({ document, bytes, size_bytes: bytes.length });
       setPreviewOpen(true);
     } catch (caught) {
       onError(errorMessage(caught));
@@ -191,20 +201,42 @@ export function DocumentVault({
   );
 }
 
-function PreviewBody({ preview }: { preview: DocumentBytes }) {
-  const { document, base64 } = preview;
+type PreviewBytes = {
+  document: Document;
+  bytes: Uint8Array;
+  size_bytes: number;
+};
+
+function useObjectUrl(bytes: Uint8Array, mimeType: string): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], { type: mimeType || "application/octet-stream" });
+    const objectUrl = URL.createObjectURL(blob);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [bytes, mimeType]);
+  return url;
+}
+
+function PreviewBody({ preview }: { preview: PreviewBytes }) {
+  const { document, bytes } = preview;
+  const url = useObjectUrl(bytes, document.mime_type);
   if (document.mime_type.startsWith("image/")) {
-    return (
+    return url ? (
       <img
-        src={`data:${document.mime_type};base64,${base64}`}
+        src={url}
         alt={document.filename}
         style={{ maxWidth: "100%", borderRadius: 8, border: "1px solid var(--line)" }}
       />
+    ) : (
+      <div className="small muted">Loading preview…</div>
     );
   }
   if (document.mime_type.startsWith("text/") || document.mime_type === "application/json") {
     try {
-      const text = atob(base64);
+      const text = new TextDecoder().decode(bytes);
       return (
         <pre
           className="small"
@@ -227,25 +259,7 @@ function PreviewBody({ preview }: { preview: DocumentBytes }) {
     }
   }
   if (document.mime_type === "application/pdf") {
-    return (
-      <div className="grid" style={{ gap: 10 }}>
-        <div className="notice">
-          <ShieldCheck size={15} />
-          <div>
-            PDF preview renders inline in the packaged app. This preview shows the stored metadata
-            and hash; download to open the original file.
-          </div>
-        </div>
-        <a
-          className="btn sm"
-          style={{ width: "fit-content", textDecoration: "none" }}
-          href={`data:${document.mime_type};base64,${base64}`}
-          download={document.filename}
-        >
-          <Download size={13} /> Download {document.filename}
-        </a>
-      </div>
-    );
+    return <PdfPreview document={document} url={url} />;
   }
   return (
     <div className="grid" style={{ gap: 10 }}>
@@ -255,8 +269,32 @@ function PreviewBody({ preview }: { preview: DocumentBytes }) {
       </div>
       <a
         className="btn sm"
-        style={{ width: "fit-content", textDecoration: "none" }}
-        href={`data:${document.mime_type};base64,${base64}`}
+        style={{ width: "fit-content", textDecoration: "none", pointerEvents: url ? "auto" : "none" }}
+        href={url ?? "#"}
+        download={document.filename}
+      >
+        <Download size={13} /> Download {document.filename}
+      </a>
+    </div>
+  );
+}
+
+function PdfPreview({ document, url }: { document: Document; url: string | null }) {
+  return (
+    <div className="grid" style={{ gap: 10 }}>
+      {!url ? (
+        <div className="small muted">The PDF could not be rendered; download it to open the original.</div>
+      ) : (
+        <iframe
+          title={`Preview of ${document.filename}`}
+          src={url}
+          style={{ width: "100%", height: 480, border: "1px solid var(--line)", borderRadius: 8 }}
+        />
+      )}
+      <a
+        className="btn sm"
+        style={{ width: "fit-content", textDecoration: "none", pointerEvents: url ? "auto" : "none" }}
+        href={url ?? "#"}
         download={document.filename}
       >
         <Download size={13} /> Download {document.filename}
@@ -284,6 +322,14 @@ export function DocumentRequests({
     queryKey: ["document-requests", employeeId],
     queryFn: () =>
       command<DocumentRequest[]>("list_document_requests", { employee_id: employeeId }),
+  });
+  const documents = useQuery({
+    queryKey: ["documents", "employee", employeeId],
+    queryFn: () =>
+      command<Document[]>("list_documents", {
+        owner_type: "employee",
+        owner_id: employeeId,
+      }),
   });
 
   async function refresh() {
@@ -323,6 +369,41 @@ export function DocumentRequests({
     onError(null);
     try {
       await command<DocumentRequest>("verify_document_request", { request_id: request.id });
+      await refresh();
+    } catch (caught) {
+      fail(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function attach(request: DocumentRequest, documentId: string) {
+    if (!documentId) return;
+    setBusy(true);
+    setLocalError(null);
+    onError(null);
+    try {
+      await command("attach_document_request", {
+        request_id: request.id,
+        document_id: documentId,
+      });
+      await refresh();
+      await queryClient.invalidateQueries({ queryKey: ["documents", "employee", employeeId] });
+    } catch (caught) {
+      fail(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reject(request: DocumentRequest) {
+    const reason = window.prompt("Why is this document request being rejected? (min 5 characters)");
+    if (!reason || reason.trim().length < 5) return;
+    setBusy(true);
+    setLocalError(null);
+    onError(null);
+    try {
+      await command("reject_document_request", { request_id: request.id, reason });
       await refresh();
     } catch (caught) {
       fail(errorMessage(caught));
@@ -395,9 +476,28 @@ export function DocumentRequests({
                 }
                 label={request.status}
               />
+              {request.status === "requested" ? (
+                <select
+                  aria-label={`Attach a document to ${request.document_type}`}
+                  defaultValue=""
+                  disabled={busy || (documents.data ?? []).length === 0}
+                  onChange={(event) => void attach(request, event.target.value)}
+                  style={{ maxWidth: 180 }}
+                >
+                  <option value="">Attach document…</option>
+                  {(documents.data ?? []).map((document) => (
+                    <option key={document.id} value={document.id}>{document.filename}</option>
+                  ))}
+                </select>
+              ) : null}
               {request.status === "uploaded" ? (
                 <button className="btn sm" disabled={busy} onClick={() => verify(request)}>
                   <CheckCircle2 size={13} /> Verify
+                </button>
+              ) : null}
+              {request.status === "requested" || request.status === "uploaded" ? (
+                <button className="btn ghost sm" disabled={busy} onClick={() => reject(request)}>
+                  Reject
                 </button>
               ) : null}
             </div>

@@ -10,6 +10,7 @@ use hragents_core::compliance::{
 use hragents_core::error::DomainError;
 use hragents_core::ids::OperatorId;
 use hragents_core::time::{BusinessDate, UtcInstant};
+use hragents_store::EFFECT_DELETE_DOCUMENTS;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RetentionDueItem {
@@ -180,6 +181,71 @@ impl AppService {
         Ok(due)
     }
 
+    /// Execute the due candidate purge after a fresh reauth. Each subject is
+    /// purged through the same erasure lifecycle (request → approve → execute)
+    /// and audited individually; holds already block the sweep item.
+    pub fn purge_retention_due(&mut self, today: BusinessDate) -> AppResult<Vec<String>> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth_pub()?.operator_id;
+        let due = self.retention_sweep(today)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut purged = Vec::new();
+        for item in due {
+            if item.subject_type != "candidate"
+                || item.action != "purge"
+                || item.blocked_by_hold
+                || !seen.insert(item.subject_id.clone())
+            {
+                continue;
+            }
+            let mut request = ErasureRequest::new(
+                SubjectType::Candidate,
+                &item.subject_id,
+                &format!("retention policy due on {}", item.due_on),
+                now,
+            )?;
+            request.approve(operator_id, now)?;
+            let paths: Vec<String> = self
+                .store()
+                .list_documents(
+                    hragents_core::people::DocumentOwnerType::Candidate,
+                    &item.subject_id,
+                )?
+                .into_iter()
+                .filter_map(|document| self.store().document_path(document.id).ok())
+                .collect();
+            let plan = self
+                .store_mut()
+                .execute_erasure(&mut request, operator_id, None)?;
+            let mut deleted = 0_usize;
+            for path in paths {
+                if std::fs::remove_file(&path).is_ok() {
+                    deleted += 1;
+                }
+            }
+            self.append_audit_pub(
+                "retention.purged",
+                "candidate",
+                &item.subject_id,
+                serde_json::json!({
+                    "name": item.subject_name,
+                    "due_on": item.due_on,
+                    "record_type": item.record_type,
+                    "documents_deleted": deleted,
+                    "purged": plan.purge,
+                    "retained": plan.retained,
+                    "reauth": true,
+                }),
+                now,
+            )?;
+            purged.push(item.subject_name);
+        }
+        if !purged.is_empty() {
+            let _ = self.store().vacuum();
+        }
+        Ok(purged)
+    }
+
     // ------------------------------------------------------------------
     // Erasure
     // ------------------------------------------------------------------
@@ -226,17 +292,25 @@ impl AppService {
         id: hragents_core::ids::ErasureRequestId,
     ) -> AppResult<ErasureRequest> {
         let now = UtcInstant::now();
-        let operator_id = self.require_reauth_pub()?.operator_id;
+        let (operator_id, actor) = {
+            let session = self.require_reauth_pub()?;
+            (session.operator_id, session.actor())
+        };
         let mut request = self.erasure_request(id)?;
         request.approve(operator_id, now)?;
-        self.store_mut().save_erasure_request(&request)?;
-        self.append_audit_pub(
-            "erasure.approved",
-            "erasure_request",
-            &request.id.to_string(),
-            serde_json::json!({"reauth": true}),
-            now,
-        )?;
+        let subject_id = request.id.to_string();
+        self.store_mut().transact(|tx| {
+            tx.save_erasure_request(&request)?;
+            tx.append_audit(
+                &actor,
+                "erasure.approved",
+                "erasure_request",
+                &subject_id,
+                serde_json::json!({"reauth": true}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(request)
     }
 
@@ -246,17 +320,25 @@ impl AppService {
         reason: &str,
     ) -> AppResult<ErasureRequest> {
         let now = UtcInstant::now();
-        let operator_id = self.require_active_pub()?.operator_id;
+        let (operator_id, actor) = {
+            let session = self.require_active_pub()?;
+            (session.operator_id, session.actor())
+        };
         let mut request = self.erasure_request(id)?;
         request.reject(operator_id, reason, now)?;
-        self.store_mut().save_erasure_request(&request)?;
-        self.append_audit_pub(
-            "erasure.rejected",
-            "erasure_request",
-            &request.id.to_string(),
-            serde_json::json!({"reason": reason}),
-            now,
-        )?;
+        let subject_id = request.id.to_string();
+        self.store_mut().transact(|tx| {
+            tx.save_erasure_request(&request)?;
+            tx.append_audit(
+                &actor,
+                "erasure.rejected",
+                "erasure_request",
+                &subject_id,
+                serde_json::json!({"reason": reason}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(request)
     }
 
@@ -268,7 +350,10 @@ impl AppService {
         id: hragents_core::ids::ErasureRequestId,
     ) -> AppResult<ErasureRequest> {
         let now = UtcInstant::now();
-        self.require_reauth_pub()?;
+        let (operator_id, actor) = {
+            let session = self.require_reauth_pub()?;
+            (session.operator_id, session.actor())
+        };
         let mut request = self.erasure_request(id)?;
         let today = BusinessDate::today();
         let hold = self
@@ -276,22 +361,104 @@ impl AppService {
             .list_retention_holds()?
             .into_iter()
             .find(|hold| hold.subject_id == request.subject_id && hold.blocks(today));
-        let plan = self
-            .store_mut()
-            .execute_erasure(&mut request, hold.as_ref())?;
-        self.append_audit_pub(
-            "erasure.executed",
-            "erasure_request",
-            &request.id.to_string(),
-            serde_json::json!({
-                "subject_id": request.subject_id,
-                "purged": plan.purge,
-                "retained": plan.retained,
-                "reauth": true,
-            }),
-            now,
-        )?;
+        // Collect document paths before the rows are deleted. The paths are
+        // queued in the same transaction as the purge; the drain deletes the
+        // encrypted blobs after commit and retries on the next unlock.
+        let document_paths: Vec<String> =
+            if request.subject_type == hragents_core::compliance::SubjectType::Candidate {
+                self.store()
+                    .list_documents(
+                        hragents_core::people::DocumentOwnerType::Candidate,
+                        &request.subject_id,
+                    )?
+                    .into_iter()
+                    .filter_map(|document| self.store().document_path(document.id).ok())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let document_count = document_paths.len();
+        let subject_id = request.subject_id.clone();
+        let request_id = request.id.to_string();
+        let plan = self.store_mut().transact(|tx| {
+            let plan = tx.execute_erasure(&mut request, operator_id, hold.as_ref())?;
+            if !document_paths.is_empty() {
+                tx.enqueue_effect(
+                    EFFECT_DELETE_DOCUMENTS,
+                    &serde_json::json!({
+                        "paths": document_paths,
+                        "request_id": request_id,
+                    }),
+                    now,
+                )?;
+            }
+            tx.append_audit(
+                &actor,
+                "erasure.executed",
+                "erasure_request",
+                &request_id,
+                serde_json::json!({
+                    "subject_id": subject_id,
+                    "purged": plan.purge,
+                    "retained": plan.retained,
+                    "documents_queued": document_count,
+                    "reauth": true,
+                }),
+                now,
+            )?;
+            Ok(plan)
+        })?;
+        let _ = plan;
+        let _ = self.store().vacuum();
+        let _ = self.drain_pending_effects(now);
         Ok(request)
+    }
+
+    /// Complete queued post-commit effects. Returns how many effects finished.
+    /// Blob paths are checked against the documents directory so a corrupted
+    /// outbox row cannot delete an arbitrary file.
+    pub fn drain_pending_effects(&mut self, now: UtcInstant) -> AppResult<usize> {
+        let effects = self.store().pending_effects()?;
+        let root = self
+            .documents_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.documents_dir.clone());
+        let mut completed = 0_usize;
+        for effect in effects {
+            if effect.kind != EFFECT_DELETE_DOCUMENTS {
+                continue;
+            }
+            let mut errors = Vec::new();
+            if let Some(paths) = effect
+                .payload
+                .get("paths")
+                .and_then(|value| value.as_array())
+            {
+                for path in paths.iter().filter_map(|value| value.as_str()) {
+                    let candidate = std::path::Path::new(path);
+                    let canonical = candidate
+                        .canonicalize()
+                        .unwrap_or_else(|_| candidate.to_path_buf());
+                    if !canonical.starts_with(&root) {
+                        errors.push(format!("{path}: outside the documents directory"));
+                        continue;
+                    }
+                    match std::fs::remove_file(candidate) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => errors.push(format!("{path}: {error}")),
+                    }
+                }
+            }
+            if errors.is_empty() {
+                self.store_mut().complete_effect(&effect.id, now)?;
+                completed += 1;
+            } else {
+                self.store_mut()
+                    .fail_effect(&effect.id, &errors.join("; "))?;
+            }
+        }
+        Ok(completed)
     }
 
     pub fn list_erasure_requests(&self) -> AppResult<Vec<ErasureRequest>> {

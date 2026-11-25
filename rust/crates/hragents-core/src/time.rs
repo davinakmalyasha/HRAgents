@@ -73,6 +73,20 @@ impl BusinessDate {
         Self(self.0 + chrono::Duration::days(days))
     }
 
+    pub fn start_of_month(self) -> Self {
+        Self(chrono::NaiveDate::from_ymd_opt(self.year(), self.month(), 1).expect("valid month"))
+    }
+
+    pub fn end_of_month(self) -> Self {
+        let next = if self.month() == 12 {
+            chrono::NaiveDate::from_ymd_opt(self.year() + 1, 1, 1)
+        } else {
+            chrono::NaiveDate::from_ymd_opt(self.year(), self.month() + 1, 1)
+        }
+        .expect("valid month");
+        Self(next - chrono::Duration::days(1))
+    }
+
     /// Working days in the calendar month, weekends only. Public holidays are
     /// operator-maintained and applied by the leave domain, not assumed here.
     pub fn working_days_in_month(self) -> u32 {

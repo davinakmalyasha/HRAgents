@@ -2,10 +2,8 @@ name: CI
 
 # Post-cut (Gate 5): the Python server product is deleted — source, tests,
 # migrations, packaging, and its CI. What remains is the desktop free edition
-# (rust/, gated by desktop.yml), the docs site (docs.yml), and the
-# server-independent surfaces below: the web dashboard's own gates, the
-# landing site, and the secrets scan. The OpenAPI drift check is gone with
-# the server; web/src/api/schema.d.ts is frozen.
+# (rust/, gated by desktop.yml), the docs site (docs.yml), the public landing
+# site, and the secrets scan. The old web dashboard was removed on 2026-11-23.
 
 on:
   push:
@@ -20,33 +18,6 @@ permissions:
   contents: read
 
 jobs:
-  web:
-    name: web
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: web/.nvmrc
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-        working-directory: web
-      - run: npm run lint
-        working-directory: web
-      - run: npm run format:check
-        working-directory: web
-      - run: npm run typecheck
-        working-directory: web
-      - run: npm run test
-        working-directory: web
-      - run: npm run build
-        working-directory: web
-      - run: npm run size
-        working-directory: web
-      - run: npm run build-storybook
-        working-directory: web
-
   landing:
     name: landing
     runs-on: ubuntu-latest

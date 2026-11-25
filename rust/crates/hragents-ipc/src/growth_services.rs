@@ -3,7 +3,7 @@
 //! Kept in a separate module so the core employee/hiring/payroll service file
 //! stays navigable. The methods use the same session, audit, and store rules.
 
-use super::{AppError, AppResult, AppService};
+use super::{AppError, AppResult, AppService, ApprovalDecision, ApprovalTarget};
 use hragents_core::documents::DocumentRequest;
 use hragents_core::error::DomainError;
 use hragents_core::growth::{Goal, ReviewAnswer, ReviewAssignment, ReviewCycle, ReviewForm};
@@ -316,6 +316,25 @@ impl AppService {
     ) -> AppResult<OffboardingPlan> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
+        let run = self.store().payroll_run(run_id)?;
+        if run.kind != hragents_core::payroll::PayrollKind::Final {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_FINAL_PAY_KIND",
+                "offboarding must link an approved FINAL payroll run",
+            )));
+        }
+        if run.status != hragents_core::payroll::RunStatus::Approved {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_FINAL_PAY_UNAPPROVED",
+                "the linked FINAL payroll run must be signed off first",
+            )));
+        }
+        if !run.lines.iter().any(|line| line.employee_id == employee_id) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_FINAL_PAY_EMPLOYEE",
+                "that FINAL payroll run does not include this employee",
+            )));
+        }
         let mut plan = self
             .store()
             .offboarding_plan_for(employee_id)?
@@ -385,6 +404,26 @@ impl AppService {
             serde_json::json!({"employee": employee.full_name, "type": request.document_type}),
             now,
         )?;
+        let subject_id = request.id.to_string();
+        self.open_approval(
+            ApprovalTarget {
+                kind: hragents_core::approvals::ApprovalKind::Document,
+                subject_type: "document_request",
+                subject_id: &subject_id,
+            },
+            format!(
+                "Verify {} for {}",
+                request.document_type, employee.full_name
+            ),
+            format!(
+                "Document request due {}",
+                due_on
+                    .map(|date| date.to_string())
+                    .unwrap_or_else(|| "—".into())
+            ),
+            hragents_core::approvals::Priority::Normal,
+            now,
+        )?;
         Ok(request)
     }
 
@@ -432,6 +471,7 @@ impl AppService {
 
     pub fn verify_document_request(&mut self, id: DocumentRequestId) -> AppResult<DocumentRequest> {
         let now = UtcInstant::now();
+        let operator_id = self.require_active_pub()?.operator_id;
         let actor_name = self.require_active_pub()?.operator_name.clone();
         let mut request = self.document_request(id)?;
         request.verify(actor_name)?;
@@ -443,6 +483,20 @@ impl AppService {
             serde_json::json!({}),
             now,
         )?;
+        let subject_id = request.id.to_string();
+        self.close_approval(
+            ApprovalTarget {
+                kind: hragents_core::approvals::ApprovalKind::Document,
+                subject_type: "document_request",
+                subject_id: &subject_id,
+            },
+            ApprovalDecision {
+                approve: true,
+                note: "document verified",
+                operator_id,
+            },
+            now,
+        )?;
         Ok(request)
     }
 
@@ -452,17 +506,38 @@ impl AppService {
         reason: &str,
     ) -> AppResult<DocumentRequest> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        let operator_id = self.require_active_pub()?.operator_id;
+        let actor = self.require_active_pub()?.actor();
         let mut request = self.document_request(id)?;
         request.reject(reason)?;
-        self.store_mut().save_document_request(&request)?;
-        self.append_audit_pub(
-            "document_request.rejected",
-            "document_request",
-            &request.id.to_string(),
-            serde_json::json!({"reason": reason}),
-            now,
-        )?;
+        let subject_id = request.id.to_string();
+        self.store_mut().transact(|tx| {
+            tx.save_document_request(&request)?;
+            tx.append_audit(
+                &actor,
+                "document_request.rejected",
+                "document_request",
+                &subject_id,
+                serde_json::json!({"reason": reason}),
+                now,
+            )?;
+            super::close_approval_in(
+                tx,
+                &actor,
+                ApprovalTarget {
+                    kind: hragents_core::approvals::ApprovalKind::Document,
+                    subject_type: "document_request",
+                    subject_id: &subject_id,
+                },
+                ApprovalDecision {
+                    approve: false,
+                    note: reason,
+                    operator_id,
+                },
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(request)
     }
 }

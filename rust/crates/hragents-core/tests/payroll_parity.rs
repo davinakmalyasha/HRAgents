@@ -753,6 +753,20 @@ fn monthly_full_matches_python() {
 }
 
 #[test]
+fn thr_absence_proration_is_explicit() {
+    let tables = thr_tables();
+    let mut input = monthly_input(EmployeeId::new(), "12000000", "0", 22, 2, 0, 30);
+    input.thr_absence_proration = false;
+    let (full, _) = compute_thr_line(&input, None, &tables, day()).unwrap();
+    input.thr_absence_proration = true;
+    let (prorated, _) = compute_thr_line(&input, None, &tables, day()).unwrap();
+    assert!(
+        full.base_salary > prorated.base_salary,
+        "absence must not reduce THR unless the policy explicitly says so"
+    );
+}
+
+#[test]
 fn thr_full_matches_python() {
     let cases: Vec<ThrFullCase> = serde_json::from_str(include_str!(
         "../../../../parity/fixtures/payroll_thr_full.json"
@@ -774,6 +788,9 @@ fn thr_full_matches_python() {
         input.other_deductions = Money::parse(&case.other_deductions).unwrap();
         input.loan_deduction = Money::parse(&case.loan_deduction).unwrap();
         input.note = case.note.clone();
+        // The frozen Python oracle prorated THR by absence. New inputs default
+        // to no proration; this case preserves the historical contract.
+        input.thr_absence_proration = true;
         let (computed, _) = compute_thr_line(&input, None, &tables, day()).unwrap();
         assert_line(&computed, &case.expected, &case.name);
     }

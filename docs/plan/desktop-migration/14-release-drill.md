@@ -41,14 +41,38 @@ Run on a fresh VM snapshot per OS (Windows 11 / 10 22H2, macOS 13+, Ubuntu
 - [ ] Installer size ≤35 MB (target 22–30 MB); no full WebView2 runtime payload.
 - [ ] Windows: WebView2 `embedBootstrapper` path — offline VM shows guidance, online VM downloads Evergreen.
 - [ ] First-run wizard works offline: language → company → first operator → key created → data location → demo data → providers (skip = offline mode). Note the key path on the final screen.
-- [ ] Data lands in the OS root only (`%LOCALAPPDATA%\HRAgents`, `~/Library/Application Support/com.hragents.desktop`, `~/.local/share/hragents`).
+- [ ] Data lands in the OS root only (`%LOCALAPPDATA%\com.hragents.desktop`, `~/Library/Application Support/com.hragents.desktop`, `~/.local/share/hragents`).
 - [ ] Second launch focuses the running instance and exits 0 (single-instance; no second DB writer).
 - [ ] Cold start ≤1.5 s, first paint ≤500 ms on 4-core/8 GB SSD reference.
 - [ ] Uninstall keeps data by default and prints the path; destructive mode needs checkbox + typed confirmation + recovery key.
 
+### 2a. Recorded packaged drill — 2026-11-25 (host, not a clean VM)
+
+Run against the NSIS installer on this Windows host; the existing
+`%LOCALAPPDATA%\com.hragents.desktop` was backed up first and restored after the
+drill. The installed copy was removed afterwards.
+
+| Item | Recorded |
+|---|---|
+| Installer | `HRAgents_0.1.0_x64-setup.exe`, 8,200,479 bytes (7.82 MiB) |
+| Installer SHA-256 | `E301C3252E51554AE79E018C75FFEBA78C24AD121B4B001611226F60BFEAD23C` |
+| Install | silent NSIS `/S` to `D:\hragents-drill-install`, exit 0 |
+| Starting data | real v10 fixture: `user_version 10`, 10 `schema_migrations`, 1 employee (Ayu Lestari), 1 public holiday, 1 leave balance, 1 compensation |
+| Login after upgrade | `rina` signed in; schema upgraded to 12; employee roster retained |
+| Backup set | `D:\hragents-drill\backup.hrbackup`, 746 KiB, SHA-256 `32DAB0BAD8E2512FBE512F7DAA82E9D21292B65A3725F7144148B09819CA1F0F`; members `manifest.json`, `hragents.db`, `hragents.keys.json`; `key_included=false`, `keys_included=true` |
+| Lock/unlock | manual `Ctrl+Shift+L`, password unlock |
+| Restore | recovery-screen restore from the backup set, manifest hash check, pre-restore snapshot written, Reload, re-login as `rina` |
+| Post-drill vault | `schema=12 employees=1 holidays=1 compensations=1 leave_balances=1 audit=6 integrity=ok` via `inspect_vault` |
+| Uninstall | silent uninstall, exit 0, install directory removed; data directory left in place |
+| Evidence | `D:\hragents-drill\results\01-after-v10-login.png` … `07-after-restore-login.png`, `result.txt` (`DRILL_OK`) |
+
+This is host evidence for the upgrade/backup/restore path, not the clean-VM
+checklist above; OS-image items, second-instance focus, and elevation checks
+remain open.
+
 ## 3. Backup / restore drill
 
-- [ ] Trigger each backup kind: first run, daily (keep 7), before update/restore/rekey/erasure, manual `.hrbackup` export. Every database backup is encrypted; copy the key and documents separately.
+- [ ] Trigger each backup path: first run, before update/restore/rekey/erasure, manual `.hrbackup` export. Automatic backup remains scheduled work; do not claim a keep-7 cadence until it is implemented.
 - [ ] Verify at creation: `rusqlite::backup` copy integrity; sealed `.hrbackup` manifest (schema, counts, audit head, SHA-256).
 - [ ] Restore rehearsal (never merges): verify signature/hash/schema → password (+ recovery key if foreign) → snapshot current DB → restore to temp → verify audit → atomic swap → restart.
 - [ ] Confirm accounts and audit history survive restore; audit verifies after restart.
@@ -57,8 +81,8 @@ Run on a fresh VM snapshot per OS (Windows 11 / 10 22H2, macOS 13+, Ubuntu
 
 Tauri cannot downgrade in place (§05). Rehearse the supported path:
 
-1. Install signed build N−1, create data, back up.
-2. Install signed build N (migration runs: backup first → migrate in one transaction → `quick_check` → audit verify).
+1. Install build N−1, create data, back up.
+2. Install build N (migration runs: backup first → migrate in one transaction → `quick_check` → audit verify).
 3. Simulate a failed migration; confirm automatic restore of the pre-update backup and relaunch of the cached previous installer from `updates/cache/` (kept 7 days).
 4. Manual “Roll back”: reinstall cached N−1, restore pre-update backup, re-verify audit.
 5. Confirm a newer-schema DB refuses to open on the older binary (no silent downgrade).
@@ -90,8 +114,10 @@ Tauri cannot downgrade in place (§05). Rehearse the supported path:
   journal or `hragents.db.pre-rotate` file may remain. Repeat after killing the
   process mid-rotation: the next launch must resume and audit the recovery.
 - [x] **Full backup set.** Settings/CLI produce a `.hrbackup` ZIP with the
-  encrypted database, encrypted documents, key file, and a SHA-256 manifest.
-  `restore-set` verifies every hash and the audit count before swapping.
+  encrypted database, encrypted documents, the password-bound key vault, and a
+  SHA-256 manifest. The raw install key is never included; a backup requires the
+  vault and a recovery key. `restore-set` verifies every hash and the audit count
+  before swapping.
 - [ ] Run this drill green on a clean Windows 11 machine (install, first run,
   second-instance focus, backup/restore, uninstall-keeps-data).
 - [x] Confirm diagnostic bundles contain no PII/secrets: `hragents-cli diag`

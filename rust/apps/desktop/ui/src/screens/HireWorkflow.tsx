@@ -13,6 +13,7 @@ import type {
   Application,
   Candidate,
   CandidateMessage,
+  Employee,
   FeedbackReport,
   InterviewSlot,
   Offer,
@@ -25,6 +26,15 @@ function message(caught: unknown): string {
     return String((caught as { message: unknown }).message);
   }
   return String(caught);
+}
+
+function downloadText(filename: string, text: string, mime: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 function toLocalInput(instant: string): string {
@@ -127,7 +137,21 @@ export function ScheduleSection({
                       </button>
                     ) : null}
                     {proposal.status === "confirmed" && proposal.confirmed_index === index ? (
-                      <StatusPill tone="ok" label="confirmed" />
+                      <>
+                        <StatusPill tone="ok" label="confirmed" />
+                        <button
+                          className="btn sm"
+                          disabled={busy}
+                          onClick={() =>
+                            act(async () => {
+                              const ics = await command<string>("interview_ics", { proposal_id: proposal.id });
+                              downloadText(`interview-${proposal.id.slice(0, 8)}.ics`, ics, "text/calendar");
+                            })
+                          }
+                        >
+                          <CalendarDays size={13} /> Calendar file
+                        </button>
+                      </>
                     ) : null}
                   </div>
                 ))}
@@ -265,6 +289,7 @@ export function OfferSection({
   const [open, setOpen] = useState(false);
   const [approveOpen, setApproveOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [hired, setHired] = useState<string | null>(null);
 
   const offers = useQuery({
     queryKey: ["offers", application.id],
@@ -353,7 +378,24 @@ export function OfferSection({
                     </button>
                   </>
                 ) : null}
+                {offer.status === "accepted" ? (
+                  <button
+                    className="btn sm primary"
+                    disabled={busy}
+                    onClick={() =>
+                      act(async () => {
+                        const employee = await command<Employee>("onboard_accepted_offer", { offer_id: offer.id });
+                        setHired(employee.full_name);
+                        await queryClient.invalidateQueries({ queryKey: ["employees"] });
+                        await queryClient.invalidateQueries({ queryKey: ["onboarding"] });
+                      })
+                    }
+                  >
+                    Create employee record
+                  </button>
+                ) : null}
               </div>
+              {hired ? <div className="small" style={{ color: "var(--success)", marginTop: 6 }}>{hired} is now in People with an onboarding plan.</div> : null}
               {approveOpen ? (
                 <ApproveOfferDialog
                   offer={offer}
@@ -600,9 +642,24 @@ export function MessageSection({
                 </button>
               ) : null}
               {item.status === "queued" ? (
-                <button className="btn sm" style={{ marginTop: 8 }} disabled={busy} onClick={() => act(() => command("mark_message_sent", { message_id: item.id }))}>
-                  <Send size={13} /> Mark sent
-                </button>
+                <>
+                  <button
+                    className="btn sm"
+                    style={{ marginTop: 8 }}
+                    disabled={busy}
+                    onClick={() =>
+                      act(async () => {
+                        const url = await command<string>("message_mailto", { message_id: item.id });
+                        window.location.href = url;
+                      })
+                    }
+                  >
+                    <Mail size={13} /> Open mail app
+                  </button>
+                  <button className="btn sm" style={{ marginTop: 8, marginLeft: 6 }} disabled={busy} onClick={() => act(() => command("mark_message_sent", { message_id: item.id }))}>
+                    <Send size={13} /> Mark sent
+                  </button>
+                </>
               ) : null}
             </div>
           ))}

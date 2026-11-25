@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -11,9 +11,11 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { businessToday, command, formatDate, formatDays } from "../api";
+import { businessToday, command, formatDate, formatDays, formatIdr } from "../api";
 import type {
   AttendanceFinding,
+  Compensation,
+  Contract,
   DocumentHealth,
   Employee,
   LeaveBalance,
@@ -22,16 +24,18 @@ import type {
   LeaveView,
   OnboardingPlan,
 } from "../types";
-import { Avatar, EmptyState, ErrorBox, Field, Modal, StatusPill } from "../components/ui";
+import { Avatar, EmptyState, ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
+import { VirtualList } from "../components/VirtualList";
 import { GrowthTab, OffboardingTab } from "./PeopleGrowth";
 import { DocumentRequests, DocumentVault } from "./Documents";
 
 type Tab = "overview" | "onboarding" | "leave" | "growth" | "offboarding" | "documents";
 
-export function People() {
+export function People({ focusId }: { focusId?: string }) {
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
   const [error, setError] = useState<string | null>(null);
 
@@ -40,6 +44,13 @@ export function People() {
     const list = employees.data ?? [];
     return list.find((employee) => employee.id === selectedId) ?? list[0] ?? null;
   }, [employees.data, selectedId]);
+
+  useEffect(() => {
+    if (focusId && (employees.data ?? []).some((employee) => employee.id === focusId)) {
+      setSelectedId(focusId);
+      setTab("overview");
+    }
+  }, [focusId, employees.data]);
 
   const onboarding = useQuery({
     queryKey: ["onboarding", active?.id],
@@ -69,13 +80,17 @@ export function People() {
             <h2>Directory</h2>
             <span className="sub">{(employees.data ?? []).length} people</span>
           </div>
-          <div className="scroll-list">
-            {(employees.data ?? []).length === 0 ? (
-              <EmptyState title="No employees yet" body="Add the first person to open a record and start onboarding." />
-            ) : (
-              (employees.data ?? []).map((employee) => (
+          {(employees.data ?? []).length === 0 ? (
+            <EmptyState title="No employees yet" body="Add the first person to open a record and start onboarding." />
+          ) : (
+            <VirtualList
+              items={employees.data ?? []}
+              getKey={(employee) => employee.id}
+              ariaLabel="Employee directory"
+              height={520}
+              estimateSize={58}
+              renderRow={(employee) => (
                 <button
-                  key={employee.id}
                   className="list-row"
                   style={{
                     width: "100%",
@@ -97,9 +112,9 @@ export function People() {
                   </span>
                   <ChevronRight size={15} className="faint" />
                 </button>
-              ))
-            )}
-          </div>
+              )}
+            />
+          )}
         </section>
 
         <section className="card">
@@ -125,6 +140,9 @@ export function People() {
                     </div>
                   </div>
                   <div style={{ marginLeft: "auto", textAlign: "right" }}>
+                    <button className="btn sm" style={{ marginBottom: 8 }} onClick={() => setEditOpen(true)}>
+                      Edit record
+                    </button>
                     <div className="faint small">Payroll profile</div>
                     <div style={{ fontWeight: 600 }}>
                       {active.jkk_risk_class ? `JKK class ${active.jkk_risk_class}` : "JKK not set"}
@@ -179,6 +197,19 @@ export function People() {
         </section>
       </div>
 
+      {editOpen && active ? (
+        <EditEmployeeDialog
+          employee={active}
+          onClose={() => setEditOpen(false)}
+          onSaved={async () => {
+            setEditOpen(false);
+            await queryClient.invalidateQueries({ queryKey: ["employees"] });
+            await queryClient.invalidateQueries({ queryKey: ["document-health"] });
+            await queryClient.invalidateQueries({ queryKey: ["today"] });
+          }}
+        />
+      ) : null}
+
       {createOpen ? (
         <CreateEmployeeDialog
           onClose={() => setCreateOpen(false)}
@@ -196,7 +227,26 @@ export function People() {
 }
 
 function Overview({ employee }: { employee: Employee }) {
+  const queryClient = useQueryClient();
   const month = businessToday().slice(0, 7);
+  const [kind, setKind] = useState<Contract["kind"]>("permanent");
+  const [start, setStart] = useState(employee.hire_date);
+  const [end, setEnd] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const contracts = useQuery({
+    queryKey: ["contracts", employee.id],
+    queryFn: () => command<Contract[]>("list_contracts", { employee_id: employee.id }),
+  });
+  const compensation = useQuery({
+    queryKey: ["compensation", employee.id],
+    queryFn: () => command<Compensation[]>("list_compensations", { employee_id: employee.id }),
+  });
+  const [base, setBase] = useState("");
+  const [fixed, setFixed] = useState("0");
+  const [variable, setVariable] = useState("0");
+  const [effective, setEffective] = useState(businessToday());
+  const latestComp = compensation.data?.[0] ?? null;
   const findings = useQuery({
     queryKey: ["attendance-findings", employee.id, month],
     queryFn: () => command<AttendanceFinding[]>("attendance_findings", {
@@ -209,6 +259,66 @@ function Overview({ employee }: { employee: Employee }) {
     queryKey: ["document-health"],
     queryFn: () => command<DocumentHealth>("document_health"),
   });
+  async function saveCompensation(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const rupiah = (value: string) => Math.round(Number(value || 0) * 100);
+      await command<Compensation>("set_compensation", {
+        input: {
+          employee_id: employee.id,
+          effective_from: effective,
+          base_salary: rupiah(base),
+          fixed_allowances: rupiah(fixed),
+          variable_allowances: rupiah(variable),
+        },
+      });
+      setBase("");
+      await queryClient.invalidateQueries({ queryKey: ["compensation", employee.id] });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createContract(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command<Contract>("create_contract", {
+        input: {
+          employee_id: employee.id,
+          kind,
+          start_date: start,
+          end_date: end || null,
+        },
+      });
+      setEnd("");
+      await queryClient.invalidateQueries({ queryKey: ["contracts", employee.id] });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function terminateContract(contract: Contract) {
+    if (!window.confirm(`Terminate this contract from ${businessToday()}?`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await command("terminate_contract", { contract_id: contract.id, on: businessToday() });
+      await queryClient.invalidateQueries({ queryKey: ["contracts", employee.id] });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="grid" style={{ gap: 18 }}>
       <div className="detail-grid">
@@ -223,6 +333,61 @@ function Overview({ employee }: { employee: Employee }) {
         <Fact k="BPJS Kesehatan" v={employee.bpjs_kesehatan_no ?? "Not set"} />
         <Fact k="BPJS Ketenagakerjaan" v={employee.bpjs_ketenagakerjaan_no ?? "Not set"} />
       </div>
+      <section className="card card-pad">
+        <div style={{ fontWeight: 620, marginBottom: 6 }}>Compensation</div>
+        {latestComp ? (
+          <div className="detail-grid">
+            <Fact k="Effective from" v={formatDate(latestComp.effective_from)} />
+            <Fact k="Base salary" v={formatIdr(latestComp.base_salary)} />
+            <Fact k="Fixed allowances" v={formatIdr(latestComp.fixed_allowances)} />
+            <Fact k="Variable allowances" v={formatIdr(latestComp.variable_allowances)} />
+          </div>
+        ) : (
+          <div className="small muted">No compensation recorded. Payroll will refuse to guess it.</div>
+        )}
+        <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={saveCompensation}>
+          <label className="small">Base (Rp)<input type="number" min="0" value={base} onChange={(event) => setBase(event.target.value)} placeholder="10000000" style={{ width: 130 }} required /></label>
+          <label className="small">Fixed (Rp)<input type="number" min="0" value={fixed} onChange={(event) => setFixed(event.target.value)} style={{ width: 110 }} /></label>
+          <label className="small">Variable (Rp)<input type="number" min="0" value={variable} onChange={(event) => setVariable(event.target.value)} style={{ width: 110 }} /></label>
+          <label className="small">Effective<input type="date" value={effective} onChange={(event) => setEffective(event.target.value)} required /></label>
+          <button className="btn sm" type="submit" disabled={busy}>Save compensation</button>
+        </form>
+      </section>
+
+      <section className="card card-pad">
+        <div style={{ fontWeight: 620, marginBottom: 6 }}>Contracts</div>
+        {(contracts.data ?? []).length === 0 ? (
+          <div className="small muted">No contract on file.</div>
+        ) : (
+          <div className="grid" style={{ gap: 6 }}>
+            {(contracts.data ?? []).map((contract) => (
+              <div className="row" key={contract.id} style={{ gap: 8, flexWrap: "wrap" }}>
+                <span className="pill">{contract.kind.replaceAll("_", " ")}</span>
+                <span className="small">{formatDate(contract.start_date)} → {contract.end_date ? formatDate(contract.end_date) : "open"}</span>
+                <StatusPill tone={contract.status === "active" ? "ok" : contract.status === "terminated" ? "bad" : "neutral"} label={contract.status} />
+                {contract.status === "active" ? (
+                  <button className="btn ghost sm" disabled={busy} onClick={() => terminateContract(contract)}>Terminate</button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+        <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={createContract}>
+          <label className="small">Kind
+            <select value={kind} onChange={(event) => setKind(event.target.value as Contract["kind"])}>
+              <option value="permanent">permanent</option>
+              <option value="fixed_term">fixed term</option>
+              <option value="probation">probation</option>
+              <option value="intern">intern</option>
+            </select>
+          </label>
+          <label className="small">Start<input type="date" value={start} onChange={(event) => setStart(event.target.value)} required /></label>
+          <label className="small">End<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
+          <button className="btn sm" type="submit" disabled={busy}>Add contract</button>
+        </form>
+        {error ? <div className="small" style={{ color: "var(--danger)", marginTop: 6 }}>{error}</div> : null}
+      </section>
+
       {(findings.data ?? []).length > 0 ? (
         <section className="card card-pad">
           <div style={{ fontWeight: 620, marginBottom: 6 }}>Attendance this month</div>
@@ -360,10 +525,14 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
   const [start, setStart] = useState(businessToday());
   const [end, setEnd] = useState(businessToday());
   const [reason, setReason] = useState("");
+  const [halfDay, setHalfDay] = useState<"none" | "start" | "end" | "single">("none");
   const [leaveTypeId, setLeaveTypeId] = useState("");
+  const [newType, setNewType] = useState("");
+  const [newTypeDays, setNewTypeDays] = useState("12");
+  const [newTypePaid, setNewTypePaid] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const year = new Date().getFullYear();
+  const year = Number(businessToday().slice(0, 4));
   const types = useQuery({ queryKey: ["leave-types"], queryFn: () => command<LeaveType[]>("list_leave_types") });
   const balances = useQuery({
     queryKey: ["leave-balances", year],
@@ -410,6 +579,8 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
           end_date: end,
           days_x2: Math.round(Number(days) * 2),
           reason,
+          half_day_start: halfDay === "start" || halfDay === "single",
+          half_day_end: halfDay === "end" || halfDay === "single",
         },
       });
       setReason("");
@@ -421,14 +592,34 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
     }
   }
 
+  async function createType(event: React.FormEvent) {
+    event.preventDefault();
+    if (!newType.trim()) return;
+    setBusy(true);
+    onError(null);
+    try {
+      await command("create_leave_type", { name: newType, days: Number(newTypeDays), paid: newTypePaid });
+      setNewType("");
+      await queryClient.invalidateQueries({ queryKey: ["leave-types"] });
+    } catch (caught) {
+      onError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function decide(request: LeaveRequest, approve: boolean) {
+    const note = approve
+      ? "approved by HR"
+      : window.prompt("Why is this leave being rejected? (min 5 characters)") ?? "";
+    if (!approve && note.trim().length < 5) return;
     setBusy(true);
     onError(null);
     try {
       await command<LeaveView>("decide_leave", {
         request_id: request.id,
         approve,
-        note: approve ? "approved by HR" : "team coverage unavailable",
+        note,
       });
       await refresh();
     } catch (caught) {
@@ -440,6 +631,24 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
 
   return (
     <div className="grid" style={{ gap: 18 }}>
+      <section className="card card-pad">
+        <div style={{ fontWeight: 620 }}>Leave types</div>
+        <div className="small muted">A fresh install has none; create the company's leave categories first.</div>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+          {(types.data ?? []).map((type) => (
+            <span className="pill" key={type.id}>{type.name} · {type.annual_quota_x2 / 2} days · {type.paid === false ? "unpaid" : "paid"}</span>
+          ))}
+        </div>
+        <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }} onSubmit={createType}>
+          <input value={newType} onChange={(event) => setNewType(event.target.value)} placeholder="Leave type name" aria-label="New leave type name" style={{ flex: 1, minWidth: 180 }} />
+          <input type="number" min="1" max="365" value={newTypeDays} onChange={(event) => setNewTypeDays(event.target.value)} aria-label="Annual days" style={{ width: 90 }} />
+          <label className="row small" style={{ gap: 6 }}>
+            <input type="checkbox" checked={newTypePaid} onChange={(event) => setNewTypePaid(event.target.checked)} />
+            Paid
+          </label>
+          <button className="btn sm" type="submit" disabled={busy || !newType.trim()}>Add type</button>
+        </form>
+      </section>
       <div>
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
           <div style={{ fontWeight: 620 }}>Balances · {year}</div>
@@ -494,6 +703,14 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
           <Field label="Reason" span>
             <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Family event" required />
           </Field>
+          <Field label="Half day">
+            <select value={halfDay} onChange={(event) => setHalfDay(event.target.value as typeof halfDay)}>
+              <option value="none">Full day(s)</option>
+              <option value="single">Single half day</option>
+              <option value="start">Half day at start</option>
+              <option value="end">Half day at end</option>
+            </select>
+          </Field>
         </div>
         <div className="row">
           <button className="btn primary" type="submit" disabled={busy || !effectiveType || !reason}>
@@ -545,6 +762,126 @@ function Fact({ k, v }: { k: string; v: string }) {
       <div className="k">{k}</div>
       <div className="v">{v}</div>
     </div>
+  );
+}
+
+function EditEmployeeDialog({
+  employee,
+  onClose,
+  onSaved,
+}: {
+  employee: Employee;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [fullName, setFullName] = useState(employee.full_name);
+  const [employeeNo, setEmployeeNo] = useState(employee.employee_no);
+  const [title, setTitle] = useState(employee.job_title);
+  const [unit, setUnit] = useState(employee.org_unit);
+  const [email, setEmail] = useState(employee.email ?? "");
+  const [phone, setPhone] = useState(employee.phone ?? "");
+  const [status, setStatus] = useState(employee.status);
+  const [hireDate, setHireDate] = useState(employee.hire_date);
+  const [endDate, setEndDate] = useState(employee.end_date ?? "");
+  const [birthDate, setBirthDate] = useState(employee.birth_date ?? "");
+  const [ptkp, setPtkp] = useState(employee.ptkp_status ?? "TK/0");
+  const [dependents, setDependents] = useState(String(employee.dependents));
+  const [jkk, setJkk] = useState(String(employee.jkk_risk_class ?? 1));
+  const [npwp, setNpwp] = useState(employee.npwp ?? "");
+  const [bankName, setBankName] = useState(employee.bank_name ?? "");
+  const [bankAccount, setBankAccount] = useState(employee.bank_account ?? "");
+  const [bpjsKes, setBpjsKes] = useState(employee.bpjs_kesehatan_no ?? "");
+  const [bpjsTk, setBpjsTk] = useState(employee.bpjs_ketenagakerjaan_no ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command<Employee>("update_employee", {
+        employee_id: employee.id,
+        input: {
+          version: employee.version,
+          employee_no: employeeNo,
+          full_name: fullName,
+          preferred_name: employee.preferred_name,
+          email: email || null,
+          phone: phone || null,
+          job_title: title,
+          org_unit: unit,
+          manager_id: employee.manager_id,
+          status,
+          hire_date: hireDate,
+          end_date: endDate || null,
+          birth_date: birthDate || null,
+          ptkp_status: ptkp || null,
+          dependents: Number(dependents),
+          jkk_risk_class: jkk ? Number(jkk) : null,
+          npwp: npwp || null,
+          bank_name: bankName || null,
+          bank_account: bankAccount || null,
+          bpjs_kesehatan_no: bpjsKes || null,
+          bpjs_ketenagakerjaan_no: bpjsTk || null,
+        },
+      });
+      await onSaved();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`Edit ${employee.full_name}`}
+      subtitle="Correct contact, employment, payroll, and statutory identity fields. Every change is audited."
+      onClose={onClose}
+      wide
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn primary" form="edit-employee-form" type="submit" disabled={busy || !fullName || !title || (status === "exited" && !endDate)}>
+            {busy ? "Saving…" : "Save changes"}
+          </button>
+        </>
+      }
+    >
+      <form id="edit-employee-form" className="form-grid" onSubmit={submit}>
+        <Field label="Employee number"><input value={employeeNo} onChange={(event) => setEmployeeNo(event.target.value)} required /></Field>
+        <Field label="Full name"><input value={fullName} onChange={(event) => setFullName(event.target.value)} required /></Field>
+        <Field label="Job title"><input value={title} onChange={(event) => setTitle(event.target.value)} required /></Field>
+        <Field label="Org unit"><input value={unit} onChange={(event) => setUnit(event.target.value)} required /></Field>
+        <Field label="Email"><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></Field>
+        <Field label="Phone"><input value={phone} onChange={(event) => setPhone(event.target.value)} /></Field>
+        <Field label="Status">
+          <select value={status} onChange={(event) => setStatus(event.target.value as Employee["status"])}>
+            <option value="active">active</option>
+            <option value="probation">probation</option>
+            <option value="notice">notice</option>
+            <option value="exited">exited</option>
+          </select>
+        </Field>
+        <Field label="Hire date"><input type="date" value={hireDate} onChange={(event) => setHireDate(event.target.value)} required /></Field>
+        <Field label="End date" hint="Required when the status is exited."><input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} /></Field>
+        <Field label="Birth date"><input type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} /></Field>
+        <Field label="PTKP status" hint="TK/0, K/1, K/2, …"><input value={ptkp} onChange={(event) => setPtkp(event.target.value)} /></Field>
+        <Field label="Dependents"><input type="number" min="0" max="3" value={dependents} onChange={(event) => setDependents(event.target.value)} /></Field>
+        <Field label="JKK risk class">
+          <select value={jkk} onChange={(event) => setJkk(event.target.value)}>
+            {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>Class {value}</option>)}
+          </select>
+        </Field>
+        <Field label="NPWP"><input value={npwp} onChange={(event) => setNpwp(event.target.value)} /></Field>
+        <Field label="Bank"><input value={bankName} onChange={(event) => setBankName(event.target.value)} /></Field>
+        <Field label="Bank account"><input value={bankAccount} onChange={(event) => setBankAccount(event.target.value)} /></Field>
+        <Field label="BPJS Kesehatan"><input value={bpjsKes} onChange={(event) => setBpjsKes(event.target.value)} /></Field>
+        <Field label="BPJS Ketenagakerjaan"><input value={bpjsTk} onChange={(event) => setBpjsTk(event.target.value)} /></Field>
+        {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}
+      </form>
+    </Modal>
   );
 }
 

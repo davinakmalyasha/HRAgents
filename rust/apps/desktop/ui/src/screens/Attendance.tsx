@@ -40,8 +40,13 @@ export function Attendance() {
   const [outTime, setOutTime] = useState("17:00");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [shiftName, setShiftName] = useState("Office");
+  const [shiftStart, setShiftStart] = useState("08:00");
+  const [shiftEnd, setShiftEnd] = useState("17:00");
+  const [grace, setGrace] = useState("10");
+  const [shiftBusy, setShiftBusy] = useState(false);
   const summary = useQuery({
-    queryKey: ["attendance-summary", employeeId],
+    queryKey: ["attendance-summary", employeeId, date.slice(0, 7), shifts.data?.[0]?.id],
     queryFn: () =>
       command<AttendanceSummary>("attendance_summary", {
         employee_id: employeeId,
@@ -51,6 +56,27 @@ export function Attendance() {
       }),
     enabled: Boolean(employeeId && shifts.data?.length),
   });
+
+  async function createShift(event: React.FormEvent) {
+    event.preventDefault();
+    setShiftBusy(true);
+    setError(null);
+    try {
+      await command("create_shift", {
+        name: shiftName,
+        start_minute: minutes(shiftStart),
+        end_minute: minutes(shiftEnd),
+        grace_minutes: Number(grace),
+        workdays_mask: 31,
+      });
+      setSaved(true);
+      await shifts.refetch();
+    } catch (caught) {
+      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+    } finally {
+      setShiftBusy(false);
+    }
+  }
 
   async function save() {
     setError(null);
@@ -81,6 +107,26 @@ export function Attendance() {
       </div>
       <div className="grid two-col">
         <section className="card card-pad">
+          <h2><Clock size={15} /> Shifts</h2>
+          <div className="small muted" style={{ marginBottom: 10 }}>
+            A fresh install has none. Attendance cannot compute lateness or overtime without a shift.
+          </div>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            {(shifts.data ?? []).map((shift) => (
+              <span className="pill" key={shift.id}>{shift.name} · {String(Math.floor(shift.start_minute / 60)).padStart(2, "0")}:{String(shift.start_minute % 60).padStart(2, "0")}–{String(Math.floor(shift.end_minute / 60)).padStart(2, "0")}:{String(shift.end_minute % 60).padStart(2, "0")}</span>
+            ))}
+          </div>
+          <form className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={createShift}>
+            <label className="small">Name<input value={shiftName} onChange={(event) => setShiftName(event.target.value)} style={{ width: 130 }} /></label>
+            <label className="small">Start<input type="time" value={shiftStart} onChange={(event) => setShiftStart(event.target.value)} /></label>
+            <label className="small">End<input type="time" value={shiftEnd} onChange={(event) => setShiftEnd(event.target.value)} /></label>
+            <label className="small">Grace (min)<input type="number" min="0" max="120" value={grace} onChange={(event) => setGrace(event.target.value)} style={{ width: 80 }} /></label>
+            <button className="btn sm" type="submit" disabled={shiftBusy || !shiftName.trim()}>{shiftBusy ? "Adding…" : "Add shift"}</button>
+          </form>
+        </section>
+      </div>
+      <div className="grid two-col" style={{ marginTop: 16 }}>
+        <section className="card card-pad">
           <h2><Clock size={15} /> Record check-in</h2>
           <label className="small">Employee
             <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
@@ -95,7 +141,7 @@ export function Attendance() {
             <label className="small">In <input type="time" value={inTime} onChange={(e) => setInTime(e.target.value)} /></label>
             <label className="small">Out <input type="time" value={outTime} onChange={(e) => setOutTime(e.target.value)} /></label>
           </div>
-          <div className="small faint">Shifts: {(shifts.data ?? []).map((s) => s.name).join(", ") || "none yet — create one in Settings"}</div>
+          <div className="small faint">Shifts: {(shifts.data ?? []).map((s) => s.name).join(", ") || "none yet — add one above"}</div>
           {error ? <ErrorBox>{error}</ErrorBox> : null}
           {saved ? <div className="pill ok">Saved</div> : null}
           <button className="btn primary" onClick={save} disabled={!employeeId}>Save check-in</button>
