@@ -60,7 +60,11 @@ try {
       "playwright.packaged.config.ts",
     ],
     {
-      env: { ...process.env, HRAGENTS_CDP_URL: `http://127.0.0.1:${port}` },
+      env: {
+        ...process.env,
+        HRAGENTS_CDP_URL: `http://127.0.0.1:${port}`,
+        HRAGENTS_E2E_DATA_DIR: dataDir,
+      },
       stdio: "inherit",
     },
   );
