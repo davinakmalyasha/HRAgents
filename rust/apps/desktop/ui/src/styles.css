@@ -332,10 +332,15 @@ a {
 
 .card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 13px 18px;
   border-bottom: 1px solid var(--line);
+}
+
+.card-head > * {
+  min-width: 0;
 }
 
 .card-head h2,
