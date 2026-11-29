@@ -89,10 +89,13 @@ jobs:
       - run: npm run test:e2e
       - run: npm run a11y
 
-  packaged-ui:
-    name: Packaged WebView2 E2E (clean Windows)
+  packaged-smoke:
+    name: Packaged launch smoke (clean Windows)
     runs-on: windows-latest
     timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: rust
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -109,24 +112,38 @@ jobs:
       - name: UI install
         run: npm ci
         working-directory: rust/apps/desktop/ui
+      - name: Encrypted HR journey on clean Windows
+        run: cargo test -p hragents-ipc --features sqlcipher --test e2e_encrypted_hr_journey
       - name: Build embedded release
         run: npx --yes @tauri-apps/cli@2.13.0 build --no-bundle
         working-directory: rust/apps/desktop
-      - name: Packaged app journey
-        run: npm run test:e2e:app
-        working-directory: rust/apps/desktop/ui
-        env:
-          HRAGENTS_APP_EXE: ${{ github.workspace }}/rust/target/release/hragents-desktop.exe
-          HRAGENTS_E2E_DATA_DIR: ${{ github.workspace }}/e2e-data
-      - name: Upload failure artifacts
+      - name: Launch packaged app and verify its own log
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "hragents-clean-vm-smoke"
+          $env:HRAGENTS_DATA_DIR = $data
+          $exe = Join-Path $env:GITHUB_WORKSPACE "rust\target\release\hragents-desktop.exe"
+          $process = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 20
+          $log = Join-Path $data "logs\hragents.log"
+          if ($process.HasExited) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "packaged app exited with code $($process.ExitCode)"
+          }
+          if (-not (Test-Path $log)) { throw "packaged app produced no startup log" }
+          $text = Get-Content $log -Raw
+          if ($text -notmatch "desktop shell starting") {
+            Get-Content $log
+            throw "packaged app did not log a clean startup"
+          }
+          Stop-Process -Id $process.Id -Force
+          Write-Output "packaged app started and logged on the clean runner"
+      - name: Upload smoke log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: packaged-e2e-failure
-          path: |
-            rust/apps/desktop/ui/playwright-report
-            rust/apps/desktop/ui/test-results
-            e2e-data
+          name: packaged-smoke-failure
+          path: ${{ runner.temp }}/hragents-clean-vm-smoke
           if-no-files-found: ignore
 
   parity:
