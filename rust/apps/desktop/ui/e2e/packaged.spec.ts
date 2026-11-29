@@ -62,9 +62,10 @@ test("packaged app: first run, Today, lock, and unlock", async () => {
   await expect(page.getByRole("button", { name: "Pay" })).toBeVisible();
 
   await page.getByRole("button", { name: "Lock" }).click();
-  await page.getByLabel("Password", { exact: false }).fill("correct horse battery staple");
+  await expect(page.getByText("HRAgents is locked")).toBeVisible();
+  await page.locator('input[type="password"]:visible').fill("correct horse battery staple");
   await page.getByRole("button", { name: "Unlock" }).click();
-  await expect(page.getByRole("heading", { name: "Hire" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
 
   await browser.close();
 });
