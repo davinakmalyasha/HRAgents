@@ -33,7 +33,9 @@ no real personal data is used.
 ## Result
 
 **Pass.** The packaged test completed in ~39 seconds on this host against the
-clean-Windows CI binary, with a fresh encrypted data directory.
+clean-Windows CI binary, with a fresh encrypted data directory. It was then
+re-run against the **installed signed `0.1.6` release** with a second fresh data
+directory and passed again in ~49 seconds, including the live update-card path.
 
 Concrete numbers observed:
 
