@@ -296,6 +296,20 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
     if documents.is_dir() {
         security::protect_dir(&documents).map_err(AppError::Export)?;
     }
+    if let Some(key) = key.as_deref() {
+        let store = Store::open_encrypted(dest.join(DB_MEMBER), key)?;
+        let (seq, head) = store.audit_tail()?;
+        if let Some(head) = head {
+            hragents_store::audit_anchor::write(
+                dest,
+                key,
+                seq,
+                &head,
+                hragents_core::time::UtcInstant::now().millis(),
+            )
+            .map_err(AppError::Export)?;
+        }
+    }
     Ok(manifest)
 }
 

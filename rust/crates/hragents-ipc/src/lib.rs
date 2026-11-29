@@ -724,12 +724,34 @@ pub struct AppService {
 /// file in place first. Returns the key so backups can use the same secret.
 #[cfg(feature = "sqlcipher")]
 pub fn unlock_encrypted_database(data_dir: &Path, db_path: &Path) -> AppResult<String> {
-    if let Some(key) = hragents_store::rotation::resume(data_dir, db_path)? {
-        return Ok(key);
-    }
-    let key = hragents_store::keyfile::unlock_key_for(data_dir, db_path)?;
-    if db_path.exists() && hragents_store::keyfile::is_plaintext_sqlite(db_path)? {
-        Store::encrypt_plaintext_in_place(db_path, &key)?;
+    let resumed = hragents_store::rotation::resume(data_dir, db_path)?;
+    let mut establish_anchor = resumed.is_some();
+    let key = match resumed {
+        Some(key) => key,
+        None => {
+            let key = hragents_store::keyfile::unlock_key_for(data_dir, db_path)?;
+            if db_path.exists() && hragents_store::keyfile::is_plaintext_sqlite(db_path)? {
+                Store::encrypt_plaintext_in_place(db_path, &key)?;
+                establish_anchor = true;
+            }
+            key
+        }
+    };
+    // Legacy plaintext conversion and interrupted rotation are trusted setup
+    // paths. Establish both anchors for the resulting chain before login.
+    if establish_anchor {
+        let store = Store::open_encrypted(db_path, &key)?;
+        let (seq, head) = store.audit_tail()?;
+        if let Some(head) = head {
+            hragents_store::audit_anchor::write(
+                data_dir,
+                &key,
+                seq,
+                &head,
+                UtcInstant::now().millis(),
+            )
+            .map_err(AppError::Export)?;
+        }
     }
     Ok(key)
 }
@@ -1138,6 +1160,7 @@ impl AppService {
         if !operator.active {
             return Err(AppError::Domain(DomainError::Forbidden));
         }
+        self.ensure_audit_anchor()?;
         let now = UtcInstant::now();
         let policy = self.auth.policy();
         if now.seconds_since(started_at) >= policy.absolute_timeout_seconds {
@@ -1383,9 +1406,9 @@ impl AppService {
         self.store.checkpoint()?;
         hragents_store::rotation::begin(&data_dir, self.store.path(), &old_key, &new_key)?;
         self.store.rekey(&new_key)?;
-        // The sidecar MAC is keyed by the old generation; remove it so a crash
-        // during rotation cannot leave a stale anchor that blocks unlock.
-        let _ = std::fs::remove_file(hragents_store::audit_anchor::anchor_path(&data_dir));
+        // Both anchors are keyed by the old generation. Remove both before the
+        // new chain head is written so a crash cannot leave one stale slot.
+        hragents_store::audit_anchor::delete(&data_dir).map_err(AppError::Export)?;
         self.database_key = Some(new_key.clone());
         self.document_key = Some(new_document);
         self.previous_document_key = Some(old_document);
@@ -1407,6 +1430,7 @@ impl AppService {
             UtcInstant::now(),
         )?;
         hragents_store::rotation::finish(&data_dir)?;
+        self.refresh_audit_anchor()?;
         Ok(new_key)
     }
 
@@ -5958,6 +5982,15 @@ impl AppService {
                 anchor_seq: None,
                 live_seq: self.store.audit_tail()?.0,
                 detail: "this database is not encrypted, so no external anchor is kept".into(),
+                file: hragents_store::audit_anchor::AnchorSlotStatus {
+                    state: hragents_store::audit_anchor::AnchorSlotState::Absent,
+                    detail: "plaintext installation".into(),
+                },
+                keychain: hragents_store::audit_anchor::AnchorSlotStatus {
+                    state: hragents_store::audit_anchor::AnchorSlotState::Unsupported,
+                    detail: "plaintext installation".into(),
+                },
+                repairable: false,
             });
         };
         let (live_seq, live_head) = self.store.audit_tail()?;
@@ -5989,9 +6022,12 @@ impl AppService {
     /// anchor is normal on first run and is created here.
     pub fn ensure_audit_anchor(&mut self) -> AppResult<()> {
         use hragents_store::audit_anchor::AuditAnchorState;
+        if self.database_key.is_none() {
+            return Ok(());
+        }
         let status = self.audit_anchor_status_inner()?;
         match status.state {
-            AuditAnchorState::Missing => self.refresh_audit_anchor(),
+            AuditAnchorState::Missing if status.live_seq == 0 => self.refresh_audit_anchor(),
             AuditAnchorState::Ok => Ok(()),
             other => {
                 hragents_core::logging::error(
@@ -6004,6 +6040,119 @@ impl AppService {
                 )))
             }
         }
+    }
+
+    /// Open a short-lived authenticated session for anchor repair before the
+    /// normal login gate can expose the application. This is only called by
+    /// the two audited repair methods below.
+    fn open_anchor_repair_session(&mut self, username: &str, password: &str) -> AppResult<()> {
+        let operator = self
+            .store
+            .operator_by_username(&username.trim().to_lowercase())?
+            .ok_or(AppError::Unauthenticated)?;
+        let now = UtcInstant::now();
+        let outcome = self.auth.login(&operator, password, now)?;
+        self.session = Some(outcome.session);
+        self.operator = Some(operator);
+        Ok(())
+    }
+
+    pub fn inspect_audit_anchor(
+        &mut self,
+        username: &str,
+        password: &str,
+    ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+        self.open_anchor_repair_session(username, password)?;
+        self.audit_anchor_status_inner()
+    }
+
+    pub fn repair_audit_anchor(
+        &mut self,
+        username: &str,
+        password: &str,
+        reason: &str,
+    ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+        if reason.trim().len() < 5 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ANCHOR_REPAIR_REASON",
+                "anchor repair needs a reason of at least five characters",
+            )));
+        }
+        self.open_anchor_repair_session(username, password)?;
+        let status = self.audit_anchor_status_inner()?;
+        if !status.repairable {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_AUDIT_ANCHOR_REPAIR",
+                "only a partial anchor can be repaired; a mismatch requires restore or explicit re-anchor",
+            )));
+        }
+        let data_dir = self.data_dir.clone().ok_or(AppError::Setup {
+            code: "E_NOT_ENCRYPTED",
+            message: "this database is not encrypted".into(),
+        })?;
+        hragents_store::audit_anchor::repair(&data_dir).map_err(AppError::Export)?;
+        self.append_audit(
+            "audit.anchor_repaired",
+            "system",
+            "audit-anchor",
+            serde_json::json!({
+                "previous_state": format!("{:?}", status.state).to_lowercase(),
+                "reason": reason.trim(),
+                "reauth": true,
+            }),
+            UtcInstant::now(),
+        )?;
+        self.refresh_audit_anchor()?;
+        self.audit_anchor_status_inner()
+    }
+
+    pub fn reanchor_audit_chain(
+        &mut self,
+        username: &str,
+        password: &str,
+        reason: &str,
+        confirmation: &str,
+    ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+        if confirmation != "REANCHOR" {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ANCHOR_CONFIRMATION",
+                "type REANCHOR to confirm that the current database head is authoritative",
+            )));
+        }
+        if reason.trim().len() < 10 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ANCHOR_REANCHOR_REASON",
+                "re-anchoring needs a reason of at least ten characters",
+            )));
+        }
+        self.open_anchor_repair_session(username, password)?;
+        let status = self.audit_anchor_status_inner()?;
+        if !matches!(
+            status.state,
+            hragents_store::audit_anchor::AuditAnchorState::Missing
+                | hragents_store::audit_anchor::AuditAnchorState::Mismatch
+                | hragents_store::audit_anchor::AuditAnchorState::InvalidMac
+        ) {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_AUDIT_ANCHOR_REANCHOR",
+                "re-anchor is only for missing, mismatched, or invalid-MAC slots; truncation/divergence requires restore",
+            )));
+        }
+        self.append_audit(
+            "audit.anchor_reanchored",
+            "system",
+            "audit-anchor",
+            serde_json::json!({
+                "previous_state": format!("{:?}", status.state).to_lowercase(),
+                "previous_detail": status.detail,
+                "reason": reason.trim(),
+                "confirmation": confirmation,
+                "reauth": true,
+            }),
+            UtcInstant::now(),
+        )?;
+        self.refresh_audit_anchor()?;
+        self.audit_anchor_status_inner()
     }
 
     /// PII-free diagnostic bundle for the support channel (pilot entry E6).
@@ -10111,6 +10260,93 @@ mod tests {
         assert!(!refused.committed);
         assert!(!refused.tables.is_empty());
         assert_eq!(service.store().query_count("employees").unwrap(), before);
+    }
+
+    #[cfg(all(feature = "sqlcipher", windows))]
+    #[test]
+    fn audit_anchor_partial_and_mismatch_require_explicit_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hragents.db");
+        let key = hragents_store::keyvault::generate_key().unwrap();
+        let mut service = AppService::open_encrypted(&db, &key).unwrap();
+        service
+            .setup_first_run(SetupInput {
+                company_name: "Nusantara Labs".into(),
+                operator_name: "Rina".into(),
+                username: "rina".into(),
+                password: "correct horse battery staple".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            service.audit_anchor_status().unwrap().state,
+            hragents_store::audit_anchor::AuditAnchorState::Ok
+        );
+
+        std::fs::remove_file(hragents_store::audit_anchor::anchor_path(dir.path())).unwrap();
+        let partial = service.audit_anchor_status().unwrap();
+        assert_eq!(
+            partial.state,
+            hragents_store::audit_anchor::AuditAnchorState::KeychainOnly
+        );
+        assert!(partial.repairable);
+        let error = service.ensure_audit_anchor().unwrap_err();
+        assert_eq!(error.code(), "E_AUDIT_ANCHOR");
+        let repaired = service
+            .repair_audit_anchor(
+                "rina",
+                "correct horse battery staple",
+                "sidecar file was missing",
+            )
+            .unwrap();
+        assert_eq!(
+            repaired.state,
+            hragents_store::audit_anchor::AuditAnchorState::Ok
+        );
+
+        let path = hragents_store::audit_anchor::anchor_path(dir.path());
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        value["mac"] = serde_json::json!("00");
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(
+            service.audit_anchor_status().unwrap().state,
+            hragents_store::audit_anchor::AuditAnchorState::Mismatch
+        );
+        assert!(
+            service
+                .repair_audit_anchor("rina", "correct horse battery staple", "mismatch")
+                .is_err()
+        );
+        let reanchored = service
+            .reanchor_audit_chain(
+                "rina",
+                "correct horse battery staple",
+                "verified backup and current head",
+                "REANCHOR",
+            )
+            .unwrap();
+        assert_eq!(
+            reanchored.state,
+            hragents_store::audit_anchor::AuditAnchorState::Ok
+        );
+        assert!(
+            service
+                .audit_recent(20)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "audit.anchor_reanchored")
+        );
+
+        hragents_store::audit_anchor::delete(dir.path()).unwrap();
+        assert_eq!(
+            service.audit_anchor_status().unwrap().state,
+            hragents_store::audit_anchor::AuditAnchorState::Missing
+        );
+        assert_eq!(
+            service.ensure_audit_anchor().unwrap_err().code(),
+            "E_AUDIT_ANCHOR"
+        );
+        hragents_store::audit_anchor::delete(dir.path()).unwrap();
     }
 
     #[cfg(feature = "sqlcipher")]

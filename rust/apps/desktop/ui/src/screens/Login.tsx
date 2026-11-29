@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { ArrowRight, CheckCircle2, Copy, Download, KeyRound, ShieldCheck } from "lucide-react";
 import { command, isDesktop } from "../api";
-import type { SessionView } from "../types";
+import type { AuditAnchorStatus, SessionView } from "../types";
 import { ErrorBox, Field } from "../components/ui";
+import { RepairAnchorModal } from "../components/AuditAnchor";
 import { useT } from "../i18n";
 
 function groupedKey(key: string): string {
@@ -34,6 +35,7 @@ export function Login({
   const [pendingSession, setPendingSession] = useState<SessionView | null>(null);
   const [keyFiled, setKeyFiled] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  const [anchorStatus, setAnchorStatus] = useState<AuditAnchorStatus | null>(null);
 
   const mismatch = setupRequired && confirm.length > 0 && confirm !== password;
   const setupBlocked =
@@ -84,11 +86,28 @@ export function Login({
         onSignedIn(session);
       }
     } catch (caught) {
-      setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
-      );
+      const code = typeof caught === "object" && caught && "code" in caught
+        ? String((caught as { code: unknown }).code)
+        : "";
+      if (!setupRequired && code === "E_AUDIT_ANCHOR") {
+        try {
+          const status = await command<AuditAnchorStatus>("inspect_audit_anchor", { username, password });
+          setAnchorStatus(status);
+          setError(t("anchor_login_prompt"));
+        } catch (inspectError) {
+          setError(
+            typeof inspectError === "object" && inspectError && "message" in inspectError
+              ? String((inspectError as { message: unknown }).message)
+              : String(inspectError),
+          );
+        }
+      } else {
+        setError(
+          typeof caught === "object" && caught && "message" in caught
+            ? String((caught as { message: unknown }).message)
+            : String(caught),
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -335,6 +354,17 @@ export function Login({
           </div>
         </form>
       </main>
+      {anchorStatus ? (
+        <RepairAnchorModal
+          username={username}
+          status={anchorStatus}
+          onClose={() => setAnchorStatus(null)}
+          onRepaired={() => {
+            setAnchorStatus(null);
+            setError(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

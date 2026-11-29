@@ -7510,7 +7510,8 @@ mod tests {
             store.audit_tail().unwrap().1.as_deref(),
             |seq| store.audit_hash_at(seq).unwrap(),
         );
-        assert_eq!(status.state, audit_anchor::AuditAnchorState::InvalidMac);
+        assert_eq!(status.state, audit_anchor::AuditAnchorState::Mismatch);
+        audit_anchor::delete(dir.path()).unwrap();
     }
 
     #[test]

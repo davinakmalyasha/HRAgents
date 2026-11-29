@@ -55,9 +55,10 @@ is the honest list. It currently records, among others:
   for the demo/operator tables is still pending;
 - the static UI is fully translated into Bahasa Indonesia; server messages and
   record data stay as entered, and a native-speaker review is recommended;
-- CSV employee/attendance import, leave calendar, deadline notifications, audit
-  anchoring, and logs/diagnostics are built; the packaged WebView2 E2E harness
-  exists but is not yet part of the release proof.
+- CSV employee/attendance import, leave calendar, deadline notifications,
+  two-slot audit anchoring (sidecar + Windows Credential Manager), and
+  logs/diagnostics are built; the packaged WebView2 E2E harness exists but is
+  not yet part of the release proof.
 
 Do not read the design documents under `plan/desktop-migration/` as shipped
 features. `13` is the only status source.

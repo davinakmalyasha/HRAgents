@@ -755,25 +755,39 @@ fn restore_backup_set(
         });
     }
     let _ = std::fs::remove_dir_all(&staging);
-    // The anchor belongs to the replaced chain; the next unlock recreates it
-    // from the restored head.
-    let _ = std::fs::remove_file(hragents_store::audit_anchor::anchor_path(&state.data_dir));
-    // Write a post-restore receipt into the restored chain and rebase document
-    // paths to this machine before the app opens the data.
-    if let Ok(mut store) = hragents_store::Store::open_encrypted(&state.db_path, &key) {
-        let _ = store.rebase_document_paths(&state.data_dir.join("documents"));
-        let _ = store.append_audit(
-            &hragents_core::audit::AuditActor::system("restore"),
-            "backup.restored",
-            "installation",
-            &archive.display().to_string(),
-            serde_json::json!({
-                "snapshot": snapshot.display().to_string(),
-                "audit_entries": manifest.audit_entries,
-                "documents": manifest.documents,
-            }),
-            hragents_core::time::UtcInstant::now(),
-        );
+    // Both anchors belong to the replaced chain. Remove both, write the
+    // post-restore receipt, then anchor the restored head in both slots.
+    hragents_store::audit_anchor::delete(&state.data_dir).map_err(|error| CommandError {
+        code: "E_AUDIT_ANCHOR".into(),
+        message: error,
+    })?;
+    let mut store = hragents_store::Store::open_encrypted(&state.db_path, &key)?;
+    store.rebase_document_paths(&state.data_dir.join("documents"))?;
+    store.append_audit(
+        &hragents_core::audit::AuditActor::system("restore"),
+        "backup.restored",
+        "installation",
+        &archive.display().to_string(),
+        serde_json::json!({
+            "snapshot": snapshot.display().to_string(),
+            "audit_entries": manifest.audit_entries,
+            "documents": manifest.documents,
+        }),
+        hragents_core::time::UtcInstant::now(),
+    )?;
+    let (seq, head) = store.audit_tail()?;
+    if let Some(head) = head {
+        hragents_store::audit_anchor::write(
+            &state.data_dir,
+            &key,
+            seq,
+            &head,
+            hragents_core::time::UtcInstant::now().millis(),
+        )
+        .map_err(|error| CommandError {
+            code: "E_AUDIT_ANCHOR".into(),
+            message: error,
+        })?;
     }
     let vault = hragents_store::keyvault::KeyVault::load(&state.data_dir)
         .ok()
@@ -2802,6 +2816,81 @@ fn audit_anchor_status(
     with_service(&state, |service| service.audit_anchor_status())
 }
 
+fn open_anchor_repair_database(
+    state: &AppState,
+    username: &str,
+    password: &str,
+) -> CmdResult<AppService> {
+    let mut vault =
+        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+            code: "E_VAULT".into(),
+            message: "the key vault is missing; recover with the 64-hex key".into(),
+        })?;
+    let unlocked = vault.unlock(username, password)?;
+    let active_key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?
+        .unwrap_or_else(|| unlocked.db_key.clone());
+    if active_key != unlocked.db_key {
+        vault.set_db_key(&active_key, &unlocked.username, password)?;
+        let _ =
+            hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
+    }
+    AppService::open_encrypted(&state.db_path, &active_key).map_err(Into::into)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn inspect_audit_anchor(
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+) -> CmdResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+    if state.mode() == AppMode::Unlocked {
+        return with_service(&state, |service| {
+            service.inspect_audit_anchor(&username, password.as_str())
+        });
+    }
+    let mut service = open_anchor_repair_database(&state, &username, &password)?;
+    service
+        .inspect_audit_anchor(&username, password.as_str())
+        .map_err(Into::into)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn repair_audit_anchor(
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+    reason: String,
+) -> CmdResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+    if state.mode() == AppMode::Unlocked {
+        return with_service(&state, |service| {
+            service.repair_audit_anchor(&username, password.as_str(), &reason)
+        });
+    }
+    let mut service = open_anchor_repair_database(&state, &username, &password)?;
+    service
+        .repair_audit_anchor(&username, password.as_str(), &reason)
+        .map_err(Into::into)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn reanchor_audit_chain(
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+    reason: String,
+    confirmation: String,
+) -> CmdResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+    if state.mode() == AppMode::Unlocked {
+        return with_service(&state, |service| {
+            service.reanchor_audit_chain(&username, password.as_str(), &reason, &confirmation)
+        });
+    }
+    let mut service = open_anchor_repair_database(&state, &username, &password)?;
+    service
+        .reanchor_audit_chain(&username, password.as_str(), &reason, &confirmation)
+        .map_err(Into::into)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn export_diagnostics(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
     with_service(&state, |service| {
@@ -3386,6 +3475,9 @@ pub fn run() {
             poll_replies,
             audit_verify,
             audit_anchor_status,
+            inspect_audit_anchor,
+            repair_audit_anchor,
+            reanchor_audit_chain,
             export_diagnostics,
             audit_recent,
             export_audit,

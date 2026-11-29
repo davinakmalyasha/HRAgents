@@ -27,6 +27,7 @@ import type {
   StatutoryReviewStatus,
 } from "../types";
 import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
+import { AnchorStatusCard } from "../components/AuditAnchor";
 import { useLanguage, useTheme, useT } from "../i18n";
 import { ComplianceSection } from "./Compliance";
 
@@ -94,6 +95,7 @@ export function Settings({ session }: { session: SessionView }) {
   const required = new Set(["bpjs_kesehatan", "bpjs_ketenagakerjaan_jht", "bpjs_ketenagakerjaan_jp", "bpjs_jkk", "bpjs_jkm", "pph21_ter", "pph21_ptkp"]);
   const verifiedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind)).length;
   const reviewedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind) && tableReviews.data?.find((item) => item.subject_id === table.id)?.reviewed).length;
+  const currentUsername = operators.data?.find((operator) => operator.id === session.operator_id)?.username;
 
   useEffect(() => {
     if (typeof idle.data === "number") setIdleMinutes(idle.data);
@@ -256,16 +258,14 @@ export function Settings({ session }: { session: SessionView }) {
                 </div>
               ) : null}
               {verifyError ? <ErrorBox>{verifyError}</ErrorBox> : null}
-              <div className="small">
-                {t("settings_anchor")}{" "}
-                <StatusPill
-                  tone={anchor.data?.state === "ok" ? "ok" : anchor.data?.state === "missing" ? "warn" : "bad"}
-                  label={anchor.data?.state?.replaceAll("_", " ") ?? t("settings_checking")}
-                />
-                {anchor.data ? (
-                  <span className="muted">{t("settings_anchor_live", { detail: anchor.data.detail, seq: anchor.data.live_seq })}</span>
-                ) : null}
-              </div>
+              <AnchorStatusCard
+                status={anchor.data}
+                username={currentUsername}
+                onChanged={() => {
+                  void queryClient.invalidateQueries({ queryKey: ["audit-anchor"] });
+                  void queryClient.invalidateQueries({ queryKey: ["audit-recent", 200] });
+                }}
+              />
               <div className="row" style={{ gap: 8 }}>
                 <input
                   value={diagnosticPath}

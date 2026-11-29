@@ -1041,11 +1041,30 @@ export interface AnnualTaxLine {
   over_withheld: Money;
 }
 
+export type AuditAnchorState =
+  | "ok"
+  | "missing"
+  | "file_only"
+  | "keychain_only"
+  | "mismatch"
+  | "invalid_mac"
+  | "truncated"
+  | "diverged"
+  | "unavailable";
+
+export interface AnchorSlotStatus {
+  state: "present" | "absent" | "unsupported" | "error";
+  detail: string;
+}
+
 export interface AuditAnchorStatus {
-  state: "ok" | "missing" | "invalid_mac" | "truncated" | "diverged";
+  state: AuditAnchorState;
   anchor_seq: number | null;
   live_seq: number;
   detail: string;
+  file: AnchorSlotStatus;
+  keychain: AnchorSlotStatus;
+  repairable: boolean;
 }
 
 export interface AnnualTaxReconciliation {

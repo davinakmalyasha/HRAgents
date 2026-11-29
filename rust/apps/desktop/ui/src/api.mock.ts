@@ -2428,7 +2428,28 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       return { year: Number(args.year), lines: [], gross: 0, withheld: 0, tax_due: 0, over_withheld: 0 } as T;
     case "audit_anchor_status":
       requireSession();
-      return { state: "ok", anchor_seq: 0, live_seq: state.audit.length, detail: "mock anchor" } as T;
+      return {
+        state: "ok",
+        anchor_seq: state.audit.length,
+        live_seq: state.audit.length,
+        detail: "mock anchor",
+        file: { state: "present", detail: "mock sidecar" },
+        keychain: { state: "present", detail: "mock keychain" },
+        repairable: false,
+      } as T;
+    case "inspect_audit_anchor":
+    case "repair_audit_anchor":
+    case "reanchor_audit_chain":
+      requireSession();
+      return {
+        state: "ok",
+        anchor_seq: state.audit.length,
+        live_seq: state.audit.length,
+        detail: "mock anchor repaired",
+        file: { state: "present", detail: "mock sidecar" },
+        keychain: { state: "present", detail: "mock keychain" },
+        repairable: false,
+      } as T;
     case "export_diagnostics":
       requireSession();
       return 0 as T;

@@ -37,7 +37,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Reads fail closed after lock/expiry | **Yes** | `require_read`, `e2e_session` |
 | Money in integer sen, business date | **Yes** | `core/money.rs`, `core/time.rs` |
 | SHA-256 audit chain, append-only triggers, verify | **Yes** | `core/audit.rs`, migration `0007` |
-| Audit truncation anchor | **Yes** — HMAC sidecar over the head, checked at login/scheduler, reset on restore/rotation | `store/audit_anchor.rs` |
+| Audit truncation anchor | **Yes** — HMAC anchor in a protected sidecar + Windows Credential Manager; partial/mismatch states block login and require audited repair/re-anchor | `store/audit_anchor.rs`, `AuditAnchor.tsx` |
 | Local logs / diagnostics | **Yes** — protected rolling log, panic hook, redacted JSON bundle | `core/logging.rs`, `export_diagnostics` |
 | Deterministic scoring, evidence, policy outcome | **Yes** | `core/hiring.rs`, `Hire` |
 | Offline extraction TXT/PDF/DOCX | **Yes** | `agents/documents_text.rs` |
@@ -69,7 +69,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Deadline notifications | **Yes** — deterministic reminders persisted and deduplicated, bell/unread count, read/dismiss; scheduler refreshes them | migration `15`, `notifications`, `App.tsx`, `scheduler.rs` |
 | Local logs + diagnostic bundle | **Yes** — rolling protected log, panic hook, JSON bundle with versions/counts/audit head and an operator-reviewable log tail | `core/logging.rs`, `export_diagnostics` |
 | Packaged WebView2 smoke | **Yes** — the embedded-asset release binary, WebView2, encrypted DB, setup, recovery-key screen, Hire, lock, and unlock ran through Playwright CDP with no dev server | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs` |
-| Audit truncation anchor | **Yes** — HMAC-keyed sidecar over the chain head, verified at login and by the scheduler, reset on restore/rotation | `store/audit_anchor.rs`, `audit_anchor_status` |
+| Audit truncation anchor | **Yes** — HMAC-keyed sidecar + Windows Credential Manager, verified at login/scheduler, reset on restore/rotation; repair and explicit re-anchor are audited | `store/audit_anchor.rs`, `audit_anchor_status` |
 | Recovery operator enrollment | **Yes** — a recovery-key holder can enroll a new operator when the old account is lost; audited before login | `enroll_operator_after_recovery`, Recovery |
 | Statutory rate table entry + reauth verification | **Yes**; demo rows are unverified | `RateTablesModal`, `upsert_rate_table`, `verify_rate_table` |
 | Blocking anomaly resolution with named reason | **Yes** | `resolve_payroll_anomaly`, Pay modal |
@@ -88,11 +88,11 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Automatic backup on setup/unlock (24h, keep 7) | **Yes** | `maybe_auto_backup` |
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
-| Frontend bundle | **441.04 kB / 136.09 kB gzip** initial; Pay route 58.51 kB, Hire 52.56 kB, People 48.27 kB; preview mock lazy 55.31 kB | `npm run build` |
+| Frontend bundle | **315.06 kB / 95.88 kB gzip** initial; shared UI chunk 131.19 kB / 42.58 kB gzip; Pay route 58.53 kB, Hire 52.59 kB, People 48.30 kB; preview mock lazy 55.72 kB | `npm run build` |
 | Ask with citations | **Yes** — persisted history, atomic clear, 90-day retention default | `agent_helpers.rs`, `Ask.tsx` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — English and Bahasa Indonesia cover the static interface (1,188 keys); record data and server-generated messages stay as entered | `i18n.tsx`, Settings, `index.html` |
+| i18n / dark theme | **Yes** — English and Bahasa Indonesia cover the static interface (1,201 keys); record data and server-generated messages stay as entered | `i18n.tsx`, Settings, `index.html` |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — server-side, reauth, connection test, no renderer endpoint | `Settings.tsx`, `provider.rs` |
@@ -140,8 +140,12 @@ Known residual gaps:
   recorded run.
 - Some growth/compliance receipts still save and audit separately; the known
   list is the transaction item above.
-- The audit anchor detects truncation and edits, but deleting the sidecar looks
-  like a first run; a second anchor in the OS credential store is future work.
+- The audit anchor now has two slots on Windows: a protected sidecar and an
+  instance-scoped Credential Manager entry. Missing one slot blocks login and
+  offers repair; disagreement requires restore or explicit audited re-anchor.
+  This defends file deletion and casual rollback, not a compromised process
+  running as the same Windows user. Non-Windows builds report the second slot
+  as unsupported.
 - Local logs are ACL-protected but not encrypted at rest; they deliberately
   avoid record contents, names, and amounts.
 - The current key file is removed after migration, but an OS-level secure erase
@@ -301,7 +305,11 @@ Phase A evidence: `statutory_review_gate_blocks_compute_but_preview_stays_availa
 `final_run_review_is_bound_to_the_computed_run_hash`,
 `annual_report_export_requires_a_current_named_review`, and
 `statutory_packet_exports_hash_and_signature_block` pass; the encrypted HR
-journey records fixture reviews before sign-off.
+journey records fixture reviews before sign-off. Phase B evidence:
+`verification_distinguishes_missing_partial_and_mismatch`,
+`partial_slots_are_detected_and_repaired`, the real Credential Manager
+round-trip, and `audit_anchor_partial_and_mismatch_require_explicit_repair`
+pass; restore and key-rotation tests re-establish both slots.
 
 Remaining high-priority work is listed in §7 and §3.
 
