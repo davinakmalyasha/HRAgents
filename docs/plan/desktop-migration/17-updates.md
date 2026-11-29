@@ -16,7 +16,7 @@ picks it up on its next check.
 | Signature | Tauri/minisign; public key in `tauri.conf.json`, private key only in GitHub Actions secrets |
 | Version | `0.1.<github.run_number>` — monotonic, no source version-bump commits |
 | Bundle | NSIS, `currentUser`, updater `installMode: passive` |
-| Check cadence | On launch (30-minute throttle) and hourly while open; downloads a new release once and then stops |
+| Check cadence | On launch (30-minute throttle) and once every six hours while open; downloads a new release once and then stops |
 | Install policy | Automatically before sign-in or while locked; never during an unlocked HR session |
 
 ### Why this shape
@@ -80,3 +80,16 @@ GitHub release page; every release after that is automatic.
 - No company data, database key, or telemetry is sent during check or download.
 - Update checks can be disabled by unchecking auto-install; manual checks remain
   available. The app is fully usable offline.
+
+## Verification
+
+- The packaged app's Settings → Updates panel is exercised by the HR acceptance
+  walkthrough: it shows the running version, a manual check, the signing
+  guarantee, and the auto-install preference. With no release yet, a manual
+  check resolves to "up to date" rather than an error.
+- The release workflow builds the NSIS installer with the minisign key from
+  Actions secrets and uploads the `.exe`, `.sig`, and `latest.json`.
+- A live cross-version install drill (install vN, publish vN+1, observe the
+  update install on next launch) is recorded here after the first signed
+  release exists. Until then, the plugin wiring and manifest are proven, but
+  the full network update is not claimed.

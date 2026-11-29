@@ -90,6 +90,7 @@ nav:
       - Pilot plan: plan/desktop-migration/15-pilot.md
       - Restore drill: plan/desktop-migration/16-restore-drill.md
       - Automatic updates: plan/desktop-migration/17-updates.md
+      - HR acceptance walkthrough: plan/desktop-migration/18-hr-acceptance.md
   - Archive:
       - Python server: archive/python-server/README.md
       - Desktop design drafts: archive/desktop-plan/README.md
