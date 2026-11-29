@@ -222,6 +222,31 @@ fn document_checker_and_briefing_are_read_only() {
     assert!(!briefing.sentences.is_empty());
 }
 
+#[test]
+fn ask_answers_read_only_people_and_leave_questions() {
+    let mut service = service();
+    let ayu = service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    let _budi = service
+        .create_employee(employee_input("E-002", "Budi Santoso"))
+        .unwrap();
+    let leave_type = service.create_leave_type("Annual leave", 12).unwrap();
+    service
+        .set_leave_entitlement(ayu.id, leave_type.id, BusinessDate::today().year(), 12)
+        .unwrap();
+    let headcount = service.ask_assistant("What is our headcount?").unwrap();
+    assert!(headcount.matched);
+    assert!(headcount.body.contains("2 active employee"));
+    assert_eq!(headcount.citations[0].slug, "local-records");
+    let balance = service
+        .ask_assistant("How many leave days does Ayu Lestari have left?")
+        .unwrap();
+    assert!(balance.matched);
+    assert!(balance.body.contains("12"));
+    assert_eq!(balance.citations[0].slug, "local-records");
+}
+
 /// Ask helper: matched questions cite sources offline; unknown questions say
 /// so instead of guessing; gated behind login like everything else.
 #[test]

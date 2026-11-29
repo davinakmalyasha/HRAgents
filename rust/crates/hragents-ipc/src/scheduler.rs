@@ -68,9 +68,7 @@ impl JobBackend for AppService {
     }
 
     fn run_reminders(&mut self) -> Result<usize, String> {
-        self.reminders()
-            .map(|items| items.len())
-            .map_err(|error| error.to_string())
+        self.sync_notifications().map_err(|error| error.to_string())
     }
 
     fn run_outbox(&mut self) -> Result<usize, String> {
@@ -229,61 +227,106 @@ async fn run_loop(
             _ = retention.tick() => {
                 let mut backend = backend.lock().await;
                 match backend.run_retention_sweep() {
-                    Ok(due) => eprintln!("[scheduler] retention_sweep: {due} due"),
-                    Err(error) => eprintln!("[scheduler] retention_sweep failed: {error}"),
+                    Ok(due) => hragents_core::logging::info(
+                        "scheduler",
+                        &format!("retention_sweep: {due} due"),
+                    ),
+                    Err(error) => hragents_core::logging::error(
+                        "scheduler",
+                        &format!("retention_sweep failed: {error}"),
+                    ),
                 }
             }
             _ = offers.tick() => {
                 let mut backend = backend.lock().await;
                 match backend.run_offer_sweep() {
-                    Ok(expired) => eprintln!("[scheduler] offer_sweep: {expired} expired"),
-                    Err(error) => eprintln!("[scheduler] offer_sweep failed: {error}"),
+                    Ok(expired) => hragents_core::logging::info(
+                        "scheduler",
+                        &format!("offer_sweep: {expired} expired"),
+                    ),
+                    Err(error) => hragents_core::logging::error(
+                        "scheduler",
+                        &format!("offer_sweep failed: {error}"),
+                    ),
                 }
             }
             _ = reminders.tick() => {
                 let mut backend = backend.lock().await;
                 match backend.run_reminders() {
-                    Ok(due) => eprintln!("[scheduler] reminders: {due} due"),
-                    Err(error) => eprintln!("[scheduler] reminders failed: {error}"),
+                    Ok(due) => hragents_core::logging::info(
+                        "scheduler",
+                        &format!("reminders: {due} due"),
+                    ),
+                    Err(error) => hragents_core::logging::error(
+                        "scheduler",
+                        &format!("reminders failed: {error}"),
+                    ),
                 }
             }
             _ = outbox.tick() => {
                 let mut backend = backend.lock().await;
                 match backend.run_outbox() {
-                    Ok(pending) => eprintln!("[scheduler] outbox: {pending} waiting for manual send"),
-                    Err(error) => eprintln!("[scheduler] outbox failed: {error}"),
+                    Ok(pending) => hragents_core::logging::info(
+                        "scheduler",
+                        &format!("outbox: {pending} waiting for manual send"),
+                    ),
+                    Err(error) => hragents_core::logging::error(
+                        "scheduler",
+                        &format!("outbox failed: {error}"),
+                    ),
                 }
             }
             _ = inbox.tick() => {
                 let mut backend = backend.lock().await;
                 match backend.run_inbox_poll() {
-                    Ok(new) => eprintln!("[scheduler] inbox: {new} new replies"),
-                    Err(error) => eprintln!("[scheduler] inbox poll skipped: {error}"),
+                    Ok(new) => hragents_core::logging::info(
+                        "scheduler",
+                        &format!("inbox: {new} new replies"),
+                    ),
+                    Err(error) => hragents_core::logging::error(
+                        "scheduler",
+                        &format!("inbox poll skipped: {error}"),
+                    ),
                 }
             }
             _ = backup.tick() => {
                 if let Some(dir) = config.backup_dir.clone() {
                     if let Err(error) = std::fs::create_dir_all(&dir) {
-                        eprintln!("[scheduler] backup failed: {error}");
+                        hragents_core::logging::error(
+                            "scheduler",
+                            &format!("backup failed: {error}"),
+                        );
                     } else {
                         let path = backup_path(&dir);
                         let mut backend = backend.lock().await;
                         match backend.run_backup_to(&path) {
-                            Ok(bytes) => eprintln!(
-                                "[scheduler] backup: wrote {bytes} bytes to {}",
-                                path.display()
+                            Ok(bytes) => hragents_core::logging::info(
+                                "scheduler",
+                                &format!("backup: wrote {bytes} bytes to {}", path.display()),
                             ),
-                            Err(error) => eprintln!("[scheduler] backup failed: {error}"),
+                            Err(error) => hragents_core::logging::error(
+                                "scheduler",
+                                &format!("backup failed: {error}"),
+                            ),
                         }
                         drop(backend);
                     }
                 } else {
-                    eprintln!("[scheduler] backup skipped: no backup_dir configured");
+                    hragents_core::logging::warn(
+                        "scheduler",
+                        "backup skipped: no backup_dir configured",
+                    );
                 }
                 let backend = backend.lock().await;
                 match backend.verify_audit() {
-                    Ok(entries) => eprintln!("[scheduler] audit_verify: {entries} entries ok"),
-                    Err(error) => eprintln!("[scheduler] audit_verify failed: {error}"),
+                    Ok(entries) => hragents_core::logging::info(
+                        "scheduler",
+                        &format!("audit_verify: {entries} entries ok"),
+                    ),
+                    Err(error) => hragents_core::logging::error(
+                        "scheduler",
+                        &format!("audit_verify failed: {error}"),
+                    ),
                 }
             }
         }

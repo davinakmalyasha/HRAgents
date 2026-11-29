@@ -579,12 +579,14 @@ function payrollFixture(): PayrollRun {
     allowances: idr(2_000_000),
     overtime_pay: 0,
     bonus: 0,
+    additional_allowance: 0,
     gross: idr(12_000_000),
     bpjs_kesehatan_employee: idr(120_000),
     bpjs_jht_employee: idr(240_000),
     bpjs_jp_employee: idr(120_000),
     pph21: 0,
     other_deductions: 0,
+    loan_deduction: 0,
     total_deductions: idr(480_000),
     net: idr(11_520_000),
     bpjs_kesehatan_employer: idr(480_000),
@@ -614,6 +616,7 @@ function payrollFixture(): PayrollRun {
       pph21: 0,
     },
     rate_table_ids: [],
+    operator_inputs: [],
     created_at: now(),
     computed_at: now(),
     approved_at: null,
@@ -771,6 +774,26 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         role: "hr_operator",
         recovery_required: state.recoveryRequired,
       } satisfies AppInfo as T;
+    case "company_profile":
+      requireSession();
+      return {
+        legal_name: state.company ?? "Nusantara Labs",
+        npwp: null,
+        address: null,
+      } as T;
+    case "import_employees_csv": {
+      requireSession();
+      return { imported: 0, errors: ["Browser preview does not import CSV files"] } as T;
+    }
+    case "update_company": {
+      requireSession();
+      state.company = String(args.legal_name);
+      return {
+        legal_name: state.company,
+        npwp: args.npwp ? String(args.npwp) : null,
+        address: args.address ? String(args.address) : null,
+      } as T;
+    }
     case "setup_first_run": {
       const input = args.input as { company_name: string; operator_name: string; password: string };
       state.company = input.company_name;
@@ -1455,7 +1478,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         sha256: "e".repeat(64),
         size_bytes: Math.max(1, String(args.base64 ?? "").length),
         status: "pending",
-        expires_on: null,
+        expires_on: args.expires_on ? String(args.expires_on) : null,
         uploaded_at: now(),
         verified_at: null,
         verified_by: null,
@@ -1545,6 +1568,10 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         expires_on: (args.expires_on as string | null) ?? null,
         status: "draft",
         note: null,
+        letter_document_id: null,
+        signature_name: null,
+        signature_hash: null,
+        signed_at: null,
         created_at: now(),
         decided_at: null,
       };
@@ -2037,6 +2064,22 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       state.balances.push(balance);
       return balance as T;
     }
+    case "leave_workdays": {
+      requireSession();
+      const start = new Date(String(args.start));
+      const end = new Date(String(args.end));
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+        throw { code: "E_LEAVE_DATES", message: "end date cannot precede start date" };
+      }
+      let x2 = 0;
+      for (const day = new Date(start); day <= end; day.setDate(day.getDate() + 1)) {
+        const weekday = day.getDay();
+        if (weekday !== 0 && weekday !== 6) x2 += 2;
+      }
+      if (args.half_day_start) x2 -= 1;
+      if (args.half_day_end) x2 -= 1;
+      return Math.max(0, x2) as T;
+    }
     case "record_leave": {
       requireSession();
       const input = args.input as Record<string, unknown>;
@@ -2173,7 +2216,13 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       const inputs = args.inputs as PayrollInput[];
       const period = String(args.period);
       const lines = inputs.map((input) => {
-        const gross = input.base_salary + input.fixed_allowances + input.variable_allowances + input.bonus;
+        const gross =
+          input.base_salary +
+          input.fixed_allowances +
+          input.variable_allowances +
+          input.bonus +
+          input.additional_allowance +
+          input.severance_pay;
         const contribution = input.base_salary + input.fixed_allowances;
         const employeeBpjs =
           Math.round(contribution * 0.01) +
@@ -2187,12 +2236,14 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
           allowances: input.fixed_allowances + input.variable_allowances,
           overtime_pay: 0,
           bonus: input.bonus,
+          additional_allowance: input.additional_allowance,
           gross,
           bpjs_kesehatan_employee: Math.round(contribution * 0.01),
           bpjs_jht_employee: Math.round(contribution * 0.02),
           bpjs_jp_employee: Math.round(contribution * 0.01),
           pph21: 0,
-          other_deductions: input.other_deductions + input.loan_deduction,
+          other_deductions: input.other_deductions,
+          loan_deduction: input.loan_deduction,
           total_deductions: employeeBpjs + input.other_deductions + input.loan_deduction,
           net,
           bpjs_kesehatan_employer: Math.round(contribution * 0.04),
@@ -2228,6 +2279,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
           pph21: 0,
         },
         rate_table_ids: [],
+        operator_inputs: [],
         created_at: now(),
         computed_at: now(),
         approved_at: null,
@@ -2280,6 +2332,44 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       }
       return blessed as T;
     }
+    case "notifications":
+      requireSession();
+      return [] as T;
+    case "unread_notifications":
+      requireSession();
+      return 0 as T;
+    case "mark_notification_read":
+    case "dismiss_notification":
+      requireSession();
+      return true as T;
+    case "leave_calendar": {
+      requireSession();
+      const year = Number(args.year);
+      const month = Number(args.month);
+      const days = Array.from(
+        { length: new Date(Date.UTC(year, month, 0)).getUTCDate() },
+        (_, index) => ({
+          date: `${year}-${String(month).padStart(2, "0")}-${String(index + 1).padStart(2, "0")}`,
+          working_day: new Date(Date.UTC(year, month - 1, index + 1)).getUTCDay() % 6 !== 0,
+          holiday: null,
+          approved: [],
+          pending: [],
+        }),
+      );
+      return { year, month, days, approved_requests: 0, pending_requests: 0, approved_days_x2: 0, pending_days_x2: 0 } as T;
+    }
+    case "loans":
+      requireSession();
+      return [] as T;
+    case "annual_tax_reconciliation":
+      requireSession();
+      return { year: Number(args.year), lines: [], gross: 0, withheld: 0, tax_due: 0, over_withheld: 0 } as T;
+    case "audit_anchor_status":
+      requireSession();
+      return { state: "ok", anchor_seq: 0, live_seq: state.audit.length, detail: "mock anchor" } as T;
+    case "export_diagnostics":
+      requireSession();
+      return 0 as T;
     case "outbox_pending":
       requireSession();
       return state.messages.filter(
@@ -2412,6 +2502,9 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "list_shifts":
       requireSession();
       return [{ id: "shift-1", name: "Pagi", start_minute: 480, end_minute: 1020, grace_minutes: 10, workdays_mask: 31 }] as T;
+    case "import_attendance_csv":
+      requireSession();
+      return { imported: 0, errors: ["Browser preview does not import CSV files"] } as T;
     case "record_checkin":
       requireSession();
       return { id: uuid(), employee_id: String(args.employee_id), date: String(args.date), in_minute: Number(args.in_minute), out_minute: Number(args.out_minute), source: "manual", note: null, created_at: now() } as T;
@@ -2618,6 +2711,12 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         })),
       } as T;
     }
+    case "grant_batch_consent":
+      requireSession();
+      return 1 as T;
+    case "score_import_batch":
+      requireSession();
+      return { scored: 1, skipped_no_consent: 0, failed: 0 } as T;
     case "list_import_batches":
       requireSession();
       return [] as T;

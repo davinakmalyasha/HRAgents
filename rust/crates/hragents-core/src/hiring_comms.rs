@@ -1,6 +1,8 @@
 use crate::error::{DomainError, DomainResult};
 use crate::hiring::Evaluation;
-use crate::ids::{ApplicationId, CandidateId, FeedbackId, MessageId, OfferId, ScheduleId};
+use crate::ids::{
+    ApplicationId, CandidateId, DocumentId, FeedbackId, MessageId, OfferId, ScheduleId,
+};
 use crate::money::Money;
 use crate::time::{BusinessDate, UtcInstant};
 use serde::{Deserialize, Serialize};
@@ -168,6 +170,14 @@ pub struct Offer {
     pub expires_on: Option<BusinessDate>,
     pub status: OfferStatus,
     pub note: Option<String>,
+    #[serde(default)]
+    pub letter_document_id: Option<DocumentId>,
+    #[serde(default)]
+    pub signature_name: Option<String>,
+    #[serde(default)]
+    pub signature_hash: Option<String>,
+    #[serde(default)]
+    pub signed_at: Option<UtcInstant>,
     pub created_at: UtcInstant,
     pub decided_at: Option<UtcInstant>,
 }
@@ -213,6 +223,10 @@ impl Offer {
             expires_on,
             status: OfferStatus::Draft,
             note: None,
+            letter_document_id: None,
+            signature_name: None,
+            signature_hash: None,
+            signed_at: None,
             created_at: now,
             decided_at: None,
         })

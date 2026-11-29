@@ -25,6 +25,16 @@ test("every surface has zero serious axe issues @a11y", async ({ page }) => {
   }
 });
 
+test("creates a job from the Hire surface", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Hire" }).click();
+  await page.getByRole("button", { name: "New job" }).click();
+  await page.getByLabel("Job title").fill("Finance Staff");
+  await page.getByLabel("Org unit").fill("Finance");
+  await page.getByRole("button", { name: "Create job" }).click();
+  await expect(page.getByRole("button", { name: "Finance Staff" })).toBeVisible();
+});
+
 test("theme and language controls update the shell", async ({ page }) => {
   await page.goto("/");
   await page.locator(".nav-item", { hasText: "Settings" }).click();

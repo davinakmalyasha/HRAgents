@@ -50,8 +50,27 @@ export function shortRef(id: string, prefix: string): string {
   return `#${prefix}-${id.replaceAll("-", "").slice(0, 6).toUpperCase()}`;
 }
 
+let formatLocale = "en-GB";
+
+export function setFormatLocale(locale: string): void {
+  formatLocale = locale.startsWith("id") ? "id-ID" : "en-GB";
+}
+
 export function formatDays(x2: number): string {
+  if (formatLocale === "id-ID") return `${x2 / 2} hari`;
   return `${x2 / 2} day${x2 === 2 ? "" : "s"}`;
+}
+
+export function formatNumber(value: number): string {
+  return new Intl.NumberFormat(formatLocale).format(value);
+}
+
+export function formatMonthYear(year: number, month: number): string {
+  return new Intl.DateTimeFormat(formatLocale, {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, month - 1, 1)));
 }
 
 // The host may be UTC while the business day is Asia/Jakarta. Date defaults in
@@ -73,7 +92,7 @@ export function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("en-GB", {
+  return new Intl.DateTimeFormat(formatLocale, {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -85,7 +104,7 @@ export function formatDateTime(value: string | null | undefined): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("en-GB", {
+  return new Intl.DateTimeFormat(formatLocale, {
     day: "2-digit",
     month: "short",
     hour: "2-digit",

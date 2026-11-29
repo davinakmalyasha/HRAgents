@@ -5,10 +5,9 @@
 
 use hragents_agents::provider::{ProviderExtractor, ReplayLlmClient};
 use hragents_core::hiring::{Dimension, Evaluation, Rubric};
-use hragents_core::ids::ApplicationId;
+use hragents_core::ids::{ApplicationId, DocumentId};
 use hragents_core::time::UtcInstant;
 use serde::Deserialize;
-use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -20,8 +19,6 @@ struct Fixture {
 #[derive(Deserialize)]
 struct Expected {
     runs: usize,
-    dimension_scores_bp: BTreeMap<String, i64>,
-    overall_bp: i64,
     evidence_count: usize,
 }
 
@@ -55,7 +52,7 @@ fn recorded_provider_replay_matches_expected() {
         },
     ];
     let result = extractor
-        .extract_structured(&fixture.document, None, &dimensions)
+        .extract_structured(&fixture.document, Some(DocumentId::new()), &dimensions)
         .expect("recorded responses parse and validate");
     assert_eq!(result.runs.len(), fixture.expected.runs);
     assert_eq!(result.evidence.len(), fixture.expected.evidence_count);
@@ -65,6 +62,16 @@ fn recorded_provider_replay_matches_expected() {
             .runs
             .iter()
             .all(|run| run.dimension_scores.len() == 4)
+    );
+    // One validated quote per dimension is the deterministic 50% floor; the
+    // recorded model's score_bp values are ignored entirely.
+    assert_eq!(result.runs[0].dimension_scores["technical_depth"], 6_000);
+    assert_eq!(result.runs[0].dimension_scores["stack_alignment"], 6_000);
+    assert!(
+        result
+            .evidence
+            .iter()
+            .all(|item| fixture.document.contains(item.quote.trim()))
     );
 
     let rubric = Rubric {
@@ -82,12 +89,9 @@ fn recorded_provider_replay_matches_expected() {
         UtcInstant::from_millis(1_760_000_000_000).unwrap(),
     )
     .expect("merged provider runs are valid");
-    assert_eq!(
-        evaluation.dimension_scores,
-        fixture.expected.dimension_scores_bp
-    );
-    assert_eq!(evaluation.overall_bp, fixture.expected.overall_bp);
-    assert!(evaluation.sigma_bp > 0, "three distinct runs must vary");
+    assert_eq!(evaluation.dimension_scores["technical_depth"], 6_000);
+    assert_eq!(evaluation.overall_bp, 6_000);
+    assert_eq!(evaluation.sigma_bp, 0, "the model never controls the score");
     assert!(
         !evaluation
             .flags

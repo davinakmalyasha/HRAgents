@@ -6,16 +6,22 @@
 use super::{AppError, AppResult, AppService, EvaluationView};
 use hragents_agents::provider::{ProviderExtractor, RigLlmClient};
 use hragents_agents::{ExtractionRequest, Extractor, KeywordExtractor, documents_text};
+use hragents_core::compensation::Compensation;
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{Evaluation, Rubric, evaluate_policy};
 use hragents_core::hiring_comms::{
     CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, Offer,
     ScheduleProposal,
 };
-use hragents_core::ids::{ApplicationId, CandidateId, DocumentId, MessageId, OfferId, ScheduleId};
+use hragents_core::ids::{
+    ApplicationId, CandidateId, ContractId, DocumentId, MessageId, OfferId, ScheduleId,
+};
 use hragents_core::money::Money;
-use hragents_core::people::OnboardingPlan;
+use hragents_core::people::{
+    Contract, ContractKind, ContractStatus, Document, DocumentOwnerType, OnboardingPlan,
+};
 use hragents_core::time::{BusinessDate, UtcInstant};
+use sha2::{Digest, Sha256};
 
 impl AppService {
     // ------------------------------------------------------------------
@@ -31,18 +37,22 @@ impl AppService {
         self.require_active_pub()?;
         self.store().application(application_id)?;
         let proposal = ScheduleProposal::propose(application_id, slots, now)?;
-        self.store_mut().save_schedule_proposal(&proposal)?;
-        self.append_audit_pub(
+        let subject_id = proposal.id.to_string();
+        let slots_len = proposal.slots.len();
+        self.transact_audit(
             "schedule.proposed",
             "schedule_proposal",
-            &proposal.id.to_string(),
+            &subject_id,
             serde_json::json!({
                 "application_id": application_id.to_string(),
-                "slots": proposal.slots.len(),
+                "slots": slots_len,
             }),
             now,
-        )?;
-        Ok(proposal)
+            |tx| {
+                tx.save_schedule_proposal(&proposal)?;
+                Ok(proposal.clone())
+            },
+        )
     }
 
     fn schedule_proposal(&self, id: ScheduleId) -> AppResult<ScheduleProposal> {
@@ -67,15 +77,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut proposal = self.schedule_proposal(id)?;
         proposal.confirm(index, now)?;
-        self.store_mut().save_schedule_proposal(&proposal)?;
-        self.append_audit_pub(
+        let subject_id = proposal.id.to_string();
+        self.transact_audit(
             "schedule.confirmed",
             "schedule_proposal",
-            &proposal.id.to_string(),
+            &subject_id,
             serde_json::json!({"slot_index": index}),
             now,
-        )?;
-        Ok(proposal)
+            |tx| {
+                tx.save_schedule_proposal(&proposal)?;
+                Ok(proposal.clone())
+            },
+        )
     }
 
     pub fn decline_schedule(
@@ -87,15 +100,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut proposal = self.schedule_proposal(id)?;
         proposal.decline(reason, now)?;
-        self.store_mut().save_schedule_proposal(&proposal)?;
-        self.append_audit_pub(
+        let subject_id = proposal.id.to_string();
+        self.transact_audit(
             "schedule.declined",
             "schedule_proposal",
-            &proposal.id.to_string(),
+            &subject_id,
             serde_json::json!({"reason": reason}),
             now,
-        )?;
-        Ok(proposal)
+            |tx| {
+                tx.save_schedule_proposal(&proposal)?;
+                Ok(proposal.clone())
+            },
+        )
     }
 
     pub fn list_schedule_proposals(
@@ -120,7 +136,24 @@ impl AppService {
     ) -> AppResult<Offer> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
-        self.store().application(application_id)?;
+        let application = self.store().application(application_id)?;
+        if application.stage != hragents_core::hiring::ApplicationStage::Offer {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_STAGE",
+                "move the application to the offer stage before drafting an offer",
+            )));
+        }
+        if !self
+            .store()
+            .candidate(application.candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; offers are blocked",
+            )));
+        }
         let offer = Offer::draft(
             application_id,
             position_title,
@@ -129,18 +162,22 @@ impl AppService {
             expires_on,
             now,
         )?;
-        self.store_mut().save_offer(&offer)?;
-        self.append_audit_pub(
+        let subject_id = offer.id.to_string();
+        let title = offer.position_title.clone();
+        self.transact_audit(
             "offer.created",
             "offer",
-            &offer.id.to_string(),
+            &subject_id,
             serde_json::json!({
                 "application_id": application_id.to_string(),
-                "position": offer.position_title,
+                "position": title,
             }),
             now,
-        )?;
-        Ok(offer)
+            |tx| {
+                tx.save_offer(&offer)?;
+                Ok(offer.clone())
+            },
+        )
     }
 
     fn offer(&self, id: OfferId) -> AppResult<Offer> {
@@ -163,30 +200,192 @@ impl AppService {
         let mut offer = self.offer(id)?;
         // Rehydrate the human-readable terms lost to the slim offers table.
         offer.approve()?;
-        self.store_mut().save_offer(&offer)?;
-        self.append_audit_pub(
+        let subject_id = offer.id.to_string();
+        self.transact_audit(
             "offer.approved",
             "offer",
-            &offer.id.to_string(),
+            &subject_id,
             serde_json::json!({"reauth": true}),
             now,
-        )?;
-        Ok(offer)
+            |tx| {
+                tx.save_offer(&offer)?;
+                Ok(offer.clone())
+            },
+        )
     }
 
     pub fn send_offer(&mut self, id: OfferId) -> AppResult<Offer> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let mut offer = self.offer(id)?;
+        let application = self.store().application(offer.application_id)?;
+        if !self
+            .store()
+            .candidate(application.candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; sending an offer is blocked",
+            )));
+        }
         offer.send()?;
-        self.store_mut().save_offer(&offer)?;
-        self.append_audit_pub(
+        let subject_id = offer.id.to_string();
+        self.transact_audit(
             "offer.sent",
             "offer",
-            &offer.id.to_string(),
+            &subject_id,
             serde_json::json!({}),
             now,
+            |tx| {
+                tx.save_offer(&offer)?;
+                Ok(offer.clone())
+            },
+        )
+    }
+
+    /// Render and store the offer letter as an encrypted candidate document.
+    /// Draft offers cannot produce a letter; approval is the named gate.
+    pub fn generate_offer_letter(&mut self, id: OfferId) -> AppResult<Document> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let mut offer = self.offer(id)?;
+        if !matches!(
+            offer.status,
+            hragents_core::hiring_comms::OfferStatus::Approved
+                | hragents_core::hiring_comms::OfferStatus::Sent
+        ) {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_LETTER_STATE",
+                "approve the offer before generating its letter",
+            )));
+        }
+        let application = self.store().application(offer.application_id)?;
+        let candidate = self.store().candidate(application.candidate_id)?;
+        let company = self
+            .company_profile()
+            .map(|profile| profile.legal_name)
+            .unwrap_or_else(|_| "Company".to_owned());
+        let bytes = super::offer_letter::render(
+            &company,
+            &candidate.full_name,
+            &offer.position_title,
+            offer.salary_sen.map(|salary| salary.sen()),
+            offer.start_date.map(|date| date.to_string()).as_deref(),
+            offer.expires_on.map(|date| date.to_string()).as_deref(),
+            offer.note.as_deref(),
+        )
+        .map_err(AppError::Export)?;
+        let document = self.upload_document(
+            DocumentOwnerType::Candidate,
+            &candidate.id.to_string(),
+            &format!(
+                "offer-{}.pdf",
+                offer.id.to_string().chars().take(8).collect::<String>()
+            ),
+            "application/pdf",
+            bytes,
         )?;
+        offer.letter_document_id = Some(document.id);
+        let subject_id = offer.id.to_string();
+        let document_id = document.id.to_string();
+        self.transact_audit(
+            "offer.letter_generated",
+            "offer",
+            &subject_id,
+            serde_json::json!({"document_id": document_id}),
+            now,
+            |tx| {
+                tx.save_offer(&offer)?;
+                Ok(())
+            },
+        )?;
+        Ok(document)
+    }
+
+    /// Record the candidate's typed acceptance against the stored letter hash.
+    /// This is a local attestation, not a qualified e-signature.
+    pub fn sign_and_accept_offer(
+        &mut self,
+        id: OfferId,
+        signer_name: &str,
+        consent: bool,
+    ) -> AppResult<Offer> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        if !consent {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_SIGNATURE_CONSENT",
+                "the candidate must confirm that they accept the offer",
+            )));
+        }
+        let actor = self.require_active_pub()?.actor();
+        let mut offer = self.offer(id)?;
+        if offer.status != hragents_core::hiring_comms::OfferStatus::Sent {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_STATE",
+                "only a sent offer can be signed and accepted",
+            )));
+        }
+        let mut application = self.store().application(offer.application_id)?;
+        let candidate = self.store().candidate(application.candidate_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; accepting an offer is blocked",
+            )));
+        }
+        let normalize = |value: &str| {
+            value
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        if normalize(signer_name) != normalize(&candidate.full_name) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_SIGNATURE_NAME",
+                "the typed name must match the candidate's full name exactly",
+            )));
+        }
+        let document_id = offer.letter_document_id.ok_or_else(|| {
+            AppError::Domain(DomainError::conflict(
+                "E_OFFER_LETTER_MISSING",
+                "generate the offer letter before recording acceptance",
+            ))
+        })?;
+        let (_, bytes) = self.read_document(document_id)?;
+        let hash = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        offer.signature_name = Some(signer_name.trim().to_owned());
+        offer.signature_hash = Some(hash.clone());
+        offer.signed_at = Some(now);
+        offer.accept(now)?;
+        application.stage = hragents_core::hiring::ApplicationStage::Hired;
+        application.updated_at = now;
+        let subject_id = offer.id.to_string();
+        let application_id = offer.application_id.to_string();
+        self.store_mut().transact(|tx| {
+            tx.save_offer(&offer)?;
+            tx.save_application(&application)?;
+            tx.append_audit(
+                &actor,
+                "offer.signed_accepted",
+                "offer",
+                &subject_id,
+                serde_json::json!({
+                    "application_id": application_id,
+                    "document_id": document_id.to_string(),
+                    "signature_hash": hash,
+                    "method": "local_typed_attestation",
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(offer)
     }
 
@@ -195,9 +394,26 @@ impl AppService {
         self.require_active_pub()?;
         let actor = self.require_active_pub()?.actor();
         let mut offer = self.offer(id)?;
+        let mut application = self.store().application(offer.application_id)?;
+        if !self
+            .store()
+            .candidate(application.candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; accepting an offer is blocked",
+            )));
+        }
+        if application.stage != hragents_core::hiring::ApplicationStage::Offer {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_STAGE",
+                "only an application in the offer stage can accept an offer",
+            )));
+        }
         offer.accept(now)?;
         // Acceptance starts onboarding: the application moves to hired.
-        let mut application = self.store().application(offer.application_id)?;
         application.stage = hragents_core::hiring::ApplicationStage::Hired;
         application.updated_at = now;
         let subject_id = offer.id.to_string();
@@ -268,15 +484,46 @@ impl AppService {
             super::default_onboarding_steps("Standard onboarding"),
             now,
         )?;
+        let operator_name = self.require_active_pub()?.operator_name.clone();
         let actor = self.require_active_pub()?.actor();
+        let compensation = offer
+            .salary_sen
+            .map(|salary| {
+                Compensation::new(
+                    employee.id,
+                    hire_date,
+                    salary,
+                    Money::ZERO,
+                    Money::ZERO,
+                    operator_name.clone(),
+                    now,
+                )
+            })
+            .transpose()?;
+        let contract = Contract {
+            id: ContractId::new(),
+            employee_id: employee.id,
+            kind: ContractKind::Permanent,
+            start_date: hire_date,
+            end_date: None,
+            status: ContractStatus::Active,
+            document_id: None,
+            created_at: now,
+        };
         let employee_subject = employee.id.to_string();
         let plan_id = plan.id.to_string();
         let offer_id = offer.id.to_string();
         let application_id = application.id.to_string();
         let employee_no_for_audit = employee_no.clone();
+        let compensation_id = compensation.as_ref().map(|value| value.id.to_string());
+        let contract_id = contract.id.to_string();
         self.store_mut().transact(|tx| {
             tx.save_employee(&employee)?;
             tx.save_onboarding_plan(&plan)?;
+            if let Some(compensation) = &compensation {
+                tx.save_compensation(compensation)?;
+            }
+            tx.save_contract(&contract)?;
             tx.append_audit(
                 &actor,
                 "offer.onboarded",
@@ -287,6 +534,8 @@ impl AppService {
                     "application_id": application_id,
                     "employee_no": employee_no_for_audit,
                     "onboarding_plan_id": plan_id,
+                    "compensation_id": compensation_id,
+                    "contract_id": contract_id,
                 }),
                 now,
             )?;
@@ -351,7 +600,17 @@ impl AppService {
     ) -> AppResult<CandidateMessage> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
-        self.store().candidate(candidate_id)?;
+        if !self
+            .store()
+            .candidate(candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; messaging is blocked",
+            )));
+        }
         if let Some(application_id) = application_id {
             self.store().application(application_id)?;
         }
@@ -364,19 +623,22 @@ impl AppService {
             body,
             now,
         )?;
-        self.store_mut().save_message(&message)?;
-        self.append_audit_pub(
+        let subject_id = message.id.to_string();
+        self.transact_audit(
             "message.drafted",
             "message",
-            &message.id.to_string(),
+            &subject_id,
             serde_json::json!({
                 "candidate_id": candidate_id.to_string(),
                 "kind": format!("{kind:?}"),
                 "channel": format!("{channel:?}"),
             }),
             now,
-        )?;
-        Ok(message)
+            |tx| {
+                tx.save_message(&message)?;
+                Ok(message.clone())
+            },
+        )
     }
 
     fn message(&self, id: MessageId) -> AppResult<CandidateMessage> {
@@ -399,17 +661,31 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_reauth_pub()?;
         let mut message = self.message(id)?;
+        if !self
+            .store()
+            .candidate(message.candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; queueing a message is blocked",
+            )));
+        }
         message.queue()?;
-        self.store_mut().save_message(&message)?;
+        let subject_id = message.id.to_string();
         let body_hash = hragents_core::audit::hex_sha256(message.body.as_bytes());
-        self.append_audit_pub(
+        self.transact_audit(
             "message.queued",
             "message",
-            &message.id.to_string(),
+            &subject_id,
             serde_json::json!({"body_sha256": body_hash, "reauth": true}),
             now,
-        )?;
-        Ok(message)
+            |tx| {
+                tx.save_message(&message)?;
+                Ok(message.clone())
+            },
+        )
     }
 
     pub fn mark_message_sent(&mut self, id: MessageId) -> AppResult<CandidateMessage> {
@@ -417,18 +693,15 @@ impl AppService {
         self.require_active_pub()?;
         let mut message = self.message(id)?;
         message.mark_sent(now)?;
-        self.store_mut().save_message(&message)?;
-        self.append_audit_pub(
-            "message.sent",
-            "message",
-            &message.id.to_string(),
-            serde_json::json!({
-                "channel": format!("{:?}", message.channel),
-                "candidate_id": message.candidate_id.to_string(),
-            }),
-            now,
-        )?;
-        Ok(message)
+        let subject_id = message.id.to_string();
+        let payload = serde_json::json!({
+            "channel": format!("{:?}", message.channel),
+            "candidate_id": message.candidate_id.to_string(),
+        });
+        self.transact_audit("message.sent", "message", &subject_id, payload, now, |tx| {
+            tx.save_message(&message)?;
+            Ok(message.clone())
+        })
     }
 
     pub fn cancel_message(&mut self, id: MessageId, reason: &str) -> AppResult<CandidateMessage> {
@@ -436,15 +709,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut message = self.message(id)?;
         message.cancel(reason)?;
-        self.store_mut().save_message(&message)?;
-        self.append_audit_pub(
+        let subject_id = message.id.to_string();
+        self.transact_audit(
             "message.cancelled",
             "message",
-            &message.id.to_string(),
+            &subject_id,
             serde_json::json!({"reason": reason}),
             now,
-        )?;
-        Ok(message)
+            |tx| {
+                tx.save_message(&message)?;
+                Ok(message.clone())
+            },
+        )
     }
 
     pub fn record_inbound_reply(
@@ -456,15 +732,18 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let message = CandidateMessage::inbound(candidate_id, application_id, body, now)?;
-        self.store_mut().save_message(&message)?;
-        self.append_audit_pub(
+        let subject_id = message.id.to_string();
+        self.transact_audit(
             "message.reply_recorded",
             "message",
-            &message.id.to_string(),
+            &subject_id,
             serde_json::json!({"candidate_id": candidate_id.to_string()}),
             now,
-        )?;
-        Ok(message)
+            |tx| {
+                tx.save_message(&message)?;
+                Ok(message.clone())
+            },
+        )
     }
 
     pub fn list_messages(
@@ -504,23 +783,26 @@ impl AppService {
             &evaluation,
             now,
         )?;
-        self.store_mut().save_feedback(&report)?;
-        self.append_audit_pub(
+        let subject_id = report.id.to_string();
+        self.transact_audit(
             "feedback.generated",
             "feedback",
-            &report.id.to_string(),
+            &subject_id,
             serde_json::json!({"application_id": application_id.to_string()}),
             now,
-        )?;
-        Ok(report)
+            |tx| {
+                tx.save_feedback(&report)?;
+                Ok(report.clone())
+            },
+        )
     }
 
     /// Provider-backed extraction for an operator-configured model.
-    /// Same contract as the offline extractor: the provider returns evidence
-    /// and scores in the validated shape, the Rust scorer decides. Used only
-    /// when the operator configured a provider; otherwise the offline path is
-    /// the default. The provider key is read from the environment at call
-    /// time and never stored.
+    /// The provider selects verbatim evidence only; deterministic code turns
+    /// validated evidence into the score (one quote = 60%, each additional
+    /// distinct quote = +20%, capped at 100%). Used only when the operator
+    /// configured a provider; otherwise the offline path is the default. The
+    /// provider key is read from the environment at call time and never stored.
     pub fn extract_with_provider(
         &mut self,
         application_id: ApplicationId,
@@ -543,7 +825,7 @@ impl AppService {
         }
         rubric.validate()?;
         let application = self.store().application(application_id)?;
-        let candidate = self.store().candidate(application.candidate_id)?;
+        let mut candidate = self.store().candidate(application.candidate_id)?;
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_CONSENT_REQUIRED",
@@ -560,11 +842,24 @@ impl AppService {
         let model_name = provider.model.clone();
         let client =
             RigLlmClient::new(provider).map_err(|error| AppError::Agent(error.to_string()))?;
-        // Pasted text is not a user document. Do not create an `inline://`
-        // row; there is no file to read, verify, or erase.
-        let extracted = ProviderExtractor::new(client)
-            .extract_structured(document_text, None, &rubric.dimensions)
-            .map_err(|error| AppError::Agent(error.to_string()))?;
+        // The provider may select evidence, but its source must be a stored,
+        // encrypted document. Persist pasted text first so every quote is
+        // auditable and erasable with the candidate.
+        let (document, path) =
+            self.create_pasted_document(candidate.id, document_text, "pasted-cv.txt")?;
+        let document_id = document.id;
+        candidate.document_ids.push(document.id);
+        let extracted = match ProviderExtractor::new(client).extract_structured(
+            document_text,
+            Some(document_id),
+            &rubric.dimensions,
+        ) {
+            Ok(extracted) => extracted,
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(AppError::Agent(error.to_string()));
+            }
+        };
         let evaluation = Evaluation::from_runs(
             application.id,
             &rubric,
@@ -574,7 +869,11 @@ impl AppService {
         )?;
         let policy = evaluate_policy(candidate.consent, Some(&evaluation), &rubric);
         let actor = self.require_active_pub()?.actor();
-        self.store_mut().transact(|tx| {
+        let candidate_for_save = candidate.clone();
+        let stored_path = path.display().to_string();
+        let result = self.store_mut().transact(|tx| {
+            tx.save_document(&document, &stored_path)?;
+            tx.save_candidate(&candidate_for_save)?;
             tx.save_evaluation(&evaluation)?;
             tx.append_audit(
                 &actor,
@@ -583,6 +882,7 @@ impl AppService {
                 &application.id.to_string(),
                 serde_json::json!({
                     "candidate_id": candidate.id.to_string(),
+                    "document_id": document_id.to_string(),
                     "runs": evaluation.runs,
                     "overall_bp": evaluation.overall_bp,
                     "sigma_bp": evaluation.sigma_bp,
@@ -605,7 +905,11 @@ impl AppService {
                 now,
             )?;
             Ok(())
-        })?;
+        });
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
         Ok(EvaluationView {
             evaluation,
             policy,
@@ -643,8 +947,6 @@ impl AppService {
         }
         let document = self.store().document(document_id)?;
         let path = self.store().document_path(document_id)?;
-        let bytes = std::fs::read(&path)
-            .map_err(|error| AppError::Export(format!("read document: {error}")))?;
         if document.owner_type != hragents_core::people::DocumentOwnerType::Candidate
             || document.owner_id != candidate.id.to_string()
         {
@@ -653,6 +955,7 @@ impl AppService {
                 "this document does not belong to the candidate",
             )));
         }
+        let bytes = self.decode_document_file(&path)?;
         let text = documents_text::extract_text(&document.filename, &bytes)
             .map_err(|error| AppError::Agent(error.to_string()))?;
         let request = ExtractionRequest {
@@ -670,35 +973,41 @@ impl AppService {
             extracted.evidence,
             now,
         )?;
-        self.store_mut().save_evaluation(&evaluation)?;
         let policy = evaluate_policy(candidate.consent, Some(&evaluation), &rubric);
-        self.append_audit_pub(
-            "candidate.extracted",
-            "application",
-            &application.id.to_string(),
-            serde_json::json!({
-                "candidate_id": candidate.id.to_string(),
-                "document_id": document_id.to_string(),
-                "parser": document.filename.rsplit('.').next().unwrap_or(""),
-                "runs": evaluation.runs,
-                "overall_bp": evaluation.overall_bp,
-                "sigma_bp": evaluation.sigma_bp,
-                "evidence": evaluation.evidence.len(),
-                "extractor": "keyword-offline-v1",
-            }),
-            now,
-        )?;
-        self.append_audit_pub(
-            "candidate.evaluated",
-            "application",
-            &application.id.to_string(),
-            serde_json::json!({
-                "overall_bp": evaluation.overall_bp,
-                "sigma_bp": evaluation.sigma_bp,
-                "policy": format!("{policy:?}"),
-            }),
-            now,
-        )?;
+        let actor = self.require_active_pub()?.actor();
+        self.store_mut().transact(|tx| {
+            tx.save_evaluation(&evaluation)?;
+            tx.append_audit(
+                &actor,
+                "candidate.extracted",
+                "application",
+                &application.id.to_string(),
+                serde_json::json!({
+                    "candidate_id": candidate.id.to_string(),
+                    "document_id": document_id.to_string(),
+                    "parser": document.filename.rsplit('.').next().unwrap_or(""),
+                    "runs": evaluation.runs,
+                    "overall_bp": evaluation.overall_bp,
+                    "sigma_bp": evaluation.sigma_bp,
+                    "evidence": evaluation.evidence.len(),
+                    "extractor": "keyword-offline-v1",
+                }),
+                now,
+            )?;
+            tx.append_audit(
+                &actor,
+                "candidate.evaluated",
+                "application",
+                &application.id.to_string(),
+                serde_json::json!({
+                    "overall_bp": evaluation.overall_bp,
+                    "sigma_bp": evaluation.sigma_bp,
+                    "policy": format!("{policy:?}"),
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(EvaluationView {
             evaluation,
             policy,

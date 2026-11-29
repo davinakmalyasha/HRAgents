@@ -40,11 +40,12 @@ Run on a fresh VM snapshot per OS (Windows 11 / 10 22H2, macOS 13+, Ubuntu
 
 - [ ] Installer size ≤35 MB (target 22–30 MB); no full WebView2 runtime payload.
 - [ ] Windows: WebView2 `embedBootstrapper` path — offline VM shows guidance, online VM downloads Evergreen.
-- [ ] First-run wizard works offline: language → company → first operator → key created → data location → demo data → providers (skip = offline mode). Note the key path on the final screen.
+- [ ] First run works offline: company → first operator → password → recovery key displayed once; providers are optional and configured later in Settings. There is no demo-data step yet.
 - [ ] Data lands in the OS root only (`%LOCALAPPDATA%\com.hragents.desktop`, `~/Library/Application Support/com.hragents.desktop`, `~/.local/share/hragents`).
 - [ ] Second launch focuses the running instance and exits 0 (single-instance; no second DB writer).
 - [ ] Cold start ≤1.5 s, first paint ≤500 ms on 4-core/8 GB SSD reference.
 - [ ] Uninstall keeps data by default and prints the path; destructive mode needs checkbox + typed confirmation + recovery key.
+- [x] Host WebView2 smoke passes: `npm run test:e2e:app` with `HRAGENTS_APP_EXE` pointing at the embedded-asset release binary. It covers setup → recovery key → Today → Hire → lock → unlock with no dev server. A clean-VM run remains on the checklist.
 
 ### 2a. Recorded packaged drill — 2026-11-25 (host, not a clean VM)
 

@@ -30,7 +30,7 @@ that is the future server edition.
 |---|---|
 | Primary user | HR generalist / HR manager at an Indonesian SME |
 | Company size | 10–250 employees |
-| HR team size | 1–3 people (the current build has one local account) |
+| HR team size | 1–3 people (the build supports up to three active local operators) |
 | Technical comfort | Excel/Canva-level; not a developer |
 | Device | Windows laptop or desktop first; macOS second |
 | Network | Intermittent; core work is local, live model optional |

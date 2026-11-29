@@ -2,13 +2,23 @@
 //! helpers (mailto links and calendar files). No network, no SMTP: the human
 //! sends through their own mail app; the app only prepares exact text.
 
-use super::{AppError, AppResult, AppService};
+use super::{AppError, AppResult, AppService, AttendanceCsvOutcome, parse_csv_line};
 use hragents_core::attendance::{self, CheckinSource, Shift};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{ApplicationStage, JobStatus};
 use hragents_core::ids::{ApplicationId, EmployeeId, JobId, MessageId, ShiftId};
 use hragents_core::reports::{self, CompanyReport, HiringFunnelRow, LeaveRecapRow, PayrollCostRow};
 use hragents_core::time::{BusinessDate, UtcInstant};
+
+fn parse_minutes(value: &str) -> Option<i64> {
+    let (hours, minutes) = value.split_once(':')?;
+    let hours: i64 = hours.trim().parse().ok()?;
+    let minutes: i64 = minutes.trim().parse().ok()?;
+    if !(0..=23).contains(&hours) || !(0..=59).contains(&minutes) {
+        return None;
+    }
+    Some(hours * 60 + minutes)
+}
 
 fn stage_from_str(raw: &str) -> AppResult<ApplicationStage> {
     match raw {
@@ -85,15 +95,19 @@ impl AppService {
             workdays_mask,
             now,
         )?;
-        self.store_mut().save_shift(&shift)?;
-        self.append_audit_pub(
+        let subject_id = shift.id.to_string();
+        let name = shift.name.clone();
+        self.transact_audit(
             "attendance.shift_created",
             "shift",
-            &shift.id.to_string(),
-            serde_json::json!({"name": shift.name}),
+            &subject_id,
+            serde_json::json!({"name": name}),
             now,
-        )?;
-        Ok(shift)
+            |tx| {
+                tx.save_shift(&shift)?;
+                Ok(shift.clone())
+            },
+        )
     }
 
     pub fn list_shifts(&self) -> AppResult<Vec<Shift>> {
@@ -123,15 +137,145 @@ impl AppService {
             note,
             now,
         )?;
-        self.store_mut().save_checkin(&checkin)?;
-        self.append_audit_pub(
+        let subject_id = checkin.id.to_string();
+        self.transact_audit(
             "attendance.checkin_recorded",
             "checkin",
-            &checkin.id.to_string(),
+            &subject_id,
             serde_json::json!({"employee": employee_id.to_string(), "date": date.to_string()}),
             now,
-        )?;
-        Ok(checkin)
+            |tx| {
+                tx.save_checkin(&checkin)?;
+                Ok(checkin.clone())
+            },
+        )
+    }
+
+    /// Import a month of check-ins from `employee_no,date,in,out`. Times are
+    /// HH:MM in the company business day. All rows validate before one
+    /// transaction writes the batch; a bad row writes nothing.
+    pub fn import_attendance_csv(&mut self, csv: &str) -> AppResult<AttendanceCsvOutcome> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let mut lines = csv.lines().filter(|line| !line.trim().is_empty());
+        let header = lines.next().ok_or_else(|| {
+            AppError::Domain(DomainError::validation("E_CSV_EMPTY", "CSV is empty"))
+        })?;
+        let headers: Vec<String> = parse_csv_line(header)
+            .into_iter()
+            .map(|value| value.trim().trim_start_matches('\u{feff}').to_lowercase())
+            .collect();
+        let index = |name: &str| headers.iter().position(|header| header == name);
+        for required in ["employee_no", "date", "in", "out"] {
+            if index(required).is_none() {
+                return Ok(AttendanceCsvOutcome {
+                    imported: 0,
+                    errors: vec![format!("missing required column: {required}")],
+                });
+            }
+        }
+        let employees = self.store().list_employees()?;
+        let by_no: std::collections::BTreeMap<String, EmployeeId> = employees
+            .into_iter()
+            .map(|employee| (employee.employee_no, employee.id))
+            .collect();
+        let mut checkins = Vec::new();
+        let mut errors = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (line_number, line) in lines.enumerate() {
+            let row = parse_csv_line(line);
+            let value = |name: &str| {
+                index(name)
+                    .and_then(|position| row.get(position))
+                    .map(|value| value.trim().to_owned())
+                    .unwrap_or_default()
+            };
+            let employee_no = value("employee_no");
+            let Some(employee_id) = by_no.get(&employee_no).copied() else {
+                errors.push(format!(
+                    "line {}: unknown employee_no {employee_no}",
+                    line_number + 2
+                ));
+                continue;
+            };
+            let date = match BusinessDate::parse(&value("date")) {
+                Ok(date) => date,
+                Err(_) => {
+                    errors.push(format!("line {}: date must be YYYY-MM-DD", line_number + 2));
+                    continue;
+                }
+            };
+            if !seen.insert((employee_id, date)) {
+                errors.push(format!(
+                    "line {}: duplicate employee/date {employee_no} {date}",
+                    line_number + 2
+                ));
+                continue;
+            }
+            let in_minute = match parse_minutes(&value("in")) {
+                Some(value) => value,
+                None => {
+                    errors.push(format!("line {}: in must be HH:MM", line_number + 2));
+                    continue;
+                }
+            };
+            let out_minute = match parse_minutes(&value("out")) {
+                Some(value) => value,
+                None => {
+                    errors.push(format!("line {}: out must be HH:MM", line_number + 2));
+                    continue;
+                }
+            };
+            match hragents_core::attendance::Checkin::record(
+                employee_id,
+                date,
+                in_minute,
+                out_minute,
+                CheckinSource::Import,
+                None,
+                now,
+            ) {
+                Ok(checkin) => checkins.push(checkin),
+                Err(error) => errors.push(format!("line {}: {error}", line_number + 2)),
+            }
+        }
+        if !errors.is_empty() {
+            return Ok(AttendanceCsvOutcome {
+                imported: 0,
+                errors,
+            });
+        }
+        if checkins.is_empty() {
+            return Ok(AttendanceCsvOutcome {
+                imported: 0,
+                errors: vec!["no data rows found".into()],
+            });
+        }
+        let actor = self.require_active_pub()?.actor();
+        let imported = checkins.len();
+        self.store_mut().transact(|tx| {
+            for checkin in &checkins {
+                tx.save_checkin(checkin)?;
+                tx.append_audit(
+                    &actor,
+                    "attendance.checkin_imported",
+                    "checkin",
+                    &checkin.employee_id.to_string(),
+                    serde_json::json!({
+                        "date": checkin.date.to_string(),
+                        "in_minute": checkin.in_minute,
+                        "out_minute": checkin.out_minute,
+                        "source": "csv",
+                    }),
+                    now,
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(AttendanceCsvOutcome {
+            imported,
+            errors: Vec::new(),
+        })
     }
 
     pub fn attendance_summary(
@@ -169,6 +313,7 @@ impl AppService {
             })?;
         let calendar = self.work_calendar()?;
         let workdays = calendar.working_days_in_month(month_start);
+        let month_end = month_start.end_of_month();
         let end = month_start.add_days(31);
         let checkins: Vec<_> = self
             .store()
@@ -176,14 +321,31 @@ impl AppService {
             .into_iter()
             .filter(|checkin| calendar.is_workday(checkin.date))
             .collect();
-        Ok(attendance::summarize_month(
-            employee_id,
-            year,
-            month,
-            &shift,
-            &checkins,
-            workdays,
-        ))
+        let mut summary =
+            attendance::summarize_month(employee_id, year, month, &shift, &checkins, workdays);
+        // Approved leave is an excused absence, not an unexplained one. The
+        // summary is used by HR to spot missing check-ins, so subtract leave
+        // workdays that overlap this month.
+        let leave_x2: i32 = self
+            .store()
+            .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Approved))?
+            .into_iter()
+            .filter(|request| request.employee_id == employee_id)
+            .filter(|request| request.end_date >= month_start)
+            .filter(|request| request.start_date <= month_end)
+            .map(|request| {
+                calendar.leave_workdays_x2(
+                    request.start_date.max(month_start),
+                    request.end_date.min(month_end),
+                    request.half_day_start,
+                    request.half_day_end,
+                )
+            })
+            .sum();
+        summary.absent_days = summary
+            .absent_days
+            .saturating_sub(u32::try_from(leave_x2.max(0) / 2).unwrap_or(0));
+        Ok(summary)
     }
 
     pub fn set_job_status(
@@ -214,15 +376,18 @@ impl AppService {
             ));
         }
         job.status = next;
-        self.store_mut().save_job(&job)?;
-        self.append_audit_pub(
+        let subject_id = job.id.to_string();
+        self.transact_audit(
             "job.status_changed",
             "job",
-            &job.id.to_string(),
+            &subject_id,
             serde_json::json!({"status": status}),
             now,
-        )?;
-        Ok(job)
+            |tx| {
+                tx.save_job(&job)?;
+                Ok(job.clone())
+            },
+        )
     }
 
     pub fn advance_application(
@@ -235,15 +400,18 @@ impl AppService {
         let to = stage_from_str(stage)?;
         let mut application = self.store().application(application_id)?;
         application.advance(to, now)?;
-        self.store_mut().save_application(&application)?;
-        self.append_audit_pub(
+        let subject_id = application.id.to_string();
+        self.transact_audit(
             "application.advanced",
             "application",
-            &application.id.to_string(),
+            &subject_id,
             serde_json::json!({"stage": stage}),
             now,
-        )?;
-        Ok(application)
+            |tx| {
+                tx.save_application(&application)?;
+                Ok(application.clone())
+            },
+        )
     }
 
     pub fn company_report(&self) -> AppResult<CompanyReport> {

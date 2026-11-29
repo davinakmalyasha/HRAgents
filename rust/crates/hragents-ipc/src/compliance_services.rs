@@ -112,29 +112,36 @@ impl AppService {
             created_by: operator_id,
             created_at: now,
         };
-        self.store_mut().save_retention_hold(&hold)?;
-        self.append_audit_pub(
+        let subject_label = subject_id.to_owned();
+        let reason_label = hold.reason.clone();
+        let id = hold.id.clone();
+        self.transact_audit(
             "retention.hold_created",
             "retention_hold",
-            &hold.id,
-            serde_json::json!({"subject_id": subject_id, "reason": hold.reason}),
+            &id,
+            serde_json::json!({"subject_id": subject_label, "reason": reason_label}),
             now,
-        )?;
-        Ok(hold)
+            |tx| {
+                tx.save_retention_hold(&hold)?;
+                Ok(hold.clone())
+            },
+        )
     }
 
     pub fn release_retention_hold(&mut self, hold_id: &str) -> AppResult<()> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
-        self.store_mut().delete_retention_hold(hold_id)?;
-        self.append_audit_pub(
+        self.transact_audit(
             "retention.hold_released",
             "retention_hold",
             hold_id,
             serde_json::json!({}),
             now,
-        )?;
-        Ok(())
+            |tx| {
+                tx.delete_retention_hold(hold_id)?;
+                Ok(())
+            },
+        )
     }
 
     pub fn list_retention_holds(&self) -> AppResult<Vec<RetentionHold>> {
@@ -259,15 +266,20 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let request = ErasureRequest::new(subject_type, subject_id, reason, now)?;
-        self.store_mut().save_erasure_request(&request)?;
-        self.append_audit_pub(
+        let subject_label = subject_id.to_owned();
+        let reason_label = request.reason.clone();
+        let id = request.id.to_string();
+        self.transact_audit(
             "erasure.requested",
             "erasure_request",
-            &request.id.to_string(),
-            serde_json::json!({"subject_id": subject_id, "reason": request.reason}),
+            &id,
+            serde_json::json!({"subject_id": subject_label, "reason": reason_label}),
             now,
-        )?;
-        Ok(request)
+            |tx| {
+                tx.save_erasure_request(&request)?;
+                Ok(request.clone())
+            },
+        )
     }
 
     fn erasure_request(
@@ -502,15 +514,19 @@ impl AppService {
             steps: Vec::new(),
             owner: operator_id,
         };
-        self.store_mut().save_breach(&incident)?;
-        self.append_audit_pub(
+        let id = incident.id.clone();
+        let title_label = incident.title.clone();
+        self.transact_audit(
             "breach.reported",
             "breach",
-            &incident.id,
-            serde_json::json!({"title": incident.title, "severity": format!("{severity:?}")}),
+            &id,
+            serde_json::json!({"title": title_label, "severity": format!("{severity:?}")}),
             now,
-        )?;
-        Ok(incident)
+            |tx| {
+                tx.save_breach(&incident)?;
+                Ok(incident.clone())
+            },
+        )
     }
 
     fn breach(&self, id: &str) -> AppResult<BreachIncident> {
@@ -531,15 +547,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut incident = self.breach(id)?;
         incident.contain(now, step)?;
-        self.store_mut().save_breach(&incident)?;
-        self.append_audit_pub(
+        let id = incident.id.clone();
+        self.transact_audit(
             "breach.contained",
             "breach",
-            &incident.id,
+            &id,
             serde_json::json!({"step": step}),
             now,
-        )?;
-        Ok(incident)
+            |tx| {
+                tx.save_breach(&incident)?;
+                Ok(incident.clone())
+            },
+        )
     }
 
     /// Mark the notifications sent (authority + affected people, outside the
@@ -559,15 +578,18 @@ impl AppService {
         }
         incident.status = hragents_core::compliance::BreachStatus::Notified;
         incident.notified_at = Some(now);
-        self.store_mut().save_breach(&incident)?;
-        self.append_audit_pub(
+        let id = incident.id.clone();
+        self.transact_audit(
             "breach.notified",
             "breach",
-            &incident.id,
+            &id,
             serde_json::json!({}),
             now,
-        )?;
-        Ok(incident)
+            |tx| {
+                tx.save_breach(&incident)?;
+                Ok(incident.clone())
+            },
+        )
     }
 
     pub fn close_breach(&mut self, id: &str) -> AppResult<BreachIncident> {
@@ -585,15 +607,18 @@ impl AppService {
             )));
         }
         incident.status = hragents_core::compliance::BreachStatus::Closed;
-        self.store_mut().save_breach(&incident)?;
-        self.append_audit_pub(
+        let id = incident.id.clone();
+        self.transact_audit(
             "breach.closed",
             "breach",
-            &incident.id,
+            &id,
             serde_json::json!({}),
             now,
-        )?;
-        Ok(incident)
+            |tx| {
+                tx.save_breach(&incident)?;
+                Ok(incident.clone())
+            },
+        )
     }
 
     pub fn list_breaches(&self) -> AppResult<Vec<BreachIncident>> {

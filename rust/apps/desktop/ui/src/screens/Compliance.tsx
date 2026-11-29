@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
+import { useT } from "../i18n";
 
 function message(caught: unknown): string {
   if (typeof caught === "object" && caught && "message" in caught) {
@@ -20,6 +21,7 @@ function message(caught: unknown): string {
 }
 
 export function ComplianceSection({ onError }: { onError: (error: string | null) => void }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [erasureOpen, setErasureOpen] = useState(false);
@@ -85,10 +87,9 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
       <section className="card">
         <div className="card-head">
           <ShieldCheck size={15} />
-          <h2>Retention</h2>
+          <h2>{t("compliance_retention")}</h2>
           <span className="sub">
-            {(policies.data ?? []).filter((policy) => policy.active).length} active policies ·{" "}
-            {unblocked.length} due
+            {t("compliance_active_due", { active: (policies.data ?? []).filter((policy) => policy.active).length, due: unblocked.length })}
           </span>
           <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
             {(policies.data ?? []).length === 0 ? (
@@ -97,34 +98,33 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 disabled={busy}
                 onClick={() => act(() => command("seed_retention_policies", {}))}
               >
-                Seed default policies
+                {t("compliance_seed")}
               </button>
             ) : null}
             {unblocked.length > 0 ? (
               <button className="btn sm danger" disabled={busy} onClick={() => setPurgeOpen(true)}>
-                Purge due ({unblocked.length})
+                {t("compliance_purge_due", { count: unblocked.length })}
               </button>
             ) : null}
             <button className="btn sm" disabled={busy} onClick={() => setHoldOpen(true)}>
-              <Plus size={13} /> Hold
+              <Plus size={13} /> {t("compliance_hold")}
             </button>
           </span>
         </div>
         {(policies.data ?? []).length === 0 ? (
           <div className="card-pad small muted">
-            No retention policies yet. Seed the defaults: candidates purge after 24 months, payroll
-            archives after 10 years, audit rows are never erased.
+            {t("compliance_no_policies")}
           </div>
         ) : (
           <table className="table">
             <thead>
-              <tr><th scope="col">Record</th><th scope="col">Keep</th><th scope="col">Then</th><th scope="col">Basis</th></tr>
+              <tr><th scope="col">{t("compliance_col_record")}</th><th scope="col">{t("compliance_col_keep")}</th><th scope="col">{t("compliance_col_then")}</th><th scope="col">{t("compliance_col_basis")}</th></tr>
             </thead>
             <tbody>
               {(policies.data ?? []).map((policy) => (
                 <tr key={policy.id}>
                   <td>{policy.record_type.replaceAll("_", " ")}</td>
-                  <td className="small">{policy.retention_months} months</td>
+                  <td className="small">{t("compliance_months", { count: policy.retention_months })}</td>
                   <td><StatusPill tone="info" label={policy.action} /></td>
                   <td className="small muted">{policy.legal_basis}</td>
                 </tr>
@@ -134,11 +134,11 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         )}
         {due.length > 0 ? (
           <div className="card-pad" style={{ borderTop: "1px solid var(--line)" }}>
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>Due under policy</div>
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>{t("compliance_due_under")}</div>
             <VirtualList
               items={due}
               getKey={(item) => `${item.record_type}-${item.subject_id}`}
-              ariaLabel="Retention-due records"
+              ariaLabel={t("compliance_due_aria")}
               height={300}
               estimateSize={62}
               renderRow={(item) => (
@@ -149,14 +149,14 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                   <div className="grow">
                     <div className="title">{item.subject_name}</div>
                     <div className="meta">
-                      {item.record_type} · created {item.record_created} · due {item.due_on} ·{" "}
+                      {item.record_type} · {t("compliance_created", { date: item.record_created })} · {t("compliance_due_on", { date: item.due_on })} ·{" "}
                       {item.action}
                     </div>
                   </div>
                   {item.blocked_by_hold ? (
-                    <StatusPill tone="warn" label="on hold" />
+                    <StatusPill tone="warn" label={t("compliance_on_hold")} />
                   ) : (
-                    <StatusPill tone="bad" label="due" />
+                    <StatusPill tone="bad" label={t("compliance_due_badge")} />
                   )}
                 </div>
               )}
@@ -165,11 +165,11 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         ) : null}
         {(holds.data ?? []).length > 0 ? (
           <div className="card-pad" style={{ borderTop: "1px solid var(--line)" }}>
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>Holds</div>
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>{t("compliance_holds")}</div>
             <VirtualList
               items={holds.data ?? []}
               getKey={(hold) => hold.id}
-              ariaLabel="Retention holds"
+              ariaLabel={t("compliance_holds_aria")}
               height={220}
               estimateSize={58}
               renderRow={(hold) => (
@@ -178,7 +178,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                     <div className="title">{hold.reason}</div>
                     <div className="meta">
                       {hold.subject_type} {hold.subject_id.slice(0, 8)} · by {hold.created_by.slice(0, 8)}
-                      {hold.until ? ` · until ${hold.until}` : " · indefinite"}
+                      {hold.until ? ` · ${t("compliance_until", { date: hold.until })}` : ` · ${t("compliance_indefinite")}`}
                     </div>
                   </div>
                   <button
@@ -186,7 +186,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                     disabled={busy}
                     onClick={() => act(() => command("release_retention_hold", { hold_id: hold.id }))}
                   >
-                    Release
+                    {t("common_release")}
                   </button>
                 </div>
               )}
@@ -197,22 +197,21 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
 
       <section className="card">
         <div className="card-head">
-          <h2>Erasure requests</h2>
-          <span className="sub">approve → execute, both named, holds block</span>
+          <h2>{t("compliance_erasures")}</h2>
+          <span className="sub">{t("compliance_erasures_sub")}</span>
           <button className="btn sm" style={{ marginLeft: "auto" }} disabled={busy} onClick={() => setErasureOpen(true)}>
-            <Plus size={13} /> New request
+            <Plus size={13} /> {t("compliance_new_request")}
           </button>
         </div>
         {(erasures.data ?? []).length === 0 ? (
           <div className="card-pad small muted">
-            No erasure requests. Execution purges candidate PII (or clears employee contact
-            fields); audit rows and payroll records always survive.
+            {t("compliance_no_erasures")}
           </div>
         ) : (
           <VirtualList
             items={erasures.data ?? []}
             getKey={(request) => request.id}
-            ariaLabel="Erasure requests"
+            ariaLabel={t("compliance_erasure_aria")}
             height={300}
             estimateSize={76}
             renderRow={(request) => (
@@ -222,8 +221,8 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                     {request.subject_type} · {request.subject_id.slice(0, 8)}
                   </div>
                   <div className="meta">
-                    {request.reason} · requested {formatDateTime(request.requested_at)}
-                    {request.retained.length > 0 ? ` · retained: ${request.retained.join(", ")}` : ""}
+                    {request.reason} · {t("compliance_requested", { date: formatDateTime(request.requested_at) })}
+                    {request.retained.length > 0 ? ` · ${t("compliance_retained", { items: request.retained.join(", ") })}` : ""}
                   </div>
                 </div>
                 <StatusPill
@@ -241,16 +240,16 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 {request.status === "pending" ? (
                   <span className="row" style={{ gap: 6 }}>
                     <button className="btn sm primary" disabled={busy} onClick={() => act(() => command("approve_erasure", { request_id: request.id }))}>
-                      Approve
+                      {t("common_approve")}
                     </button>
                     <button className="btn sm" disabled={busy} onClick={() => act(() => command("reject_erasure", { request_id: request.id, reason: "not eligible for erasure" }))}>
-                      Reject
+                      {t("common_reject")}
                     </button>
                   </span>
                 ) : null}
                 {request.status === "approved" ? (
                   <button className="btn sm primary" disabled={busy} onClick={() => setExecuteOpen(request)}>
-                    Execute
+                    {t("common_execute")}
                   </button>
                 ) : null}
               </div>
@@ -261,19 +260,19 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
 
       <section className="card">
         <div className="card-head">
-          <h2>Breach incidents</h2>
-          <span className="sub">report → contain → notify → close</span>
+          <h2>{t("compliance_breaches")}</h2>
+          <span className="sub">{t("compliance_breaches_sub")}</span>
           <button className="btn sm" style={{ marginLeft: "auto" }} disabled={busy} onClick={() => setBreachOpen(true)}>
-            <Plus size={13} /> Report
+            <Plus size={13} /> {t("compliance_report")}
           </button>
         </div>
         {(breaches.data ?? []).length === 0 ? (
-          <div className="card-pad small muted">No incidents reported.</div>
+          <div className="card-pad small muted">{t("compliance_no_breaches")}</div>
         ) : (
           <VirtualList
             items={breaches.data ?? []}
             getKey={(breach) => breach.id}
-            ariaLabel="Breach incidents"
+            ariaLabel={t("compliance_breaches_aria")}
             height={300}
             estimateSize={70}
             renderRow={(breach) => (
@@ -284,7 +283,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 <div className="grow">
                   <div className="title">{breach.title}</div>
                   <div className="meta">
-                    {breach.severity} · {breach.description} · {breach.steps.length} containment step(s)
+                    {breach.severity} · {breach.description} · {t("compliance_containment_steps", { count: breach.steps.length })}
                   </div>
                 </div>
                 <StatusPill
@@ -294,17 +293,17 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 <span className="row" style={{ gap: 6 }}>
                   {breach.status === "open" ? (
                     <button className="btn sm" disabled={busy} onClick={() => act(() => command("contain_breach", { breach_id: breach.id, step: "Device locked and credentials rotated" }))}>
-                      Contain
+                      {t("common_contain")}
                     </button>
                   ) : null}
                   {breach.status === "contained" ? (
                     <button className="btn sm" disabled={busy} onClick={() => act(() => command("mark_breach_notified", { breach_id: breach.id }))}>
-                      Mark notified
+                      {t("compliance_mark_notified")}
                     </button>
                   ) : null}
                   {(breach.status === "contained" || breach.status === "notified") && (
                     <button className="btn sm" disabled={busy} onClick={() => act(() => command("close_breach", { breach_id: breach.id }))}>
-                      Close
+                      {t("close")}
                     </button>
                   )}
                 </span>
@@ -378,6 +377,7 @@ function ErasureDialog({
   onCreated: () => Promise<void>;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const [subjectType, setSubjectType] = useState("candidate");
   const [subjectId, setSubjectId] = useState("");
   const [reason, setReason] = useState("");
@@ -406,29 +406,29 @@ function ErasureDialog({
 
   return (
     <Modal
-      title="Request erasure"
-      subtitle="Needs a reason of 10+ characters. Approval and execution are separate named gates."
+      title={t("compliance_erasure_title")}
+      subtitle={t("compliance_erasure_sub")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn primary" form="erasure-form" type="submit" disabled={busy || !subjectId || reason.trim().length < 10}>
-            {busy ? "Saving…" : "Create request"}
+            {busy ? t("common_saving") : t("compliance_create_request")}
           </button>
         </>
       }
     >
       <form id="erasure-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
-        <Field label="Subject type">
+        <Field label={t("compliance_subject_type")}>
           <select value={subjectType} onChange={(event) => setSubjectType(event.target.value)}>
-            <option value="candidate">Candidate</option>
-            <option value="employee">Employee</option>
+            <option value="candidate">{t("compliance_candidate")}</option>
+            <option value="employee">{t("common_employee")}</option>
           </select>
         </Field>
-        <Field label="Subject ID" hint="Paste the full record ID from the directory or pipeline.">
+        <Field label={t("compliance_subject_id")} hint={t("compliance_subject_id_hint")}>
           <input value={subjectId} onChange={(event) => setSubjectId(event.target.value)} required />
         </Field>
-        <Field label="Reason">
+        <Field label={t("common_reason")}>
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} style={{ minHeight: 80 }} />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
@@ -444,6 +444,7 @@ function PurgeRetentionModal({
   onClose: () => void;
   onPurged: () => Promise<void>;
 }) {
+  const t = useT();
   const [password, setPassword] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -468,14 +469,14 @@ function PurgeRetentionModal({
 
   return (
     <Modal
-      title="Purge retention-due candidates"
-      subtitle="Every subject is purged through the erasure lifecycle and audited individually."
+      title={t("compliance_purge_title")}
+      subtitle={t("compliance_purge_sub")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn danger" form="purge-retention" type="submit" disabled={busy || !password || !confirmed}>
-            {busy ? "Purging…" : "Purge due subjects"}
+            {busy ? t("compliance_purging") : t("compliance_purge_button")}
           </button>
         </>
       }
@@ -484,17 +485,15 @@ function PurgeRetentionModal({
         <div className="notice">
           <ShieldCheck size={15} />
           <div>
-            This deletes candidate profiles, documents, communications, evaluations
-            and applications whose retention window has elapsed. Holds are skipped.
-            Audit rows and payroll records survive.
+            {t("compliance_purge_notice")}
           </div>
         </div>
-        <Field label="Confirm your password">
+        <Field label={t("offboarding_confirm_password")}>
           <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
         </Field>
         <label className="row small" style={{ gap: 8 }}>
           <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-          I have reviewed the due list and authorise this irreversible purge.
+          {t("compliance_purge_confirm")}
         </label>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
@@ -513,6 +512,7 @@ function ExecuteDialog({
   onExecuted: () => Promise<void>;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -536,14 +536,14 @@ function ExecuteDialog({
 
   return (
     <Modal
-      title="Execute erasure?"
-      subtitle={`${request.subject_type} ${request.subject_id.slice(0, 8)} · holds block, audit survives`}
+      title={t("compliance_execute_title")}
+      subtitle={t("compliance_execute_sub", { type: request.subject_type, id: request.subject_id.slice(0, 8) })}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn danger" form="execute-form" type="submit" disabled={busy || !password}>
-            {busy ? "Executing…" : "Execute now"}
+            {busy ? t("compliance_executing") : t("compliance_execute_now")}
           </button>
         </>
       }
@@ -552,11 +552,10 @@ function ExecuteDialog({
         <div className="notice">
           <CheckCircle2 size={15} />
           <div>
-            This purges candidate PII (or clears employee contact fields) immediately. Payroll
-            records and audit rows survive. A retention hold blocks it.
+            {t("compliance_execute_notice")}
           </div>
         </div>
-        <Field label="Confirm your password">
+        <Field label={t("offboarding_confirm_password")}>
           <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
@@ -574,6 +573,7 @@ function BreachDialog({
   onCreated: () => Promise<void>;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [severity, setSeverity] = useState("medium");
@@ -598,31 +598,31 @@ function BreachDialog({
 
   return (
     <Modal
-      title="Report an incident"
-      subtitle="Open → contained → notified → closed. Notification itself happens outside the app."
+      title={t("compliance_breach_title")}
+      subtitle={t("compliance_breach_sub")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn primary" form="breach-form" type="submit" disabled={busy || title.trim().length < 5 || description.trim().length < 10}>
-            {busy ? "Saving…" : "Report"}
+            {busy ? t("common_saving") : t("compliance_report")}
           </button>
         </>
       }
     >
       <form id="breach-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
-        <Field label="Title">
+        <Field label={t("common_title")}>
           <input value={title} onChange={(event) => setTitle(event.target.value)} autoFocus />
         </Field>
-        <Field label="What happened">
+        <Field label={t("compliance_what_happened")}>
           <textarea value={description} onChange={(event) => setDescription(event.target.value)} style={{ minHeight: 90 }} />
         </Field>
-        <Field label="Severity">
+        <Field label={t("compliance_severity")}>
           <select value={severity} onChange={(event) => setSeverity(event.target.value)}>
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-            <option value="critical">Critical</option>
+            <option value="low">{t("compliance_low")}</option>
+            <option value="medium">{t("compliance_medium")}</option>
+            <option value="high">{t("compliance_high")}</option>
+            <option value="critical">{t("compliance_critical")}</option>
           </select>
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
@@ -640,6 +640,7 @@ function HoldDialog({
   onCreated: () => Promise<void>;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const [subjectType, setSubjectType] = useState("candidate");
   const [subjectId, setSubjectId] = useState("");
   const [reason, setReason] = useState("");
@@ -670,32 +671,32 @@ function HoldDialog({
 
   return (
     <Modal
-      title="Place a retention hold"
-      subtitle="Blocks erasure and retention purges for one subject until released or expired."
+      title={t("compliance_hold_title")}
+      subtitle={t("compliance_hold_sub")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn primary" form="hold-form" type="submit" disabled={busy || !subjectId || reason.trim().length < 5}>
-            {busy ? "Saving…" : "Place hold"}
+            {busy ? t("common_saving") : t("compliance_place_hold")}
           </button>
         </>
       }
     >
       <form id="hold-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
-        <Field label="Subject type">
+        <Field label={t("compliance_subject_type")}>
           <select value={subjectType} onChange={(event) => setSubjectType(event.target.value)}>
-            <option value="candidate">Candidate</option>
-            <option value="employee">Employee</option>
+            <option value="candidate">{t("compliance_candidate")}</option>
+            <option value="employee">{t("common_employee")}</option>
           </select>
         </Field>
-        <Field label="Subject ID">
+        <Field label={t("compliance_subject_id")}>
           <input value={subjectId} onChange={(event) => setSubjectId(event.target.value)} required />
         </Field>
-        <Field label="Reason">
-          <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Tax audit" />
+        <Field label={t("common_reason")}>
+          <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("compliance_hold_reason_placeholder")} />
         </Field>
-        <Field label="Until (optional)">
+        <Field label={t("compliance_until_optional")}>
           <input type="date" value={until} onChange={(event) => setUntil(event.target.value)} />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
@@ -704,12 +705,21 @@ function HoldDialog({
   );
 }
 
-export function ConsentLine({ candidateId, consent }: { candidateId: string; consent: string }) {
+export function ConsentLine({
+  candidateId,
+  consent,
+  onChanged,
+}: {
+  candidateId: string;
+  consent: string;
+  onChanged?: () => void | Promise<void>;
+}) {
+  const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function grant() {
-    const source = window.prompt("Where did the consent come from? (email, signed form, date)");
+    const source = window.prompt(t("compliance_consent_grant_prompt"));
     if (!source || source.trim().length < 3) return;
     setBusy(true);
     setError(null);
@@ -720,7 +730,8 @@ export function ConsentLine({ candidateId, consent }: { candidateId: string; con
         purpose: "recruitment",
         source,
       });
-      window.location.reload();
+      if (onChanged) await onChanged();
+      else window.location.reload();
     } catch (caught) {
       setError(message(caught));
     } finally {
@@ -729,7 +740,7 @@ export function ConsentLine({ candidateId, consent }: { candidateId: string; con
   }
 
   async function withdraw() {
-    const reason = window.prompt("Why is consent being withdrawn? (min 5 characters)");
+    const reason = window.prompt(t("compliance_consent_withdraw_prompt"));
     if (!reason || reason.trim().length < 5) return;
     setBusy(true);
     setError(null);
@@ -739,7 +750,8 @@ export function ConsentLine({ candidateId, consent }: { candidateId: string; con
         subject_id: candidateId,
         reason,
       });
-      window.location.reload();
+      if (onChanged) await onChanged();
+      else window.location.reload();
     } catch (caught) {
       setError(message(caught));
     } finally {
@@ -751,15 +763,15 @@ export function ConsentLine({ candidateId, consent }: { candidateId: string; con
     <span className="row" style={{ gap: 6 }}>
       <StatusPill
         tone={consent === "granted" ? "ok" : consent === "withdrawn" ? "bad" : "warn"}
-        label={`consent ${consent}`}
+        label={t("hire_consent_status", { status: consent })}
       />
       {consent === "granted" ? (
         <button className="btn sm ghost" disabled={busy} onClick={withdraw}>
-          Withdraw
+          {t("compliance_withdraw")}
         </button>
       ) : (
         <button className="btn sm" disabled={busy} onClick={grant}>
-          Record consent
+          {t("compliance_record_consent")}
         </button>
       )}
       {error ? <span className="small" style={{ color: "var(--danger)" }}>{error}</span> : null}

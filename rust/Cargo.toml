@@ -24,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 sha2 = "0.11"
+hmac = "0.13"
 argon2 = { version = "0.6", features = ["rand_core"] }
 password-hash = { version = "0.6", features = ["phc", "rand_core"] }
 rand = "0.9"
@@ -31,6 +32,7 @@ rusqlite = { version = "0.41", features = ["bundled", "backup", "functions", "se
 tempfile = "3"
 schemars = { version = "1", features = ["chrono04", "uuid1"] }
 rust_xlsxwriter = "0.102"
+lopdf = "0.42"
 base64 = "0.23"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
 zeroize = "1"

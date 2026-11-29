@@ -10,10 +10,11 @@ compliance from a single local application — no server, no account, no telemet
 
 ## What it actually does
 
-- **Evaluates candidates with a deterministic scorer.** Language models extract
-  structured evidence from CVs; pure Rust code scores it. The same input scores
-  the same, every time. An offline extractor is the default; DeepSeek V4.1 Flash
-  through OpenCode Go is the only configured live model.
+- **Evaluates candidates with a deterministic scorer.** When configured, a model
+  selects verbatim evidence; pure Rust code validates the quotes and scores the
+  evidence. The same input scores the same, every time. An offline keyword
+  extractor is the default; DeepSeek V4.1 Flash through OpenCode Go is the only
+  configured live model.
 - **Bounds automation in code.** The policy never auto-rejects. A rejection
   needs a named operator, a fresh password, and a reason. The rubric’s merit
   floor is the sign-off boundary.
@@ -45,11 +46,17 @@ compliance from a single local application — no server, no account, no telemet
 The [implementation status](plan/desktop-migration/13-implementation-status.md)
 is the honest list. It currently records, among others:
 
-- audit write and domain write are not one transaction;
-- batch CV intake is not built;
+- some growth/compliance/auth receipts still save and audit separately;
+- batch CV intake, consent, scoring, encrypted offer-letter PDF, and typed acceptance attestation are built; qualified third-party e-sign is not;
 - retention purges candidates but employee anonymization/archive is review-only;
-- the rate-table editor is an advanced JSON editor, not a per-field form;
-- i18n, dark theme, and virtualization are not built.
+- the rate-table editor is now a per-field table with bracket/overlap validation;
+- PPh 21 supports a keyed A/B/C TER table and annual 1721-A1 review; the demo
+  statutory tables and final-settlement tax treatment still need an accountant;
+- the static UI is fully translated into Bahasa Indonesia; server messages and
+  record data stay as entered, and a native-speaker review is recommended;
+- CSV employee/attendance import, leave calendar, deadline notifications, audit
+  anchoring, and logs/diagnostics are built; the packaged WebView2 E2E harness
+  exists but is not yet part of the release proof.
 
 Do not read the design documents under `plan/desktop-migration/` as shipped
 features. `13` is the only status source.

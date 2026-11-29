@@ -430,6 +430,125 @@ impl AppService {
         Ok(DailyBriefing { sentences })
     }
 
+    /// A small read-only records tool for the assistant. It answers only
+    /// questions whose shape is unambiguous and cites the local records it
+    /// read; it never writes, decides, or sends.
+    fn answer_from_records(&self, question: &str) -> AppResult<Option<(String, Vec<PolicyHit>)>> {
+        let q = question.to_lowercase();
+        let records_hit = || {
+            vec![PolicyHit {
+                slug: "local-records".into(),
+                title: "Local HR records".into(),
+                excerpt:
+                    "Read-only query over this installation's employees, leave, and approvals."
+                        .into(),
+                score: 10_000,
+            }]
+        };
+        if q.contains("headcount") || (q.contains("how many") && q.contains("employee")) {
+            let employees = self.store().list_employees()?;
+            let active = employees
+                .iter()
+                .filter(|employee| {
+                    employee.status != hragents_core::people::EmploymentStatus::Exited
+                })
+                .count();
+            let probation = employees
+                .iter()
+                .filter(|employee| {
+                    employee.status == hragents_core::people::EmploymentStatus::Probation
+                })
+                .count();
+            let notice = employees
+                .iter()
+                .filter(|employee| {
+                    employee.status == hragents_core::people::EmploymentStatus::Notice
+                })
+                .count();
+            return Ok(Some((
+                format!(
+                    "{active} active employee(s): {probation} on probation and {notice} on notice."
+                ),
+                records_hit(),
+            )));
+        }
+        if q.contains("who")
+            && (q.contains("leave") || q.contains("cuti"))
+            && (q.contains("today") || q.contains("now") || q.contains("off"))
+        {
+            let today = BusinessDate::today();
+            let employees = self.store().list_employees()?;
+            let names: BTreeMap<String, String> = employees
+                .into_iter()
+                .map(|employee| (employee.id.to_string(), employee.full_name))
+                .collect();
+            let mut on_leave: Vec<String> = self
+                .store()
+                .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Approved))?
+                .into_iter()
+                .filter(|request| request.start_date <= today && request.end_date >= today)
+                .map(|request| {
+                    names
+                        .get(&request.employee_id.to_string())
+                        .cloned()
+                        .unwrap_or_else(|| request.employee_id.to_string())
+                })
+                .collect();
+            on_leave.sort();
+            let body = if on_leave.is_empty() {
+                "No approved leave covers today.".to_owned()
+            } else {
+                format!("On approved leave today: {}.", on_leave.join(", "))
+            };
+            return Ok(Some((body, records_hit())));
+        }
+        if q.contains("leave")
+            && (q.contains("balance") || q.contains("left") || q.contains("remaining"))
+        {
+            let employee = self
+                .store()
+                .list_employees()?
+                .into_iter()
+                .find(|employee| q.contains(&employee.full_name.to_lowercase()));
+            let Some(employee) = employee else {
+                return Ok(None);
+            };
+            let year = BusinessDate::today().year();
+            let balances = self.store().list_leave_balances(year)?;
+            let mine: Vec<_> = balances
+                .into_iter()
+                .filter(|balance| balance.employee_id == employee.id)
+                .collect();
+            if mine.is_empty() {
+                return Ok(Some((
+                    format!(
+                        "No leave entitlement is recorded for {} in {year}.",
+                        employee.full_name
+                    ),
+                    records_hit(),
+                )));
+            }
+            let remaining_x2: i32 = mine
+                .iter()
+                .map(|balance| {
+                    balance.entitled_x2 + balance.adjustment_x2
+                        - balance.used_x2
+                        - balance.pending_x2
+                })
+                .sum();
+            return Ok(Some((
+                format!(
+                    "{} has {} leave day(s) remaining across {} type(s) in {year}.",
+                    employee.full_name,
+                    f64::from(remaining_x2) / 2.0,
+                    mine.len()
+                ),
+                records_hit(),
+            )));
+        }
+        Ok(None)
+    }
+
     /// Policy answers with citations from the built-in rule corpus plus
     /// operator-imported policy documents. Offline by default; when
     /// `OPENCODE_API_KEY` is present, DeepSeek V4.1 Flash (the only live model)
@@ -445,6 +564,15 @@ impl AppService {
                     "a policy question is limited to 4,000 characters",
                 ),
             ));
+        }
+        if let Some((body, citations)) = self.answer_from_records(question)? {
+            self.persist_ask_turn(question, &body, &citations, None, None, now)?;
+            return Ok(AskResponse {
+                body,
+                citations,
+                matched: true,
+                provider_used: false,
+            });
         }
         let mut corpus = builtin_corpus();
         // Operator library augments the builtin rules; a corrupt row never

@@ -13,7 +13,11 @@ import {
 } from "lucide-react";
 import { command, formatDateTime, isDesktop } from "../api";
 import type {
+  AuditAnchorStatus,
+  AuditEntry,
   AuditVerification,
+  CompanyProfileView,
+  EmployeeCsvOutcome,
   ImportOutcome,
   OperatorView,
   ProviderCheckView,
@@ -22,7 +26,7 @@ import type {
   SessionView,
 } from "../types";
 import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
-import { useLanguage, useTheme } from "../i18n";
+import { useLanguage, useTheme, useT } from "../i18n";
 import { ComplianceSection } from "./Compliance";
 
 interface PublicHoliday {
@@ -31,25 +35,51 @@ interface PublicHoliday {
 }
 
 export function Settings({ session }: { session: SessionView }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const { theme, resolved, setTheme } = useTheme();
   const [language, setLanguage] = useLanguage();
   const [verifyResult, setVerifyResult] = useState<AuditVerification | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [auditFilter, setAuditFilter] = useState("");
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [operatorOpen, setOperatorOpen] = useState(false);
   const [complianceError, setComplianceError] = useState<string | null>(null);
-  const [backupPath, setBackupPath] = useState("hragents-backup.hrbackup");
+  const [backupPath, setBackupPath] = useState(() => {
+    const now = new Date();
+    const stamp = `${now.toISOString().slice(0, 10)}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
+    return `hragents-backup-${stamp}.hrbackup`;
+  });
   const [exportPath, setExportPath] = useState("audit-export.json");
   const [exportResult, setExportResult] = useState<string | null>(null);
+  const [diagnosticPath, setDiagnosticPath] = useState("hragents-diagnostics.json");
+  const [diagnosticResult, setDiagnosticResult] = useState<string | null>(null);
   const [backupResult, setBackupResult] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [companyOpen, setCompanyOpen] = useState(false);
+  const [legalName, setLegalName] = useState("");
+  const [companyNpwp, setCompanyNpwp] = useState("");
+  const [companyAddress, setCompanyAddress] = useState("");
+  const [companyError, setCompanyError] = useState<string | null>(null);
+  const [companyBusy, setCompanyBusy] = useState(false);
   const [idleMinutes, setIdleMinutes] = useState(15);
   const [idleError, setIdleError] = useState<string | null>(null);
   const [idleBusy, setIdleBusy] = useState(false);
 
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<{ company: string | null }>("app_info") });
+  const company = useQuery({
+    queryKey: ["company-profile"],
+    queryFn: () => command<CompanyProfileView>("company_profile"),
+  });
+  const audit = useQuery({
+    queryKey: ["audit-recent", 200],
+    queryFn: () => command<AuditEntry[]>("audit_recent", { limit: 200 }),
+  });
+  const anchor = useQuery({
+    queryKey: ["audit-anchor"],
+    queryFn: () => command<AuditAnchorStatus>("audit_anchor_status"),
+  });
   const operators = useQuery({ queryKey: ["operators"], queryFn: () => command<OperatorView[]>("list_operators") });
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
   const idle = useQuery({
@@ -94,7 +124,10 @@ export function Settings({ session }: { session: SessionView }) {
     setBackupResult(null);
     try {
       const size = await command<number>("backup_set", { path: backupPath });
-      setBackupResult(`Encrypted backup set written: ${(size / 1024).toFixed(0)} KB (database + documents + key vault). Store it offline.`);
+      setBackupResult(t("settings_backup_written", { size: (size / 1024).toFixed(0) }));
+      const now = new Date();
+      const stamp = `${now.toISOString().slice(0, 10)}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
+      setBackupPath(`hragents-backup-${stamp}.hrbackup`);
     } catch (caught) {
       setBackupResult(message(caught));
     } finally {
@@ -106,11 +139,11 @@ export function Settings({ session }: { session: SessionView }) {
     <>
       <div className="page-head">
         <div>
-          <h1>Settings</h1>
-          <p>Company, operators, statutory tables, backup, and the audit chain.</p>
+          <h1>{t("nav_settings")}</h1>
+          <p>{t("settings_subtitle")}</p>
         </div>
         <div className="page-actions">
-          <span className="pill"><Lock size={11} /> local-only install</span>
+          <span className="pill"><Lock size={11} /> {t("settings_local_only")}</span>
         </div>
       </div>
 
@@ -119,15 +152,32 @@ export function Settings({ session }: { session: SessionView }) {
           <section className="card">
             <div className="card-head">
               <Building2 size={15} />
-              <h2>Company</h2>
+              <h2>{t("settings_company")}</h2>
+              <button
+                className="btn sm"
+                style={{ marginLeft: "auto" }}
+                onClick={() => {
+                  setLegalName(company.data?.legal_name ?? info.data?.company ?? "");
+                  setCompanyNpwp(company.data?.npwp ?? "");
+                  setCompanyAddress(company.data?.address ?? "");
+                  setCompanyError(null);
+                  setCompanyOpen(true);
+                }}
+              >
+                {t("common_edit")}
+              </button>
             </div>
             <div className="card-pad detail-grid">
-              <Fact k="Legal name" v={info.data?.company ?? "This installation"} />
-              <Fact k="Timezone" v="Asia/Jakarta" />
-              <Fact k="Currency" v="IDR · integer sen" />
-              <Fact k="Role model" v="one hr_operator role" />
+              <Fact k={t("settings_legal_name")} v={company.data?.legal_name ?? info.data?.company ?? t("common_this_installation")} />
+              <Fact k={t("settings_npwp")} v={company.data?.npwp ?? t("common_not_set")} />
+              <Fact k={t("settings_address")} v={company.data?.address ?? t("common_not_set")} />
+              <Fact k={t("settings_timezone")} v="Asia/Jakarta" />
+              <Fact k={t("settings_currency")} v={t("settings_currency_value")} />
+              <Fact k={t("settings_role_model")} v={t("settings_role_model_value")} />
             </div>
           </section>
+
+          <EmployeeImportCard />
 
           <HolidayCard />
 
@@ -136,10 +186,10 @@ export function Settings({ session }: { session: SessionView }) {
           <section className="card">
             <div className="card-head">
               <Users size={15} />
-              <h2>Operators</h2>
-              <span className="sub">same permissions, separate names</span>
+              <h2>{t("settings_operators")}</h2>
+              <span className="sub">{t("settings_operators_sub")}</span>
               <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => setOperatorOpen(true)} disabled={(operators.data ?? []).length >= 3}>
-                <Plus size={13} /> Add operator
+                <Plus size={13} /> {t("settings_add_operator")}
               </button>
             </div>
             {(operators.data ?? []).map((operator) => (
@@ -149,13 +199,13 @@ export function Settings({ session }: { session: SessionView }) {
                   <div className="title">{operator.display_name}</div>
                   <div className="meta">@{operator.username} · {operator.role}</div>
                 </div>
-                <StatusPill tone={operator.active ? "ok" : "bad"} label={operator.active ? "active" : "disabled"} />
+                <StatusPill tone={operator.active ? "ok" : "bad"} label={operator.active ? t("people_status_active") : t("settings_disable")} />
                 <span className="small faint">{formatDateTime(operator.created_at)}</span>
                 {operator.active ? (
                   <button
                     className="btn ghost sm"
                     onClick={async () => {
-                      const password = window.prompt(`Password for ${session.display_name}, to disable @${operator.username}`);
+                      const password = window.prompt(t("settings_disable_operator_prompt", { name: session.display_name, username: operator.username }));
                       if (!password) return;
                       try {
                         await command("disable_operator", { operator_id: operator.id, current_password: password });
@@ -165,48 +215,85 @@ export function Settings({ session }: { session: SessionView }) {
                       }
                     }}
                   >
-                    Disable
+                    {t("settings_disable")}
                   </button>
                 ) : null}
               </div>
             ))}
             <div className="card-pad small muted">
-              Up to three HR operators share one role. Every audit entry records which person acted.
-              There is no admin, manager, finance, employee, or candidate login.
+              {t("settings_operators_note")}
             </div>
           </section>
 
           <section className="card">
             <div className="card-head">
               <ShieldCheck size={15} />
-              <h2>Audit chain</h2>
-              <span className="sub">SHA-256 · append-only</span>
+              <h2>{t("settings_audit_chain")}</h2>
+              <span className="sub">{t("settings_audit_sub")}</span>
             </div>
             <div className="card-pad grid" style={{ gap: 10 }}>
               <div className="row">
                 <button className="btn" onClick={verify} disabled={busy}>
-                  Verify chain
+                  {t("settings_verify_chain")}
                 </button>
-                <span className="small faint">Runs on demand and on unlock.</span>
+                <span className="small faint">{t("settings_verify_hint")}</span>
               </div>
               {verifyResult ? (
                 <div className="notice">
                   <CheckCircle2 size={15} />
                   <div>
-                    Verified {verifyResult.entries} entries.
+                    {t("settings_verified_entries", { count: verifyResult.entries })}
                     <div className="mono" style={{ marginTop: 3 }}>
-                      head {verifyResult.head_hash?.slice(0, 24)}…
+                      {t("settings_head_hash", { hash: verifyResult.head_hash?.slice(0, 24) ?? "" })}
                     </div>
                   </div>
                 </div>
               ) : null}
               {verifyError ? <ErrorBox>{verifyError}</ErrorBox> : null}
+              <div className="small">
+                {t("settings_anchor")}{" "}
+                <StatusPill
+                  tone={anchor.data?.state === "ok" ? "ok" : anchor.data?.state === "missing" ? "warn" : "bad"}
+                  label={anchor.data?.state?.replaceAll("_", " ") ?? t("settings_checking")}
+                />
+                {anchor.data ? (
+                  <span className="muted">{t("settings_anchor_live", { detail: anchor.data.detail, seq: anchor.data.live_seq })}</span>
+                ) : null}
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <input
+                  value={diagnosticPath}
+                  onChange={(event) => setDiagnosticPath(event.target.value)}
+                  placeholder="hragents-diagnostics.json"
+                  aria-label={t("settings_diagnostics_aria")}
+                  style={{ flex: 1, height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 10px" }}
+                />
+                <button
+                  className="btn sm"
+                  disabled={busy || !diagnosticPath}
+                  onClick={async () => {
+                    setBusy(true);
+                    setDiagnosticResult(null);
+                    try {
+                      const size = await command<number>("export_diagnostics", { path: diagnosticPath });
+                      setDiagnosticResult(t("settings_diagnostics_wrote", { size: (size / 1024).toFixed(1), path: diagnosticPath }));
+                    } catch (caught) {
+                      setDiagnosticResult(message(caught));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {t("settings_diagnostics_export")}
+                </button>
+              </div>
+              {diagnosticResult ? <div className="small muted">{diagnosticResult}</div> : null}
               <div className="row" style={{ gap: 8 }}>
                 <input
                   value={exportPath}
                   onChange={(event) => setExportPath(event.target.value)}
                   placeholder="audit-export.json"
-                  aria-label="Audit export path"
+                  aria-label={t("settings_audit_export_aria")}
                   style={{ flex: 1, height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 10px" }}
                 />
                 <button
@@ -217,7 +304,7 @@ export function Settings({ session }: { session: SessionView }) {
                     setExportResult(null);
                     try {
                       const size = await command<number>("export_audit", { path: exportPath, limit: null });
-                      setExportResult(`Exported ${(size / 1024).toFixed(1)} KB to ${exportPath}`);
+                      setExportResult(t("settings_audit_export_wrote", { size: (size / 1024).toFixed(1), path: exportPath }));
                     } catch (caught) {
                       setExportResult(
                         typeof caught === "object" && caught && "message" in caught
@@ -229,13 +316,51 @@ export function Settings({ session }: { session: SessionView }) {
                     }
                   }}
                 >
-                  Export audit JSON
+                  {t("settings_audit_export")}
                 </button>
               </div>
               {exportResult ? <div className="small muted">{exportResult}</div> : null}
+              <div className="row" style={{ gap: 8 }}>
+                <input
+                  value={auditFilter}
+                  onChange={(event) => setAuditFilter(event.target.value)}
+                  placeholder={t("settings_audit_filter_placeholder")}
+                  aria-label={t("settings_audit_filter_aria")}
+                  style={{ flex: 1, height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 10px" }}
+                />
+                <span className="small faint">{t("settings_recent", { count: audit.data?.length ?? 0 })}</span>
+              </div>
+              <div
+                tabIndex={0}
+                aria-label={t("settings_recent_aria")}
+                style={{ maxHeight: 260, overflow: "auto", border: "1px solid var(--line)", borderRadius: 8 }}
+              >
+                {(audit.data ?? [])
+                  .filter((entry) => {
+                    const needle = auditFilter.trim().toLowerCase();
+                    if (!needle) return true;
+                    return `${entry.action} ${entry.actor.display_name ?? entry.actor.actor_id} ${entry.subject_type} ${entry.subject_id}`
+                      .toLowerCase()
+                      .includes(needle);
+                  })
+                  .slice(0, 100)
+                  .map((entry) => (
+                    <div className="list-row" key={entry.entry_id}>
+                      <div className="grow">
+                        <div className="title">{entry.action.replaceAll(".", " · ")}</div>
+                        <div className="meta">
+                          {entry.actor.display_name ?? entry.actor.actor_id} · {formatDateTime(entry.created_at)}
+                        </div>
+                      </div>
+                      <span className="mono faint">{entry.entry_hash.slice(0, 12)}…</span>
+                    </div>
+                  ))}
+                {(audit.data ?? []).length === 0 ? (
+                  <div className="card-pad small muted">{t("settings_no_audit")}</div>
+                ) : null}
+              </div>
               <div className="small muted">
-                Each entry hashes its content and the previous hash. A changed row invalidates every
-                later hash. Audit rows survive erasure and payroll retention.
+                {t("settings_audit_note")}
               </div>
             </div>
           </section>
@@ -243,15 +368,15 @@ export function Settings({ session }: { session: SessionView }) {
           <section className="card">
             <div className="card-head">
               <HardDriveDownload size={15} />
-              <h2>Backup</h2>
-              <span className="sub">Database + documents + key, hashed</span>
+              <h2>{t("settings_backup")}</h2>
+              <span className="sub">{t("settings_backup_sub")}</span>
             </div>
             <div className="card-pad grid" style={{ gap: 10 }}>
-              <Field label="Backup path" hint={isDesktop ? "One encrypted archive with the database, documents, and key." : "Browser preview does not write a file."}>
+              <Field label={t("settings_backup_path")} hint={isDesktop ? t("settings_backup_hint_desktop") : t("settings_backup_hint_browser")}>
                 <input value={backupPath} onChange={(event) => setBackupPath(event.target.value)} />
               </Field>
               <button className="btn" onClick={backup} disabled={busy || !backupPath}>
-                Create encrypted backup set
+                {t("settings_create_backup")}
               </button>
               {backupResult ? <div className="small muted">{backupResult}</div> : null}
             </div>
@@ -264,25 +389,24 @@ export function Settings({ session }: { session: SessionView }) {
           <section className="card">
             <div className="card-head">
               <Database size={15} />
-              <h2>Statutory rate tables</h2>
-              <span className="sub">{verifiedRequired}/7 verified</span>
+              <h2>{t("settings_tables")}</h2>
+              <span className="sub">{t("settings_tables_verified", { verified: verifiedRequired })}</span>
             </div>
             {(tables.data ?? []).length === 0 ? (
               <div className="card-pad small muted">
-                No rate tables yet. Payroll refuses to compute until the seven required tables are
-                entered, effective-dated, and verified against a source.
+                {t("settings_tables_empty")}
               </div>
             ) : (
               <table className="table">
                 <thead>
-                  <tr><th scope="col">Kind</th><th scope="col">Effective</th><th scope="col">Status</th></tr>
+                  <tr><th scope="col">{t("settings_table_kind")}</th><th scope="col">{t("common_effective")}</th><th scope="col">{t("common_status")}</th></tr>
                 </thead>
                 <tbody>
                   {(tables.data ?? []).map((table) => (
                     <tr key={table.id}>
                       <td>{table.kind.replaceAll("_", " ")}</td>
                       <td className="small">{table.effective_from}</td>
-                      <td><StatusPill tone={table.verified ? "ok" : "warn"} label={table.verified ? "verified" : "unverified"} /></td>
+                      <td><StatusPill tone={table.verified ? "ok" : "warn"} label={table.verified ? t("settings_verified") : t("settings_unverified")} /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -291,98 +415,95 @@ export function Settings({ session }: { session: SessionView }) {
           </section>
 
           <section className="card card-pad">
-            <div style={{ fontWeight: 620 }}>Security posture</div>
+            <div style={{ fontWeight: 620 }}>{t("settings_security")}</div>
             <div className="grid" style={{ gap: 9, marginTop: 10 }}>
-              <SecurityRow label="Local login + app lock" enabled />
-              <SecurityRow label="Re-auth for payroll, erasure, rejection" enabled />
-              <SecurityRow label="No payment execution" enabled />
-              <SecurityRow label="No employee/manager logins" enabled />
-              <SecurityRow label="No telemetry by default" enabled />
+              <SecurityRow label={t("settings_security_local")} enabled />
+              <SecurityRow label={t("settings_security_reauth")} enabled />
+              <SecurityRow label={t("settings_security_no_payment")} enabled />
+              <SecurityRow label={t("settings_security_no_logins")} enabled />
+              <SecurityRow label={t("settings_security_no_telemetry")} enabled />
               <SecurityRow
-                label="SQLCipher database at rest"
+                label={t("settings_security_sqlcipher")}
                 enabled={isDesktop}
-                note={isDesktop ? "on" : "browser preview"}
+                note={isDesktop ? t("settings_on") : t("settings_browser_preview")}
               />
               <SecurityRow
-                label="Encrypted documents + backups"
+                label={t("settings_security_documents")}
                 enabled={isDesktop}
-                note={isDesktop ? "ChaCha20-Poly1305" : "browser preview"}
+                note={isDesktop ? t("settings_chacha") : t("settings_browser_preview")}
               />
               <SecurityRow
-                label="Password-bound key vault"
+                label={t("settings_security_vault")}
                 enabled={isDesktop}
-                note={isDesktop ? "Argon2id + wrapped data key" : "browser preview"}
+                note={isDesktop ? t("settings_argon") : t("settings_browser_preview")}
               />
             </div>
             <div className="notice" style={{ marginTop: 10 }}>
               <KeyRound size={15} />
               <div>
-                The database and uploaded documents are encrypted with a random data key.
-                Your password wraps the vault key; the 64-hex recovery key opens the
-                database if the password or vault file is lost. File it offline.
+                {t("settings_encryption_notice")}
               </div>
             </div>
           </section>
 
           <section className="card card-pad">
-            <div style={{ fontWeight: 620 }}>Recovery key</div>
+            <div style={{ fontWeight: 620 }}>{t("settings_recovery_key")}</div>
             <div className="small muted" style={{ marginTop: 4 }}>
-              Export the 64-character key for offline storage, or re-protect the key file with the
-              current Windows user. Both actions require your password.
+              {t("settings_recovery_copy")}
             </div>
             <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
               <button className="btn sm" onClick={() => setRecoveryOpen(true)}>
-                <KeyRound size={13} /> Manage recovery key
+                <KeyRound size={13} /> {t("settings_manage_recovery")}
               </button>
               <button className="btn sm" onClick={() => setPasswordOpen(true)}>
-                <Lock size={13} /> Change password
+                <Lock size={13} /> {t("settings_change_password")}
               </button>
             </div>
           </section>
 
           <section className="card card-pad">
-            <div style={{ fontWeight: 620 }}>Appearance &amp; language</div>
+            <div style={{ fontWeight: 620 }}>{t("settings_appearance")}</div>
             <div className="small muted" style={{ marginTop: 4 }}>
-              The theme and language apply across every surface. The choice is stored locally.
+              {t("settings_appearance_hint")}
             </div>
             <div className="row" style={{ marginTop: 10, gap: 10, flexWrap: "wrap" }}>
-              <Field label="Theme">
+              <Field label={t("settings_theme")}>
                 <select value={theme} onChange={(event) => setTheme(event.target.value as typeof theme)}>
-                  <option value="system">System ({resolved})</option>
-                  <option value="light">Light</option>
-                  <option value="dark">Dark</option>
+                  <option value="system">{t("settings_theme_system", { mode: resolved })}</option>
+                  <option value="light">{t("settings_theme_light")}</option>
+                  <option value="dark">{t("settings_theme_dark")}</option>
                 </select>
               </Field>
-              <Field label="Language">
+              <Field label={t("settings_language")}>
                 <select value={language} onChange={(event) => setLanguage(event.target.value as typeof language)}>
-                  <option value="en">English</option>
-                  <option value="id">Bahasa Indonesia</option>
+                  <option value="en">{t("settings_language_en")}</option>
+                  <option value="id">{t("settings_language_id")}</option>
                 </select>
               </Field>
             </div>
           </section>
 
           <section className="card card-pad">
-            <div style={{ fontWeight: 620 }}>Updates</div>
+            <div style={{ fontWeight: 620 }}>{t("settings_updates")}</div>
             <div className="small muted" style={{ marginTop: 4 }}>
-              Everything works offline. No account, no subscription, no update server.
+              {t("settings_updates_hint")}
             </div>
             <UpdateChecker />
           </section>
 
           <section className="card card-pad">
-            <div style={{ fontWeight: 620 }}>Session</div>
+            <div style={{ fontWeight: 620 }}>{t("settings_session")}</div>
             <div className="small muted" style={{ marginTop: 6 }}>
               {session.display_name} · {session.role}
             </div>
             <div className="small faint" style={{ marginTop: 3 }}>
-              Signed in {formatDateTime(session.started_at)}
+              {t("settings_signed_in", { date: formatDateTime(session.started_at) })}
             </div>
             <div className="small faint">
-              Re-auth fresh: {session.reauth_fresh ? "yes" : "no"}
+              {t("settings_reauth_fresh", { value: session.reauth_fresh ? t("common_yes") : t("common_no") })}
             </div>
             <form onSubmit={saveIdle} className="row" style={{ marginTop: 10, gap: 8, alignItems: "end" }}>
-              <Field label="Automatic lock" hint="1–120 minutes of inactivity">
+              <Field label={t("settings_auto_lock")} hint={t("settings_auto_lock_hint")}>
                 <input
                   type="number"
                   min={1}
@@ -393,12 +514,12 @@ export function Settings({ session }: { session: SessionView }) {
                 />
               </Field>
               <button className="btn sm" type="submit" disabled={idleBusy}>
-                <Lock size={13} /> Save
+                <Lock size={13} /> {t("common_save")}
               </button>
             </form>
             {idleError ? <ErrorBox>{idleError}</ErrorBox> : null}
             <div className="small faint" style={{ marginTop: 6 }}>
-              Inactivity closes the database and clears cached payroll, people, and documents. Ctrl+Shift+L locks immediately.
+              {t("settings_auto_lock_note")}
             </div>
           </section>
         </aside>
@@ -406,12 +527,65 @@ export function Settings({ session }: { session: SessionView }) {
 
       <div className="page-head" style={{ marginTop: 26 }}>
         <div>
-          <h1 style={{ fontSize: 20 }}>Compliance</h1>
-          <p>Retention, erasure, and breach response. Nothing here sends data anywhere.</p>
+          <h1 style={{ fontSize: 20 }}>{t("settings_compliance")}</h1>
+          <p>{t("settings_compliance_sub")}</p>
         </div>
       </div>
       {complianceError ? <ErrorBox>{complianceError}</ErrorBox> : null}
       <ComplianceSection onError={setComplianceError} />
+      {companyOpen ? (
+        <Modal
+          title={t("settings_company_title")}
+          subtitle={t("settings_company_subtitle")}
+          onClose={() => setCompanyOpen(false)}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={() => setCompanyOpen(false)}>{t("cancel")}</button>
+              <button className="btn primary" form="company-form" type="submit" disabled={companyBusy || legalName.trim().length < 2}>
+                {companyBusy ? t("common_saving") : t("settings_save_company")}
+              </button>
+            </>
+          }
+        >
+          <form
+            id="company-form"
+            className="grid"
+            style={{ gap: 10 }}
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setCompanyBusy(true);
+              setCompanyError(null);
+              try {
+                await command("update_company", {
+                  legal_name: legalName.trim(),
+                  npwp: companyNpwp.trim() || null,
+                  address: companyAddress.trim() || null,
+                });
+                setCompanyOpen(false);
+                await Promise.all([
+                  queryClient.invalidateQueries({ queryKey: ["company-profile"] }),
+                  queryClient.invalidateQueries({ queryKey: ["app-info"] }),
+                ]);
+              } catch (caught) {
+                setCompanyError(message(caught));
+              } finally {
+                setCompanyBusy(false);
+              }
+            }}
+          >
+            <Field label={t("settings_legal_name")}>
+              <input value={legalName} onChange={(event) => setLegalName(event.target.value)} required autoFocus />
+            </Field>
+            <Field label={t("settings_npwp")}>
+              <input value={companyNpwp} onChange={(event) => setCompanyNpwp(event.target.value)} />
+            </Field>
+            <Field label={t("settings_address")}>
+              <textarea value={companyAddress} onChange={(event) => setCompanyAddress(event.target.value)} />
+            </Field>
+            {companyError ? <ErrorBox>{companyError}</ErrorBox> : null}
+          </form>
+        </Modal>
+      ) : null}
       {recoveryOpen ? <RecoveryKeyModal onClose={() => setRecoveryOpen(false)} /> : null}
       {passwordOpen ? <ChangePasswordModal onClose={() => setPasswordOpen(false)} /> : null}
       {operatorOpen ? (
@@ -428,6 +602,7 @@ export function Settings({ session }: { session: SessionView }) {
 }
 
 function HolidayCard() {
+  const t = useT();
   const queryClient = useQueryClient();
   const [date, setDate] = useState("");
   const [name, setName] = useState("");
@@ -472,12 +647,12 @@ function HolidayCard() {
     <section className="card">
       <div className="card-head">
         <Building2 size={15} />
-        <h2>Public holidays</h2>
-        <span className="sub">excluded from workdays, leave, and proration</span>
+        <h2>{t("settings_holidays")}</h2>
+        <span className="sub">{t("settings_holidays_sub")}</span>
       </div>
       <div className="card-pad grid" style={{ gap: 10 }}>
         {(holidays.data ?? []).length === 0 ? (
-          <div className="small muted">No holidays yet. Payroll, leave, and attendance share this calendar.</div>
+          <div className="small muted">{t("settings_no_holidays")}</div>
         ) : (
           (holidays.data ?? []).map((holiday) => (
             <div className="list-row" key={holiday.date}>
@@ -486,23 +661,23 @@ function HolidayCard() {
                 <div className="meta">{holiday.date}</div>
               </div>
               <button className="btn ghost sm" onClick={() => remove(holiday)} disabled={busy}>
-                Remove
+                {t("common_remove")}
               </button>
             </div>
           ))
         )}
         <form className="row" style={{ gap: 8, flexWrap: "wrap" }} onSubmit={add}>
-          <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label="Holiday date" required />
+          <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label={t("settings_holiday_date_aria")} required />
           <input
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="Holiday name"
-            aria-label="Holiday name"
+            placeholder={t("settings_holiday_name")}
+            aria-label={t("settings_holiday_name")}
             style={{ flex: 1, minWidth: 180 }}
             required
           />
           <button className="btn sm" type="submit" disabled={busy || !date || !name.trim()}>
-            Add holiday
+            {t("settings_add_holiday")}
           </button>
         </form>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
@@ -512,6 +687,7 @@ function HolidayCard() {
 }
 
 function ProviderCard() {
+  const t = useT();
   const queryClient = useQueryClient();
   const [provider, setProvider] = useState("openai_compatible");
   const [baseUrl, setBaseUrl] = useState("");
@@ -599,34 +775,37 @@ function ProviderCard() {
     <section className="card">
       <div className="card-head">
         <ShieldCheck size={15} />
-        <h2>Provider</h2>
-        <span className="sub">server-side configuration</span>
+        <h2>{t("settings_provider")}</h2>
+        <span className="sub">{t("settings_provider_sub")}</span>
       </div>
       <div className="card-pad grid" style={{ gap: 10 }}>
         <div className="small muted">
-          Current: {config.data ? `${config.data.provider} · ${config.data.model} · ${config.data.api_key_env}` : "offline (no provider configured)"}.
-          The key itself is never stored; it is read from the environment at call time.
+          {t("settings_provider_current", {
+            value: config.data
+              ? `${config.data.provider} · ${config.data.model} · ${config.data.api_key_env}`
+              : t("settings_provider_offline"),
+          })}
         </div>
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-          <StatusPill tone={config.data ? "ok" : "neutral"} label={config.data ? "configured" : "offline"} />
+          <StatusPill tone={config.data ? "ok" : "neutral"} label={config.data ? t("settings_configured") : t("settings_offline")} />
           {lastCheck.data ? (
-            <StatusPill tone={lastCheck.data.ok ? "ok" : "bad"} label={`last check ${lastCheck.data.code}`} />
+            <StatusPill tone={lastCheck.data.ok ? "ok" : "bad"} label={t("settings_last_check", { code: lastCheck.data.code })} />
           ) : null}
         </div>
         {lastCheck.data ? (
           <div className="small muted">
-            Checked {formatDateTime(lastCheck.data.checked_at)} · {lastCheck.data.latency_ms} ms · {lastCheck.data.message}
+            {t("settings_checked", { date: formatDateTime(lastCheck.data.checked_at), ms: lastCheck.data.latency_ms, message: lastCheck.data.message })}
           </div>
         ) : null}
         <form onSubmit={save} className="grid" style={{ gap: 10 }}>
-          <Field label="Provider">
+          <Field label={t("settings_provider_label")}>
             <select value={provider} onChange={(event) => setProvider(event.target.value)}>
               <option value="openai_compatible">openai_compatible</option>
               <option value="openai">openai</option>
               <option value="opencode_go">opencode_go</option>
             </select>
           </Field>
-          <Field label="Base URL" hint="HTTPS, or http://localhost for local models. OpenCode Go ignores this.">
+          <Field label={t("settings_base_url")} hint={t("settings_base_url_hint")}>
             <input
               value={baseUrl}
               onChange={(event) => setBaseUrl(event.target.value)}
@@ -634,25 +813,25 @@ function ProviderCard() {
               disabled={provider === "opencode_go"}
             />
           </Field>
-          <Field label="Model">
-            <input value={model} onChange={(event) => setModel(event.target.value)} placeholder="model id" required />
+          <Field label={t("settings_model")}>
+            <input value={model} onChange={(event) => setModel(event.target.value)} placeholder={t("settings_model_placeholder")} required />
           </Field>
-          <Field label="Key environment variable">
+          <Field label={t("settings_key_env")}>
             <select value={apiKeyEnv} onChange={(event) => setApiKeyEnv(event.target.value)}>
               <option value="OPENAI_API_KEY">OPENAI_API_KEY</option>
               <option value="OPENCODE_API_KEY">OPENCODE_API_KEY</option>
             </select>
           </Field>
-          <Field label="Current password" hint="Required to change or clear the provider.">
+          <Field label={t("settings_current_password")} hint={t("settings_current_password_hint")}>
             <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
           </Field>
           {error ? <ErrorBox>{error}</ErrorBox> : null}
           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
             <button className="btn sm" type="submit" disabled={busy || !model || !password}>
-              Save provider
+              {t("settings_save_provider")}
             </button>
             <button className="btn ghost sm" type="button" onClick={testConnection} disabled={testing || !config.data}>
-              {testing ? "Testing…" : "Test connection"}
+              {testing ? t("settings_testing") : t("settings_test_connection")}
             </button>
             <button
               className="btn ghost sm"
@@ -660,7 +839,7 @@ function ProviderCard() {
               onClick={clearProvider}
               disabled={busy || !config.data || !password}
             >
-              Disable provider
+              {t("settings_disable_provider")}
             </button>
           </div>
         </form>
@@ -670,6 +849,7 @@ function ProviderCard() {
 }
 
 function LegacyImportCard() {
+  const t = useT();
   const queryClient = useQueryClient();
   const [preview, setPreview] = useState<ImportOutcome | null>(null);
   const [password, setPassword] = useState("");
@@ -712,35 +892,33 @@ function LegacyImportCard() {
     <section className="card">
       <div className="card-head">
         <Database size={15} />
-        <h2>Legacy export</h2>
-        <span className="sub">frozen JSON, audited</span>
+        <h2>{t("settings_legacy")}</h2>
+        <span className="sub">{t("settings_legacy_sub")}</span>
       </div>
       <div className="card-pad grid" style={{ gap: 10 }}>
         <div className="small muted">
-          Import an export from the previous edition. A pre-import backup set is written first;
-          re-running the same file is idempotent.
+          {t("settings_legacy_body")}
         </div>
         <button className="btn sm" type="button" onClick={pick} disabled={busy || !isDesktop}>
-          Choose export…
+          {t("settings_choose_export")}
         </button>
-        {!isDesktop ? <div className="small faint">File picking is available in the desktop app.</div> : null}
+        {!isDesktop ? <div className="small faint">{t("settings_file_picking")}</div> : null}
         {preview ? (
           <form onSubmit={commit} className="grid" style={{ gap: 10 }}>
             <div className="small">
-              {preview.tables.reduce((sum, table) => sum + table.inserted, 0)} row(s) ready to import ·{" "}
-              {preview.skipped_tables.length} skipped table(s)
+              {t("settings_ready_import", { count: preview.tables.reduce((sum, table) => sum + table.inserted, 0), skipped: preview.skipped_tables.length })}
             </div>
             {preview.tables.map((table) => (
               <div key={table.table} className="small muted">
-                {table.table}: {table.inserted} inserted, {table.skipped} skipped
+                {t("settings_table_import", { table: table.table, inserted: table.inserted, skipped: table.skipped })}
                 {table.errors.length > 0 ? ` — ${table.errors.join("; ")}` : ""}
               </div>
             ))}
-            <Field label="Current password" hint="Required before writing imported records.">
+            <Field label={t("settings_current_password")} hint={t("settings_password_write_hint")}>
               <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
             </Field>
             <button className="btn primary sm" type="submit" disabled={busy || !password}>
-              {busy ? "Importing…" : "Import this export"}
+              {busy ? t("settings_importing") : t("settings_import_export")}
             </button>
           </form>
         ) : null}
@@ -749,8 +927,8 @@ function LegacyImportCard() {
           <div className="notice">
             <CheckCircle2 size={15} />
             <div>
-              {result.committed ? "Import committed." : "The export has validation errors; nothing was written."}
-              {result.already_imported ? " This source was already imported." : ""}
+              {result.committed ? t("settings_import_committed") : t("settings_import_errors")}
+              {result.already_imported ? t("settings_already_imported") : ""}
             </div>
           </div>
         ) : null}
@@ -768,11 +946,10 @@ function Fact({ k, v }: { k: string; v: string }) {  return (
 }
 
 function UpdateChecker() {
+  const t = useT();
   return (
     <div className="small muted" style={{ marginTop: 8 }}>
-      Automatic updates are off in this free edition — there is no hosted update server and no
-      telemetry. To upgrade, install a newer build from the same source you got this one.
-      Your database and audit chain stay compatible.
+      {t("settings_updates_body")}
     </div>
   );
 }
@@ -784,6 +961,7 @@ function AddOperatorModal({
   onClose: () => void;
   onCreated: () => Promise<void>;
 }) {
+  const t = useT();
   const [displayName, setDisplayName] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -814,20 +992,20 @@ function AddOperatorModal({
   const mismatch = confirm.length > 0 && confirm !== password;
   return (
     <Modal
-      title="Add an HR operator"
-      subtitle="Same role and permissions. The audit chain records which person acted."
+      title={t("settings_add_operator_title")}
+      subtitle={t("settings_add_operator_sub")}
       onClose={onClose}
     >
       <form className="grid" style={{ gap: 12 }} onSubmit={submit}>
-        <Field label="Display name"><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required autoFocus /></Field>
-        <Field label="Username"><input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" required /></Field>
-        <Field label="Their password" hint="At least 12 characters."><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" required /></Field>
-        <Field label="Confirm their password"><input type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} autoComplete="new-password" required /></Field>
-        <Field label="Your password" hint="Confirms the operator add and wraps the vault for the new account."><input type="password" value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" required /></Field>
-        {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>Passwords do not match.</div> : null}
+        <Field label={t("settings_display_name")}><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required autoFocus /></Field>
+        <Field label={t("common_username")}><input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" required /></Field>
+        <Field label={t("settings_their_password")} hint={t("settings_password_hint")}><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" required /></Field>
+        <Field label={t("settings_confirm_their_password")}><input type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} autoComplete="new-password" required /></Field>
+        <Field label={t("settings_your_password")} hint={t("settings_your_password_hint")}><input type="password" value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" required /></Field>
+        {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>{t("login_passwords_mismatch")}</div> : null}
         {error ? <ErrorBox>{error}</ErrorBox> : null}
         <button className="btn primary" type="submit" disabled={busy || !displayName || !username || password.length < 12 || confirm !== password || !current}>
-          {busy ? "Adding…" : "Add operator"}
+          {busy ? t("settings_adding") : t("settings_add_operator")}
         </button>
       </form>
     </Modal>
@@ -835,6 +1013,7 @@ function AddOperatorModal({
 }
 
 function ChangePasswordModal({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -852,7 +1031,7 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
         current_password: current,
         new_password: next,
       });
-      setNotice("Password changed. The recovery key is unchanged.");
+      setNotice(t("settings_password_changed"));
       setCurrent("");
       setNext("");
       setConfirm("");
@@ -865,22 +1044,22 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
 
   const mismatch = confirm.length > 0 && confirm !== next;
   return (
-    <Modal title="Change password" subtitle="Rewraps the key vault; the database key and recovery key stay the same." onClose={onClose}>
+    <Modal title={t("settings_change_password_title")} subtitle={t("settings_change_password_sub")} onClose={onClose}>
       <form className="grid" style={{ gap: 12 }} onSubmit={submit}>
-        <Field label="Current password">
+        <Field label={t("settings_current_password")}>
           <input type="password" value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" required />
         </Field>
-        <Field label="New password" hint="At least 12 characters.">
+        <Field label={t("common_new_password")} hint={t("settings_password_hint")}>
           <input type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" required />
         </Field>
-        <Field label="Confirm new password">
+        <Field label={t("common_confirm_password")}>
           <input type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} autoComplete="new-password" required />
         </Field>
-        {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>Passwords do not match.</div> : null}
+        {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>{t("login_passwords_mismatch")}</div> : null}
         {error ? <ErrorBox>{error}</ErrorBox> : null}
         {notice ? <div className="small muted">{notice}</div> : null}
         <button className="btn primary" type="submit" disabled={busy || next.length < 12 || confirm !== next || !current}>
-          {busy ? "Changing…" : "Change password"}
+          {busy ? t("settings_changing") : t("settings_change_password_title")}
         </button>
       </form>
     </Modal>
@@ -888,14 +1067,66 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
 }
 
 function SecurityRow({ label, enabled, note }: { label: string; enabled: boolean; note?: string }) {
+  const t = useT();
   return (
     <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
       <span className="row small" style={{ gap: 7 }}>
         {enabled ? <CheckCircle2 size={13} style={{ color: "var(--success)" }} /> : <Lock size={13} className="faint" />}
         {label}
       </span>
-      <span className="small faint">{note ?? (enabled ? "on" : "off")}</span>
+      <span className="small faint">{note ?? (enabled ? t("settings_on") : t("settings_off"))}</span>
     </div>
+  );
+}
+
+function EmployeeImportCard() {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<EmployeeCsvOutcome | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <section className="card card-pad">
+      <div style={{ fontWeight: 620 }}>{t("settings_import_csv_title")}</div>
+      <div className="small muted" style={{ marginTop: 4 }}>
+        {t("settings_import_csv_body")}
+      </div>
+      <input
+        type="file"
+        accept=".csv,text/csv"
+        aria-label={t("settings_import_csv_aria")}
+        disabled={busy}
+        style={{ marginTop: 10 }}
+        onChange={async (event) => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+          setBusy(true);
+          setError(null);
+          setResult(null);
+          try {
+            const csv = await file.text();
+            const outcome = await command<EmployeeCsvOutcome>("import_employees_csv", { csv });
+            setResult(outcome);
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ["employees"] }),
+              queryClient.invalidateQueries({ queryKey: ["today"] }),
+            ]);
+          } catch (caught) {
+            setError(message(caught));
+          } finally {
+            setBusy(false);
+            event.target.value = "";
+          }
+        }}
+      />
+      {result ? (
+        <div className="small" style={{ marginTop: 8 }}>
+          {t("settings_imported_employees", { count: result.imported })}
+          {result.errors.length > 0 ? ` ${t("settings_rejected", { errors: result.errors.join("; ") })}` : ""}
+        </div>
+      ) : null}
+      {error ? <ErrorBox>{error}</ErrorBox> : null}
+    </section>
   );
 }
 
@@ -908,6 +1139,7 @@ function message(caught: unknown): string {
 
 
 function RecoveryKeyModal({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const [password, setPassword] = useState("");
   const [key, setKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -939,7 +1171,7 @@ function RecoveryKeyModal({ onClose }: { onClose: () => void }) {
       setKey(rotated);
       setRotateConfirmed(false);
       setNotice(
-        "Data key rotated. The old recovery key no longer works; store this new one before closing.",
+        t("settings_rotate_notice"),
       );
     } catch (caught) {
       setError(message(caught));
@@ -952,23 +1184,23 @@ function RecoveryKeyModal({ onClose }: { onClose: () => void }) {
     if (!key) return;
     try {
       await navigator.clipboard.writeText(key);
-      setNotice("Recovery key copied. The clipboard is cleared in 60 seconds.");
+      setNotice(t("settings_copied_notice"));
       window.setTimeout(() => {
         void navigator.clipboard.writeText("").catch(() => undefined);
       }, 60_000);
     } catch {
-      setNotice("Copy failed; select the key text and copy it manually.");
+      setNotice(t("settings_copy_failed"));
     }
   }
 
   return (
     <Modal
-      title="Recovery key"
-      subtitle="Anyone with this key and the database can read the data. Store it offline."
+      title={t("settings_recovery_key")}
+      subtitle={t("settings_recovery_modal_sub")}
       onClose={onClose}
     >
       <form className="grid" style={{ gap: 12 }} onSubmit={exportKey}>
-        <Field label="Your password" hint="Required before the key can be shown or rotated.">
+        <Field label={t("settings_your_password")} hint={t("settings_password_before_key")}>
           <input
             type="password"
             value={password}
@@ -981,33 +1213,30 @@ function RecoveryKeyModal({ onClose }: { onClose: () => void }) {
         {notice ? <div className="small muted">{notice}</div> : null}
         {key ? (
           <div className="grid" style={{ gap: 6 }}>
-            <div className="small" style={{ fontWeight: 600 }}>Recovery key</div>
+            <div className="small" style={{ fontWeight: 600 }}>{t("settings_recovery_key")}</div>
             <div className="row" style={{ gap: 6 }}>
-              <input readOnly value={key} className="mono" aria-label="Recovery key" />
+              <input readOnly value={key} className="mono" aria-label={t("settings_recovery_key")} />
               <button className="btn sm" type="button" onClick={copyKey}>
-                Copy
+                {t("settings_copy")}
               </button>
             </div>
             <div className="small faint">
-              Keep this in a password manager or offline safe. It is the only way to open the data
-              if this Windows user or machine is lost.
+              {t("settings_recovery_keep")}
             </div>
           </div>
         ) : null}
         <div className="row" style={{ gap: 8 }}>
           <button className="btn primary" type="submit" disabled={busy || !password}>
-            {busy ? "Checking…" : "Show recovery key"}
+            {busy ? t("settings_checking_button") : t("settings_show_recovery")}
           </button>
         </div>
         <div className="notice" style={{ marginTop: 4 }}>
           <ShieldCheck size={15} />
           <div className="grid" style={{ gap: 8 }}>
             <div>
-              <div style={{ fontWeight: 600 }}>Rotate the data key</div>
+              <div style={{ fontWeight: 600 }}>{t("settings_rotate_title")}</div>
               <div className="small muted" style={{ marginTop: 2 }}>
-                Rekeys the database and re-encrypts every document. The old recovery key stops
-                working immediately. A sealed journal lets an interrupted rotation resume on the
-                next launch.
+                {t("settings_rotate_body")}
               </div>
             </div>
             <label className="row small" style={{ gap: 7 }}>
@@ -1016,7 +1245,7 @@ function RecoveryKeyModal({ onClose }: { onClose: () => void }) {
                 checked={rotateConfirmed}
                 onChange={(event) => setRotateConfirmed(event.target.checked)}
               />
-              I understand the old recovery key will stop working.
+              {t("settings_rotate_confirm")}
             </label>
             <button
               className="btn sm"
@@ -1025,7 +1254,7 @@ function RecoveryKeyModal({ onClose }: { onClose: () => void }) {
               onClick={rotateDataKey}
               style={{ width: "fit-content" }}
             >
-              Rotate data key
+              {t("settings_rotate_button")}
             </button>
           </div>
         </div>

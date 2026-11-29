@@ -7,11 +7,13 @@
 
 use super::{
     AppError, AppResult, AppService, BatchFileMeta, BatchItemOutcome, BatchOutcome,
-    BatchStageProgress, ImportBatchItemView, ImportBatchView,
+    BatchScoreOutcome, BatchStageProgress, ImportBatchItemView, ImportBatchView,
 };
+use hragents_agents::{ExtractionRequest, Extractor, KeywordExtractor, documents_text};
 use hragents_core::audit::AuditActor;
+use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
 use hragents_core::error::DomainError;
-use hragents_core::hiring::{Application, ApplicationStage, Candidate, ConsentStatus};
+use hragents_core::hiring::{Application, ApplicationStage, Candidate, ConsentStatus, Evaluation};
 use hragents_core::ids::{DocumentId, JobId};
 use hragents_core::people::{Document, DocumentOwnerType, DocumentStatus};
 use hragents_core::time::UtcInstant;
@@ -33,7 +35,13 @@ impl AppService {
     ) -> AppResult<String> {
         let now = UtcInstant::now();
         self.require_active()?;
-        self.store.job(job_id)?;
+        let job = self.store.job(job_id)?;
+        if job.status == hragents_core::hiring::JobStatus::Closed {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_JOB_CLOSED",
+                "that job is closed; reopen it or choose another job",
+            )));
+        }
         if files.is_empty() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_BATCH_EMPTY",
@@ -608,6 +616,248 @@ impl AppService {
         candidate.document_ids.push(stored.id);
         Ok((candidate, application, stored.id, sha256))
     }
+
+    /// Record consent for every imported candidate in a batch. This is the
+    /// bulk action the batch workflow needs; it is still explicit and audited
+    /// per candidate, never implied by importing a file.
+    pub fn grant_batch_consent(&mut self, batch_id: &str) -> AppResult<usize> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let items = self
+            .store
+            .list_import_batch_items(batch_id)?
+            .into_iter()
+            .filter(|item| item.status == "imported")
+            .collect::<Vec<_>>();
+        let mut granted = 0usize;
+        for item in items {
+            let Some(candidate_id) = item.candidate_id.as_deref() else {
+                continue;
+            };
+            let candidate_id: hragents_core::ids::CandidateId =
+                candidate_id.parse().map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_BATCH_CANDIDATE",
+                        "batch item has an invalid candidate id",
+                    ))
+                })?;
+            let mut candidate = self.store().candidate(candidate_id)?;
+            if candidate.consent == ConsentStatus::Granted {
+                continue;
+            }
+            let mut record = ConsentRecord::new(
+                SubjectType::Candidate,
+                candidate.id.to_string(),
+                ConsentPurpose::Recruitment,
+                "batch intake",
+                now,
+            );
+            record.grant(now)?;
+            candidate.consent = ConsentStatus::Granted;
+            let actor = self.actor()?;
+            let subject_id = candidate.id.to_string();
+            let record_id = record.id.to_string();
+            self.store_mut().transact(|tx| {
+                tx.save_consent(&record)?;
+                tx.save_candidate(&candidate)?;
+                tx.append_audit(
+                    &actor,
+                    "consent.granted",
+                    "candidate",
+                    &subject_id,
+                    serde_json::json!({
+                        "purpose": "recruitment",
+                        "source": "batch intake",
+                        "consent_id": record_id,
+                    }),
+                    now,
+                )?;
+                Ok(())
+            })?;
+            granted += 1;
+        }
+        Ok(granted)
+    }
+
+    /// Score every imported CV in a batch from the stored, decrypted document.
+    /// Candidates without consent are skipped, not silently scored. Each
+    /// evaluation and its receipt is one transaction.
+    pub fn score_import_batch(&mut self, batch_id: &str) -> AppResult<BatchScoreOutcome> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let job_id: JobId = self
+            .store
+            .import_batch_source(batch_id)?
+            .parse()
+            .map_err(|_| {
+                AppError::Domain(DomainError::validation(
+                    "E_BATCH_JOB",
+                    "batch has an invalid job reference",
+                ))
+            })?;
+        let rubric = self.store().job_rubric(job_id)?.ok_or_else(|| {
+            AppError::Domain(DomainError::validation(
+                "E_BATCH_RUBRIC",
+                "save a rubric for this job before scoring the batch",
+            ))
+        })?;
+        let items = self
+            .store
+            .list_import_batch_items(batch_id)?
+            .into_iter()
+            .filter(|item| item.status == "imported")
+            .collect::<Vec<_>>();
+        let mut scored = 0usize;
+        let mut skipped_no_consent = 0usize;
+        let mut failed = 0usize;
+        for item in items {
+            let Some(application_id) = item.application_id.as_deref() else {
+                failed += 1;
+                continue;
+            };
+            let Some(document_id) = item.document_id.as_deref() else {
+                failed += 1;
+                continue;
+            };
+            let application_id: hragents_core::ids::ApplicationId =
+                application_id.parse().map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_BATCH_APPLICATION",
+                        "batch item has an invalid application id",
+                    ))
+                })?;
+            let document_id: DocumentId = document_id.parse().map_err(|_| {
+                AppError::Domain(DomainError::validation(
+                    "E_BATCH_DOCUMENT",
+                    "batch item has an invalid document id",
+                ))
+            })?;
+            let application = self.store().application(application_id)?;
+            let mut candidate = self.store().candidate(application.candidate_id)?;
+            if !candidate.consent.permits_processing() {
+                skipped_no_consent += 1;
+                continue;
+            }
+            let document = self.store().document(document_id)?;
+            let path = self.store().document_path(document_id)?;
+            let bytes = match self.decode_document_file(&path) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            };
+            let text = match documents_text::extract_text(&document.filename, &bytes) {
+                Ok(text) => text,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            };
+            if candidate.email.is_none() {
+                candidate.email = extract_email(&text);
+            }
+            if candidate.source == "batch"
+                && let Some(name) = extract_name(&text)
+            {
+                candidate.full_name = name;
+            }
+            let extracted = match KeywordExtractor::new().extract(&ExtractionRequest {
+                document_text: text,
+                document_id: Some(document_id),
+                dimensions: rubric.dimensions.clone(),
+            }) {
+                Ok(extracted) => extracted,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            };
+            let evaluation = match Evaluation::from_runs(
+                application.id,
+                &rubric,
+                &extracted.runs,
+                extracted.evidence,
+                now,
+            ) {
+                Ok(evaluation) => evaluation,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            };
+            let actor = self.actor()?;
+            let subject_id = application.id.to_string();
+            let result = self.store_mut().transact(|tx| {
+                tx.save_candidate(&candidate)?;
+                tx.save_evaluation(&evaluation)?;
+                tx.append_audit(
+                    &actor,
+                    "candidate.extracted",
+                    "application",
+                    &subject_id,
+                    serde_json::json!({
+                        "candidate_id": candidate.id.to_string(),
+                        "document_id": document_id.to_string(),
+                        "overall_bp": evaluation.overall_bp,
+                        "sigma_bp": evaluation.sigma_bp,
+                        "evidence": evaluation.evidence.len(),
+                        "extractor": "keyword-offline-v1",
+                        "batch_id": batch_id,
+                    }),
+                    now,
+                )?;
+                Ok(())
+            });
+            match result {
+                Ok(()) => scored += 1,
+                Err(_) => failed += 1,
+            }
+        }
+        Ok(BatchScoreOutcome {
+            scored,
+            skipped_no_consent,
+            failed,
+        })
+    }
+}
+
+fn extract_email(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .map(|token| {
+            token.trim_matches(|character: char| {
+                !character.is_ascii_alphanumeric()
+                    && character != '@'
+                    && character != '.'
+                    && character != '_'
+                    && character != '-'
+                    && character != '+'
+            })
+        })
+        .find(|token| {
+            token.len() >= 5
+                && token.matches('@').count() == 1
+                && token
+                    .split('@')
+                    .nth(1)
+                    .is_some_and(|domain| domain.contains('.') && !domain.starts_with('.'))
+        })
+        .map(str::to_owned)
+}
+
+fn extract_name(text: &str) -> Option<String> {
+    let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let before_contact = first.split(['—', '|', '–']).next().unwrap_or(first).trim();
+    let words: Vec<&str> = before_contact.split_whitespace().collect();
+    if !(2..=5).contains(&words.len()) {
+        return None;
+    }
+    let looks_like_name = words.iter().all(|word| {
+        word.chars()
+            .all(|character| character.is_alphabetic() || character == '.' || character == '\'')
+    }) && !before_contact.to_lowercase().contains("curriculum")
+        && !before_contact.to_lowercase().contains("resume");
+    looks_like_name.then(|| before_contact.to_owned())
 }
 
 fn classify_batch_error(error: &AppError) -> (String, Option<String>, Option<String>) {

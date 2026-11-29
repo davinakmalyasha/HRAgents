@@ -1,0 +1,68 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import process from "node:process";
+
+const port = process.env.HRAGENTS_CDP_PORT ?? "9223";
+const cargoTarget = process.env.CARGO_TARGET_DIR
+  ? path.resolve(process.env.CARGO_TARGET_DIR)
+  : path.resolve(process.cwd(), "../../../target");
+const candidates = [
+  process.env.HRAGENTS_APP_EXE,
+  path.join(cargoTarget, "release/hragents-desktop.exe"),
+  path.join(cargoTarget, "debug/hragents-desktop.exe"),
+  path.resolve(process.cwd(), "../../target/release/hragents-desktop.exe"),
+].filter(Boolean);
+const executable = candidates.find((candidate) => candidate && existsSync(candidate));
+if (!executable) {
+  console.error(
+    "No packaged HRAgents binary found. Build it first (cargo build --release -p hragents-desktop) or set HRAGENTS_APP_EXE.",
+  );
+  process.exit(2);
+}
+
+const dataDir = mkdtempSync(path.join(tmpdir(), "hragents-packaged-e2e-"));
+const child = spawn(executable, [], {
+  env: {
+    ...process.env,
+    HRAGENTS_DATA_DIR: dataDir,
+    HRAGENTS_CDP_URL: `http://127.0.0.1:${port}`,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+  },
+  stdio: "inherit",
+});
+
+async function waitForCdp() {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/version`);
+      if (response.ok) return;
+    } catch {
+      // The WebView2 host is still starting.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error("WebView2 CDP endpoint did not become reachable");
+}
+
+try {
+  await waitForCdp();
+  const test = spawn(
+    process.execPath,
+    [
+      path.resolve(process.cwd(), "node_modules/@playwright/test/cli.js"),
+      "test",
+      "-c",
+      "playwright.packaged.config.ts",
+    ],
+    {
+      env: { ...process.env, HRAGENTS_CDP_URL: `http://127.0.0.1:${port}` },
+      stdio: "inherit",
+    },
+  );
+  const code = await new Promise((resolve) => test.on("exit", resolve));
+  process.exitCode = code ?? 1;
+} finally {
+  child.kill();
+}

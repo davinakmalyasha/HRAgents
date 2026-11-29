@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Circle, Info, X } from "lucide-react";
+import { useT } from "../i18n";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -80,6 +81,7 @@ export function Modal({
   wide?: boolean;
 }) {
   const titleId = useId();
+  const t = useT();
   const dialogRef = useRef<HTMLDivElement>(null);
   // Captured during render, before the effect moves focus into the dialog.
   const restoreRef = useRef<Element | null>(document.activeElement);
@@ -151,7 +153,7 @@ export function Modal({
             className="btn ghost sm"
             style={{ marginLeft: "auto" }}
             onClick={onClose}
-            aria-label="Close dialog"
+            aria-label={t("ui_close_dialog")}
           >
             <X size={16} />
           </button>
@@ -178,22 +180,23 @@ export function EmptyState({ title, body }: { title: string; body: string }) {
 export function ScoreBar({
   value,
   tone = "",
-  label = "Score",
+  label,
 }: {
   value: number;
   tone?: "" | "ok" | "warn" | "bad";
   label?: string;
 }) {
+  const t = useT();
   const pct = Math.max(0, Math.min(100, value / 100));
   return (
     <div
       className={`bar ${tone}`}
       role="progressbar"
-      aria-label={label}
+      aria-label={label ?? t("ui_score")}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(pct)}
-      aria-valuetext={`${pct.toFixed(1)} percent`}
+      aria-valuetext={t("ui_percent", { value: pct.toFixed(1) })}
     >
       <span style={{ width: `${pct}%` }} />
     </div>

@@ -2,8 +2,9 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { businessToday, command } from "../api";
-import type { Employee } from "../types";
+import type { AttendanceCsvOutcome, Employee } from "../types";
 import { ErrorBox } from "../components/ui";
+import { useT } from "../i18n";
 
 interface Shift {
   id: string;
@@ -32,6 +33,7 @@ function minutes(input: string): number {
 }
 
 export function Attendance() {
+  const t = useT();
   const employees = useQuery({ queryKey: ["employees"], queryFn: () => command<Employee[]>("list_employees") });
   const shifts = useQuery({ queryKey: ["shifts"], queryFn: () => command<Shift[]>("list_shifts") });
   const [employeeId, setEmployeeId] = useState("");
@@ -40,6 +42,8 @@ export function Attendance() {
   const [outTime, setOutTime] = useState("17:00");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [csvResult, setCsvResult] = useState<AttendanceCsvOutcome | null>(null);
+  const [csvBusy, setCsvBusy] = useState(false);
   const [shiftName, setShiftName] = useState("Office");
   const [shiftStart, setShiftStart] = useState("08:00");
   const [shiftEnd, setShiftEnd] = useState("17:00");
@@ -101,15 +105,15 @@ export function Attendance() {
     <>
       <div className="page-head">
         <div>
-          <h1>Attendance</h1>
-          <p>Shifts, daily check-ins, and the monthly summary that feeds overtime.</p>
+          <h1>{t("nav_attendance")}</h1>
+          <p>{t("attendance_subtitle")}</p>
         </div>
       </div>
       <div className="grid two-col">
         <section className="card card-pad">
-          <h2><Clock size={15} /> Shifts</h2>
+          <h2><Clock size={15} /> {t("attendance_shifts")}</h2>
           <div className="small muted" style={{ marginBottom: 10 }}>
-            A fresh install has none. Attendance cannot compute lateness or overtime without a shift.
+            {t("attendance_no_shifts")}
           </div>
           <div className="row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
             {(shifts.data ?? []).map((shift) => (
@@ -117,47 +121,83 @@ export function Attendance() {
             ))}
           </div>
           <form className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={createShift}>
-            <label className="small">Name<input value={shiftName} onChange={(event) => setShiftName(event.target.value)} style={{ width: 130 }} /></label>
-            <label className="small">Start<input type="time" value={shiftStart} onChange={(event) => setShiftStart(event.target.value)} /></label>
-            <label className="small">End<input type="time" value={shiftEnd} onChange={(event) => setShiftEnd(event.target.value)} /></label>
-            <label className="small">Grace (min)<input type="number" min="0" max="120" value={grace} onChange={(event) => setGrace(event.target.value)} style={{ width: 80 }} /></label>
-            <button className="btn sm" type="submit" disabled={shiftBusy || !shiftName.trim()}>{shiftBusy ? "Adding…" : "Add shift"}</button>
+            <label className="small">{t("attendance_shift_name")}<input value={shiftName} onChange={(event) => setShiftName(event.target.value)} style={{ width: 130 }} /></label>
+            <label className="small">{t("attendance_shift_start")}<input type="time" value={shiftStart} onChange={(event) => setShiftStart(event.target.value)} /></label>
+            <label className="small">{t("attendance_shift_end")}<input type="time" value={shiftEnd} onChange={(event) => setShiftEnd(event.target.value)} /></label>
+            <label className="small">{t("attendance_grace")}<input type="number" min="0" max="120" value={grace} onChange={(event) => setGrace(event.target.value)} style={{ width: 80 }} /></label>
+            <button className="btn sm" type="submit" disabled={shiftBusy || !shiftName.trim()}>{shiftBusy ? t("attendance_adding") : t("attendance_add_shift")}</button>
           </form>
         </section>
       </div>
+      <section className="card card-pad" style={{ marginTop: 16 }}>
+        <h2><Clock size={15} /> {t("attendance_import_title")}</h2>
+        <div className="small muted" style={{ marginBottom: 8 }}>
+          {t("attendance_import_hint")}
+        </div>
+        <input
+          type="file"
+          accept=".csv,text/csv"
+          aria-label={t("attendance_import_aria")}
+          disabled={csvBusy}
+          onChange={async (event) => {
+            const file = event.target.files?.[0];
+            if (!file) return;
+            setCsvBusy(true);
+            setError(null);
+            setCsvResult(null);
+            try {
+              const csv = await file.text();
+              const outcome = await command<AttendanceCsvOutcome>("import_attendance_csv", { csv });
+              setCsvResult(outcome);
+              await summary.refetch();
+            } catch (caught) {
+              setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+            } finally {
+              setCsvBusy(false);
+              event.target.value = "";
+            }
+          }}
+        />
+        {csvResult ? (
+          <div className="small" style={{ marginTop: 8 }}>
+            {t("attendance_imported", { count: csvResult.imported })}
+            {csvResult.errors.length > 0 ? ` ${t("attendance_rejected", { errors: csvResult.errors.join("; ") })}` : ""}
+          </div>
+        ) : null}
+      </section>
       <div className="grid two-col" style={{ marginTop: 16 }}>
         <section className="card card-pad">
-          <h2><Clock size={15} /> Record check-in</h2>
-          <label className="small">Employee
+          <h2><Clock size={15} /> {t("attendance_record_title")}</h2>
+          <label className="small">{t("attendance_employee")}
             <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
-              <option value="">Select…</option>
+              <option value="">{t("common_select")}</option>
               {(employees.data ?? []).map((e) => (
                 <option key={e.id} value={e.id}>{e.full_name} ({e.employee_no})</option>
               ))}
             </select>
           </label>
-          <label className="small">Date <input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
+          <label className="small">{t("attendance_date")} <input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
           <div className="row">
-            <label className="small">In <input type="time" value={inTime} onChange={(e) => setInTime(e.target.value)} /></label>
-            <label className="small">Out <input type="time" value={outTime} onChange={(e) => setOutTime(e.target.value)} /></label>
+            <label className="small">{t("attendance_in")} <input type="time" value={inTime} onChange={(e) => setInTime(e.target.value)} /></label>
+            <label className="small">{t("attendance_out")} <input type="time" value={outTime} onChange={(e) => setOutTime(e.target.value)} /></label>
           </div>
-          <div className="small faint">Shifts: {(shifts.data ?? []).map((s) => s.name).join(", ") || "none yet — add one above"}</div>
+          <div className="small faint">{t("attendance_shift_list", { shifts: (shifts.data ?? []).map((s) => s.name).join(", ") || t("attendance_no_shift_hint") })}</div>
           {error ? <ErrorBox>{error}</ErrorBox> : null}
-          {saved ? <div className="pill ok">Saved</div> : null}
-          <button className="btn primary" onClick={save} disabled={!employeeId}>Save check-in</button>
+          {saved ? <div className="pill ok">{t("attendance_saved")}</div> : null}
+          <button className="btn primary" onClick={save} disabled={!employeeId}>{t("attendance_save")}</button>
         </section>
         <section className="card card-pad">
-          <h2>Monthly summary</h2>
+          <h2>{t("attendance_monthly_summary")}</h2>
           {summary.data ? (
             <ul className="small">
-              <li>Workdays: {summary.data.workdays}</li>
-              <li>Present: {summary.data.present_days}</li>
-              <li>Absent: {summary.data.absent_days}</li>
-              <li>Late: {summary.data.late_minutes} min</li>
-              <li>Overtime: {summary.data.overtime_minutes} min</li>
+              <li>{t("attendance_workdays")}: {summary.data.workdays}</li>
+              <li>{t("attendance_present")}: {summary.data.present_days}</li>
+              <li>{t("attendance_absent")}: {summary.data.absent_days}</li>
+              <li>{t("attendance_late")}: {t("attendance_minutes", { value: summary.data.late_minutes })}</li>
+              <li>{t("attendance_overtime")}: {t("attendance_minutes", { value: summary.data.overtime_minutes })}</li>
             </ul>
           ) : (
-            <div className="small faint">Pick an employee to see this month.</div>
+            <div className="small faint">{t("attendance_pick_employee")}</div>
           )}
         </section>
       </div>

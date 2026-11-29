@@ -11,6 +11,7 @@
     "check:tokens": "node scripts/check-tokens.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:app": "node scripts/run-packaged-e2e.mjs",
     "a11y": "playwright test --grep @a11y"
   },
   "dependencies": {

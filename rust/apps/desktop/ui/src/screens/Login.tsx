@@ -3,6 +3,7 @@ import { ArrowRight, CheckCircle2, Copy, Download, KeyRound, ShieldCheck } from 
 import { command, isDesktop } from "../api";
 import type { SessionView } from "../types";
 import { ErrorBox, Field } from "../components/ui";
+import { useT } from "../i18n";
 
 function groupedKey(key: string): string {
   return key.replace(/(.{8})/g, "$1 ").trim();
@@ -21,6 +22,7 @@ export function Login({
   onRecover: () => void;
   sessionNotice?: string | null;
 }) {
+  const t = useT();
   const [companyName, setCompanyName] = useState(company ?? "");
   const [operatorName, setOperatorName] = useState("");
   const [username, setUsername] = useState("");
@@ -36,16 +38,16 @@ export function Login({
   const mismatch = setupRequired && confirm.length > 0 && confirm !== password;
   const setupBlocked =
     setupRequired &&
-    (!companyName.trim() ||
-      !operatorName.trim() ||
-      !username.trim() ||
+    (companyName.trim().length < 2 ||
+      operatorName.trim().length < 2 ||
+      username.trim().length < 2 ||
       password.length < 12 ||
       confirm !== password);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (mismatch) {
-      setError("The two passwords do not match.");
+      setError(t("login_passwords_mismatch"));
       return;
     }
     setBusy(true);
@@ -69,8 +71,14 @@ export function Login({
           const key = await command<string>("recovery_key", { password });
           setRecoveryKey(key);
           setPendingSession(session);
-        } catch {
-          onSignedIn(session);
+        } catch (caught) {
+          setError(
+            `${t("login_recovery_error")} ${
+              typeof caught === "object" && caught && "message" in caught
+                ? String((caught as { message: unknown }).message)
+                : String(caught)
+            }`,
+          );
         }
       } else {
         onSignedIn(session);
@@ -90,25 +98,23 @@ export function Login({
     if (!recoveryKey) return;
     try {
       await navigator.clipboard.writeText(recoveryKey);
-      setCopied("Recovery key copied. Store it in a password manager or safe.");
+      setCopied(t("login_key_copied"));
       window.setTimeout(() => {
         void navigator.clipboard.writeText("").catch(() => undefined);
       }, 60_000);
     } catch {
-      setCopied("Copy failed; select the key text and copy it manually.");
+      setCopied(t("login_copy_failed"));
     }
   }
 
   function downloadKey() {
     if (!recoveryKey) return;
     const body = [
-      "HRAgents recovery key",
+      t("login_recovery_file_title"),
       "",
       groupedKey(recoveryKey),
       "",
-      "This 64-hex key opens the encrypted database if the Windows key wrapper",
-      "or the key vault is lost. Store it offline and separately from backups.",
-      "Anyone with this key and a copy of the database can read the data.",
+      t("login_recovery_file_body"),
     ].join("\n");
     const url = `data:text/plain;charset=utf-8,${encodeURIComponent(body)}`;
     const anchor = document.createElement("a");
@@ -126,40 +132,34 @@ export function Login({
               <span className="brand-mark" style={{ background: "var(--surface)", color: "var(--ink)" }}>HR</span>
               <div>
                 <div style={{ fontWeight: 650 }}>HRAgents</div>
-                <div style={{ fontSize: 11, color: "var(--on-dark-muted)" }}>Desktop edition</div>
+                <div style={{ fontSize: 11, color: "var(--on-dark-muted)" }}>{t("login_desktop_edition")}</div>
               </div>
             </div>
-            <h2 style={{ marginTop: 64 }}>File this key before you continue.</h2>
-            <p>
-              This is the only break-glass key for the database. It is shown once
-              here; Settings can reveal it again only with your password.
-            </p>
+            <h2 style={{ marginTop: 64 }}>{t("login_file_key_heading")}</h2>
+            <p>{t("login_file_key_body")}</p>
             <div className="login-points">
               <div className="login-point">
                 <KeyRound size={17} />
-                <span>64 hexadecimal characters. Spaces and dashes are ignored.</span>
+                <span>{t("login_key_shape")}</span>
               </div>
               <div className="login-point">
                 <ShieldCheck size={17} />
-                <span>Losing the password and this key means permanent data loss.</span>
+                <span>{t("login_key_loss")}</span>
               </div>
             </div>
           </div>
           <div className="small" style={{ color: "var(--on-dark-muted)" }}>
-            Apache-2.0 · data stays encrypted on this machine
+            {t("login_license")}
           </div>
         </aside>
 
         <main className="login-form-wrap">
           <div className="login-form">
             <div className="row" style={{ justifyContent: "space-between", marginBottom: 22 }}>
-              <span className="pill"><KeyRound size={11} /> setup · recovery key</span>
+              <span className="pill"><KeyRound size={11} /> {t("login_setup_key_pill")}</span>
             </div>
-            <h1>Store your recovery key</h1>
-            <p className="lede">
-              Copy or download the key now, then file it where the company keeps
-              important documents. Do not store it beside the database.
-            </p>
+            <h1>{t("login_store_key_heading")}</h1>
+            <p className="lede">{t("login_store_key_lede")}</p>
             <div className="notice" style={{ marginBottom: 14 }}>
               <ShieldCheck size={15} />
               <div className="mono" style={{ wordBreak: "break-all", fontSize: 13 }}>
@@ -168,16 +168,16 @@ export function Login({
             </div>
             <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
               <button className="btn sm" type="button" onClick={copyKey}>
-                <Copy size={13} /> Copy key
+                <Copy size={13} /> {t("login_copy_key")}
               </button>
               <button className="btn sm" type="button" onClick={downloadKey}>
-                <Download size={13} /> Download .txt
+                <Download size={13} /> {t("login_download_txt")}
               </button>
             </div>
             {copied ? <div className="small muted" style={{ marginTop: 8 }}>{copied}</div> : null}
             <label className="row small" style={{ gap: 8, marginTop: 16 }}>
               <input type="checkbox" checked={keyFiled} onChange={(event) => setKeyFiled(event.target.checked)} />
-              I stored this key offline and understand it cannot be recovered.
+              {t("login_key_stored")}
             </label>
             <button
               className="btn primary"
@@ -190,11 +190,10 @@ export function Login({
                 onSignedIn(pendingSession);
               }}
             >
-              Enter HRAgents <ArrowRight size={15} />
+              {t("login_enter")} <ArrowRight size={15} />
             </button>
             <div className="login-foot">
-              Settings → recovery can reveal this key again, but only with your
-              password. There is no email reset.
+              {t("login_reveal_hint")}
             </div>
           </div>
         </main>
@@ -210,47 +209,44 @@ export function Login({
             <span className="brand-mark" style={{ background: "var(--surface)", color: "var(--ink)" }}>HR</span>
             <div>
               <div style={{ fontWeight: 650 }}>HRAgents</div>
-              <div style={{ fontSize: 11, color: "var(--on-dark-muted)" }}>Desktop edition</div>
+              <div style={{ fontSize: 11, color: "var(--on-dark-muted)" }}>{t("login_desktop_edition")}</div>
             </div>
           </div>
           <h2 style={{ marginTop: 64 }}>
-            The audit-grade HR cockpit for the HR department of one.
+            {t("login_hero_heading")}
           </h2>
-          <p>
-            Hiring, onboarding, people records, leave, payroll preparation, and compliance — on your
-            laptop, with a named decision behind every outcome.
-          </p>
+          <p>{t("login_hero_body")}</p>
           <div className="login-points">
             <div className="login-point">
               <ShieldCheck size={17} />
-              <span>Every consequential action needs an HR operator and a reason.</span>
+              <span>{t("login_point_named_action")}</span>
             </div>
             <div className="login-point">
               <KeyRound size={17} />
-              <span>Your password opens the encrypted database. The recovery key is the only fallback.</span>
+              <span>{t("login_point_password")}</span>
             </div>
             <div className="login-point">
               <CheckCircle2 size={17} />
-              <span>No payment execution. No employee or manager logins. One company per install.</span>
+              <span>{t("login_point_limits")}</span>
             </div>
           </div>
         </div>
         <div className="small" style={{ color: "var(--on-dark-muted)" }}>
-          Apache-2.0 · data stays encrypted on this machine
+          {t("login_license")}
         </div>
       </aside>
 
       <main className="login-form-wrap">
         <form className="login-form" onSubmit={submit}>
           <div className="row" style={{ justifyContent: "space-between", marginBottom: 22 }}>
-            <span className="pill">HR operator only</span>
-            {!isDesktop ? <span className="preview-badge">Browser preview</span> : null}
+            <span className="pill">{t("login_operator_only")}</span>
+            {!isDesktop ? <span className="preview-badge">{t("login_browser_preview")}</span> : null}
           </div>
-          <h1>{setupRequired ? "Set up this installation" : "Welcome back"}</h1>
+          <h1>{setupRequired ? t("login_setup_heading") : t("login_welcome")}</h1>
           <p className="lede">
             {setupRequired
-              ? "Create the company and the first HR operator. This account is local to this laptop."
-              : `Sign in to ${company ?? "your HR cockpit"}.`}
+              ? t("login_setup_lede")
+              : t("login_sign_in_to", { company: company ?? t("login_sign_in_default") })}
           </p>
           {sessionNotice && !setupRequired ? (
             <div className="notice" style={{ marginBottom: 12 }}>
@@ -261,16 +257,16 @@ export function Login({
 
           {setupRequired ? (
             <>
-              <Field label="Company name">
+              <Field label={t("login_company_name")}>
                 <input value={companyName} onChange={(event) => setCompanyName(event.target.value)} required />
               </Field>
-              <Field label="Your name">
+              <Field label={t("login_your_name")}>
                 <input value={operatorName} onChange={(event) => setOperatorName(event.target.value)} required />
               </Field>
             </>
           ) : null}
 
-          <Field label="Username">
+          <Field label={t("common_username")}>
             <input
               value={username}
               onChange={(event) => setUsername(event.target.value)}
@@ -279,8 +275,8 @@ export function Login({
             />
           </Field>
           <Field
-            label="Password"
-            hint={setupRequired ? "At least 12 characters. There is no email reset." : undefined}
+            label={t("common_password")}
+            hint={setupRequired ? t("login_password_hint") : undefined}
           >
             <input
               type="password"
@@ -291,7 +287,7 @@ export function Login({
             />
           </Field>
           {setupRequired ? (
-            <Field label="Confirm password">
+            <Field label={t("login_confirm_password")}>
               <input
                 type="password"
                 value={confirm}
@@ -301,15 +297,13 @@ export function Login({
               />
             </Field>
           ) : null}
-          {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>Passwords do not match.</div> : null}
+          {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>{t("login_passwords_mismatch")}</div> : null}
 
           {setupRequired && isDesktop ? (
             <div className="notice" style={{ marginTop: 10 }}>
               <KeyRound size={15} />
               <div>
-                The database is encrypted with a key wrapped by your password.
-                After setup you must file the 64-hex recovery key; losing both
-                means the data cannot be recovered.
+                {t("login_encryption_notice")}
               </div>
             </div>
           ) : null}
@@ -322,22 +316,22 @@ export function Login({
             disabled={busy || setupBlocked}
             style={{ width: "100%", marginTop: 16 }}
           >
-            {busy ? "Working…" : setupRequired ? "Create installation" : "Sign in"}
+            {busy ? t("login_working") : setupRequired ? t("login_create_installation") : t("login_sign_in")}
             <ArrowRight size={15} />
           </button>
 
           {!setupRequired ? (
             <button className="btn ghost sm" type="button" style={{ width: "100%", marginTop: 8 }} onClick={onRecover}>
-              Forgot password? Use the recovery key
+              {t("login_forgot_password")}
             </button>
           ) : null}
 
           <div className="login-foot">
-            This app holds payroll and identity data. Lock it when you step away
+            {t("login_foot_before")}
             <span className="kbd" style={{ marginLeft: 5 }}>Ctrl</span>
             <span className="kbd">Shift</span>
             <span className="kbd">L</span>.
-            {!isDesktop ? " Browser preview uses demo data and does not touch a database." : null}
+            {!isDesktop ? ` ${t("login_browser_note")}` : null}
           </div>
         </form>
       </main>

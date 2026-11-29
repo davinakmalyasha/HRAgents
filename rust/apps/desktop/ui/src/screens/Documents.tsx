@@ -4,6 +4,7 @@ import { CheckCircle2, Download, Eye, FileText, Plus, Upload } from "lucide-reac
 import { command, commandRaw, formatDateTime } from "../api";
 import type { Document, DocumentBytes, DocumentOwnerType, DocumentRequest } from "../types";
 import { ErrorBox, Field, StatusPill } from "../components/ui";
+import { useT } from "../i18n";
 
 function errorMessage(caught: unknown): string {
   return typeof caught === "object" && caught && "message" in caught
@@ -28,9 +29,11 @@ export function DocumentVault({
   ownerLabel: string;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [expiry, setExpiry] = useState("");
   const [preview, setPreview] = useState<PreviewBytes | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
 
@@ -63,7 +66,9 @@ export function DocumentVault({
         filename: file.name,
         mime_type: file.type || "application/octet-stream",
         base64: btoa(binary),
+        expires_on: expiry || null,
       });
+      setExpiry("");
       await refresh();
     } catch (caught) {
       onError(errorMessage(caught));
@@ -118,30 +123,37 @@ export function DocumentVault({
     <div className="grid" style={{ gap: 12 }}>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <div style={{ fontWeight: 620 }}>
-          Documents · {ownerLabel}{" "}
+          {t("documents_title", { owner: ownerLabel })}{" "}
           <span className="pill">{list.length}</span>
         </div>
         <div className="row" style={{ gap: 8 }}>
           <input
+            type="date"
+            value={expiry}
+            onChange={(event) => setExpiry(event.target.value)}
+            aria-label={t("documents_expiry_aria")}
+            title={t("documents_expiry_title")}
+            style={{ width: 145 }}
+          />
+          <input
             ref={fileRef}
             type="file"
             style={{ display: "none" }}
-            aria-label="Choose a file to upload"
+            aria-label={t("documents_choose_file_aria")}
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) void upload(file);
             }}
           />
           <button className="btn sm" disabled={busy} onClick={() => fileRef.current?.click()}>
-            <Upload size={13} /> Upload
+            <Upload size={13} /> {t("common_upload")}
           </button>
         </div>
       </div>
 
       {list.length === 0 ? (
         <div className="small muted">
-          No documents yet. Uploaded files are hashed (SHA-256), stored beside the database, and
-          every upload, view, and verification lands on the audit chain.
+          {t("documents_empty")}
         </div>
       ) : (
         <div className="card">
@@ -153,9 +165,8 @@ export function DocumentVault({
               <div className="grow">
                 <div className="title">{document.filename}</div>
                 <div className="meta">
-                  {document.mime_type} · {formatBytes(document.size_bytes)} · uploaded{" "}
-                  {formatDateTime(document.uploaded_at)}
-                  {document.expires_on ? ` · expires ${document.expires_on}` : ""}
+                  {document.mime_type} · {formatBytes(document.size_bytes)} · {t("documents_uploaded", { date: formatDateTime(document.uploaded_at) })}
+                  {document.expires_on ? ` · ${t("documents_expires", { date: document.expires_on })}` : ""}
                 </div>
                 <div className="mono faint" style={{ marginTop: 2 }}>
                   sha256 {document.sha256.slice(0, 20)}…
@@ -167,11 +178,11 @@ export function DocumentVault({
               />
               <span className="row" style={{ gap: 6 }}>
                 <button className="btn sm" disabled={busy} onClick={() => openPreview(document)}>
-                  <Eye size={13} /> Preview
+                  <Eye size={13} /> {t("common_preview")}
                 </button>
                 {document.status === "pending" ? (
                   <button className="btn sm" disabled={busy} onClick={() => verify(document)}>
-                    <CheckCircle2 size={13} /> Verify
+                    <CheckCircle2 size={13} /> {t("common_verify")}
                   </button>
                 ) : null}
               </span>
@@ -189,7 +200,7 @@ export function DocumentVault({
               {preview.document.mime_type} · {formatBytes(preview.size_bytes)}
             </span>
             <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => setPreviewOpen(false)}>
-              Close
+              {t("close")}
             </button>
           </div>
           <div className="card-pad">
@@ -221,6 +232,7 @@ function useObjectUrl(bytes: Uint8Array, mimeType: string): string | null {
 }
 
 function PreviewBody({ preview }: { preview: PreviewBytes }) {
+  const t = useT();
   const { document, bytes } = preview;
   const url = useObjectUrl(bytes, document.mime_type);
   if (document.mime_type.startsWith("image/")) {
@@ -231,7 +243,7 @@ function PreviewBody({ preview }: { preview: PreviewBytes }) {
         style={{ maxWidth: "100%", borderRadius: 8, border: "1px solid var(--line)" }}
       />
     ) : (
-      <div className="small muted">Loading preview…</div>
+      <div className="small muted">{t("common_loading_preview")}</div>
     );
   }
   if (document.mime_type.startsWith("text/") || document.mime_type === "application/json") {
@@ -255,7 +267,7 @@ function PreviewBody({ preview }: { preview: PreviewBytes }) {
         </pre>
       );
     } catch {
-      return <div className="small muted">Could not decode this file as text.</div>;
+      return <div className="small muted">{t("documents_decode_error")}</div>;
     }
   }
   if (document.mime_type === "application/pdf") {
@@ -264,8 +276,7 @@ function PreviewBody({ preview }: { preview: PreviewBytes }) {
   return (
     <div className="grid" style={{ gap: 10 }}>
       <div className="small muted">
-        No inline preview for {document.mime_type}. The file is stored safely; download it to open
-        with the system viewer.
+        {t("documents_no_inline", { type: document.mime_type })}
       </div>
       <a
         className="btn sm"
@@ -273,20 +284,21 @@ function PreviewBody({ preview }: { preview: PreviewBytes }) {
         href={url ?? "#"}
         download={document.filename}
       >
-        <Download size={13} /> Download {document.filename}
+        <Download size={13} /> {t("documents_download_file", { name: document.filename })}
       </a>
     </div>
   );
 }
 
 function PdfPreview({ document, url }: { document: Document; url: string | null }) {
+  const t = useT();
   return (
     <div className="grid" style={{ gap: 10 }}>
       {!url ? (
-        <div className="small muted">The PDF could not be rendered; download it to open the original.</div>
+        <div className="small muted">{t("documents_pdf_error")}</div>
       ) : (
         <iframe
-          title={`Preview of ${document.filename}`}
+          title={t("documents_preview_title", { name: document.filename })}
           src={url}
           style={{ width: "100%", height: 480, border: "1px solid var(--line)", borderRadius: 8 }}
         />
@@ -297,7 +309,7 @@ function PdfPreview({ document, url }: { document: Document; url: string | null 
         href={url ?? "#"}
         download={document.filename}
       >
-        <Download size={13} /> Download {document.filename}
+        <Download size={13} /> {t("documents_download_file", { name: document.filename })}
       </a>
     </div>
   );
@@ -312,6 +324,7 @@ export function DocumentRequests({
   employeeName: string;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const [documentType, setDocumentType] = useState("KTP");
   const [dueOn, setDueOn] = useState("");
@@ -397,7 +410,7 @@ export function DocumentRequests({
   }
 
   async function reject(request: DocumentRequest) {
-    const reason = window.prompt("Why is this document request being rejected? (min 5 characters)");
+    const reason = window.prompt(t("document_request_reject_prompt"));
     if (!reason || reason.trim().length < 5) return;
     setBusy(true);
     setLocalError(null);
@@ -418,26 +431,26 @@ export function DocumentRequests({
     <div className="grid" style={{ gap: 12, marginTop: 18 }}>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <div style={{ fontWeight: 620 }}>
-          Document requests · {employeeName} <span className="pill">{list.length}</span>
+          {t("document_requests_title", { name: employeeName })} <span className="pill">{list.length}</span>
         </div>
       </div>
       <form className="form-grid" onSubmit={create}>
-        <Field label="Document type">
+        <Field label={t("document_request_type")}>
           <select value={documentType} onChange={(event) => setDocumentType(event.target.value)}>
             <option>KTP</option>
             <option>NPWP</option>
-            <option>BPJS card</option>
-            <option>Diploma</option>
-            <option>Contract</option>
-            <option>Medical certificate</option>
+            <option value="BPJS card">{t("document_type_bpjs_card")}</option>
+            <option value="Diploma">{t("document_type_diploma")}</option>
+            <option value="Contract">{t("document_type_contract")}</option>
+            <option value="Medical certificate">{t("document_type_medical")}</option>
           </select>
         </Field>
-        <Field label="Due date (optional)">
+        <Field label={t("document_request_due")}>
           <input type="date" value={dueOn} onChange={(event) => setDueOn(event.target.value)} />
         </Field>
         <div className="span-2">
           <button className="btn sm" type="submit" disabled={busy || !documentType}>
-            <Plus size={13} /> Request document
+            <Plus size={13} /> {t("document_request_create")}
           </button>
         </div>
         {localError ? (
@@ -448,8 +461,7 @@ export function DocumentRequests({
       </form>
       {list.length === 0 ? (
         <div className="small muted">
-          No open requests. Requested documents chase the employee; uploaded ones appear above for
-          verification.
+          {t("document_requests_empty")}
         </div>
       ) : (
         <div className="card">
@@ -461,8 +473,8 @@ export function DocumentRequests({
               <div className="grow">
                 <div className="title">{request.document_type}</div>
                 <div className="meta">
-                  requested {formatDateTime(request.requested_at)}
-                  {request.due_on ? ` · due ${request.due_on}` : ""}
+                  {t("document_request_requested", { date: formatDateTime(request.requested_at) })}
+                  {request.due_on ? ` · ${t("document_request_due_on", { date: request.due_on })}` : ""}
                   {request.note ? ` · ${request.note}` : ""}
                 </div>
               </div>
@@ -476,15 +488,15 @@ export function DocumentRequests({
                 }
                 label={request.status}
               />
-              {request.status === "requested" ? (
+              {request.status === "requested" || request.status === "rejected" ? (
                 <select
-                  aria-label={`Attach a document to ${request.document_type}`}
+                  aria-label={t("document_request_attach_aria", { type: request.document_type })}
                   defaultValue=""
                   disabled={busy || (documents.data ?? []).length === 0}
                   onChange={(event) => void attach(request, event.target.value)}
                   style={{ maxWidth: 180 }}
                 >
-                  <option value="">Attach document…</option>
+                  <option value="">{t("document_request_attach")}</option>
                   {(documents.data ?? []).map((document) => (
                     <option key={document.id} value={document.id}>{document.filename}</option>
                   ))}
@@ -492,12 +504,12 @@ export function DocumentRequests({
               ) : null}
               {request.status === "uploaded" ? (
                 <button className="btn sm" disabled={busy} onClick={() => verify(request)}>
-                  <CheckCircle2 size={13} /> Verify
+                  <CheckCircle2 size={13} /> {t("common_verify")}
                 </button>
               ) : null}
-              {request.status === "requested" || request.status === "uploaded" ? (
+              {request.status === "uploaded" ? (
                 <button className="btn ghost sm" disabled={busy} onClick={() => reject(request)}>
-                  Reject
+                  {t("common_reject")}
                 </button>
               ) : null}
             </div>

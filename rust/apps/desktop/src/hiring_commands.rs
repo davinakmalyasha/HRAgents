@@ -93,6 +93,28 @@ pub fn send_offer(state: State<'_, AppState>, offer_id: String) -> CmdResult<Off
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn generate_offer_letter(
+    state: State<'_, AppState>,
+    offer_id: String,
+) -> CmdResult<hragents_core::people::Document> {
+    let offer_id: OfferId = parse_id(&offer_id)?;
+    with_service(&state, |service| service.generate_offer_letter(offer_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn sign_and_accept_offer(
+    state: State<'_, AppState>,
+    offer_id: String,
+    signer_name: String,
+    consent: bool,
+) -> CmdResult<Offer> {
+    let offer_id: OfferId = parse_id(&offer_id)?;
+    with_service(&state, |service| {
+        service.sign_and_accept_offer(offer_id, &signer_name, consent)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn accept_offer(state: State<'_, AppState>, offer_id: String) -> CmdResult<Offer> {
     let offer_id: OfferId = parse_id(&offer_id)?;
     with_service(&state, |service| service.accept_offer(offer_id))

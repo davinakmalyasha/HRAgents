@@ -7,16 +7,17 @@ mod session_guard;
 use hragents_core::approvals::ApprovalRequest;
 use hragents_core::hiring::{Application, Evidence, Rubric, RunScores};
 use hragents_core::ids::{
-    ApplicationId, DocumentId, EmployeeId, JobId, LeaveRequestId, LeaveTypeId, PayrollRunId,
-    RateTableId,
+    ApplicationId, DocumentId, EmployeeId, JobId, LeaveRequestId, LeaveTypeId, LoanId,
+    PayrollRunId, RateTableId,
 };
 use hragents_core::leave::{LeaveBalance, LeaveType};
 use hragents_core::payroll::{PayrollInput, PayrollKind, PayrollRun, RateTable};
 use hragents_core::people::{Document, DocumentOwnerType, Employee, OnboardingPlan};
 use hragents_core::time::BusinessDate;
 use hragents_ipc::{
-    AppError, AppService, BatchFileMeta, BatchOutcome, BatchStageProgress, CreateContractInput,
-    CreateEmployeeInput, EvaluationView, ImportBatchView, ImportCandidateInput, LeaveView,
+    AppError, AppService, AttendanceCsvOutcome, BatchFileMeta, BatchOutcome, BatchScoreOutcome,
+    BatchStageProgress, CompanyProfileView, CreateContractInput, CreateEmployeeInput,
+    EmployeeCsvOutcome, EvaluationView, ImportBatchView, ImportCandidateInput, LeaveView,
     PayrollDecision, PayrollPeriodInfo, PayrollView, PayslipView, RecordLeaveInput, SearchHit,
     SessionView, SetCompensationInput, SetupInput, TodayView, UpdateEmployeeInput,
 };
@@ -313,7 +314,13 @@ impl AppStateInner {
             self.idle_limit_minutes.store(minutes, Ordering::Relaxed);
         }
         self.touch();
-        action(service).map_err(Into::into)
+        let result = action(service);
+        if result.is_ok()
+            && let Err(error) = service.refresh_audit_anchor()
+        {
+            hragents_core::logging::warn("audit", &format!("anchor refresh failed: {error}"));
+        }
+        result.map_err(Into::into)
     }
 }
 
@@ -338,7 +345,13 @@ impl SharedBackend {
         let service = guard
             .as_mut()
             .ok_or_else(|| "database is locked for recovery".to_owned())?;
-        action(service)
+        let result = action(service);
+        if result.is_ok()
+            && let Err(error) = service.refresh_audit_anchor()
+        {
+            hragents_core::logging::warn("audit", &format!("anchor refresh failed: {error}"));
+        }
+        result
     }
 }
 
@@ -368,7 +381,12 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
         // Auto backups are full sets: encrypted DB, encrypted documents and
         // the password-bound key vault. A DB-only copy is not restorable on a
         // clean machine.
-        self.with(|service| service.backup_set(dest).map_err(|error| error.to_string()))
+        let result =
+            self.with(|service| service.backup_set(dest).map_err(|error| error.to_string()));
+        if result.is_ok() {
+            prune_auto_backups(&self.data_dir.join("backups"), 7);
+        }
+        result
     }
 
     fn run_reminders(&mut self) -> Result<usize, String> {
@@ -401,10 +419,23 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
         let service = guard
             .as_mut()
             .ok_or_else(|| "database is locked for recovery".to_owned())?;
-        service
+        let anchor = service
+            .audit_anchor_status()
+            .map_err(|error| error.to_string())?;
+        if !matches!(
+            anchor.state,
+            hragents_store::audit_anchor::AuditAnchorState::Ok
+        ) {
+            return Err(format!("audit anchor: {}", anchor.detail));
+        }
+        let entries = service
             .audit_verify()
             .map(|verification| verification.entries)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        service
+            .refresh_audit_anchor()
+            .map_err(|error| error.to_string())?;
+        Ok(entries)
     }
 }
 
@@ -461,7 +492,7 @@ fn maybe_auto_backup(state: &AppState) {
         Ok(())
     })();
     if let Err(error) = result {
-        eprintln!("[backup] automatic backup skipped: {error}");
+        hragents_core::logging::warn("backup", &format!("automatic backup skipped: {error}"));
         return;
     }
     prune_auto_backups(&dir, 7);
@@ -481,7 +512,7 @@ fn drain_effects_best_effort(state: &AppState) {
             .map_err(|error| error.to_string())
     })();
     if let Err(error) = result {
-        eprintln!("[outbox] drain skipped: {error}");
+        hragents_core::logging::warn("outbox", &format!("drain skipped: {error}"));
     }
 }
 
@@ -722,6 +753,9 @@ fn restore_backup_set(
         });
     }
     let _ = std::fs::remove_dir_all(&staging);
+    // The anchor belongs to the replaced chain; the next unlock recreates it
+    // from the restored head.
+    let _ = std::fs::remove_file(hragents_store::audit_anchor::anchor_path(&state.data_dir));
     // Write a post-restore receipt into the restored chain and rebase document
     // paths to this machine before the app opens the data.
     if let Ok(mut store) = hragents_store::Store::open_encrypted(&state.db_path, &key) {
@@ -762,6 +796,28 @@ fn restore_backup_set(
         audit_entries: manifest.audit_entries,
         documents: manifest.documents,
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn company_profile(state: State<'_, AppState>) -> CmdResult<CompanyProfileView> {
+    with_service(&state, |service| service.company_profile())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn update_company(
+    state: State<'_, AppState>,
+    legal_name: String,
+    npwp: Option<String>,
+    address: Option<String>,
+) -> CmdResult<CompanyProfileView> {
+    with_service(&state, |service| {
+        service.update_company(&legal_name, npwp.as_deref(), address.as_deref())
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn import_employees_csv(state: State<'_, AppState>, csv: String) -> CmdResult<EmployeeCsvOutcome> {
+    with_service(&state, |service| service.import_employees_csv(&csv))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -839,6 +895,7 @@ fn recover_with_key(
         });
     }
     let key = hragents_store::keyvault::normalize_recovery_key(&key);
+    let key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?.unwrap_or(key);
     let mut service = AppService::open_encrypted(&state.db_path, &key)?;
     state.remember_database_key(&key);
     // The recovery key is the authority. The password field is the new local
@@ -880,11 +937,88 @@ fn recover_with_key(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn recover_enroll_operator(
+    state: State<'_, AppState>,
+    key: String,
+    username: String,
+    display_name: String,
+    password: String,
+) -> CmdResult<SessionView> {
+    if state.mode() == AppMode::Unlocked {
+        return Err(CommandError {
+            code: "E_ALREADY_OPEN".into(),
+            message: "the database is already open".into(),
+        });
+    }
+    if !hragents_store::keyvault::is_valid_recovery_key(&key) {
+        return Err(CommandError {
+            code: "E_RECOVERY_KEY".into(),
+            message: "the recovery key must be 64 hexadecimal characters".into(),
+        });
+    }
+    let key = hragents_store::keyvault::normalize_recovery_key(&key);
+    let key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?.unwrap_or(key);
+    let mut service = AppService::open_encrypted(&state.db_path, &key)?;
+    state.remember_database_key(&key);
+    let session = service.enroll_operator_after_recovery(&username, &display_name, &password)?;
+    let company = service.company_name()?;
+    let operator = vault_operator(&service, &username.trim().to_lowercase())?;
+    hragents_store::keyvault::KeyVault::rebuild(
+        &state.data_dir,
+        company.as_deref(),
+        operator,
+        &password,
+        &key,
+        hragents_store::keyvault::KdfParams::default(),
+    )?;
+    let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
+    service.record_recovery_event()?;
+    service.refresh_audit_anchor()?;
+    state.set_company(company);
+    if let Ok(mut locked) = state.locked.lock() {
+        *locked = None;
+    }
+    state.set_mode(AppMode::Unlocked);
+    *state.service.lock().map_err(|_| CommandError {
+        code: "E_STATE".into(),
+        message: "state is poisoned".into(),
+    })? = Some(service);
+    maybe_auto_backup(&state);
+    Ok(session)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn setup_first_run(state: State<'_, AppState>, input: SetupInput) -> CmdResult<SessionView> {
     if state.mode() != AppMode::Setup {
         return Err(CommandError {
             code: "E_ALREADY_SETUP".into(),
             message: "this installation already has a key vault".into(),
+        });
+    }
+    // Validate before the first database/key file is created. A failure after
+    // that point can leave an installation in Legacy mode with no operator.
+    if input.company_name.trim().chars().count() < 2 {
+        return Err(CommandError {
+            code: "E_COMPANY_NAME".into(),
+            message: "company name needs at least two characters".into(),
+        });
+    }
+    if input.operator_name.trim().chars().count() < 2 {
+        return Err(CommandError {
+            code: "E_OPERATOR_NAME".into(),
+            message: "operator name needs at least two characters".into(),
+        });
+    }
+    if input.username.trim().chars().count() < 2 {
+        return Err(CommandError {
+            code: "E_OPERATOR_USERNAME".into(),
+            message: "username needs at least two characters".into(),
+        });
+    }
+    if input.password.chars().count() < 12 {
+        return Err(CommandError {
+            code: "E_PASSWORD".into(),
+            message: "password needs at least twelve characters".into(),
         });
     }
     let username = input.username.trim().to_lowercase();
@@ -969,8 +1103,19 @@ fn login(state: State<'_, AppState>, username: String, password: String) -> CmdR
                     message: "the key vault is missing; recover with the 64-hex key".into(),
                 })?;
             let unlocked = vault.unlock(&username, &password)?;
-            let mut service = AppService::open_encrypted(&state.db_path, &unlocked.db_key)?;
-            state.remember_database_key(&unlocked.db_key);
+            // A crash after a database rekey but before the vault was rewrapped
+            // is recoverable from the sealed rotation journal. Finish it before
+            // opening, then rewrap the vault to the active key.
+            let active_key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?
+                .unwrap_or_else(|| unlocked.db_key.clone());
+            if active_key != unlocked.db_key {
+                vault.set_db_key(&active_key, &unlocked.username, &password)?;
+                let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(
+                    &state.data_dir,
+                ));
+            }
+            let mut service = AppService::open_encrypted(&state.db_path, &active_key)?;
+            state.remember_database_key(&active_key);
             service.login_verified(&unlocked.username)?;
             state.set_company(
                 vault
@@ -1092,8 +1237,15 @@ fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<SessionView
             return Err(error.into());
         }
     };
-    let mut service = AppService::open_encrypted(&state.db_path, &unlocked.db_key)?;
-    state.remember_database_key(&unlocked.db_key);
+    let active_key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?
+        .unwrap_or_else(|| unlocked.db_key.clone());
+    if active_key != unlocked.db_key {
+        vault.set_db_key(&active_key, &unlocked.username, &password)?;
+        let _ =
+            hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
+    }
+    let mut service = AppService::open_encrypted(&state.db_path, &active_key)?;
+    state.remember_database_key(&active_key);
     let session = service.restore_session(&unlocked.username, locked.session.started_at)?;
     state.set_mode(AppMode::Unlocked);
     *state.service.lock().map_err(|_| CommandError {
@@ -1410,6 +1562,35 @@ async fn commit_import_batch(
     .map_err(|error| CommandError {
         code: "E_JOIN".into(),
         message: format!("batch commit task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn grant_batch_consent(state: State<'_, AppState>, batch_id: String) -> CmdResult<usize> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.grant_batch_consent(&batch_id))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("batch consent task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn score_import_batch(
+    state: State<'_, AppState>,
+    batch_id: String,
+) -> CmdResult<BatchScoreOutcome> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| service.score_import_batch(&batch_id))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("batch scoring task failed: {error}"),
     })?
 }
 
@@ -1828,6 +2009,15 @@ fn leave_balances(state: State<'_, AppState>, year: i32) -> CmdResult<Vec<LeaveB
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn leave_calendar(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+) -> CmdResult<hragents_ipc::LeaveCalendar> {
+    with_service(&state, |service| service.leave_calendar(year, month))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn list_operators(state: State<'_, AppState>) -> CmdResult<Vec<hragents_ipc::OperatorView>> {
     with_service(&state, |service| service.list_operators())
 }
@@ -1903,6 +2093,27 @@ fn set_leave_entitlement(
     let leave_type_id: LeaveTypeId = parse_id(&leave_type_id)?;
     with_service(&state, |service| {
         service.set_leave_entitlement(employee_id, leave_type_id, year, days)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn leave_workdays(
+    state: State<'_, AppState>,
+    start: String,
+    end: String,
+    half_day_start: bool,
+    half_day_end: bool,
+) -> CmdResult<i32> {
+    let start: BusinessDate = start.parse().map_err(|_| CommandError {
+        code: "E_DATE".into(),
+        message: "start must be YYYY-MM-DD".into(),
+    })?;
+    let end: BusinessDate = end.parse().map_err(|_| CommandError {
+        code: "E_DATE".into(),
+        message: "end must be YYYY-MM-DD".into(),
+    })?;
+    with_service(&state, |service| {
+        service.leave_workdays(start, end, half_day_start, half_day_end)
     })
 }
 
@@ -2051,6 +2262,65 @@ async fn compute_payroll_from_preview(
 #[tauri::command(rename_all = "snake_case")]
 fn set_thr_policy(state: State<'_, AppState>, policy: String) -> CmdResult<()> {
     with_service(&state, |service| service.set_thr_policy(&policy))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_thr_pph21_policy(state: State<'_, AppState>, withhold: bool) -> CmdResult<()> {
+    with_service(&state, |service| service.set_thr_pph21_policy(withhold))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn create_loan(
+    state: State<'_, AppState>,
+    employee_id: String,
+    principal_sen: i64,
+    monthly_installment_sen: i64,
+    start_date: String,
+    note: Option<String>,
+) -> CmdResult<hragents_core::loans::EmployeeLoan> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    let start_date = BusinessDate::parse(&start_date).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| {
+        service.create_loan(hragents_ipc::CreateLoanInput {
+            employee_id,
+            principal_sen,
+            monthly_installment_sen,
+            start_date,
+            note,
+        })
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn loans(
+    state: State<'_, AppState>,
+    employee_id: Option<String>,
+) -> CmdResult<Vec<hragents_core::loans::EmployeeLoan>> {
+    let employee_id = employee_id
+        .map(|id| parse_id::<EmployeeId>(&id))
+        .transpose()?;
+    with_service(&state, |service| service.loans(employee_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn close_loan(
+    state: State<'_, AppState>,
+    loan_id: String,
+    reason: String,
+) -> CmdResult<hragents_core::loans::EmployeeLoan> {
+    let loan_id: LoanId = parse_id(&loan_id)?;
+    with_service(&state, |service| service.close_loan(loan_id, &reason))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn annual_tax_reconciliation(
+    state: State<'_, AppState>,
+    year: i32,
+) -> CmdResult<hragents_core::payroll::AnnualTaxReconciliation> {
+    with_service(&state, |service| service.annual_tax_reconciliation(year))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2237,6 +2507,29 @@ fn reminders(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::reminde
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn notifications(
+    state: State<'_, AppState>,
+    include_dismissed: bool,
+) -> CmdResult<Vec<hragents_core::notifications::Notification>> {
+    with_service(&state, |service| service.notifications(include_dismissed))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn unread_notifications(state: State<'_, AppState>) -> CmdResult<i64> {
+    with_service(&state, |service| service.unread_notifications())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn mark_notification_read(state: State<'_, AppState>, id: String) -> CmdResult<bool> {
+    with_service(&state, |service| service.mark_notification_read(&id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn dismiss_notification(state: State<'_, AppState>, id: String) -> CmdResult<bool> {
+    with_service(&state, |service| service.dismiss_notification(&id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn outbox_pending(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<hragents_core::hiring_comms::CandidateMessage>> {
@@ -2251,6 +2544,14 @@ fn poll_replies(state: State<'_, AppState>) -> CmdResult<usize> {
 #[tauri::command(rename_all = "snake_case")]
 fn list_approvals(state: State<'_, AppState>, open_only: bool) -> CmdResult<Vec<ApprovalRequest>> {
     with_service(&state, |service| service.list_approvals(open_only))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn import_attendance_csv(
+    state: State<'_, AppState>,
+    csv: String,
+) -> CmdResult<AttendanceCsvOutcome> {
+    with_service(&state, |service| service.import_attendance_csv(&csv))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2445,6 +2746,49 @@ async fn audit_verify(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn audit_anchor_status(
+    state: State<'_, AppState>,
+) -> CmdResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+    with_service(&state, |service| service.audit_anchor_status())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn export_diagnostics(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
+    with_service(&state, |service| {
+        let mut bundle = AppService::diagnostic_bundle(service.store())?;
+        if let Some(log_path) = hragents_core::logging::path() {
+            bundle["log_file"] = serde_json::json!(log_path.display().to_string());
+            let tail = std::fs::read_to_string(&log_path)
+                .unwrap_or_default()
+                .lines()
+                .rev()
+                .take(200)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            bundle["log_tail"] = serde_json::json!(tail);
+        }
+        let path = std::path::PathBuf::from(path);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| AppError::Export(error.to_string()))?;
+        }
+        let bytes = serde_json::to_vec_pretty(&bundle)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        std::fs::write(&path, &bytes).map_err(|error| AppError::Export(error.to_string()))?;
+        hragents_store::security::protect_path(&path).map_err(AppError::Export)?;
+        service.record_security_event(
+            "diagnostics.exported",
+            serde_json::json!({"bytes": bytes.len(), "path": path.display().to_string()}),
+        )?;
+        Ok(bytes.len() as u64)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn audit_recent(
     state: State<'_, AppState>,
     limit: usize,
@@ -2467,8 +2811,18 @@ async fn upload_document(
     filename: String,
     mime_type: String,
     base64: String,
+    expires_on: Option<String>,
 ) -> CmdResult<Document> {
     use base64::Engine;
+    let expires_on = expires_on
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value.parse::<BusinessDate>().map_err(|_| CommandError {
+                code: "E_DATE".into(),
+                message: "expiry must be YYYY-MM-DD".into(),
+            })
+        })
+        .transpose()?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&base64)
         .map_err(|error| CommandError {
@@ -2496,7 +2850,9 @@ async fn upload_document(
     let handle = state.handle();
     tauri::async_runtime::spawn_blocking(move || {
         handle.with_service_sync(|service| {
-            service.upload_document(owner, &owner_id, &filename, &mime_type, bytes)
+            service.upload_document_with_expiry(
+                owner, &owner_id, &filename, &mime_type, bytes, expires_on,
+            )
         })
     })
     .await
@@ -2668,13 +3024,21 @@ pub fn run() {
             }
         }))
         .setup(|app| {
-            let data_dir = app
-                .path()
-                .app_local_data_dir()
-                .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
+            let data_dir = if let Some(path) = std::env::var_os("HRAGENTS_DATA_DIR") {
+                std::path::PathBuf::from(path)
+            } else {
+                app.path()
+                    .app_local_data_dir()
+                    .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?
+            };
             std::fs::create_dir_all(&data_dir)?;
             hragents_store::security::protect_dir(&data_dir)
                 .map_err(Box::<dyn std::error::Error>::from)?;
+            if let Err(error) = hragents_core::logging::init(&data_dir) {
+                eprintln!("HRAgents logging unavailable: {error}");
+            }
+            let _ = hragents_store::security::protect_dir(&data_dir.join("logs"));
+            hragents_core::logging::info("app", "desktop shell starting");
             let db_path = data_dir.join("hragents.db");
             // Do not open the database before a password or recovery key
             // unwraps the vault. The mode tells the UI which gate to show.
@@ -2696,7 +3060,10 @@ pub fn run() {
                 }
                 Ok(None) => (AppMode::Setup, None),
                 Err(error) => {
-                    eprintln!("HRAgents key vault is unreadable: {error}");
+                    hragents_core::logging::error(
+                        "keyvault",
+                        &format!("HRAgents key vault is unreadable: {error}"),
+                    );
                     if db_path.exists() {
                         (AppMode::Recovery, None)
                     } else {
@@ -2767,7 +3134,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            company_profile,
+            update_company,
+            import_employees_csv,
             recover_with_key,
+            recover_enroll_operator,
             setup_first_run,
             login,
             logout,
@@ -2805,6 +3176,8 @@ pub fn run() {
             begin_import_batch,
             stage_import_batch_chunk,
             commit_import_batch,
+            grant_batch_consent,
+            score_import_batch,
             list_import_batches,
             cancel_import_batch,
             legacy_import_pick,
@@ -2855,6 +3228,8 @@ pub fn run() {
             create_offer,
             approve_offer,
             send_offer,
+            generate_offer_letter,
+            sign_and_accept_offer,
             accept_offer,
             onboard_accepted_offer,
             decline_offer,
@@ -2895,6 +3270,7 @@ pub fn run() {
             verify_document_request,
             reject_document_request,
             leave_balances,
+            leave_calendar,
             list_operators,
             create_operator,
             disable_operator,
@@ -2902,6 +3278,7 @@ pub fn run() {
             upsert_rate_table,
             verify_rate_table,
             set_leave_entitlement,
+            leave_workdays,
             record_leave,
             decide_leave,
             seed_demo_rate_tables,
@@ -2912,6 +3289,11 @@ pub fn run() {
             payroll_preview,
             payroll_period_info,
             set_thr_policy,
+            set_thr_pph21_policy,
+            create_loan,
+            loans,
+            close_loan,
+            annual_tax_reconciliation,
             compute_payroll,
             resolve_payroll_anomaly,
             approve_payroll,
@@ -2922,6 +3304,7 @@ pub fn run() {
             payslip,
             list_approvals,
             create_shift,
+            import_attendance_csv,
             list_shifts,
             record_checkin,
             attendance_summary,
@@ -2939,9 +3322,15 @@ pub fn run() {
             daily_briefing,
             ask_assistant,
             reminders,
+            notifications,
+            unread_notifications,
+            mark_notification_read,
+            dismiss_notification,
             outbox_pending,
             poll_replies,
             audit_verify,
+            audit_anchor_status,
+            export_diagnostics,
             audit_recent,
             export_audit,
             upload_document,

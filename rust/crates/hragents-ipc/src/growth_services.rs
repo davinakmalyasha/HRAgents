@@ -29,15 +29,18 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let cycle = ReviewCycle::new(name, starts_on, ends_on, now)?;
-        self.store_mut().save_review_cycle(&cycle)?;
-        self.append_audit_pub(
+        let subject = cycle.id.to_string();
+        self.transact_audit(
             "growth.cycle_created",
             "review_cycle",
-            &cycle.id.to_string(),
+            &subject,
             serde_json::json!({"name": cycle.name, "starts_on": starts_on.to_string()}),
             now,
-        )?;
-        Ok(cycle)
+            |tx| {
+                tx.save_review_cycle(&cycle)?;
+                Ok(cycle.clone())
+            },
+        )
     }
 
     pub fn list_review_cycles(&self) -> AppResult<Vec<ReviewCycle>> {
@@ -68,19 +71,23 @@ impl AppService {
         } else {
             cycle.close()?;
         }
-        self.store_mut().save_review_cycle(&cycle)?;
-        self.append_audit_pub(
-            if activate {
-                "growth.cycle_activated"
-            } else {
-                "growth.cycle_closed"
-            },
+        let subject = cycle.id.to_string();
+        let action = if activate {
+            "growth.cycle_activated"
+        } else {
+            "growth.cycle_closed"
+        };
+        self.transact_audit(
+            action,
             "review_cycle",
-            &cycle.id.to_string(),
+            &subject,
             serde_json::json!({"name": cycle.name}),
             now,
-        )?;
-        Ok(cycle)
+            |tx| {
+                tx.save_review_cycle(&cycle)?;
+                Ok(cycle.clone())
+            },
+        )
     }
 
     pub fn create_review_assignment(
@@ -100,15 +107,18 @@ impl AppService {
             form.unwrap_or_else(ReviewForm::standard),
             now,
         )?;
-        self.store_mut().save_review_assignment(&assignment)?;
-        self.append_audit_pub(
+        let subject = assignment.id.to_string();
+        self.transact_audit(
             "growth.assignment_created",
             "review_assignment",
-            &assignment.id.to_string(),
+            &subject,
             serde_json::json!({"employee": employee.full_name, "reviewer": reviewer_name}),
             now,
-        )?;
-        Ok(assignment)
+            |tx| {
+                tx.save_review_assignment(&assignment)?;
+                Ok(assignment.clone())
+            },
+        )
     }
 
     fn review_assignment(&self, id: ReviewAssignmentId) -> AppResult<ReviewAssignment> {
@@ -132,15 +142,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut assignment = self.review_assignment(id)?;
         assignment.send(now)?;
-        self.store_mut().save_review_assignment(&assignment)?;
-        self.append_audit_pub(
+        let subject = assignment.id.to_string();
+        self.transact_audit(
             "growth.assignment_sent",
             "review_assignment",
-            &assignment.id.to_string(),
+            &subject,
             serde_json::json!({"reviewer": assignment.reviewer_name}),
             now,
-        )?;
-        Ok(assignment)
+            |tx| {
+                tx.save_review_assignment(&assignment)?;
+                Ok(assignment.clone())
+            },
+        )
     }
 
     pub fn submit_review_response(
@@ -152,18 +165,21 @@ impl AppService {
         self.require_active_pub()?;
         let mut assignment = self.review_assignment(id)?;
         assignment.submit(answers, now)?;
-        self.store_mut().save_review_assignment(&assignment)?;
-        self.append_audit_pub(
+        let subject = assignment.id.to_string();
+        self.transact_audit(
             "growth.response_imported",
             "review_assignment",
-            &assignment.id.to_string(),
+            &subject,
             serde_json::json!({
                 "reviewer": assignment.reviewer_name,
                 "answers": assignment.response.as_ref().map(|answers| answers.len()),
             }),
             now,
-        )?;
-        Ok(assignment)
+            |tx| {
+                tx.save_review_assignment(&assignment)?;
+                Ok(assignment.clone())
+            },
+        )
     }
 
     pub fn summarize_review(&mut self, id: ReviewAssignmentId) -> AppResult<ReviewAssignment> {
@@ -171,15 +187,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut assignment = self.review_assignment(id)?;
         assignment.summarize()?;
-        self.store_mut().save_review_assignment(&assignment)?;
-        self.append_audit_pub(
+        let subject = assignment.id.to_string();
+        self.transact_audit(
             "growth.review_summarized",
             "review_assignment",
-            &assignment.id.to_string(),
+            &subject,
             serde_json::json!({"reviewer": assignment.reviewer_name}),
             now,
-        )?;
-        Ok(assignment)
+            |tx| {
+                tx.save_review_assignment(&assignment)?;
+                Ok(assignment.clone())
+            },
+        )
     }
 
     pub fn list_review_assignments(
@@ -195,15 +214,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut goal = Goal::new(employee_id, title, now)?;
         goal.activate()?;
-        self.store_mut().save_goal(&goal)?;
-        self.append_audit_pub(
+        let subject = goal.id.to_string();
+        self.transact_audit(
             "goal.created",
             "goal",
-            &goal.id.to_string(),
+            &subject,
             serde_json::json!({"title": goal.title}),
             now,
-        )?;
-        Ok(goal)
+            |tx| {
+                tx.save_goal(&goal)?;
+                Ok(goal.clone())
+            },
+        )
     }
 
     pub fn update_goal_progress(&mut self, goal_id: GoalId, progress_bp: i64) -> AppResult<Goal> {
@@ -221,15 +243,18 @@ impl AppService {
                 })
             })?;
         goal.set_progress(progress_bp)?;
-        self.store_mut().save_goal(&goal)?;
-        self.append_audit_pub(
+        let subject = goal.id.to_string();
+        self.transact_audit(
             "goal.progress_updated",
             "goal",
-            &goal.id.to_string(),
+            &subject,
             serde_json::json!({"progress_bp": progress_bp, "status": format!("{:?}", goal.status)}),
             now,
-        )?;
-        Ok(goal)
+            |tx| {
+                tx.save_goal(&goal)?;
+                Ok(goal.clone())
+            },
+        )
     }
 
     pub fn list_goals(&self, employee_id: Option<EmployeeId>) -> AppResult<Vec<Goal>> {
@@ -396,33 +421,22 @@ impl AppService {
         self.require_active_pub()?;
         let employee = self.store().employee(employee_id)?;
         let request = DocumentRequest::new(employee.id, document_type, due_on, now)?;
-        self.store_mut().save_document_request(&request)?;
-        self.append_audit_pub(
+        let subject_id = request.id.to_string();
+        let employee_name = employee.full_name.clone();
+        let request_for_save = request.clone();
+        self.transact_audit(
             "document_request.created",
             "document_request",
-            &request.id.to_string(),
-            serde_json::json!({"employee": employee.full_name, "type": request.document_type}),
+            &subject_id,
+            serde_json::json!({
+                "employee": employee_name,
+                "type": request_for_save.document_type,
+            }),
             now,
-        )?;
-        let subject_id = request.id.to_string();
-        self.open_approval(
-            ApprovalTarget {
-                kind: hragents_core::approvals::ApprovalKind::Document,
-                subject_type: "document_request",
-                subject_id: &subject_id,
+            |tx| {
+                tx.save_document_request(&request_for_save)?;
+                Ok(())
             },
-            format!(
-                "Verify {} for {}",
-                request.document_type, employee.full_name
-            ),
-            format!(
-                "Document request due {}",
-                due_on
-                    .map(|date| date.to_string())
-                    .unwrap_or_else(|| "—".into())
-            ),
-            hragents_core::approvals::Priority::Normal,
-            now,
         )?;
         Ok(request)
     }
@@ -455,17 +469,46 @@ impl AppService {
     ) -> AppResult<DocumentRequest> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
-        self.store().document(document_id)?;
+        let document = self.store().document(document_id)?;
         let mut request = self.document_request(id)?;
+        if document.owner_type != hragents_core::people::DocumentOwnerType::Employee
+            || document.owner_id != request.employee_id.to_string()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_DOCUMENT_OWNER",
+                "the attached document must belong to the employee on the request",
+            )));
+        }
         request.attach(document_id)?;
-        self.store_mut().save_document_request(&request)?;
-        self.append_audit_pub(
-            "document_request.attached",
-            "document_request",
-            &request.id.to_string(),
-            serde_json::json!({"document_id": document_id.to_string()}),
-            now,
-        )?;
+        let subject_id = request.id.to_string();
+        let document_type = request.document_type.clone();
+        let actor = self.actor()?;
+        let request_for_save = request.clone();
+        self.store_mut().transact(|tx| {
+            tx.save_document_request(&request_for_save)?;
+            tx.append_audit(
+                &actor,
+                "document_request.attached",
+                "document_request",
+                &subject_id,
+                serde_json::json!({"document_id": document_id.to_string()}),
+                now,
+            )?;
+            super::open_approval_in(
+                tx,
+                &actor,
+                ApprovalTarget {
+                    kind: hragents_core::approvals::ApprovalKind::Document,
+                    subject_type: "document_request",
+                    subject_id: &subject_id,
+                },
+                format!("Verify {document_type}"),
+                "The employee uploaded a document; verify or reject it.".into(),
+                hragents_core::approvals::Priority::Normal,
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(request)
     }
 
@@ -475,28 +518,35 @@ impl AppService {
         let actor_name = self.require_active_pub()?.operator_name.clone();
         let mut request = self.document_request(id)?;
         request.verify(actor_name)?;
-        self.store_mut().save_document_request(&request)?;
-        self.append_audit_pub(
-            "document_request.verified",
-            "document_request",
-            &request.id.to_string(),
-            serde_json::json!({}),
-            now,
-        )?;
         let subject_id = request.id.to_string();
-        self.close_approval(
-            ApprovalTarget {
-                kind: hragents_core::approvals::ApprovalKind::Document,
-                subject_type: "document_request",
-                subject_id: &subject_id,
-            },
-            ApprovalDecision {
-                approve: true,
-                note: "document verified",
-                operator_id,
-            },
-            now,
-        )?;
+        let actor = self.require_active_pub()?.actor();
+        self.store_mut().transact(|tx| {
+            tx.save_document_request(&request)?;
+            tx.append_audit(
+                &actor,
+                "document_request.verified",
+                "document_request",
+                &subject_id,
+                serde_json::json!({}),
+                now,
+            )?;
+            super::close_approval_in(
+                tx,
+                &actor,
+                ApprovalTarget {
+                    kind: hragents_core::approvals::ApprovalKind::Document,
+                    subject_type: "document_request",
+                    subject_id: &subject_id,
+                },
+                ApprovalDecision {
+                    approve: true,
+                    note: "document verified",
+                    operator_id,
+                },
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(request)
     }
 

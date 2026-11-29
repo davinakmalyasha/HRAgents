@@ -37,14 +37,14 @@ only when scope or gates change.
 
 ---
 
-## Status summary (2026-11-25)
+## Status summary (2026-11-27)
 
 | Track | Status |
 |---|---|
 | Shell + encrypted DB + login | Pass on the dev slice — per-user install, password-bound vault (ADR 0017), real lock, recovery, audit after restart |
-| Hiring case file | Partial — import → extract → score → evidence → gated rejection; CV batch intake and the merit-floor approval are not reachable |
+| Hiring case file | Mostly built — job create/filter, one-step pipeline, batch intake + scoring, encrypted file extraction, evidence, gated rejection, offers, encrypted offer-letter PDF, typed acceptance attestation, and onboarding with compensation/contract; message templates remain |
 | Ask HR | Partial — builtin + imported policy library, citations, refuse-to-guess; no persisted history |
-| People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance / Reports | Partial — employee edit, contracts, compensation, leave/shift/rate admin, company payroll, anomaly exceptions, in-app restore, multi-operator, retention purge, and offer→employee now exist; batch CV intake and mailto/ICS remain. The packaged v10 upgrade/backup/restore drill passed on the host |
+| People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance / Reports | Partial — employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, offer→employee, and employee/attendance CSV import exist; accountant verification remains; static Bahasa is complete |
 | Agent helpers | Done — rank, readiness, findings, health, briefing; all read-only |
 | E2E | Service-level only (`e2e_hr_journey`, `e2e_agents`, `e2e_session`, replay, parity); no packaged-UI automation |
 | Pilot | Open — needs a real company + named reviewer (`15-pilot.md`) |
@@ -59,14 +59,21 @@ only when scope or gates change.
 
 ## Next, in order
 
-1. ~~Audit write + domain write in one transaction.~~ Done 2026-11-25: audited
-   domain writes use `StoreTx`; an audit failure rolls the write back
-   (`transact_rolls_back_the_domain_write_when_audit_fails`).
-2. Batch CV intake and mailto/ICS buttons.
-3. Payroll mid-month proration and attendance-driven overtime/absence.
-4. Performance: async commands, raw document IPC, preview-mock split.
-5. Quality: UI tests/axe, i18n/dark theme, a packaged smoke test on a clean
-   Windows profile.
+1. ~~Encrypted-path CV extraction, provider evidence boundary, duplicate
+   payroll runs, atomic hiring/leave writes, job/pipeline UI, document expiry,
+   company profile, rotation resume.~~ Done 2026-11-27; see
+   [`13-implementation-status.md`](desktop-migration/13-implementation-status.md)
+   §6b.
+2. Payroll correctness: accountant verification of the demo TER/severance/
+   annual tables, final-settlement tax treatment, and the remaining receipt
+   atomicity work.
+3. Setup/bulk: workweek/holiday seeding and a demo company; employee and
+   attendance CSV import are built.
+4. ~~Daily operations: leave calendar, deadline-driven Today, notifications.~~
+   Done 2026-11-27; document chase messages remain.
+5. Quality: filterable audit viewer, local logs/diagnostics, full static
+   English/Bahasa i18n, and the packaged UI smoke are done; a native-speaker
+   review and a clean-VM packaged run remain.
 
 
 ---

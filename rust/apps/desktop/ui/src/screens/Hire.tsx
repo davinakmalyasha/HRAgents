@@ -26,6 +26,7 @@ import type {
   SessionView,
 } from "../types";
 import { ErrorBox, Field, Modal, ScoreBar, StatusPill } from "../components/ui";
+import { useT } from "../i18n";
 
 const DEFAULT_RUBRIC: Rubric = {
   id: "backend-v1",
@@ -81,6 +82,7 @@ function stageTone(stage: Application["stage"]): "neutral" | "ok" | "warn" | "ba
 }
 
 export function Hire({ session, focusId }: { session: SessionView; focusId?: string }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const [selectedApplication, setSelectedApplication] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -88,6 +90,11 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [rejectOpen, setRejectOpen] = useState(false);
   const [extractOpen, setExtractOpen] = useState(false);
   const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [jobFilter, setJobFilter] = useState("");
+  const [jobOpen, setJobOpen] = useState(false);
+  const [jobTitle, setJobTitle] = useState("");
+  const [jobUnit, setJobUnit] = useState("Company");
+  const [stageBusy, setStageBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -99,7 +106,9 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   });
 
   const listRef = useRef<HTMLDivElement>(null);
-  const pipeline = applications.data ?? [];
+  const pipeline = (applications.data ?? []).filter(
+    (application) => !jobFilter || application.job_id === jobFilter,
+  );
   const rowVirtualizer = useVirtualizer({
     count: pipeline.length,
     getScrollElement: () => listRef.current,
@@ -148,6 +157,27 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   }
 
 
+  async function advanceStage(stage: string) {
+    if (!activeApplication || stage === activeApplication.stage) return;
+    setStageBusy(true);
+    setError(null);
+    try {
+      await command("advance_application", {
+        application_id: activeApplication.id,
+        stage,
+      });
+      await refresh();
+    } catch (caught) {
+      setError(
+        typeof caught === "object" && caught && "message" in caught
+          ? String((caught as { message: unknown }).message)
+          : String(caught),
+      );
+    } finally {
+      setStageBusy(false);
+    }
+  }
+
   async function createDefaultJob() {
     setBusy(true);
     try {
@@ -164,20 +194,23 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
     <>
       <div className="page-head">
         <div>
-          <h1>Hire</h1>
-          <p>One case file per candidate: CV, evidence, score, and a named decision.</p>
+          <h1>{t("nav_hire")}</h1>
+          <p>{t("hire_subtitle")}</p>
         </div>
         <div className="page-actions">
           {(jobs.data ?? []).length === 0 ? (
             <button className="btn" onClick={createDefaultJob} disabled={busy}>
-              <Briefcase size={15} /> Create first job
+              <Briefcase size={15} /> {t("hire_create_first_job")}
             </button>
           ) : null}
+          <button className="btn" onClick={() => setJobOpen(true)}>
+            <Briefcase size={15} /> {t("hire_new_job")}
+          </button>
           <button className="btn primary" onClick={() => setImportOpen(true)} disabled={(jobs.data ?? []).length === 0}>
-            <Upload size={15} /> Import CV
+            <Upload size={15} /> {t("hire_import_cv")}
           </button>
           <button className="btn" onClick={() => setBatchOpen(true)} disabled={(jobs.data ?? []).length === 0}>
-            Batch intake
+            {t("hire_batch_intake")}
           </button>
         </div>
       </div>
@@ -187,15 +220,15 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
       <div className="split">
         <section className="card" style={{ overflow: "hidden" }}>
           <div className="card-head">
-            <h2>Pipeline</h2>
-            <span className="sub">{(applications.data ?? []).length} candidate(s)</span>
+            <h2>{t("hire_pipeline")}</h2>
+            <span className="sub">{t("hire_candidates_count", { count: (applications.data ?? []).length })}</span>
           </div>
           <div className="scroll-list" ref={listRef} style={{ maxHeight: 520, overflow: "auto" }}>
             {pipeline.length === 0 ? (
               <div className="empty">
                 <div className="icon"><FileSearch size={18} /></div>
-                <div style={{ fontWeight: 600, color: "var(--ink)" }}>No candidates yet</div>
-                <div className="small" style={{ marginTop: 4 }}>Import a CV to open the first case file.</div>
+                <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("hire_no_candidates")}</div>
+                <div className="small" style={{ marginTop: 4 }}>{t("hire_no_candidates_body")}</div>
               </div>
             ) : (
               <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: "relative" }}>
@@ -223,8 +256,8 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                         type="checkbox"
                         checked={checked}
                         onChange={() => setCompareIds((cur) => checked ? cur.filter((id) => id !== application.id) : [...cur.slice(-2), application.id])}
-                        aria-label={`Compare ${person?.full_name ?? "candidate"}`}
-                        title="Select for compare (max 3)"
+                        aria-label={t("hire_compare_aria", { name: person?.full_name ?? t("compliance_candidate") })}
+                        title={t("hire_compare_title")}
                       />
                       <button
                         className="grow"
@@ -235,7 +268,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                           <span style={{ fontWeight: 700, fontSize: 12 }}>{person?.full_name.slice(0, 1) ?? "?"}</span>
                         </span>
                         <span className="grow">
-                          <span className="title" style={{ display: "block" }}>{person?.full_name ?? "Unknown candidate"}</span>
+                          <span className="title" style={{ display: "block" }}>{person?.full_name ?? t("hire_unknown_candidate")}</span>
                           <span className="meta" style={{ display: "block" }}>{job?.title ?? "—"} · {person?.source ?? ""}</span>
                         </span>
                         <StatusPill tone={stageTone(application.stage)} label={application.stage} />
@@ -247,15 +280,29 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
             )}
           </div>
           <div style={{ padding: 12, borderTop: "1px solid var(--line)" }}>
-            <div className="small faint">Open jobs</div>
+            <div className="small faint">{t("hire_open_jobs")}</div>
             <div className="row" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+              <button
+                className={`btn sm ${jobFilter ? "" : "primary"}`}
+                type="button"
+                onClick={() => setJobFilter("")}
+              >
+                {t("hire_all_jobs")}
+              </button>
               {(jobs.data ?? []).map((job) => (
-                <span className="pill" key={job.id}>{job.title}</span>
+                <button
+                  className={`btn sm ${jobFilter === job.id ? "primary" : ""}`}
+                  key={job.id}
+                  type="button"
+                  onClick={() => setJobFilter(job.id)}
+                >
+                  {job.title}
+                </button>
               ))}
             </div>
             {activeJob ? (
               <div className="row" style={{ marginTop: 8, gap: 6, alignItems: "center" }}>
-                <span className="small faint">Rubric: {activeRubric.name} · {(activeRubric.merit_floor_bp / 100).toFixed(0)}% floor</span>
+                <span className="small faint">{t("hire_rubric_summary", { name: activeRubric.name, floor: (activeRubric.merit_floor_bp / 100).toFixed(0) })}</span>
                 <RubricEditor job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
               </div>
             ) : null}
@@ -273,21 +320,37 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                       <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.03em" }}>{candidate.full_name}</h2>
                       <StatusPill
                         tone={candidate.consent === "granted" ? "ok" : candidate.consent === "withdrawn" ? "bad" : "warn"}
-                        label={`consent ${candidate.consent}`}
+                        label={t("hire_consent_status", { status: candidate.consent })}
                       />
                     </div>
-                    <div className="muted" style={{ marginTop: 3 }}>{candidate.headline ?? "Candidate"}</div>
+                    <div className="muted" style={{ marginTop: 3 }}>{candidate.headline ?? t("hire_candidate_fallback")}</div>
                     <div className="row small muted" style={{ gap: 14, marginTop: 9, flexWrap: "wrap" }}>
                       {candidate.email ? <span className="row" style={{ gap: 5 }}><Mail size={12} />{candidate.email}</span> : null}
                       {candidate.location ? <span className="row" style={{ gap: 5 }}><MapPin size={12} />{candidate.location}</span> : null}
-                      <span>Applied {formatDate(activeApplication.created_at)}</span>
+                      <span>{t("hire_applied", { date: formatDate(activeApplication.created_at) })}</span>
                     </div>
                   </div>
                   <div style={{ marginLeft: "auto", textAlign: "right" }}>
-                    <div className="faint small">Application</div>
+                    <div className="faint small">{t("hire_application")}</div>
                     <div className="mono">{shortRef(activeApplication.id, "A")}</div>
+                    <select
+                      aria-label={t("hire_application_stage")}
+                      value={activeApplication.stage}
+                      disabled={stageBusy || activeApplication.stage === "hired" || activeApplication.stage === "rejected" || activeApplication.stage === "withdrawn"}
+                      onChange={(event) => void advanceStage(event.target.value)}
+                      style={{ marginTop: 8, display: "block", width: "100%" }}
+                    >
+                      {(() => {
+                        const stages = ["imported", "screening", "review", "interview", "offer"];
+                        const index = stages.indexOf(activeApplication.stage);
+                        const options = index >= 0 ? stages.slice(index, index + 2) : [activeApplication.stage];
+                        return options.map((stage) => (
+                          <option key={stage} value={stage}>{stage}</option>
+                        ));
+                      })()}
+                    </select>
                     <button className="btn sm" style={{ marginTop: 8 }} onClick={() => setExtractOpen(true)} disabled={busy}>
-                      <Sparkles size={13} /> {evaluation.data ? "Re-run extraction" : "Extract & score"}
+                      <Sparkles size={13} /> {evaluation.data ? t("hire_reextract") : t("hire_extract")}
                     </button>
                   </div>
                 </div>
@@ -296,15 +359,17 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
               <div className="card-pad">
                 {evaluation.data ? (
                   <>
-                    <EvaluationPanel evaluation={evaluation.data} />
+                    <EvaluationPanel
+                      evaluation={evaluation.data}
+                      meritFloorBp={activeRubric.merit_floor_bp}
+                    />
                     <InterviewKit evaluation={evaluation.data} />
                   </>
                 ) : (
                   <div className="notice" style={{ marginBottom: 14 }}>
                     <Sparkles size={15} />
                     <div>
-                      No evaluation yet. Run extraction to produce structured evidence and a deterministic score.
-                      The model never decides; the Rust scorer does.
+                      {t("hire_no_evaluation")}
                     </div>
                   </div>
                 )}
@@ -315,31 +380,31 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                     onClick={() => setRejectOpen(true)}
                     disabled={activeApplication.stage === "rejected" || candidate.consent !== "granted"}
                   >
-                    <ShieldAlert size={15} /> Reject with reason
+                    <ShieldAlert size={15} /> {t("hire_reject")}
                   </button>
                   <button className="btn" onClick={() => document.getElementById("hire-schedule")?.scrollIntoView({ behavior: "smooth" })}>
-                    Schedule interview
+                    {t("hire_schedule")}
                   </button>
                   <button className="btn" onClick={() => document.getElementById("hire-messages")?.scrollIntoView({ behavior: "smooth" })}>
-                    Draft message
+                    {t("hire_draft_message")}
                   </button>
                   <span className="small faint" style={{ marginLeft: "auto" }}>
-                    Rejection above the merit floor needs re-authentication.
+                    {t("hire_reject_reauth")}
                   </span>
                 </div>
               </div>
 
               <div className="card-head" style={{ borderTop: "1px solid var(--line)" }}>
-                <h3>Consent and provenance</h3>
+                <h3>{t("hire_consent_provenance")}</h3>
               </div>
               <div className="card-pad detail-grid">
-                <Fact k="Source" v={candidate.source} />
+                <Fact k={t("common_source")} v={candidate.source} />
                 <div className="fact">
-                  <div className="k">Consent</div>
-                  <div className="v"><ConsentLine candidateId={candidate.id} consent={candidate.consent} /></div>
+                  <div className="k">{t("hire_consent")}</div>
+                  <div className="v"><ConsentLine candidateId={candidate.id} consent={candidate.consent} onChanged={refresh} /></div>
                 </div>
-                <Fact k="Candidate ref" v={shortRef(candidate.id, "C")} />
-                <Fact k="Documents" v={`${candidate.document_ids.length} attached`} />
+                <Fact k={t("hire_candidate_ref")} v={shortRef(candidate.id, "C")} />
+                <Fact k={t("nav_documents")} v={t("hire_documents_count", { count: candidate.document_ids.length })} />
               </div>
               <div className="card-pad grid" id="hire-schedule" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
                 <ScheduleSection application={activeApplication} onError={setError} />
@@ -361,14 +426,70 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
           ) : (
             <div className="empty" style={{ padding: "70px 24px" }}>
               <div className="icon"><FileSearch size={18} /></div>
-              <div style={{ fontWeight: 600, color: "var(--ink)" }}>Open a case file</div>
+              <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("hire_open_case")}</div>
               <div className="small" style={{ marginTop: 4 }}>
-                Import a CV or select a candidate to see evidence, score, and next actions.
+                {t("hire_open_case_body")}
               </div>
             </div>
           )}
         </section>
       </div>
+
+      {jobOpen ? (
+        <Modal
+          title={t("hire_create_job_title")}
+          subtitle={t("hire_create_job_subtitle")}
+          onClose={() => setJobOpen(false)}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={() => setJobOpen(false)}>{t("cancel")}</button>
+              <button
+                className="btn primary"
+                form="job-form"
+                type="submit"
+                disabled={busy || !jobTitle.trim()}
+              >
+                {busy ? t("hire_creating") : t("hire_create_job")}
+              </button>
+            </>
+          }
+        >
+          <form
+            id="job-form"
+            className="grid"
+            style={{ gap: 10 }}
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setBusy(true);
+              setError(null);
+              try {
+                await command("create_job", {
+                  title: jobTitle.trim(),
+                  org_unit: jobUnit.trim() || "Company",
+                });
+                setJobOpen(false);
+                setJobTitle("");
+                await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+              } catch (caught) {
+                setError(
+                  typeof caught === "object" && caught && "message" in caught
+                    ? String((caught as { message: unknown }).message)
+                    : String(caught),
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Field label={t("hire_job_title")}>
+              <input value={jobTitle} onChange={(event) => setJobTitle(event.target.value)} required autoFocus />
+            </Field>
+            <Field label={t("hire_org_unit")}>
+              <input value={jobUnit} onChange={(event) => setJobUnit(event.target.value)} />
+            </Field>
+          </form>
+        </Modal>
+      ) : null}
 
       {importOpen ? (
         <ImportDialog
@@ -419,8 +540,16 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   );
 }
 
-function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
+function EvaluationPanel({
+  evaluation,
+  meritFloorBp,
+}: {
+  evaluation: Evaluation;
+  meritFloorBp: number;
+}) {
+  const t = useT();
   const score = evaluation.overall_bp / 100;
+  const floor = meritFloorBp / 100;
   const sigma = evaluation.sigma_bp / 100;
   return (
     <div className="grid" style={{ gap: 14 }}>
@@ -430,13 +559,16 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
           <span className="pct">%</span>
         </div>
         <div style={{ paddingBottom: 6 }}>
-          <StatusPill tone={score >= 60 ? "ok" : "warn"} label={score >= 60 ? "above merit floor" : "human review"} />
+          <StatusPill
+            tone={score >= floor ? "ok" : "warn"}
+            label={score >= floor ? t("hire_eval_above", { floor: floor.toFixed(0) }) : t("hire_eval_review", { floor: floor.toFixed(0) })}
+          />
           <div className="small muted" style={{ marginTop: 4 }}>
-            σ {sigma.toFixed(1)}% across {evaluation.runs} extraction run(s)
+            {t("hire_sigma", { sigma: sigma.toFixed(1), count: evaluation.runs })}
           </div>
         </div>
         <div style={{ marginLeft: "auto", textAlign: "right" }} className="small muted">
-          rubric {evaluation.rubric_id}
+          {t("hire_rubric_id", { id: evaluation.rubric_id })}
           <div className="mono faint">{evaluation.id.slice(0, 8)}</div>
         </div>
       </div>
@@ -455,11 +587,11 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
 
       <div>
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-          <div style={{ fontWeight: 600 }}>Evidence</div>
-          <span className="pill">{evaluation.evidence.length} excerpt(s)</span>
+          <div style={{ fontWeight: 600 }}>{t("hire_evidence")}</div>
+          <span className="pill">{t("hire_excerpts", { count: evaluation.evidence.length })}</span>
         </div>
         {evaluation.evidence.length === 0 ? (
-          <div className="small muted">No evidence was recorded. The evaluation carries a missing-evidence flag.</div>
+          <div className="small muted">{t("hire_no_evidence")}</div>
         ) : (
           <div className="grid" style={{ gap: 8 }}>
             {evaluation.evidence.map((item) => (
@@ -474,7 +606,11 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
                 }}
               >
                 <div className="small" style={{ color: "var(--ink-soft)", fontWeight: 600 }}>
-                  {item.dimension} · page {item.page ?? "—"} · confidence {(item.confidence_bp / 100).toFixed(0)}%
+                  {t("hire_evidence_meta", {
+                    dimension: item.dimension,
+                    page: item.page ?? "—",
+                    confidence: (item.confidence_bp / 100).toFixed(0),
+                  })}
                 </div>
                 <div style={{ marginTop: 3 }}>“{item.quote}”</div>
               </blockquote>
@@ -483,7 +619,7 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
         )}
         {evaluation.flags.length > 0 ? (
           <div className="row small" style={{ marginTop: 8, gap: 6, color: "var(--warning)" }}>
-            <ShieldAlert size={13} /> Flags: {evaluation.flags.join(", ")}
+            <ShieldAlert size={13} /> {t("hire_flags", { flags: evaluation.flags.join(", ") })}
           </div>
         ) : null}
       </div>
@@ -496,7 +632,20 @@ interface BatchOutcome {
   imported: number;
   duplicates: number;
   failed: number;
-  items: { filename: string; status: string; error_detail?: string | null }[];
+  items: {
+    filename: string;
+    status: string;
+    candidate_id?: string | null;
+    application_id?: string | null;
+    document_id?: string | null;
+    error_detail?: string | null;
+  }[];
+}
+
+interface BatchScoreOutcome {
+  scored: number;
+  skipped_no_consent: number;
+  failed: number;
 }
 
 function BatchDialog({
@@ -508,11 +657,14 @@ function BatchDialog({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
+  const t = useT();
   const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<BatchOutcome | null>(null);
+  const [scoreOutcome, setScoreOutcome] = useState<BatchScoreOutcome | null>(null);
+  const [scoring, setScoring] = useState(false);
   const [progress, setProgress] = useState<{
     file: number;
     files: number;
@@ -526,6 +678,7 @@ function BatchDialog({
     setBusy(true);
     setError(null);
     setOutcome(null);
+    setScoreOutcome(null);
     const selected = files.slice(0, 100);
     const totalBytes = selected.reduce((sum, file) => sum + file.size, 0);
     let batchId: string | null = null;
@@ -578,20 +731,42 @@ function BatchDialog({
     }
   }
 
+  async function scoreBatch() {
+    if (!outcome) return;
+    setScoring(true);
+    setError(null);
+    try {
+      await command<number>("grant_batch_consent", { batch_id: outcome.batch_id });
+      const scored = await command<BatchScoreOutcome>("score_import_batch", {
+        batch_id: outcome.batch_id,
+      });
+      setScoreOutcome(scored);
+      await onDone();
+    } catch (caught) {
+      setError(
+        typeof caught === "object" && caught && "message" in caught
+          ? String((caught as { message: unknown }).message)
+          : String(caught),
+      );
+    } finally {
+      setScoring(false);
+    }
+  }
+
   return (
     <Modal
-      title="Batch CV intake"
-      subtitle="Each file is its own transaction. Duplicates are skipped, failures are reported, and the batch is audited."
+      title={t("hire_batch_title")}
+      subtitle={t("hire_batch_subtitle")}
       onClose={onClose}
       wide
     >
       <form onSubmit={submit} className="grid" style={{ gap: 12 }}>
-        <Field label="Job">
+        <Field label={t("common_job")}>
           <select value={jobId} onChange={(event) => setJobId(event.target.value)} required>
             {jobs.map((job) => <option key={job.id} value={job.id}>{job.title}</option>)}
           </select>
         </Field>
-        <Field label="CV files" hint="PDF, DOCX, or TXT. Up to 100 files, 25 MB each. Consent starts pending.">
+        <Field label={t("hire_cv_files")} hint={t("hire_cv_hint")}>
           <input
             type="file"
             multiple
@@ -600,31 +775,45 @@ function BatchDialog({
             required
           />
         </Field>
-        <div className="small muted">{files.length} file(s) selected.</div>
+        <div className="small muted">{t("hire_files_selected", { count: files.length })}</div>
         {progress ? (
           <div className="small muted">
-            Uploading file {progress.file}/{progress.files} ·{" "}
-            {(progress.bytes / 1024 / 1024).toFixed(1)} / {(progress.totalBytes / 1024 / 1024).toFixed(1)} MB
+            {t("hire_uploading", {
+              current: progress.file,
+              total: progress.files,
+              done: (progress.bytes / 1024 / 1024).toFixed(1),
+              size: (progress.totalBytes / 1024 / 1024).toFixed(1),
+            })}
           </div>
         ) : null}
         {outcome ? (
           <div className="notice">
             <CheckCircle2 size={15} />
             <div>
-              Imported {outcome.imported} · duplicates {outcome.duplicates} · failed {outcome.failed}.
+              {t("hire_imported_summary", { imported: outcome.imported, duplicates: outcome.duplicates, failed: outcome.failed })}
               {outcome.items.filter((item) => item.status !== "imported").map((item) => (
                 <div key={item.filename} className="small" style={{ marginTop: 4 }}>
                   {item.filename}: {item.status}{item.error_detail ? ` — ${item.error_detail}` : ""}
                 </div>
               ))}
+              {outcome.imported > 0 ? (
+                <button className="btn sm primary" type="button" disabled={scoring} onClick={scoreBatch} style={{ marginTop: 8 }}>
+                  {scoring ? t("hire_scoring") : t("hire_grant_score", { count: outcome.imported })}
+                </button>
+              ) : null}
+              {scoreOutcome ? (
+                <div className="small" style={{ marginTop: 6 }}>
+                  {t("hire_scored_summary", { scored: scoreOutcome.scored, skipped: scoreOutcome.skipped_no_consent, failed: scoreOutcome.failed })}
+                </div>
+              ) : null}
             </div>
           </div>
         ) : null}
         {error ? <ErrorBox>{error}</ErrorBox> : null}
         <div className="row">
-          <button className="btn" type="button" onClick={onClose}>Close</button>
+          <button className="btn" type="button" onClick={onClose}>{t("close")}</button>
           <button className="btn primary" type="submit" disabled={busy || files.length === 0 || !jobId} style={{ marginLeft: "auto" }}>
-            {busy ? "Importing…" : `Import ${files.length} file(s)`}
+            {busy ? t("hire_importing") : t("hire_import_n", { count: files.length })}
           </button>
         </div>
       </form>
@@ -649,6 +838,7 @@ function ImportDialog({
   onClose: () => void;
   onImported: (application: Application) => Promise<void>;
 }) {
+  const t = useT();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [headline, setHeadline] = useState("");
@@ -685,53 +875,53 @@ function ImportDialog({
 
   return (
     <Modal
-      title="Import a candidate"
-      subtitle="Create the profile and open a case file. CV text extraction follows in the same case."
+      title={t("hire_import_title")}
+      subtitle={t("hire_import_subtitle")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn primary" form="import-form" type="submit" disabled={busy || !name || !jobId}>
-            {busy ? "Importing…" : "Import and open"}
+            {busy ? t("hire_importing") : t("hire_import_and_open")}
             <ArrowRight size={15} />
           </button>
         </>
       }
     >
       <form id="import-form" onSubmit={submit} className="form-grid">
-        <Field label="Full name">
+        <Field label={t("hire_full_name")}>
           <input value={name} onChange={(event) => setName(event.target.value)} required autoFocus />
         </Field>
-        <Field label="Email">
+        <Field label={t("people_email")}>
           <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
         </Field>
-        <Field label="Headline">
-          <input value={headline} onChange={(event) => setHeadline(event.target.value)} placeholder="Backend engineer · 6 years" />
+        <Field label={t("hire_headline")}>
+          <input value={headline} onChange={(event) => setHeadline(event.target.value)} placeholder={t("hire_headline_placeholder")} />
         </Field>
-        <Field label="Source">
+        <Field label={t("common_source")}>
           <select value={source} onChange={(event) => setSource(event.target.value)}>
             <option>LinkedIn</option>
-            <option>Referral</option>
-            <option>Job board</option>
-            <option>Manual</option>
+            <option value="Referral">{t("hire_source_referral")}</option>
+            <option value="Job board">{t("hire_source_job_board")}</option>
+            <option value="Manual">{t("hire_source_manual")}</option>
           </select>
         </Field>
-        <Field label="Job">
+        <Field label={t("common_job")}>
           <select value={jobId} onChange={(event) => setJobId(event.target.value)} required>
             {jobs.map((job) => <option key={job.id} value={job.id}>{job.title}</option>)}
           </select>
         </Field>
-        <Field label="Consent" hint="Processing and messaging are blocked until consent is granted.">
+        <Field label={t("hire_consent")} hint={t("hire_consent_hint")}>
           <select value={consent} onChange={(event) => setConsent(event.target.value as Candidate["consent"])}>
-            <option value="pending">Pending</option>
-            <option value="granted">Granted</option>
-            <option value="withdrawn">Withdrawn</option>
+            <option value="pending">{t("hire_consent_pending")}</option>
+            <option value="granted">{t("hire_consent_granted")}</option>
+            <option value="withdrawn">{t("hire_consent_withdrawn")}</option>
           </select>
         </Field>
         <div className="span-2">
           <div className="notice">
             <CheckCircle2 size={15} />
-            <div>No auto-rejection. This import creates a case file; every decision stays with you.</div>
+            <div>{t("hire_no_auto")}</div>
           </div>
         </div>
         {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}
@@ -753,6 +943,7 @@ function RejectDialog({
   onClose: () => void;
   onRejected: () => Promise<void>;
 }) {
+  const t = useT();
   const [reason, setReason] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -789,14 +980,14 @@ function RejectDialog({
 
   return (
     <Modal
-      title={`Reject ${candidate.full_name}?`}
-      subtitle="This is a consequential decision. It needs a reason and a fresh sign-in."
+      title={t("hire_reject_title", { name: candidate.full_name })}
+      subtitle={t("hire_reject_subtitle")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn danger" form="reject-form" type="submit" disabled={busy || reason.trim().length < 10 || !password}>
-            {busy ? "Recording…" : "Record rejection"}
+            {busy ? t("hire_recording") : t("hire_record_rejection")}
           </button>
         </>
       }
@@ -805,16 +996,13 @@ function RejectDialog({
         <div className="notice">
           <ShieldAlert size={15} />
           <div>
-            If the score is at or above the rubric's merit floor, this creates
-            and signs a rejection-override receipt before the record moves. The
-            audit chain records {session.display_name}'s name, reason, and payload
-            hash. Candidate consent must still be granted.
+            {t("hire_reject_notice", { name: session.display_name })}
           </div>
         </div>
-        <Field label="Reason" hint="At least 10 characters. This goes to the audit chain, not to the candidate.">
+        <Field label={t("common_reason")} hint={t("hire_reason_hint")}>
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} autoFocus />
         </Field>
-        <Field label="Confirm your password">
+        <Field label={t("offboarding_confirm_password")}>
           <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
@@ -838,6 +1026,7 @@ function ExtractDialog({
   onClose: () => void;
   onScored: () => Promise<void>;
 }) {
+  const t = useT();
   const [text, setText] = useState(
     "Built a Rust ingestion pipeline handling 2M events per day. Reduced p99 latency from 900ms to 180ms across checkout. Led a three-engineer migration to Postgres and introduced SQL query budgets.",
   );
@@ -888,6 +1077,7 @@ function ExtractDialog({
           filename: fileName,
           mime_type: fileMime,
           base64: fileBase64,
+          expires_on: null,
         });
         await command("extract_and_evaluate", {
           application_id: applicationId,
@@ -905,7 +1095,7 @@ function ExtractDialog({
           const msg = typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught);
           // Fall back to offline so a missing key or quota never blocks hiring.
           if (msg.includes("OPENCODE_API_KEY") || msg.includes("provider") || msg.includes("key")) {
-            setNotice(`Live model unavailable (${msg.slice(0, 120)}). Used offline extractor instead.`);
+            setNotice(t("hire_live_fallback", { error: msg.slice(0, 120) }));
             await command("evaluate_from_text", {
               application_id: applicationId,
               document_text: text,
@@ -932,20 +1122,20 @@ function ExtractDialog({
 
   return (
     <Modal
-      title="Extract evidence and score"
-      subtitle={`PDF, DOCX, or pasted text · ${rubric.name} · every score needs a quote`}
+      title={t("hire_extract_title")}
+      subtitle={t("hire_extract_subtitle", { name: rubric.name })}
       onClose={onClose}
       wide
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button
             className="btn primary"
             form="extract-form"
             type="submit"
             disabled={busy || (!isFile && text.trim().length < 20)}
           >
-            {busy ? "Extracting…" : "Run extraction"}
+            {busy ? t("hire_extracting") : t("hire_run_extraction")}
             <Sparkles size={15} />
           </button>
         </>
@@ -958,33 +1148,32 @@ function ExtractDialog({
             type="file"
             accept=".txt,.md,.pdf,.docx"
             style={{ display: "none" }}
-            aria-label="Choose a CV file"
+            aria-label={t("hire_choose_cv_aria")}
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) void onFile(file);
             }}
           />
           <button className="btn sm" type="button" onClick={() => fileRef.current?.click()}>
-            <Upload size={13} /> {fileName ?? "Choose .txt / .pdf / .docx"}
+            <Upload size={13} /> {fileName ?? t("hire_choose_file")}
           </button>
           {fileName ? (
             <span className="small faint">
               {/\.(pdf|docx)$/i.test(fileName)
-                ? "parsed in Rust, then scored"
-                : "read as text, then scored"}
+                ? t("hire_parsed_rust")
+                : t("hire_read_text")}
             </span>
           ) : null}
         </div>
         {!isFile ? (
-          <Field label="CV or portfolio text" hint="Paste the text you want scored. Prompt-injection text is treated as data.">
+          <Field label={t("hire_cv_text")} hint={t("hire_cv_text_hint")}>
             <textarea value={text} onChange={(event) => setText(event.target.value)} style={{ minHeight: 160 }} />
           </Field>
         ) : (
           <div className="notice">
             <Sparkles size={15} />
             <div>
-              {fileName} will be uploaded, parsed to text in Rust, and scored with evidence quotes
-              pointing at the stored file.
+              {t("hire_file_notice", { name: fileName ?? "" })}
             </div>
           </div>
         )}
@@ -992,8 +1181,7 @@ function ExtractDialog({
           <label className="row small" style={{ gap: 8, alignItems: "flex-start" }}>
             <input type="checkbox" checked={useLive} onChange={(e) => setUseLive(e.target.checked)} style={{ marginTop: 3 }} />
             <span>
-              Use live model when configured (DeepSeek via provider key). Costs a fraction of a cent per run.
-              Falls back to offline automatically when the key or network is missing.
+              {t("hire_live_model")}
             </span>
           </label>
         ) : null}
@@ -1005,6 +1193,7 @@ function ExtractDialog({
 }
 
 export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promise<void> }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [dimensions, setDimensions] = useState<{ key: string; label: string; weight_bp: number }[]>([]);
@@ -1053,12 +1242,12 @@ export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promis
 
   return (
     <>
-      <button className="btn sm" onClick={() => { setOpen(true); void load(); }}>Edit rubric</button>
+      <button className="btn sm" onClick={() => { setOpen(true); void load(); }}>{t("hire_edit_rubric")}</button>
       {open ? (
-        <Modal title={`Rubric for ${job.title}`} subtitle="Weights must sum to 100%. Scorer is deterministic; rubric is audited." onClose={() => setOpen(false)}
-          footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><button className="btn primary" onClick={save} disabled={busy || total !== 10_000 || dimensions.length === 0}>{busy ? "Saving…" : `Save (${(total / 100).toFixed(0)}%)`}</button></>}>
+        <Modal title={t("hire_rubric_title", { name: job.title })} subtitle={t("hire_rubric_subtitle")} onClose={() => setOpen(false)}
+          footer={<><button className="btn" onClick={() => setOpen(false)}>{t("cancel")}</button><button className="btn primary" onClick={save} disabled={busy || total !== 10_000 || dimensions.length === 0}>{busy ? t("common_saving") : t("hire_save_percent", { percent: (total / 100).toFixed(0) })}</button></>}>
           <div className="grid" style={{ gap: 10 }}>
-            <Field label="Preset" hint="Start from a template, then tune weights.">
+            <Field label={t("hire_preset")} hint={t("hire_preset_hint")}>
               <select value={preset} onChange={(e) => {
                 setPreset(e.target.value);
                 const found = RUBRIC_PRESETS.find((r) => r.id === e.target.value);
@@ -1068,24 +1257,24 @@ export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promis
                   setSigma(String(found.sigma_limit_bp / 100));
                 }
               }}>
-                <option value="">Custom</option>
+                <option value="">{t("hire_custom")}</option>
                 {RUBRIC_PRESETS.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
               </select>
             </Field>
             {dimensions.map((d, i) => (
               <div className="row" key={i} style={{ gap: 6 }}>
-                <input value={d.label} onChange={(e) => setDimensions((cur) => cur.map((x, j) => j === i ? { ...x, label: e.target.value, key: e.target.value.toLowerCase().replaceAll(/\s+/g, "_") } : x))} placeholder="Label" style={{ flex: 2 }} aria-label="Dimension label" />
-                <input type="number" value={Math.round(d.weight_bp / 100)} onChange={(e) => setDimensions((cur) => cur.map((x, j) => j === i ? { ...x, weight_bp: Number(e.target.value) * 100 } : x))} style={{ width: 70 }} aria-label="Weight percent" min={5} max={80} />
+                <input value={d.label} onChange={(e) => setDimensions((cur) => cur.map((x, j) => j === i ? { ...x, label: e.target.value, key: e.target.value.toLowerCase().replaceAll(/\s+/g, "_") } : x))} placeholder={t("hire_dimension_label_aria")} style={{ flex: 2 }} aria-label={t("hire_dimension_label_aria")} />
+                <input type="number" value={Math.round(d.weight_bp / 100)} onChange={(e) => setDimensions((cur) => cur.map((x, j) => j === i ? { ...x, weight_bp: Number(e.target.value) * 100 } : x))} style={{ width: 70 }} aria-label={t("hire_weight_aria")} min={5} max={80} />
                 <span className="small faint">%</span>
-                <button className="btn sm" onClick={() => setDimensions((cur) => cur.filter((_, j) => j !== i))} disabled={dimensions.length <= 1}>Remove</button>
+                <button className="btn sm" onClick={() => setDimensions((cur) => cur.filter((_, j) => j !== i))} disabled={dimensions.length <= 1}>{t("common_remove")}</button>
               </div>
             ))}
-            <button className="btn sm" onClick={() => setDimensions((cur) => [...cur, { key: `dim_${cur.length + 1}`, label: "New dimension", weight_bp: 1000 }])}>Add dimension</button>
+            <button className="btn sm" onClick={() => setDimensions((cur) => [...cur, { key: `dim_${cur.length + 1}`, label: t("hire_new_dimension"), weight_bp: 1000 }])}>{t("hire_add_dimension")}</button>
             <div className="row" style={{ gap: 8 }}>
-              <Field label="Merit floor %"><input type="number" value={merit} onChange={(e) => setMerit(e.target.value)} min={40} max={90} /></Field>
-              <Field label="Sigma limit %"><input type="number" value={sigma} onChange={(e) => setSigma(e.target.value)} min={1} max={20} /></Field>
+              <Field label={t("hire_merit_floor")}><input type="number" value={merit} onChange={(e) => setMerit(e.target.value)} min={40} max={90} /></Field>
+              <Field label={t("hire_sigma_limit")}><input type="number" value={sigma} onChange={(e) => setSigma(e.target.value)} min={1} max={20} /></Field>
             </div>
-            {total !== 10_000 ? <ErrorBox>Weights sum to {(total / 100).toFixed(1)}%, must be 100%.</ErrorBox> : null}
+            {total !== 10_000 ? <ErrorBox>{t("hire_weights_sum", { total: (total / 100).toFixed(1) })}</ErrorBox> : null}
             {error ? <ErrorBox>{error}</ErrorBox> : null}
           </div>
         </Modal>
@@ -1095,32 +1284,34 @@ export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promis
 }
 
 export function InterviewKit({ evaluation }: { evaluation: Evaluation }) {
+  const t = useT();
   const questions: string[] = [];
   for (const [key, score] of Object.entries(evaluation.dimension_scores)) {
     const ev = evaluation.evidence.find((e) => e.dimension === key);
     if (!ev) {
-      questions.push(`Tell me about a time that shows ${key.replaceAll("_", " ")} — we have no written evidence yet, so probe for a concrete example.`);
+      questions.push(t("hire_interview_q_missing", { dimension: key.replaceAll("_", " ") }));
     } else if (score < 6000) {
-      questions.push(`You wrote "${ev.quote.slice(0, 90)}…" — what was your personal contribution vs the team's, and what would you do differently?`);
+      questions.push(t("hire_interview_q_weak", { quote: ev.quote.slice(0, 90) }));
     } else {
-      questions.push(`You wrote "${ev.quote.slice(0, 90)}…" — what was the scale, constraint, and measurable outcome?`);
+      questions.push(t("hire_interview_q_strong", { quote: ev.quote.slice(0, 90) }));
     }
   }
   if (evaluation.flags.includes("inconsistent_extraction")) {
-    questions.push("Scores varied across runs — ask for a second concrete example to resolve the inconsistency.");
+    questions.push(t("hire_interview_q_inconsistent"));
   }
   return (
     <div className="card card-pad" style={{ marginTop: 12 }}>
-      <div style={{ fontWeight: 620, marginBottom: 6 }}>Interview kit · deterministic from evidence</div>
+      <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("hire_interview_kit")}</div>
       <ol className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
         {questions.map((q, i) => <li key={i}>{q}</li>)}
       </ol>
-      <div className="small faint" style={{ marginTop: 6 }}>No model calls. Copy into your interview notes.</div>
+      <div className="small faint" style={{ marginTop: 6 }}>{t("hire_interview_no_model")}</div>
     </div>
   );
 }
 
 function ComparePanel({ applicationIds, onClear }: { applicationIds: string[]; onClear: () => void }) {
+  const t = useT();
   const evalQueries = useQuery({
     queryKey: ["compare", applicationIds.join(",")],
     queryFn: async () => {
@@ -1136,22 +1327,22 @@ function ComparePanel({ applicationIds, onClear }: { applicationIds: string[]; o
   return (
     <div className="card card-pad" style={{ marginTop: 10 }}>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-        <div style={{ fontWeight: 620 }}>Compare {rows.length} candidates</div>
-        <button className="btn sm" onClick={onClear}>Clear</button>
+        <div style={{ fontWeight: 620 }}>{t("hire_compare", { count: rows.length })}</div>
+        <button className="btn sm" onClick={onClear}>{t("common_clear")}</button>
       </div>
-      {rows.length === 0 ? <div className="small muted">Loading…</div> : (
+      {rows.length === 0 ? <div className="small muted">{t("loading")}</div> : (
         <div className="grid" style={{ gap: 8 }}>
           {rows.map(({ id, evaluation }) => (
             <div key={id} className="row small" style={{ justifyContent: "space-between", gap: 8 }}>
               <span className="mono faint">{id.slice(0, 6)}</span>
-              <span style={{ fontWeight: 600 }}>{evaluation ? `${(evaluation.overall_bp / 100).toFixed(1)}%` : "no score"}</span>
+              <span style={{ fontWeight: 600 }}>{evaluation ? `${(evaluation.overall_bp / 100).toFixed(1)}%` : t("hire_no_score")}</span>
               <span className="muted">{evaluation ? Object.entries(evaluation.dimension_scores).map(([k, v]) => `${k} ${(v / 100).toFixed(0)}`).join(" · ") : "—"}</span>
-              <span className="faint">{evaluation?.flags.join(", ") || "no flags"}</span>
+              <span className="faint">{evaluation?.flags.join(", ") || t("hire_no_flags")}</span>
             </div>
           ))}
         </div>
       )}
-      <div className="small faint" style={{ marginTop: 6 }}>Scores only. The decision stays with you.</div>
+      <div className="small faint" style={{ marginTop: 6 }}>{t("hire_scores_only")}</div>
     </div>
   );
 }

@@ -1133,6 +1133,74 @@ a {
   }
 }
 
+.leave-calendar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.leave-calendar-head {
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 4px 6px;
+}
+
+.leave-calendar-blank {
+  min-height: 94px;
+}
+
+.leave-calendar-day {
+  min-height: 94px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 6px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.leave-calendar-day.off {
+  background: var(--surface-muted);
+  color: var(--muted);
+}
+
+.leave-calendar-day.holiday {
+  border-color: var(--warning);
+}
+
+.leave-calendar-holiday {
+  font-size: 10px;
+  color: var(--warning-ink, var(--warning));
+  line-height: 1.2;
+}
+
+.leave-chip {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.leave-chip.approved {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.leave-chip.pending {
+  border-color: var(--warning);
+  color: var(--warning-ink, var(--warning));
+}
+
 .skeleton {
   background: linear-gradient(90deg, var(--surface-muted), var(--line), var(--surface-muted));
   background-size: 200% 100%;

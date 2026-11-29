@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
+  Bell,
   Briefcase,
   CalendarDays,
   Lock,
@@ -16,10 +17,10 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import { command, isDesktop } from "./api";
+import { command, isDesktop, formatDate } from "./api";
 import { useT } from "./i18n";
 import type { StringKey } from "./i18n";
-import type { AppInfo, SearchHit, SessionView, TodayView } from "./types";
+import type { AppInfo, Notification, SearchHit, SessionView, TodayView } from "./types";
 import type { Surface } from "./nav";
 import { Login } from "./screens/Login";
 
@@ -73,6 +74,7 @@ export function App() {
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const gPrefix = useRef<number | null>(null);
   const hadSession = useRef(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -116,6 +118,13 @@ export function App() {
     enabled: Boolean(session.data) && !session.data?.locked,
     retry: false,
   });
+  const notifications = useQuery({
+    queryKey: ["notifications"],
+    queryFn: () => command<Notification[]>("notifications", { include_dismissed: false }),
+    enabled: Boolean(session.data) && !session.data?.locked,
+    refetchInterval: 60_000,
+  });
+  const unread = (notifications.data ?? []).filter((item) => !item.read_at).length;
   const deferredSearch = useDeferredValue(search);
   const results = useQuery({
     queryKey: ["search", deferredSearch],
@@ -212,12 +221,12 @@ export function App() {
   }, [queryClient, session.data, session.error, today.error]);
 
   if (info.isLoading) {
-    return <div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>Opening HRAgents…</div>;
+    return <div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>{t("app_opening")}</div>;
   }
 
   if (info.data?.recovery_required || showRecovery) {
     return (
-      <Suspense fallback={<div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>Opening HRAgents…</div>}>
+      <Suspense fallback={<div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>{t("app_opening")}</div>}>
         <Recovery
           onRecovered={(recovered) => {
             setShowRecovery(false);
@@ -253,11 +262,7 @@ export function App() {
           ]);
         }}
         onRecover={() => setShowRecovery(true)}
-        sessionNotice={
-          expired
-            ? "Your session ended (12-hour limit). Sign in again to continue."
-            : null
-        }
+        sessionNotice={expired ? t("app_session_expired") : null}
       />
     );
   }
@@ -274,26 +279,26 @@ export function App() {
 
   const approvals = today.data?.approvals.length ?? 0;
 
-  function navigate(next: Surface) {
+  function navigate(next: Surface, id?: string) {
     setSurface(next);
-    setFocus(null);
+    setFocus(id ? { surface: next, id } : null);
     setSearchOpen(false);
     setSearch("");
   }
 
   return (
     <div className="app">
-      <a className="skip-link" href="#main-content">Skip to content</a>
+      <a className="skip-link" href="#main-content">{t("app_skip_content")}</a>
       <aside className="rail">
         <div className="brand">
           <span className="brand-mark">HR</span>
           <div>
             <div className="brand-name">HRAgents</div>
-            <div className="brand-sub">{info.data?.company ?? "HR cockpit"}</div>
+            <div className="brand-sub">{info.data?.company ?? t("app_hr_cockpit")}</div>
           </div>
         </div>
-        <nav className="rail-nav" aria-label="Primary">
-          <div className="rail-label">Workspace</div>
+        <nav className="rail-nav" aria-label={t("app_nav_primary")}>
+          <div className="rail-label">{t("app_workspace")}</div>
           {NAV.map(({ id, labelKey, icon: Icon }) => {
             const label = t(labelKey);
             return (
@@ -318,7 +323,7 @@ export function App() {
             <Avatar name={session.data.display_name} />
             <div className="who" style={{ minWidth: 0 }}>
               <div style={{ fontWeight: 600, fontSize: 12.5 }}>{session.data.display_name}</div>
-              <div style={{ fontSize: 11 }} className="muted">HR operator</div>
+              <div style={{ fontSize: 11 }} className="muted">{t("app_hr_operator")}</div>
             </div>
           </div>
           <div className="row" style={{ gap: 4, padding: "4px 4px 0" }}>
@@ -331,7 +336,7 @@ export function App() {
                   .then(() => queryClient.invalidateQueries({ queryKey: ["session"] }));
               }}
             >
-              <Lock size={13} /> <span>Lock</span>
+              <Lock size={13} /> <span>{t("lock")}</span>
             </button>
             <button
               className="btn ghost sm"
@@ -349,7 +354,7 @@ export function App() {
                 }
               }}
             >
-              <LogOut size={13} /> <span>Sign out</span>
+              <LogOut size={13} /> <span>{t("sign_out")}</span>
             </button>
           </div>
         </div>
@@ -375,19 +380,19 @@ export function App() {
                   event.currentTarget.blur();
                 }
               }}
-              placeholder="Search people, candidates, documents…"
-              aria-label="Global search"
+              placeholder={t("app_search_placeholder")}
+              aria-label={t("app_search_aria")}
             />
             <span className="kbd" style={{ position: "absolute", right: 8, top: 8 }}>Ctrl K</span>
             {searchOpen && search.trim().length > 1 ? (
               <div className="card" style={{ position: "absolute", top: 42, left: 0, right: 0, zIndex: 40, overflow: "hidden" }}>
                 {hits.length === 0 ? (
-                  <div className="card-pad small muted">{results.isLoading ? "Searching…" : "No matches"}</div>
+                  <div className="card-pad small muted">{results.isLoading ? t("app_searching") : t("common_no_results")}</div>
                 ) : (
                   <VirtualList
                     items={hits}
                     getKey={(hit) => `${hit.kind}-${hit.id}`}
-                    ariaLabel="Search results"
+                    ariaLabel={t("app_search_results")}
                     height={Math.min(360, Math.max(56, hits.length * 56))}
                     estimateSize={56}
                     renderRow={(hit) => (
@@ -422,22 +427,31 @@ export function App() {
               </div>
             ) : null}
           </div>
-          {!isDesktop ? <span className="preview-badge">Browser preview · demo data</span> : null}
+          {!isDesktop ? <span className="preview-badge">{t("preview_badge")}</span> : null}
           <div className="topbar-actions">
-            <span className="pill ok"><ShieldCheck size={11} /> audited</span>
-            <button className="btn ghost sm" onClick={() => setShortcutsOpen(true)} aria-label="Keyboard shortcuts">
-              <span className="kbd">?</span> shortcuts
+            <button
+              className="btn ghost sm"
+              onClick={() => setNotificationsOpen(true)}
+              aria-label={unread > 0 ? t("app_notifications_unread", { count: unread }) : t("app_notifications")}
+              style={{ position: "relative" }}
+            >
+              <Bell size={15} />
+              {unread > 0 ? <span className="count" style={{ position: "absolute", top: -6, right: -6 }}>{unread}</span> : null}
             </button>
-            <span className="small faint">Ctrl+Shift+L to lock</span>
+            <span className="pill ok"><ShieldCheck size={11} /> {t("app_audited")}</span>
+            <button className="btn ghost sm" onClick={() => setShortcutsOpen(true)} aria-label={t("app_keyboard_shortcuts")}>
+              <span className="kbd">?</span> {t("app_shortcuts")}
+            </button>
+            <span className="small faint">{t("app_lock_shortcut")}</span>
           </div>
         </header>
 
         <div className="content" onClick={() => setSearchOpen(false)}>
-          <Suspense fallback={<div className="empty">Loading…</div>}>
+          <Suspense fallback={<div className="empty">{t("loading")}</div>}>
             {surface === "today" ? <Today session={session.data} onNavigate={navigate} /> : null}
             {surface === "hire" ? <Hire session={session.data} focusId={focus?.surface === "hire" ? focus.id : undefined} /> : null}
             {surface === "people" ? <People focusId={focus?.surface === "people" ? focus.id : undefined} /> : null}
-            {surface === "pay" ? <Pay session={session.data} /> : null}
+            {surface === "pay" ? <Pay session={session.data} focusId={focus?.surface === "pay" ? focus.id : undefined} /> : null}
             {surface === "attendance" ? <Attendance /> : null}
             {surface === "reports" ? <Reports /> : null}
             {surface === "ask" ? <Ask onNavigate={navigate} /> : null}
@@ -446,30 +460,86 @@ export function App() {
         </div>
       </main>
 
+      {notificationsOpen ? (
+        <Modal
+          title={t("app_notifications")}
+          subtitle={t("app_notifications_subtitle")}
+          onClose={() => setNotificationsOpen(false)}
+        >
+          {(notifications.data ?? []).length === 0 ? (
+            <div className="empty">{t("app_nothing_attention")}</div>
+          ) : (
+            <div className="grid" style={{ gap: 8 }}>
+              {(notifications.data ?? []).map((item) => (
+                <div
+                  className="list-row"
+                  key={item.id}
+                  style={{ opacity: item.read_at ? 0.62 : 1, alignItems: "flex-start" }}
+                >
+                  <span className={`icon-box ${item.severity === "urgent" ? "urgent" : item.severity === "warning" ? "warn" : ""}`}>
+                    <Bell size={14} />
+                  </span>
+                  <div className="grow">
+                    <div className="title">{item.title}</div>
+                    <div className="meta">{item.detail}</div>
+                    <div className="small faint" style={{ marginTop: 2 }}>
+                      {item.due_on ? t("app_due", { date: formatDate(item.due_on) }) : item.kind.replaceAll("_", " ")}
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 4 }}>
+                    {!item.read_at ? (
+                      <button
+                        className="btn ghost sm"
+                        onClick={async () => {
+                          await command("mark_notification_read", { id: item.id });
+                          await notifications.refetch();
+                        }}
+                      >
+                        {t("common_read")}
+                      </button>
+                    ) : null}
+                    <button
+                      className="btn ghost sm"
+                      onClick={async () => {
+                        await command("dismiss_notification", { id: item.id });
+                        await notifications.refetch();
+                      }}
+                      aria-label={t("app_dismiss_item", { title: item.title })}
+                    >
+                      {t("common_dismiss")}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal>
+      ) : null}
+
       {shortcutsOpen ? (
         <Modal
-          title="Keyboard shortcuts"
-          subtitle="Press ? anywhere outside a text field to reopen this list."
+          title={t("app_keyboard_shortcuts")}
+          subtitle={t("app_shortcuts_subtitle")}
           onClose={() => setShortcutsOpen(false)}
         >
           <div className="grid" style={{ gap: 14 }}>
-            <ShortcutGroup title="Search">
-              <Shortcut keys="Ctrl K" label="Focus search" />
-              <Shortcut keys="/" label="Focus search" />
+            <ShortcutGroup title={t("app_group_search")}>
+              <Shortcut keys="Ctrl K" label={t("app_focus_search")} />
+              <Shortcut keys="/" label={t("app_focus_search")} />
             </ShortcutGroup>
-            <ShortcutGroup title="Navigate">
-              <Shortcut keys="G then T" label="Go to Today" />
-              <Shortcut keys="G then H" label="Go to Hire" />
-              <Shortcut keys="G then P" label="Go to People" />
-              <Shortcut keys="G then Y" label="Go to Pay" />
-              <Shortcut keys="G then E" label="Go to Attendance" />
-              <Shortcut keys="G then R" label="Go to Reports" />
-              <Shortcut keys="G then A" label="Go to Ask" />
-              <Shortcut keys="G then S" label="Go to Settings" />
+            <ShortcutGroup title={t("app_group_navigate")}>
+              <Shortcut keys="G then T" label={t("app_go_today")} />
+              <Shortcut keys="G then H" label={t("app_go_hire")} />
+              <Shortcut keys="G then P" label={t("app_go_people")} />
+              <Shortcut keys="G then Y" label={t("app_go_pay")} />
+              <Shortcut keys="G then E" label={t("app_go_attendance")} />
+              <Shortcut keys="G then R" label={t("app_go_reports")} />
+              <Shortcut keys="G then A" label={t("app_go_ask")} />
+              <Shortcut keys="G then S" label={t("app_go_settings")} />
             </ShortcutGroup>
-            <ShortcutGroup title="Session">
-              <Shortcut keys="Ctrl Shift L" label="Lock the app" />
-              <Shortcut keys="Esc" label="Close a dialog" />
+            <ShortcutGroup title={t("app_group_session")}>
+              <Shortcut keys="Ctrl Shift L" label={t("app_lock_app")} />
+              <Shortcut keys="Esc" label={t("app_close_dialog")} />
             </ShortcutGroup>
           </div>
         </Modal>
@@ -487,6 +557,7 @@ function LockScreen({
   onUnlocked: () => Promise<unknown>;
   onRecover: () => void;
 }) {
+  const t = useT();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -511,19 +582,19 @@ function LockScreen({
         <div className="row" style={{ marginBottom: 14 }}>
           <span className="icon-box"><Lock size={16} /></span>
           <div>
-            <div style={{ fontWeight: 650 }}>HRAgents is locked</div>
-            <div className="small muted">{session.display_name} · HR operator</div>
+            <div style={{ fontWeight: 650 }}>{t("app_locked_title")}</div>
+            <div className="small muted">{session.display_name} · {t("app_hr_operator")}</div>
           </div>
         </div>
-        <Field label="Password">
+        <Field label={t("common_password")}>
           <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
         <button className="btn primary" type="submit" disabled={busy || !password} style={{ width: "100%", marginTop: 12 }}>
-          {busy ? "Unlocking…" : "Unlock"}
+          {busy ? t("app_unlocking") : t("app_unlock")}
         </button>
         <div className="small faint" style={{ marginTop: 10 }}>
-          Unlock needs the password. The database connection is closed while locked.
+          {t("app_unlock_hint")}
         </div>
         <button
           className="btn ghost sm"
@@ -531,7 +602,7 @@ function LockScreen({
           style={{ width: "100%", marginTop: 10 }}
           onClick={onRecover}
         >
-          Use recovery key
+          {t("app_use_recovery_key")}
         </button>
         <button
           className="btn ghost sm"
@@ -543,7 +614,7 @@ function LockScreen({
             });
           }}
         >
-          Sign out
+          {t("sign_out")}
         </button>
       </form>
     </div>

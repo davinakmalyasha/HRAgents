@@ -844,6 +844,7 @@ fn map_payroll_run(
         anomalies,
         totals: hragents_core::payroll::PayrollTotals::default(),
         rate_table_ids: Vec::new(),
+        operator_inputs: Vec::new(),
         created_at,
         computed_at: Some(created_at),
         approved_at: parse_optional_datetime(value.get("signed_off_at"), "signed_off_at")?,
@@ -877,6 +878,14 @@ fn map_payroll_line(
         ));
     }
     let money = |key: &str| parse_sen(get(key)?, &format!("payroll line {key}"));
+    let optional_money = |key: &str| {
+        value
+            .get(key)
+            .filter(|item| !item.is_null())
+            .map(|item| parse_sen(item, &format!("payroll line {key}")))
+            .transpose()
+            .map(|item| item.unwrap_or_default())
+    };
     let thr_months = value
         .get("thr_months")
         .and_then(serde_json::Value::as_i64)
@@ -912,12 +921,14 @@ fn map_payroll_line(
         allowances: money("allowances")?,
         overtime_pay: money("overtime_pay")?,
         bonus: money("bonus")?,
+        additional_allowance: optional_money("additional_allowance")?,
         gross: money("gross")?,
         bpjs_kesehatan_employee: money("bpjs_kesehatan_employee")?,
         bpjs_jht_employee: money("bpjs_jht_employee")?,
         bpjs_jp_employee: money("bpjs_jp_employee")?,
         pph21: money("pph21")?,
         other_deductions: money("other_deductions")?,
+        loan_deduction: optional_money("loan_deduction")?,
         total_deductions: money("total_deductions")?,
         net: money("net")?,
         bpjs_kesehatan_employer: money("bpjs_kesehatan_employer")?,

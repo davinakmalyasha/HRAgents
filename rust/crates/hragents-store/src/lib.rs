@@ -22,7 +22,9 @@ use hragents_core::hiring::{
 };
 use hragents_core::ids::*;
 use hragents_core::leave::{LeaveBalance, LeaveRequest, LeaveStatus, LeaveType};
+use hragents_core::loans::{EmployeeLoan, LoanStatus};
 use hragents_core::money::Money;
+use hragents_core::notifications::Notification;
 use hragents_core::offboarding::{
     OffboardingPlan, OffboardingStatus, OffboardingStep, OffboardingStepStatus,
 };
@@ -42,6 +44,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod audit_anchor;
 pub mod document_crypto;
 pub mod keyfile;
 pub mod keyvault;
@@ -59,7 +62,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 15;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -250,6 +253,8 @@ pub struct PendingEffect {
 
 pub const EFFECT_DELETE_DOCUMENTS: &str = "delete_documents";
 
+pub type CompanyDetails = (String, Option<String>, Option<String>);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportBatchItem {
     pub id: String,
@@ -299,8 +304,179 @@ impl StoreTx<'_> {
         )
     }
 
+    pub fn update_company(
+        &mut self,
+        legal_name: &str,
+        npwp: Option<&str>,
+        address: Option<&str>,
+    ) -> StoreResult<()> {
+        let changed = self.conn.execute(
+            "UPDATE company SET legal_name = ?1, npwp = ?2, address = ?3
+              WHERE id = (SELECT id FROM company ORDER BY created_at LIMIT 1)",
+            params![legal_name, npwp, address],
+        )?;
+        if changed == 0 {
+            let id = CompanyId::new().to_string();
+            self.conn.execute(
+                "INSERT INTO company (id, legal_name, npwp, address, timezone, currency, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'Asia/Jakarta', 'IDR', ?5)",
+                params![id, legal_name, npwp, address, UtcInstant::now().millis()],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn save_approval(&mut self, approval: &ApprovalRequest) -> StoreResult<()> {
         save_approval_on(self.conn, approval)
+    }
+
+    pub fn save_schedule_proposal(
+        &mut self,
+        proposal: &hragents_core::hiring_comms::ScheduleProposal,
+    ) -> StoreResult<()> {
+        use hragents_core::hiring_comms::ProposalStatus;
+        let status = match proposal.status {
+            ProposalStatus::Proposed => "proposed",
+            ProposalStatus::Confirmed => "confirmed",
+            ProposalStatus::Declined => "declined",
+            ProposalStatus::Expired => "expired",
+        };
+        self.conn.execute(
+            "INSERT INTO schedule_proposals
+             (id, application_id, slots_json, status, created_at, confirmed_index, decided_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET slots_json=excluded.slots_json,
+                status=excluded.status, confirmed_index=excluded.confirmed_index,
+                decided_at=excluded.decided_at",
+            params![
+                proposal.id.to_string(),
+                proposal.application_id.to_string(),
+                serde_json::to_string(&proposal.slots)?,
+                status,
+                proposal.created_at.millis(),
+                proposal.confirmed_index.map(|index| index as i64),
+                proposal.decided_at.map(|instant| instant.millis()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_shift(&mut self, shift: &hragents_core::attendance::Shift) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO attendance_shifts (id, name, start_minute, end_minute, grace_minutes, workdays_mask, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, start_minute=excluded.start_minute,
+                end_minute=excluded.end_minute, grace_minutes=excluded.grace_minutes,
+                workdays_mask=excluded.workdays_mask",
+            params![
+                shift.id.to_string(),
+                shift.name,
+                shift.start_minute,
+                shift.end_minute,
+                shift.grace_minutes,
+                i64::from(shift.workdays_mask),
+                shift.created_at.millis()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_checkin(
+        &mut self,
+        checkin: &hragents_core::attendance::Checkin,
+    ) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO attendance_checkins (id, employee_id, date, in_minute, out_minute, source, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(employee_id, date) DO UPDATE SET in_minute=excluded.in_minute,
+                out_minute=excluded.out_minute, source=excluded.source, note=excluded.note",
+            params![
+                checkin.id.to_string(),
+                checkin.employee_id.to_string(),
+                checkin.date.to_string(),
+                checkin.in_minute,
+                checkin.out_minute,
+                match checkin.source {
+                    hragents_core::attendance::CheckinSource::Manual => "manual",
+                    hragents_core::attendance::CheckinSource::Import => "import",
+                },
+                checkin.note,
+                checkin.created_at.millis()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_message(
+        &mut self,
+        message: &hragents_core::hiring_comms::CandidateMessage,
+    ) -> StoreResult<()> {
+        use hragents_core::hiring_comms::{
+            MessageChannel, MessageDirection, MessageKind, MessageStatus,
+        };
+        let channel = match message.channel {
+            MessageChannel::Email => "email",
+            MessageChannel::Whatsapp => "whatsapp",
+            MessageChannel::Phone => "phone",
+            MessageChannel::Note => "note",
+        };
+        let direction = match message.direction {
+            MessageDirection::Outbound => "outbound",
+            MessageDirection::Inbound => "inbound",
+        };
+        let status = match message.status {
+            MessageStatus::Draft => "draft",
+            MessageStatus::Queued => "queued",
+            MessageStatus::Sent => "sent",
+            MessageStatus::Cancelled => "cancelled",
+        };
+        let kind = match message.kind {
+            MessageKind::Rejection => "rejection",
+            MessageKind::Offer => "offer",
+            MessageKind::Interview => "interview",
+            MessageKind::Update => "update",
+        };
+        self.conn.execute(
+            "INSERT INTO candidate_communications
+             (id, candidate_id, application_id, channel, direction, subject, body, status, created_at,
+              kind, sent_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+             ON CONFLICT(id) DO UPDATE SET channel=excluded.channel, subject=excluded.subject,
+                body=excluded.body, status=excluded.status, kind=excluded.kind,
+                sent_at=excluded.sent_at",
+            params![
+                message.id.to_string(),
+                message.candidate_id.to_string(),
+                message.application_id.map(|id| id.to_string()),
+                channel,
+                direction,
+                message.subject,
+                message.body,
+                status,
+                message.created_at.millis(),
+                kind,
+                message.sent_at.map(|instant| instant.millis()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_feedback(
+        &mut self,
+        report: &hragents_core::hiring_comms::FeedbackReport,
+    ) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO feedback_reports (id, application_id, body, created_at)
+             VALUES (?1,?2,?3,?4)
+             ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+            params![
+                report.id.to_string(),
+                report.application_id.to_string(),
+                serde_json::to_string(report)?,
+                report.created_at.millis(),
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn list_approvals(&self, open_only: bool) -> StoreResult<Vec<ApprovalRequest>> {
@@ -309,6 +485,154 @@ impl StoreTx<'_> {
 
     pub fn save_payroll_run(&mut self, run: &PayrollRun) -> StoreResult<()> {
         save_payroll_run_on(self.conn, run)
+    }
+
+    pub fn save_loan(&mut self, loan: &EmployeeLoan) -> StoreResult<()> {
+        save_loan_on(self.conn, loan)
+    }
+
+    pub fn loan(&self, id: LoanId) -> StoreResult<EmployeeLoan> {
+        loan_on(self.conn, id)
+    }
+
+    pub fn save_review_cycle(&mut self, cycle: &ReviewCycle) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO growth_cycles (id, name, status, starts_on, ends_on, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, status=excluded.status,
+                starts_on=excluded.starts_on, ends_on=excluded.ends_on",
+            params![
+                cycle.id.to_string(),
+                cycle.name,
+                cycle_status(cycle.status),
+                cycle.starts_on.to_string(),
+                cycle.ends_on.to_string(),
+                cycle.created_at.millis(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_review_assignment(&mut self, assignment: &ReviewAssignment) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO growth_assignments
+             (id, cycle_id, employee_id, reviewer_name, reviewer_email, status, form_json,
+              response_json, created_at, sent_at, submitted_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+             ON CONFLICT(id) DO UPDATE SET reviewer_name=excluded.reviewer_name,
+                reviewer_email=excluded.reviewer_email, status=excluded.status,
+                form_json=excluded.form_json, response_json=excluded.response_json,
+                sent_at=excluded.sent_at, submitted_at=excluded.submitted_at",
+            params![
+                assignment.id.to_string(),
+                assignment.cycle_id.to_string(),
+                assignment.employee_id.to_string(),
+                assignment.reviewer_name,
+                assignment.reviewer_email,
+                assignment_status(assignment.status),
+                serde_json::to_string(&assignment.form)?,
+                assignment
+                    .response
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                assignment.created_at.millis(),
+                assignment.sent_at.map(|instant| instant.millis()),
+                assignment.submitted_at.map(|instant| instant.millis()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_goal(&mut self, goal: &Goal) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO goals (id, employee_id, title, status, due_on, progress_bp, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title, status=excluded.status,
+                due_on=excluded.due_on, progress_bp=excluded.progress_bp",
+            params![
+                goal.id.to_string(),
+                goal.employee_id.to_string(),
+                goal.title,
+                goal_status(goal.status),
+                goal.due_on.map(|date| date.to_string()),
+                goal.progress_bp,
+                goal.created_at.millis(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_retention_hold(
+        &mut self,
+        hold: &hragents_core::compliance::RetentionHold,
+    ) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO retention_holds (id, subject_type, subject_id, reason, until, created_by, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET reason=excluded.reason, until=excluded.until",
+            params![
+                hold.id,
+                subject_type(hold.subject_type),
+                hold.subject_id,
+                hold.reason,
+                hold.until.map(|date| date.to_string()),
+                hold.created_by.to_string(),
+                hold.created_at.millis(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_retention_hold(&mut self, id: &str) -> StoreResult<()> {
+        self.conn
+            .execute("DELETE FROM retention_holds WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn save_breach(
+        &mut self,
+        incident: &hragents_core::compliance::BreachIncident,
+    ) -> StoreResult<()> {
+        use hragents_core::compliance::{BreachSeverity, BreachStatus};
+        let severity = match incident.severity {
+            BreachSeverity::Low => "low",
+            BreachSeverity::Medium => "medium",
+            BreachSeverity::High => "high",
+            BreachSeverity::Critical => "critical",
+        };
+        let status = match incident.status {
+            BreachStatus::Open => "open",
+            BreachStatus::Contained => "contained",
+            BreachStatus::Notified => "notified",
+            BreachStatus::Closed => "closed",
+        };
+        self.conn.execute(
+            "INSERT INTO breach_incidents
+             (id, title, description, severity, status, discovered_at,
+              contained_at, notified_at, steps_json, owner)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+                contained_at=excluded.contained_at, notified_at=excluded.notified_at,
+                steps_json=excluded.steps_json",
+            params![
+                incident.id,
+                incident.title,
+                incident.description,
+                severity,
+                status,
+                incident.discovered_at.millis(),
+                incident.contained_at.map(|instant| instant.millis()),
+                incident.notified_at.map(|instant| instant.millis()),
+                serde_json::to_string(&incident.steps)?,
+                incident.owner.to_string(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_loans(&self, employee_id: Option<EmployeeId>) -> StoreResult<Vec<EmployeeLoan>> {
+        loans_on(self.conn, employee_id)
     }
 
     pub fn save_rate_table(&mut self, table: &RateTable) -> StoreResult<()> {
@@ -1121,6 +1445,202 @@ impl Store {
             tx.pragma_update(None, "user_version", 12)?;
             tx.commit()?;
         }
+        if version < 13 && target >= 13 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // A payroll period can have at most one approved run. Older
+            // duplicates are retained for the audit trail but marked
+            // superseded so they cannot be paid twice or counted twice.
+            tx.execute(
+                "UPDATE payroll_runs
+                    SET status = 'superseded',
+                        supersede_reason = 'migration 13: duplicate approved run'
+                  WHERE status = 'approved'
+                    AND id NOT IN (
+                        SELECT id FROM (
+                            SELECT id,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY kind, period
+                                       ORDER BY COALESCE(approved_at, created_at) DESC,
+                                                created_at DESC
+                                   ) AS rn
+                              FROM payroll_runs
+                             WHERE status = 'approved'
+                        )
+                        WHERE rn = 1
+                    )",
+                [],
+            )?;
+            tx.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS payroll_runs_one_approved_period_idx
+                     ON payroll_runs(kind, period) WHERE status = 'approved';",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "13",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 13,
+                        "payroll_approved_unique": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (13, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 13)?;
+            tx.commit()?;
+        }
+        if version < 14 && target >= 14 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Preserve the human-readable offer terms and the message kind /
+            // sent timestamp. The original slim tables silently discarded
+            // them on reload.
+            for (table, column, declaration) in [
+                ("offers", "position_title", "TEXT NOT NULL DEFAULT ''"),
+                ("offers", "note", "TEXT"),
+                (
+                    "candidate_communications",
+                    "kind",
+                    "TEXT NOT NULL DEFAULT 'update'",
+                ),
+                ("candidate_communications", "sent_at", "INTEGER"),
+            ] {
+                if !column_exists(&tx, table, column)? {
+                    tx.execute_batch(&format!(
+                        "ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+                    ))?;
+                }
+            }
+            tx.execute_batch(
+                "UPDATE offers
+                    SET position_title = COALESCE(
+                        (SELECT j.title
+                           FROM applications a
+                           JOIN jobs j ON j.id = a.job_id
+                          WHERE a.id = offers.application_id),
+                        ''
+                    )
+                  WHERE position_title = '';
+                 UPDATE candidate_communications
+                    SET sent_at = created_at
+                  WHERE status = 'sent' AND sent_at IS NULL;",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "14",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 14,
+                        "offer_terms_preserved": true,
+                        "message_kind_preserved": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (14, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 14)?;
+            tx.commit()?;
+        }
+        if version < 15 && target >= 15 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // The signed run now retains the exact one-period figures the
+            // operator entered, and staff loans have a real ledger so a
+            // payroll deduction can reduce a balance instead of being an
+            // unverifiable free-text amount.
+            if !column_exists(&tx, "payroll_runs", "operator_inputs_json")? {
+                tx.execute_batch(
+                    "ALTER TABLE payroll_runs ADD COLUMN operator_inputs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(operator_inputs_json));",
+                )?;
+            }
+            for (table, column, declaration) in [
+                ("offers", "letter_document_id", "TEXT"),
+                ("offers", "signature_name", "TEXT"),
+                ("offers", "signature_hash", "TEXT"),
+                ("offers", "signed_at", "INTEGER"),
+            ] {
+                if !column_exists(&tx, table, column)? {
+                    tx.execute_batch(&format!(
+                        "ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+                    ))?;
+                }
+            }
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS employee_loans (
+                    id                      TEXT PRIMARY KEY,
+                    employee_id             TEXT NOT NULL,
+                    principal_sen           INTEGER NOT NULL CHECK (principal_sen > 0),
+                    monthly_installment_sen INTEGER NOT NULL CHECK (monthly_installment_sen > 0),
+                    outstanding_sen         INTEGER NOT NULL CHECK (outstanding_sen >= 0),
+                    start_date              TEXT NOT NULL,
+                    status                  TEXT NOT NULL CHECK (status IN ('active','closed')),
+                    note                    TEXT,
+                    created_at              INTEGER NOT NULL,
+                    updated_at              INTEGER NOT NULL
+                 ) STRICT;
+                 CREATE INDEX IF NOT EXISTS employee_loans_employee_idx
+                    ON employee_loans(employee_id, status);
+                 CREATE TABLE IF NOT EXISTS notifications (
+                    id            TEXT PRIMARY KEY,
+                    dedupe_key    TEXT NOT NULL UNIQUE,
+                    kind          TEXT NOT NULL,
+                    title         TEXT NOT NULL,
+                    detail        TEXT NOT NULL,
+                    due_on        TEXT,
+                    severity      TEXT NOT NULL,
+                    subject_type  TEXT NOT NULL,
+                    subject_id    TEXT NOT NULL,
+                    created_at    INTEGER NOT NULL,
+                    read_at       INTEGER,
+                    dismissed_at  INTEGER
+                 ) STRICT;
+                 CREATE INDEX IF NOT EXISTS notifications_open_idx
+                    ON notifications(dismissed_at, created_at DESC);",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "15",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 15,
+                        "payroll_operator_inputs": true,
+                        "employee_loans": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 15)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -1159,6 +1679,34 @@ impl Store {
                 row.get(0)
             })
             .optional()?)
+    }
+
+    pub fn company_details(&self) -> StoreResult<Option<CompanyDetails>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT legal_name, npwp, address FROM company LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn update_company(
+        &mut self,
+        legal_name: &str,
+        npwp: Option<&str>,
+        address: Option<&str>,
+    ) -> StoreResult<()> {
+        let changed = self.conn.execute(
+            "UPDATE company SET legal_name = ?1, npwp = ?2, address = ?3
+              WHERE id = (SELECT id FROM company ORDER BY created_at LIMIT 1)",
+            params![legal_name, npwp, address],
+        )?;
+        if changed == 0 {
+            self.set_company(legal_name, npwp, address, UtcInstant::now())?;
+        }
+        Ok(())
     }
 
     pub fn insert_operator(&mut self, operator: &Operator) -> StoreResult<()> {
@@ -2019,6 +2567,31 @@ impl Store {
             .query_row(
                 "SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1",
                 [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Sequence number and hash of the current tail. Sequence numbering starts
+    /// at one, so an empty chain reports `(0, None)`.
+    pub fn audit_tail(&self) -> StoreResult<(i64, Option<String>)> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, Some(row.get(1)?))),
+            )
+            .optional()?
+            .unwrap_or((0, None)))
+    }
+
+    pub fn audit_hash_at(&self, seq: i64) -> StoreResult<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT entry_hash FROM audit_log WHERE seq = ?1",
+                params![seq],
                 |row| row.get(0),
             )
             .optional()?)
@@ -3425,12 +3998,124 @@ impl Store {
         self.transact(|tx| tx.save_payroll_run(run))
     }
 
+    pub fn save_loan(&mut self, loan: &EmployeeLoan) -> StoreResult<()> {
+        self.transact(|tx| tx.save_loan(loan))
+    }
+
+    pub fn loan(&self, id: LoanId) -> StoreResult<EmployeeLoan> {
+        loan_on(&self.conn, id)
+    }
+
+    pub fn loans(&self, employee_id: Option<EmployeeId>) -> StoreResult<Vec<EmployeeLoan>> {
+        loans_on(&self.conn, employee_id)
+    }
+
+    pub fn sync_notifications(&mut self, items: &[Notification]) -> StoreResult<usize> {
+        let mut inserted = 0;
+        for item in items {
+            inserted += self.conn.execute(
+                "INSERT INTO notifications
+                 (id, dedupe_key, kind, title, detail, due_on, severity, subject_type,
+                  subject_id, created_at, read_at, dismissed_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,NULL)
+                 ON CONFLICT(dedupe_key) DO UPDATE SET
+                    title=excluded.title, detail=excluded.detail,
+                    due_on=excluded.due_on, severity=excluded.severity",
+                params![
+                    item.id,
+                    item.dedupe_key,
+                    item.kind,
+                    item.title,
+                    item.detail,
+                    item.due_on.map(|date| date.to_string()),
+                    item.severity,
+                    item.subject_type,
+                    item.subject_id,
+                    item.created_at.millis(),
+                ],
+            )?;
+        }
+        Ok(inserted)
+    }
+
+    pub fn list_notifications(&self, include_dismissed: bool) -> StoreResult<Vec<Notification>> {
+        let sql = if include_dismissed {
+            "SELECT id, dedupe_key, kind, title, detail, due_on, severity, subject_type,
+                    subject_id, created_at, read_at, dismissed_at
+             FROM notifications ORDER BY dismissed_at IS NOT NULL, created_at DESC"
+        } else {
+            "SELECT id, dedupe_key, kind, title, detail, due_on, severity, subject_type,
+                    subject_id, created_at, read_at, dismissed_at
+             FROM notifications WHERE dismissed_at IS NULL ORDER BY created_at DESC"
+        };
+        let mut statement = self.conn.prepare(sql)?;
+        let rows = statement.query_map([], notification_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn mark_notification_read(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
+        let changed = self.conn.execute(
+            "UPDATE notifications SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL",
+            params![id, now.millis()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn dismiss_notification(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
+        let changed = self.conn.execute(
+            "UPDATE notifications SET dismissed_at = ?2, read_at = COALESCE(read_at, ?2)
+              WHERE id = ?1 AND dismissed_at IS NULL",
+            params![id, now.millis()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn unread_notification_count(&self) -> StoreResult<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM notifications WHERE read_at IS NULL AND dismissed_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// A reminder that no longer exists is no longer a live deadline. Dismiss
+    /// open rows whose dedupe key is absent from the freshly computed set.
+    pub fn dismiss_notifications_except(
+        &mut self,
+        keys: &[String],
+        now: UtcInstant,
+    ) -> StoreResult<usize> {
+        let changed = if keys.is_empty() {
+            self.conn.execute(
+                "UPDATE notifications SET dismissed_at = ?1, read_at = COALESCE(read_at, ?1)
+                  WHERE dismissed_at IS NULL",
+                params![now.millis()],
+            )?
+        } else {
+            let placeholders = (0..keys.len())
+                .map(|index| format!("?{}", index + 2))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "UPDATE notifications SET dismissed_at = ?1, read_at = COALESCE(read_at, ?1)
+                  WHERE dismissed_at IS NULL AND dedupe_key NOT IN ({placeholders})"
+            );
+            let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(keys.len() + 1);
+            values.push(rusqlite::types::Value::Integer(now.millis()));
+            values.extend(keys.iter().cloned().map(rusqlite::types::Value::Text));
+            self.conn
+                .execute(&sql, rusqlite::params_from_iter(values))?
+        };
+        Ok(changed)
+    }
+
     pub fn payroll_run(&self, id: PayrollRunId) -> StoreResult<PayrollRun> {
         let row = self
             .conn
             .query_row(
                 "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
-                        created_at, computed_at, approved_at, approved_by, supersede_reason
+                        created_at, computed_at, approved_at, approved_by, supersede_reason,
+                        operator_inputs_json
                  FROM payroll_runs WHERE id = ?1",
                 params![id.to_string()],
                 payroll_run_row,
@@ -3446,7 +4131,8 @@ impl Store {
     pub fn list_payroll_runs(&self) -> StoreResult<Vec<PayrollRun>> {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
-                    created_at, computed_at, approved_at, approved_by, supersede_reason
+                    created_at, computed_at, approved_at, approved_by, supersede_reason,
+                    operator_inputs_json
              FROM payroll_runs ORDER BY period DESC, created_at DESC",
         )?;
         let rows = statement.query_map([], payroll_run_row)?;
@@ -3478,6 +4164,7 @@ impl Store {
             anomalies: header.anomalies,
             totals: header.totals,
             rate_table_ids: header.rate_table_ids,
+            operator_inputs: header.operator_inputs,
             created_at: header.created_at,
             computed_at: header.computed_at,
             approved_at: header.approved_at,
@@ -4003,7 +4690,7 @@ impl Store {
             Ok(Offer {
                 id: parse_id(&row.get::<_, String>(0)?, "offer")?,
                 application_id: parse_id(&row.get::<_, String>(1)?, "application")?,
-                position_title: String::new(),
+                position_title: row.get::<_, String>(8)?,
                 salary_sen: row.get::<_, Option<i64>>(3)?.map(Money::from_sen),
                 start_date: row
                     .get::<_, Option<String>>(4)?
@@ -4016,7 +4703,15 @@ impl Store {
                     .map(parse_date)
                     .transpose()?,
                 status,
-                note: None,
+                note: row.get::<_, Option<String>>(9)?,
+                letter_document_id: row
+                    .get::<_, Option<String>>(10)?
+                    .as_deref()
+                    .map(|id| parse_id(id, "document"))
+                    .transpose()?,
+                signature_name: row.get(11)?,
+                signature_hash: row.get(12)?,
+                signed_at: row.get::<_, Option<i64>>(13)?.map(instant).transpose()?,
                 created_at: instant(row.get(6)?)?,
                 decided_at: row.get::<_, Option<i64>>(7)?.map(instant).transpose()?,
             })
@@ -4025,7 +4720,8 @@ impl Store {
             Some(application_id) => {
                 let mut statement = self.conn.prepare(
                     "SELECT id, application_id, status, salary_sen, start_date, expires_on,
-                            created_at, decided_at
+                            created_at, decided_at, position_title, note, letter_document_id,
+                            signature_name, signature_hash, signed_at
                      FROM offers WHERE application_id = ?1 ORDER BY created_at DESC",
                 )?;
                 for row in statement.query_map(params![application_id.to_string()], &mut push)? {
@@ -4035,7 +4731,8 @@ impl Store {
             None => {
                 let mut statement = self.conn.prepare(
                     "SELECT id, application_id, status, salary_sen, start_date, expires_on,
-                            created_at, decided_at
+                            created_at, decided_at, position_title, note, letter_document_id,
+                            signature_name, signature_hash, signed_at
                      FROM offers ORDER BY created_at DESC",
                 )?;
                 for row in statement.query_map([], &mut push)? {
@@ -4050,7 +4747,9 @@ impl Store {
         &mut self,
         message: &hragents_core::hiring_comms::CandidateMessage,
     ) -> StoreResult<()> {
-        use hragents_core::hiring_comms::{MessageChannel, MessageDirection, MessageStatus};
+        use hragents_core::hiring_comms::{
+            MessageChannel, MessageDirection, MessageKind, MessageStatus,
+        };
         let channel = match message.channel {
             MessageChannel::Email => "email",
             MessageChannel::Whatsapp => "whatsapp",
@@ -4067,12 +4766,20 @@ impl Store {
             MessageStatus::Sent => "sent",
             MessageStatus::Cancelled => "cancelled",
         };
+        let kind = match message.kind {
+            MessageKind::Rejection => "rejection",
+            MessageKind::Offer => "offer",
+            MessageKind::Interview => "interview",
+            MessageKind::Update => "update",
+        };
         self.conn.execute(
             "INSERT INTO candidate_communications
-             (id, candidate_id, application_id, channel, direction, subject, body, status, created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             (id, candidate_id, application_id, channel, direction, subject, body, status, created_at,
+              kind, sent_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
              ON CONFLICT(id) DO UPDATE SET channel=excluded.channel, subject=excluded.subject,
-                body=excluded.body, status=excluded.status",
+                body=excluded.body, status=excluded.status, kind=excluded.kind,
+                sent_at=excluded.sent_at",
             params![
                 message.id.to_string(),
                 message.candidate_id.to_string(),
@@ -4083,6 +4790,8 @@ impl Store {
                 message.body,
                 status,
                 message.created_at.millis(),
+                kind,
+                message.sent_at.map(|instant| instant.millis()),
             ],
         )?;
         Ok(())
@@ -4121,21 +4830,26 @@ impl Store {
                     .as_deref()
                     .map(|raw| parse_id::<ApplicationId>(raw, "application"))
                     .transpose()?,
-                kind: MessageKind::Update,
+                kind: match row.get::<_, String>(9)?.as_str() {
+                    "rejection" => MessageKind::Rejection,
+                    "offer" => MessageKind::Offer,
+                    "interview" => MessageKind::Interview,
+                    _ => MessageKind::Update,
+                },
                 channel,
                 subject: row.get(5)?,
                 body: row.get(6)?,
                 status,
                 direction,
                 created_at: instant(row.get(8)?)?,
-                sent_at: None,
+                sent_at: row.get::<_, Option<i64>>(10)?.map(instant).transpose()?,
             })
         };
         match application_id {
             Some(application_id) => {
                 let mut statement = self.conn.prepare(
                     "SELECT id, candidate_id, application_id, channel, direction, subject, body,
-                            status, created_at
+                            status, created_at, kind, sent_at
                      FROM candidate_communications WHERE application_id = ?1 ORDER BY created_at",
                 )?;
                 for row in statement.query_map(params![application_id.to_string()], &mut push)? {
@@ -4145,7 +4859,7 @@ impl Store {
             None => {
                 let mut statement = self.conn.prepare(
                     "SELECT id, candidate_id, application_id, channel, direction, subject, body,
-                            status, created_at
+                            status, created_at, kind, sent_at
                      FROM candidate_communications ORDER BY created_at DESC LIMIT 200",
                 )?;
                 for row in statement.query_map([], &mut push)? {
@@ -4873,6 +5587,8 @@ impl Store {
             "rate_tables",
             "consents",
             "jobs",
+            "employee_loans",
+            "notifications",
         ];
         if !allowed.contains(&table) {
             return Err(StoreError::Corrupt(format!(
@@ -4907,6 +5623,7 @@ struct PayrollRunHeader {
     approved_at: Option<UtcInstant>,
     approved_by: Option<OperatorId>,
     supersede_reason: Option<String>,
+    operator_inputs: Vec<hragents_core::payroll::PayrollOperatorInput>,
 }
 
 fn payroll_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunHeader> {
@@ -4932,6 +5649,7 @@ fn payroll_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunHeader> {
             "operator",
         )?,
         supersede_reason: row.get(11)?,
+        operator_inputs: serde_json::from_str(&row.get::<_, String>(12)?).map_err(json_err)?,
     })
 }
 
@@ -5212,8 +5930,10 @@ fn parse_rate_kind(raw: &str) -> StoreResult<RateTableKind> {
         "bpjs_jkm" => RateTableKind::BpjsJkm,
         "pph21_ter" => RateTableKind::Pph21Ter,
         "pph21_ptkp" => RateTableKind::Pph21Ptkp,
+        "pph21_annual" => RateTableKind::Pph21Annual,
         "overtime_premium" => RateTableKind::OvertimePremium,
         "thr_formula" => RateTableKind::ThrFormula,
+        "severance_formula" => RateTableKind::SeveranceFormula,
         "minimum_wage" => RateTableKind::MinimumWage,
         other => return Err(StoreError::Corrupt(format!("unknown rate kind {other}"))),
     })
@@ -5289,16 +6009,129 @@ fn save_rate_table_on(conn: &Connection, table: &RateTable) -> StoreResult<()> {
     Ok(())
 }
 
+fn notification_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Notification> {
+    Ok(Notification {
+        id: row.get(0)?,
+        dedupe_key: row.get(1)?,
+        kind: row.get(2)?,
+        title: row.get(3)?,
+        detail: row.get(4)?,
+        due_on: row
+            .get::<_, Option<String>>(5)?
+            .as_deref()
+            .map(parse_date)
+            .transpose()?,
+        severity: row.get(6)?,
+        subject_type: row.get(7)?,
+        subject_id: row.get(8)?,
+        created_at: instant(row.get(9)?)?,
+        read_at: row.get::<_, Option<i64>>(10)?.map(instant).transpose()?,
+        dismissed_at: row.get::<_, Option<i64>>(11)?.map(instant).transpose()?,
+    })
+}
+
+fn loan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmployeeLoan> {
+    Ok(EmployeeLoan {
+        id: parse_id(&row.get::<_, String>(0)?, "loan")?,
+        employee_id: parse_id(&row.get::<_, String>(1)?, "employee")?,
+        principal: Money::from_sen(row.get(2)?),
+        monthly_installment: Money::from_sen(row.get(3)?),
+        outstanding: Money::from_sen(row.get(4)?),
+        start_date: parse_date(&row.get::<_, String>(5)?)?,
+        status: match row.get::<_, String>(6)?.as_str() {
+            "active" => LoanStatus::Active,
+            "closed" => LoanStatus::Closed,
+            other => {
+                return Err(rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("unknown loan status {other}"),
+                    )),
+                ));
+            }
+        },
+        note: row.get(7)?,
+        created_at: instant(row.get(8)?)?,
+        updated_at: instant(row.get(9)?)?,
+    })
+}
+
+fn save_loan_on(conn: &Connection, loan: &EmployeeLoan) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO employee_loans
+         (id, employee_id, principal_sen, monthly_installment_sen, outstanding_sen,
+          start_date, status, note, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+         ON CONFLICT(id) DO UPDATE SET outstanding_sen=excluded.outstanding_sen,
+            status=excluded.status, note=excluded.note, updated_at=excluded.updated_at",
+        params![
+            loan.id.to_string(),
+            loan.employee_id.to_string(),
+            loan.principal.sen(),
+            loan.monthly_installment.sen(),
+            loan.outstanding.sen(),
+            loan.start_date.to_string(),
+            loan.status.as_str(),
+            loan.note,
+            loan.created_at.millis(),
+            loan.updated_at.millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn loan_on(conn: &Connection, id: LoanId) -> StoreResult<EmployeeLoan> {
+    conn.query_row(
+        "SELECT id, employee_id, principal_sen, monthly_installment_sen, outstanding_sen,
+                start_date, status, note, created_at, updated_at
+         FROM employee_loans WHERE id = ?1",
+        params![id.to_string()],
+        loan_row,
+    )
+    .optional()?
+    .ok_or_else(|| StoreError::NotFound {
+        entity: "loan",
+        id: id.to_string(),
+    })
+}
+
+fn loans_on(conn: &Connection, employee_id: Option<EmployeeId>) -> StoreResult<Vec<EmployeeLoan>> {
+    let (sql, parameter) = match employee_id {
+        Some(id) => (
+            "SELECT id, employee_id, principal_sen, monthly_installment_sen, outstanding_sen,
+                    start_date, status, note, created_at, updated_at
+             FROM employee_loans WHERE employee_id = ?1 ORDER BY start_date DESC, created_at DESC",
+            Some(id.to_string()),
+        ),
+        None => (
+            "SELECT id, employee_id, principal_sen, monthly_installment_sen, outstanding_sen,
+                    start_date, status, note, created_at, updated_at
+             FROM employee_loans ORDER BY start_date DESC, created_at DESC",
+            None,
+        ),
+    };
+    let mut statement = conn.prepare(sql)?;
+    let rows = match parameter {
+        Some(parameter) => statement.query_map(params![parameter], loan_row)?,
+        None => statement.query_map([], loan_row)?,
+    };
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 fn save_payroll_run_on(conn: &Connection, run: &PayrollRun) -> StoreResult<()> {
     conn.execute(
         "INSERT INTO payroll_runs
          (id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
-          created_at, computed_at, approved_at, approved_by, supersede_reason)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+          created_at, computed_at, approved_at, approved_by, supersede_reason,
+          operator_inputs_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status, anomalies_json=excluded.anomalies_json,
             totals_json=excluded.totals_json, rate_table_ids_json=excluded.rate_table_ids_json,
             computed_at=excluded.computed_at, approved_at=excluded.approved_at,
-            approved_by=excluded.approved_by, supersede_reason=excluded.supersede_reason",
+            approved_by=excluded.approved_by, supersede_reason=excluded.supersede_reason,
+            operator_inputs_json=excluded.operator_inputs_json",
         params![
             run.id.to_string(),
             payroll_kind(run.kind),
@@ -5312,6 +6145,7 @@ fn save_payroll_run_on(conn: &Connection, run: &PayrollRun) -> StoreResult<()> {
             run.approved_at.map(|instant| instant.millis()),
             run.approved_by.map(|id| id.to_string()),
             run.supersede_reason,
+            serde_json::to_string(&run.operator_inputs)?,
         ],
     )?;
     conn.execute(
@@ -5885,11 +6719,16 @@ fn save_offer_on(conn: &Connection, offer: &hragents_core::hiring_comms::Offer) 
     };
     conn.execute(
         "INSERT INTO offers
-         (id, application_id, status, salary_sen, start_date, expires_on, created_at, decided_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+         (id, application_id, status, salary_sen, start_date, expires_on, created_at, decided_at,
+          position_title, note, letter_document_id, signature_name, signature_hash, signed_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status,
             salary_sen=excluded.salary_sen, start_date=excluded.start_date,
-            expires_on=excluded.expires_on, decided_at=excluded.decided_at",
+            expires_on=excluded.expires_on, decided_at=excluded.decided_at,
+            position_title=excluded.position_title, note=excluded.note,
+            letter_document_id=excluded.letter_document_id,
+            signature_name=excluded.signature_name,
+            signature_hash=excluded.signature_hash, signed_at=excluded.signed_at",
         params![
             offer.id.to_string(),
             offer.application_id.to_string(),
@@ -5899,6 +6738,12 @@ fn save_offer_on(conn: &Connection, offer: &hragents_core::hiring_comms::Offer) 
             offer.expires_on.map(|date| date.to_string()),
             offer.created_at.millis(),
             offer.decided_at.map(|instant| instant.millis()),
+            offer.position_title,
+            offer.note,
+            offer.letter_document_id.map(|id| id.to_string()),
+            offer.signature_name,
+            offer.signature_hash,
+            offer.signed_at.map(|instant| instant.millis()),
         ],
     )?;
     Ok(())
@@ -6175,7 +7020,7 @@ mod tests {
     #[test]
     fn schema_migrates_and_reports_version() {
         let store = store();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 15);
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.query_count("employees").unwrap(), 0);
     }
@@ -6296,7 +7141,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 15);
         let public_holidays: i64 = store
             .conn
             .query_row(
@@ -6358,16 +7203,115 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 1);
+        assert_eq!(store.verify_audit().unwrap().entries, 4);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
     #[test]
-    fn v12_is_idempotent_on_a_fresh_database() {
+    fn audit_anchor_detects_a_truncated_tail_and_a_tampered_mac() {
+        let dir = tempfile::tempdir().unwrap();
         let mut store = store();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        let actor = AuditActor::system("test");
+        for index in 0..3 {
+            store
+                .append_audit(
+                    &actor,
+                    "test.entry",
+                    "test",
+                    &index.to_string(),
+                    serde_json::json!({"index": index}),
+                    UtcInstant::now(),
+                )
+                .unwrap();
+        }
+        let (seq, head) = store.audit_tail().unwrap();
+        let key = "a".repeat(64);
+        audit_anchor::write(dir.path(), &key, seq, head.as_deref().unwrap(), 1).unwrap();
+        let status = audit_anchor::verify(dir.path(), &key, seq, head.as_deref(), |seq| {
+            store.audit_hash_at(seq).unwrap()
+        });
+        assert_eq!(status.state, audit_anchor::AuditAnchorState::Ok);
+        store
+            .conn
+            .execute_batch("DROP TRIGGER audit_log_no_delete;")
+            .unwrap();
+        store
+            .conn
+            .execute("DELETE FROM audit_log WHERE seq = ?1", params![seq])
+            .unwrap();
+        let status = audit_anchor::verify(
+            dir.path(),
+            &key,
+            store.audit_tail().unwrap().0,
+            store.audit_tail().unwrap().1.as_deref(),
+            |seq| store.audit_hash_at(seq).unwrap(),
+        );
+        assert_eq!(status.state, audit_anchor::AuditAnchorState::Truncated);
+        let path = audit_anchor::anchor_path(dir.path());
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        value["mac"] = serde_json::json!("00");
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let status = audit_anchor::verify(
+            dir.path(),
+            &key,
+            store.audit_tail().unwrap().0,
+            store.audit_tail().unwrap().1.as_deref(),
+            |seq| store.audit_hash_at(seq).unwrap(),
+        );
+        assert_eq!(status.state, audit_anchor::AuditAnchorState::InvalidMac);
+    }
+
+    #[test]
+    fn v15_adds_payroll_inputs_loans_notifications_and_offer_terms() {
+        let mut store = store_at_version(14);
+        assert_eq!(store.schema_version().unwrap(), 14);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 15);
+        let columns = |table: &str| {
+            store
+                .conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert!(
+            columns("payroll_runs")
+                .iter()
+                .any(|column| column == "operator_inputs_json")
+        );
+        for column in [
+            "letter_document_id",
+            "signature_name",
+            "signature_hash",
+            "signed_at",
+        ] {
+            assert!(columns("offers").iter().any(|name| name == column));
+        }
+        for table in ["employee_loans", "notifications"] {
+            assert_eq!(
+                store
+                    .conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                        params![table],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn v14_is_idempotent_on_a_fresh_database() {
+        let mut store = store();
+        assert_eq!(store.schema_version().unwrap(), 15);
+        store.migrate().unwrap();
+        assert_eq!(store.schema_version().unwrap(), 15);
         let repairs = store
             .audit_entries()
             .unwrap()
@@ -6443,13 +7387,13 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
         assert_eq!(store.schema_version().unwrap(), 1);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 15);
         let evolved: Vec<String> = store
             .conn
             .prepare("PRAGMA table_info(import_runs)")
@@ -7053,11 +7997,17 @@ mod tests {
             now(),
         )
         .unwrap();
+        offer.note = Some("Start after the current notice period.".into());
         offer.approve().unwrap();
         offer.send().unwrap();
         store.save_offer(&offer).unwrap();
         let loaded = store.list_offers(Some(application_id)).unwrap();
         assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].position_title, "Backend Engineer");
+        assert_eq!(
+            loaded[0].note.as_deref(),
+            Some("Start after the current notice period.")
+        );
         assert_eq!(
             loaded[0].salary_sen,
             Some(Money::from_rupiah(12_000_000).unwrap())
@@ -7076,7 +8026,10 @@ mod tests {
         message.queue().unwrap();
         message.mark_sent(now()).unwrap();
         store.save_message(&message).unwrap();
-        assert_eq!(store.list_messages(Some(application_id)).unwrap().len(), 1);
+        let messages = store.list_messages(Some(application_id)).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].kind, MessageKind::Interview);
+        assert_eq!(messages[0].sent_at, Some(now()));
 
         let report = FeedbackReport {
             id: FeedbackId::new(),

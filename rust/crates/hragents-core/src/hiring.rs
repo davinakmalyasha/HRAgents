@@ -152,6 +152,21 @@ impl Application {
         if to == self.stage {
             return Ok(());
         }
+        let order = [
+            ApplicationStage::Imported,
+            ApplicationStage::Screening,
+            ApplicationStage::Review,
+            ApplicationStage::Interview,
+            ApplicationStage::Offer,
+        ];
+        let from_index = order.iter().position(|stage| *stage == self.stage);
+        let to_index = order.iter().position(|stage| *stage == to);
+        if !matches!((from_index, to_index), (Some(from), Some(to)) if to == from + 1) {
+            return Err(DomainError::conflict(
+                "E_STAGE_ORDER",
+                "move an application one stage at a time; hired, rejected, and withdrawn use their decision paths",
+            ));
+        }
         self.stage = to;
         self.updated_at = now;
         Ok(())

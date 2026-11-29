@@ -73,10 +73,6 @@ struct ThrCase {
     working_days: u32,
     absence_days: u32,
     service_months: u32,
-    thr_months: i64,
-    thr_pay_sen: i64,
-    gross_sen: i64,
-    net_sen: i64,
 }
 
 #[derive(Deserialize)]
@@ -146,8 +142,6 @@ struct ThrFullCase {
     other_deductions: String,
     loan_deduction: String,
     note: Option<String>,
-    #[serde(flatten)]
-    expected: LineExpect,
 }
 
 #[derive(Deserialize)]
@@ -474,7 +468,11 @@ fn assert_line(computed: &PayrollLine, expected: &LineExpect, name: &str) {
         ("pph21", computed.pph21.sen(), expected.pph21_sen),
         (
             "other deductions",
-            computed.other_deductions.sen(),
+            computed
+                .other_deductions
+                .checked_add(computed.loan_deduction)
+                .unwrap()
+                .sen(),
             expected.other_deductions_sen,
         ),
         (
@@ -646,14 +644,14 @@ fn overtime_matches_python() {
 }
 
 #[test]
-fn thr_ladder_matches_python() {
+fn thr_ladder_is_capped_to_the_statutory_entitlement() {
     let cases: Vec<ThrCase> =
         serde_json::from_str(include_str!("../../../../parity/fixtures/payroll_thr.json")).unwrap();
     assert!(!cases.is_empty());
     let tables = thr_tables();
     for case in &cases {
         let id = EmployeeId::new();
-        let input = monthly_input(
+        let mut input = monthly_input(
             id,
             &case.base_salary,
             &case.fixed_allowances,
@@ -662,30 +660,38 @@ fn thr_ladder_matches_python() {
             0,
             case.service_months,
         );
+        // The oracle predates THR PPh 21; keep this arithmetic fixture focused
+        // on the entitlement cap.
+        input.thr_pph21_withhold = false;
         let (computed, _) =
             compute_thr_line(&input, Some(&employee_for(id)), &tables, day()).unwrap();
+        let capped_bp = if case.service_months < 12 {
+            i64::from(case.service_months) * 10_000 / 12
+        } else {
+            10_000
+        };
+        let monthly_wage = Money::parse(&case.base_salary)
+            .unwrap()
+            .checked_add(Money::parse(&case.fixed_allowances).unwrap())
+            .unwrap();
+        // Absence proration defaults off in the new API; this fixture has no
+        // absence except the ladder cases, all zero.
+        let expected = monthly_wage.mul_ratio(capped_bp, 10_000).unwrap();
         assert_eq!(
             computed.base_salary.sen(),
-            case.thr_pay_sen,
+            expected.sen(),
             "case {} thr pay diverged",
             case.name
         );
         assert_eq!(
-            computed.gross.sen(),
-            case.gross_sen,
-            "case {} gross diverged",
-            case.name
-        );
-        assert_eq!(
-            computed.net.sen(),
-            case.net_sen,
-            "case {} net diverged",
-            case.name
-        );
-        assert_eq!(
             computed.thr_months_bp,
-            Some(case.thr_months * 10_000),
+            Some(capped_bp),
             "case {} thr months diverged",
+            case.name
+        );
+        assert_eq!(
+            computed.net, computed.gross,
+            "case {} net diverged",
             case.name
         );
     }
@@ -788,11 +794,61 @@ fn thr_full_matches_python() {
         input.other_deductions = Money::parse(&case.other_deductions).unwrap();
         input.loan_deduction = Money::parse(&case.loan_deduction).unwrap();
         input.note = case.note.clone();
-        // The frozen Python oracle prorated THR by absence. New inputs default
-        // to no proration; this case preserves the historical contract.
+        // The frozen Python oracle prorated THR by absence and allowed an
+        // over-statutory ladder. Preserve the absence policy but apply the
+        // statutory cap and the deferral policy for this arithmetic fixture.
         input.thr_absence_proration = true;
+        input.thr_pph21_withhold = false;
         let (computed, _) = compute_thr_line(&input, None, &tables, day()).unwrap();
-        assert_line(&computed, &case.expected, &case.name);
+        let capped_bp = if case.service_months < 12 {
+            i64::from(case.service_months) * 10_000 / 12
+        } else {
+            10_000
+        };
+        let monthly_wage = Money::parse(&case.base_salary)
+            .unwrap()
+            .checked_add(Money::parse(&case.fixed_allowances).unwrap())
+            .unwrap();
+        let paid_num = i64::from(case.working_days) * 2 - i64::from(case.absence_days) * 2;
+        let paid_den = i64::from(case.working_days) * 2;
+        let expected_gross = monthly_wage
+            .mul_ratio(capped_bp, 10_000)
+            .unwrap()
+            .mul_ratio(paid_num, paid_den)
+            .unwrap();
+        let deductions = Money::parse(&case.other_deductions)
+            .unwrap()
+            .checked_add(Money::parse(&case.loan_deduction).unwrap())
+            .unwrap();
+        assert_eq!(
+            computed.base_salary, expected_gross,
+            "case {} thr pay diverged",
+            case.name
+        );
+        assert_eq!(computed.gross, expected_gross, "case {} gross", case.name);
+        assert_eq!(
+            computed.other_deductions,
+            Money::parse(&case.other_deductions).unwrap(),
+            "case {} other deductions",
+            case.name
+        );
+        assert_eq!(
+            computed.loan_deduction,
+            Money::parse(&case.loan_deduction).unwrap(),
+            "case {} loan deduction",
+            case.name
+        );
+        assert_eq!(
+            computed.total_deductions, deductions,
+            "case {} total deductions",
+            case.name
+        );
+        assert_eq!(
+            computed.net,
+            expected_gross.checked_sub(deductions).unwrap(),
+            "case {} net",
+            case.name
+        );
     }
 }
 

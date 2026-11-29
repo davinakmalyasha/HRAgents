@@ -11,14 +11,16 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { businessToday, command, formatDate, formatDays, formatIdr } from "../api";
+import { businessToday, command, formatDate, formatDays, formatIdr, formatMonthYear } from "../api";
 import type {
   AttendanceFinding,
   Compensation,
   Contract,
   DocumentHealth,
   Employee,
+  EmployeeLoan,
   LeaveBalance,
+  LeaveCalendar,
   LeaveRequest,
   LeaveType,
   LeaveView,
@@ -26,12 +28,14 @@ import type {
 } from "../types";
 import { Avatar, EmptyState, ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
+import { useT } from "../i18n";
 import { GrowthTab, OffboardingTab } from "./PeopleGrowth";
 import { DocumentRequests, DocumentVault } from "./Documents";
 
 type Tab = "overview" | "onboarding" | "leave" | "growth" | "offboarding" | "documents";
 
 export function People({ focusId }: { focusId?: string }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -62,12 +66,12 @@ export function People({ focusId }: { focusId?: string }) {
     <>
       <div className="page-head">
         <div>
-          <h1>People</h1>
-          <p>Directory, contracts, onboarding, leave, and the payroll profile — one record per person.</p>
+          <h1>{t("nav_people")}</h1>
+          <p>{t("people_subtitle")}</p>
         </div>
         <div className="page-actions">
           <button className="btn primary" onClick={() => setCreateOpen(true)}>
-            <UserPlus size={15} /> Add employee
+            <UserPlus size={15} /> {t("today_add_employee")}
           </button>
         </div>
       </div>
@@ -77,16 +81,16 @@ export function People({ focusId }: { focusId?: string }) {
       <div className="split">
         <section className="card" style={{ overflow: "hidden" }}>
           <div className="card-head">
-            <h2>Directory</h2>
-            <span className="sub">{(employees.data ?? []).length} people</span>
+            <h2>{t("people_directory")}</h2>
+            <span className="sub">{t("people_count", { count: (employees.data ?? []).length })}</span>
           </div>
           {(employees.data ?? []).length === 0 ? (
-            <EmptyState title="No employees yet" body="Add the first person to open a record and start onboarding." />
+            <EmptyState title={t("people_empty_title")} body={t("people_empty_body")} />
           ) : (
             <VirtualList
               items={employees.data ?? []}
               getKey={(employee) => employee.id}
-              ariaLabel="Employee directory"
+              ariaLabel={t("people_directory_aria")}
               height={520}
               estimateSize={58}
               renderRow={(employee) => (
@@ -136,31 +140,31 @@ export function People({ focusId }: { focusId?: string }) {
                     </div>
                     <div className="row small muted" style={{ gap: 14, marginTop: 7 }}>
                       {active.email ? <span className="row" style={{ gap: 5 }}><Mail size={12} />{active.email}</span> : null}
-                      <span>Joined {formatDate(active.hire_date)}</span>
+                      <span> {t("people_joined", { date: formatDate(active.hire_date) })}</span>
                     </div>
                   </div>
                   <div style={{ marginLeft: "auto", textAlign: "right" }}>
                     <button className="btn sm" style={{ marginBottom: 8 }} onClick={() => setEditOpen(true)}>
-                      Edit record
+                      {t("people_edit_record")}
                     </button>
-                    <div className="faint small">Payroll profile</div>
+                    <div className="faint small">{t("people_payroll_profile")}</div>
                     <div style={{ fontWeight: 600 }}>
-                      {active.jkk_risk_class ? `JKK class ${active.jkk_risk_class}` : "JKK not set"}
+                      {active.jkk_risk_class ? t("people_jkk_class", { class: active.jkk_risk_class }) : t("people_jkk_not_set")}
                     </div>
-                    <div className="small muted">{active.ptkp_status ?? "PTKP not set"} · {active.dependents} dependent(s)</div>
+                    <div className="small muted">{active.ptkp_status ?? t("people_ptkp_not_set")} · {t("people_dependents", { count: active.dependents })}</div>
                   </div>
                 </div>
               </div>
 
               <div className="tabs">
-                <button className={`tab ${tab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>Overview</button>
+                <button className={`tab ${tab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>{t("people_tab_overview")}</button>
                 <button className={`tab ${tab === "onboarding" ? "active" : ""}`} onClick={() => setTab("onboarding")}>
-                  Onboarding {onboarding.data ? `(${onboarding.data.steps.filter((step) => step.status === "done").length}/${onboarding.data.steps.length})` : ""}
+                  {t("today_onboarding")} {onboarding.data ? `(${onboarding.data.steps.filter((step) => step.status === "done").length}/${onboarding.data.steps.length})` : ""}
                 </button>
-                <button className={`tab ${tab === "leave" ? "active" : ""}`} onClick={() => setTab("leave")}>Leave</button>
-                <button className={`tab ${tab === "growth" ? "active" : ""}`} onClick={() => setTab("growth")}>Growth</button>
-                <button className={`tab ${tab === "offboarding" ? "active" : ""}`} onClick={() => setTab("offboarding")}>Offboarding</button>
-                <button className={`tab ${tab === "documents" ? "active" : ""}`} onClick={() => setTab("documents")}>Documents</button>
+                <button className={`tab ${tab === "leave" ? "active" : ""}`} onClick={() => setTab("leave")}>{t("reports_leave")}</button>
+                <button className={`tab ${tab === "growth" ? "active" : ""}`} onClick={() => setTab("growth")}>{t("people_tab_growth")}</button>
+                <button className={`tab ${tab === "offboarding" ? "active" : ""}`} onClick={() => setTab("offboarding")}>{t("people_tab_offboarding")}</button>
+                <button className={`tab ${tab === "documents" ? "active" : ""}`} onClick={() => setTab("documents")}>{t("nav_documents")}</button>
               </div>
 
               <div className="card-pad">
@@ -176,7 +180,9 @@ export function People({ focusId }: { focusId?: string }) {
                     onError={setError}
                   />
                 ) : null}
-                {tab === "leave" ? <LeaveTab employee={active} onError={setError} /> : null}
+                {tab === "leave" ? (
+                  <LeaveTab employee={active} employees={employees.data ?? []} onError={setError} />
+                ) : null}
                 {tab === "growth" ? <GrowthTab employee={active} onError={setError} /> : null}
                 {tab === "offboarding" ? <OffboardingTab employee={active} onError={setError} /> : null}
                 {tab === "documents" ? (
@@ -190,8 +196,8 @@ export function People({ focusId }: { focusId?: string }) {
           ) : (
             <div className="empty" style={{ padding: "70px 24px" }}>
               <div className="icon"><Users size={18} /></div>
-              <div style={{ fontWeight: 600, color: "var(--ink)" }}>No person selected</div>
-              <div className="small" style={{ marginTop: 4 }}>Add an employee to open the first record.</div>
+              <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("people_no_selected")}</div>
+              <div className="small" style={{ marginTop: 4 }}>{t("people_no_selected_body")}</div>
             </div>
           )}
         </section>
@@ -227,6 +233,7 @@ export function People({ focusId }: { focusId?: string }) {
 }
 
 function Overview({ employee }: { employee: Employee }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const month = businessToday().slice(0, 7);
   const [kind, setKind] = useState<Contract["kind"]>("permanent");
@@ -259,6 +266,53 @@ function Overview({ employee }: { employee: Employee }) {
     queryKey: ["document-health"],
     queryFn: () => command<DocumentHealth>("document_health"),
   });
+  const loans = useQuery({
+    queryKey: ["loans", employee.id],
+    queryFn: () => command<EmployeeLoan[]>("loans", { employee_id: employee.id }),
+  });
+  const [loanPrincipal, setLoanPrincipal] = useState("");
+  const [loanInstallment, setLoanInstallment] = useState("");
+  const [loanStart, setLoanStart] = useState(businessToday());
+  const [loanNote, setLoanNote] = useState("");
+
+  async function createLoan(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const rupiah = (value: string) => Math.round(Number(value || 0) * 100);
+      await command<EmployeeLoan>("create_loan", {
+        employee_id: employee.id,
+        principal_sen: rupiah(loanPrincipal),
+        monthly_installment_sen: rupiah(loanInstallment),
+        start_date: loanStart,
+        note: loanNote.trim() || null,
+      });
+      setLoanPrincipal("");
+      setLoanInstallment("");
+      setLoanNote("");
+      await queryClient.invalidateQueries({ queryKey: ["loans", employee.id] });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function closeLoan(loan: EmployeeLoan) {
+    const reason = window.prompt(t("people_close_loan_prompt")) ?? "";
+    if (reason.trim().length < 10) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await command("close_loan", { loan_id: loan.id, reason });
+      await queryClient.invalidateQueries({ queryKey: ["loans", employee.id] });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function saveCompensation(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -306,7 +360,7 @@ function Overview({ employee }: { employee: Employee }) {
   }
 
   async function terminateContract(contract: Contract) {
-    if (!window.confirm(`Terminate this contract from ${businessToday()}?`)) return;
+    if (!window.confirm(t("people_terminate_confirm", { date: businessToday() }))) return;
     setBusy(true);
     setError(null);
     try {
@@ -322,75 +376,75 @@ function Overview({ employee }: { employee: Employee }) {
   return (
     <div className="grid" style={{ gap: 18 }}>
       <div className="detail-grid">
-        <Fact k="Employee number" v={employee.employee_no} />
-        <Fact k="Employment" v={employee.status} />
-        <Fact k="Hire date" v={formatDate(employee.hire_date)} />
-        <Fact k="Org unit" v={employee.org_unit} />
-        <Fact k="PTKP status" v={employee.ptkp_status ?? "Not set"} />
-        <Fact k="Dependents" v={String(employee.dependents)} />
-        <Fact k="BPJS JKK class" v={employee.jkk_risk_class ? `Class ${employee.jkk_risk_class}` : "Not set"} />
-        <Fact k="Bank" v={employee.bank_name ? `${employee.bank_name} · ${employee.bank_account ?? ""}` : "Not set"} />
-        <Fact k="BPJS Kesehatan" v={employee.bpjs_kesehatan_no ?? "Not set"} />
-        <Fact k="BPJS Ketenagakerjaan" v={employee.bpjs_ketenagakerjaan_no ?? "Not set"} />
+        <Fact k={t("common_employee_number")} v={employee.employee_no} />
+        <Fact k={t("people_fact_employment")} v={employee.status} />
+        <Fact k={t("people_fact_hire_date")} v={formatDate(employee.hire_date)} />
+        <Fact k={t("common_department")} v={employee.org_unit} />
+        <Fact k={t("people_fact_ptkp")} v={employee.ptkp_status ?? t("common_not_set")} />
+        <Fact k={t("people_fact_dependents")} v={String(employee.dependents)} />
+        <Fact k={t("people_fact_jkk")} v={employee.jkk_risk_class ? t("people_class", { value: employee.jkk_risk_class }) : t("common_not_set")} />
+        <Fact k={t("people_fact_bank")} v={employee.bank_name ? `${employee.bank_name} · ${employee.bank_account ?? ""}` : t("common_not_set")} />
+        <Fact k="BPJS Kesehatan" v={employee.bpjs_kesehatan_no ?? t("common_not_set")} />
+        <Fact k="BPJS Ketenagakerjaan" v={employee.bpjs_ketenagakerjaan_no ?? t("common_not_set")} />
       </div>
       <section className="card card-pad">
-        <div style={{ fontWeight: 620, marginBottom: 6 }}>Compensation</div>
+        <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_compensation")}</div>
         {latestComp ? (
           <div className="detail-grid">
-            <Fact k="Effective from" v={formatDate(latestComp.effective_from)} />
-            <Fact k="Base salary" v={formatIdr(latestComp.base_salary)} />
-            <Fact k="Fixed allowances" v={formatIdr(latestComp.fixed_allowances)} />
-            <Fact k="Variable allowances" v={formatIdr(latestComp.variable_allowances)} />
+            <Fact k={t("common_effective_from")} v={formatDate(latestComp.effective_from)} />
+            <Fact k={t("people_base_salary")} v={formatIdr(latestComp.base_salary)} />
+            <Fact k={t("people_fixed_allowances")} v={formatIdr(latestComp.fixed_allowances)} />
+            <Fact k={t("people_variable_allowances")} v={formatIdr(latestComp.variable_allowances)} />
           </div>
         ) : (
-          <div className="small muted">No compensation recorded. Payroll will refuse to guess it.</div>
+          <div className="small muted">{t("people_no_compensation")}</div>
         )}
         <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={saveCompensation}>
-          <label className="small">Base (Rp)<input type="number" min="0" value={base} onChange={(event) => setBase(event.target.value)} placeholder="10000000" style={{ width: 130 }} required /></label>
-          <label className="small">Fixed (Rp)<input type="number" min="0" value={fixed} onChange={(event) => setFixed(event.target.value)} style={{ width: 110 }} /></label>
-          <label className="small">Variable (Rp)<input type="number" min="0" value={variable} onChange={(event) => setVariable(event.target.value)} style={{ width: 110 }} /></label>
-          <label className="small">Effective<input type="date" value={effective} onChange={(event) => setEffective(event.target.value)} required /></label>
-          <button className="btn sm" type="submit" disabled={busy}>Save compensation</button>
+          <label className="small">{t("people_base_rp")}<input type="number" min="0" value={base} onChange={(event) => setBase(event.target.value)} placeholder="10000000" style={{ width: 130 }} required /></label>
+          <label className="small">{t("people_fixed_rp")}<input type="number" min="0" value={fixed} onChange={(event) => setFixed(event.target.value)} style={{ width: 110 }} /></label>
+          <label className="small">{t("people_variable_rp")}<input type="number" min="0" value={variable} onChange={(event) => setVariable(event.target.value)} style={{ width: 110 }} /></label>
+          <label className="small">{t("common_effective")}<input type="date" value={effective} onChange={(event) => setEffective(event.target.value)} required /></label>
+          <button className="btn sm" type="submit" disabled={busy}>{t("people_save_compensation")}</button>
         </form>
       </section>
 
       <section className="card card-pad">
-        <div style={{ fontWeight: 620, marginBottom: 6 }}>Contracts</div>
+        <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_contracts")}</div>
         {(contracts.data ?? []).length === 0 ? (
-          <div className="small muted">No contract on file.</div>
+          <div className="small muted">{t("people_no_contract")}</div>
         ) : (
           <div className="grid" style={{ gap: 6 }}>
             {(contracts.data ?? []).map((contract) => (
               <div className="row" key={contract.id} style={{ gap: 8, flexWrap: "wrap" }}>
                 <span className="pill">{contract.kind.replaceAll("_", " ")}</span>
-                <span className="small">{formatDate(contract.start_date)} → {contract.end_date ? formatDate(contract.end_date) : "open"}</span>
+                <span className="small">{formatDate(contract.start_date)} → {contract.end_date ? formatDate(contract.end_date) : t("people_open_ended")}</span>
                 <StatusPill tone={contract.status === "active" ? "ok" : contract.status === "terminated" ? "bad" : "neutral"} label={contract.status} />
                 {contract.status === "active" ? (
-                  <button className="btn ghost sm" disabled={busy} onClick={() => terminateContract(contract)}>Terminate</button>
+                  <button className="btn ghost sm" disabled={busy} onClick={() => terminateContract(contract)}>{t("people_terminate")}</button>
                 ) : null}
               </div>
             ))}
           </div>
         )}
         <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={createContract}>
-          <label className="small">Kind
+          <label className="small">{t("people_contract_kind")}
             <select value={kind} onChange={(event) => setKind(event.target.value as Contract["kind"])}>
-              <option value="permanent">permanent</option>
-              <option value="fixed_term">fixed term</option>
-              <option value="probation">probation</option>
-              <option value="intern">intern</option>
+              <option value="permanent">{t("people_contract_permanent")}</option>
+              <option value="fixed_term">{t("people_contract_fixed_term")}</option>
+              <option value="probation">{t("people_contract_probation")}</option>
+              <option value="intern">{t("people_contract_intern")}</option>
             </select>
           </label>
-          <label className="small">Start<input type="date" value={start} onChange={(event) => setStart(event.target.value)} required /></label>
-          <label className="small">End<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
-          <button className="btn sm" type="submit" disabled={busy}>Add contract</button>
+          <label className="small">{t("common_start")}<input type="date" value={start} onChange={(event) => setStart(event.target.value)} required /></label>
+          <label className="small">{t("common_end")}<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
+          <button className="btn sm" type="submit" disabled={busy}>{t("people_add_contract")}</button>
         </form>
         {error ? <div className="small" style={{ color: "var(--danger)", marginTop: 6 }}>{error}</div> : null}
       </section>
 
       {(findings.data ?? []).length > 0 ? (
         <section className="card card-pad">
-          <div style={{ fontWeight: 620, marginBottom: 6 }}>Attendance this month</div>
+          <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_attendance_month")}</div>
           <ul className="small muted" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
             {findings.data!.map((finding, index) => (
               <li key={index}>{finding.detail}</li>
@@ -400,7 +454,7 @@ function Overview({ employee }: { employee: Employee }) {
       ) : null}
       {(health.data && (health.data.expiring.length > 0 || health.data.overdue_requests.length > 0)) ? (
         <section className="card card-pad">
-          <div style={{ fontWeight: 620, marginBottom: 6 }}>Documents need attention</div>
+          <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_documents_attention")}</div>
           <ul className="small muted" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
             {health.data.expiring.slice(0, 5).map((item) => (
               <li key={item}>{item}</li>
@@ -411,11 +465,37 @@ function Overview({ employee }: { employee: Employee }) {
           </ul>
         </section>
       ) : null}
+      <section className="card card-pad">
+        <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_loans")}</div>
+        {(loans.data ?? []).length === 0 ? (
+          <div className="small muted">{t("people_no_loan")}</div>
+        ) : (
+          <div className="grid" style={{ gap: 6 }}>
+            {(loans.data ?? []).map((loan) => (
+              <div className="row" key={loan.id} style={{ gap: 8, flexWrap: "wrap" }}>
+                <StatusPill tone={loan.status === "active" ? "warn" : "neutral"} label={loan.status} />
+                <span className="small">{t("people_loan_outstanding", { outstanding: formatIdr(loan.outstanding), principal: formatIdr(loan.principal) })}</span>
+                <span className="small muted">{t("people_loan_installment", { amount: formatIdr(loan.monthly_installment), date: formatDate(loan.start_date) })}</span>
+                {loan.status === "active" ? (
+                  <button className="btn ghost sm" disabled={busy} onClick={() => closeLoan(loan)}>{t("people_close_loan")}</button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+        <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={createLoan}>
+          <label className="small">{t("people_principal_rp")}<input type="number" min="1" value={loanPrincipal} onChange={(event) => setLoanPrincipal(event.target.value)} style={{ width: 120 }} required /></label>
+          <label className="small">{t("people_monthly_rp")}<input type="number" min="1" value={loanInstallment} onChange={(event) => setLoanInstallment(event.target.value)} style={{ width: 110 }} required /></label>
+          <label className="small">{t("common_start")}<input type="date" value={loanStart} onChange={(event) => setLoanStart(event.target.value)} required /></label>
+          <label className="small">{t("common_note")}<input value={loanNote} onChange={(event) => setLoanNote(event.target.value)} style={{ width: 160 }} /></label>
+          <button className="btn sm" type="submit" disabled={busy}>{t("people_add_loan")}</button>
+        </form>
+      </section>
+
       <div className="notice">
         <FileText size={15} />
         <div>
-          Documents, contracts, and compensation live on this record. None of them are visible to an
-          employee or manager, because this edition has no employee or manager login.
+          {t("people_overview_notice")}
         </div>
       </div>
     </div>
@@ -433,6 +513,7 @@ function OnboardingTab({
   onChange: () => Promise<void>;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const [busy, setBusy] = useState(false);
 
   async function start() {
@@ -465,12 +546,12 @@ function OnboardingTab({
     return (
       <div className="empty" style={{ padding: "34px 12px" }}>
         <div className="icon"><Check size={18} /></div>
-        <div style={{ fontWeight: 600, color: "var(--ink)" }}>No onboarding plan</div>
+        <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("people_no_onboarding")}</div>
         <div className="small" style={{ marginTop: 4, marginBottom: 12 }}>
-          Start a six-step plan for {employee.full_name} and chase the next required step.
+          {t("people_start_onboarding_body", { name: employee.full_name })}
         </div>
         <button className="btn primary" onClick={start} disabled={busy}>
-          <Plus size={15} /> Start onboarding
+          <Plus size={15} /> {t("people_start_onboarding")}
         </button>
       </div>
     );
@@ -482,7 +563,10 @@ function OnboardingTab({
         <div>
           <div style={{ fontWeight: 620 }}>{plan.template_name}</div>
           <div className="small muted">
-            {plan.steps.filter((step) => step.status === "done").length} of {plan.steps.length} steps complete
+            {t("people_steps_complete", {
+              done: plan.steps.filter((step) => step.status === "done").length,
+              total: plan.steps.length,
+            })}
           </div>
         </div>
         <StatusPill tone={plan.status === "completed" ? "ok" : "info"} label={plan.status.replaceAll("_", " ")} />
@@ -496,14 +580,14 @@ function OnboardingTab({
             className={`check ${step.status === "done" ? "done" : ""}`}
             onClick={() => (step.status === "done" ? undefined : complete(step.key))}
             disabled={busy || step.status === "done" || plan.status === "completed"}
-            aria-label={step.status === "done" ? `${step.title} complete` : `Mark ${step.title} complete`}
+            aria-label={step.status === "done" ? t("people_complete_label", { title: step.title }) : t("people_mark_complete", { title: step.title })}
           >
             {step.status === "done" ? <Check size={13} /> : null}
           </button>
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 550 }}>{step.title}</div>
             <div className="small muted">
-              {step.category} · {step.completed_by ? `completed by ${step.completed_by}` : "waiting on HR"}
+              {step.category} · {step.completed_by ? t("people_step_completed_by", { name: step.completed_by }) : t("people_step_waiting_hr")}
             </div>
           </div>
           <StatusPill tone={step.status === "done" ? "ok" : step.status === "skipped" ? "warn" : "neutral"} label={step.status} />
@@ -512,14 +596,23 @@ function OnboardingTab({
       {plan.status === "completed" ? (
         <div className="notice" style={{ marginTop: 12 }}>
           <Check size={15} />
-          <div>Onboarding complete. The completion and each step are on the audit chain.</div>
+          <div>{t("people_onboarding_complete")}</div>
         </div>
       ) : null}
     </div>
   );
 }
 
-function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: string | null) => void }) {
+function LeaveTab({
+  employee,
+  employees,
+  onError,
+}: {
+  employee: Employee;
+  employees: Employee[];
+  onError: (error: string | null) => void;
+}) {
+  const t = useT();
   const queryClient = useQueryClient();
   const [days, setDays] = useState("2");
   const [start, setStart] = useState(businessToday());
@@ -531,6 +624,7 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
   const [newTypeDays, setNewTypeDays] = useState("12");
   const [newTypePaid, setNewTypePaid] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [entitlementDays, setEntitlementDays] = useState("12");
 
   const year = Number(businessToday().slice(0, 4));
   const types = useQuery({ queryKey: ["leave-types"], queryFn: () => command<LeaveType[]>("list_leave_types") });
@@ -546,6 +640,11 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
   const employeeBalances = (balances.data ?? []).filter((balance) => balance.employee_id === employee.id);
   const employeeRequests = (requests.data ?? []).filter((request) => request.employee_id === employee.id);
   const effectiveType = leaveTypeId || types.data?.[0]?.id || "";
+  const effectiveQuota =
+    types.data?.find((type) => type.id === effectiveType)?.annual_quota_x2 ?? 24;
+  useEffect(() => {
+    setEntitlementDays(String(effectiveQuota / 2));
+  }, [effectiveQuota, effectiveType]);
 
   async function refresh() {
     await Promise.all([
@@ -561,9 +660,27 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
       employee_id: employee.id,
       leave_type_id: effectiveType,
       year,
-      days: 12,
+      days: Number(entitlementDays) || 0,
     });
     await refresh();
+  }
+
+  async function calculateWorkdays() {
+    setBusy(true);
+    onError(null);
+    try {
+      const x2 = await command<number>("leave_workdays", {
+        start,
+        end,
+        half_day_start: halfDay === "start" || halfDay === "single",
+        half_day_end: halfDay === "end" || halfDay === "single",
+      });
+      setDays(String(x2 / 2));
+    } catch (caught) {
+      onError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function record(event: React.FormEvent) {
@@ -611,7 +728,7 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
   async function decide(request: LeaveRequest, approve: boolean) {
     const note = approve
       ? "approved by HR"
-      : window.prompt("Why is this leave being rejected? (min 5 characters)") ?? "";
+      : window.prompt(t("people_leave_reject_prompt")) ?? "";
     if (!approve && note.trim().length < 5) return;
     setBusy(true);
     onError(null);
@@ -631,47 +748,59 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
 
   return (
     <div className="grid" style={{ gap: 18 }}>
+      <LeaveCalendarPanel />
       <section className="card card-pad">
-        <div style={{ fontWeight: 620 }}>Leave types</div>
-        <div className="small muted">A fresh install has none; create the company's leave categories first.</div>
+        <div style={{ fontWeight: 620 }}>{t("people_leave_types")}</div>
+        <div className="small muted">{t("people_leave_types_hint")}</div>
         <div className="row" style={{ gap: 8, flexWrap: "wrap", marginTop: 10 }}>
           {(types.data ?? []).map((type) => (
-            <span className="pill" key={type.id}>{type.name} · {type.annual_quota_x2 / 2} days · {type.paid === false ? "unpaid" : "paid"}</span>
+            <span className="pill" key={type.id}>{type.name} · {t("people_days_count", { count: type.annual_quota_x2 / 2 })} · {type.paid === false ? t("people_unpaid") : t("people_paid")}</span>
           ))}
         </div>
         <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }} onSubmit={createType}>
-          <input value={newType} onChange={(event) => setNewType(event.target.value)} placeholder="Leave type name" aria-label="New leave type name" style={{ flex: 1, minWidth: 180 }} />
-          <input type="number" min="1" max="365" value={newTypeDays} onChange={(event) => setNewTypeDays(event.target.value)} aria-label="Annual days" style={{ width: 90 }} />
+          <input value={newType} onChange={(event) => setNewType(event.target.value)} placeholder={t("people_leave_type_name")} aria-label={t("people_leave_type_name_aria")} style={{ flex: 1, minWidth: 180 }} />
+          <input type="number" min="1" max="365" value={newTypeDays} onChange={(event) => setNewTypeDays(event.target.value)} aria-label={t("people_annual_days_aria")} style={{ width: 90 }} />
           <label className="row small" style={{ gap: 6 }}>
             <input type="checkbox" checked={newTypePaid} onChange={(event) => setNewTypePaid(event.target.checked)} />
-            Paid
+            {t("people_paid_label")}
           </label>
-          <button className="btn sm" type="submit" disabled={busy || !newType.trim()}>Add type</button>
+          <button className="btn sm" type="submit" disabled={busy || !newType.trim()}>{t("people_add_type")}</button>
         </form>
       </section>
       <div>
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-          <div style={{ fontWeight: 620 }}>Balances · {year}</div>
+          <div style={{ fontWeight: 620 }}>{t("people_balances", { year })}</div>
           {employeeBalances.length === 0 ? (
-            <button className="btn sm" onClick={ensureEntitlement} disabled={!effectiveType || busy}>
-              Set 12-day entitlement
-            </button>
+            <div className="row" style={{ gap: 6 }}>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={entitlementDays}
+                onChange={(event) => setEntitlementDays(event.target.value)}
+                aria-label={t("people_entitlement_days_aria")}
+                style={{ width: 76 }}
+              />
+              <button className="btn sm" onClick={ensureEntitlement} disabled={!effectiveType || busy}>
+                {t("people_set_entitlement")}
+              </button>
+            </div>
           ) : null}
         </div>
         {employeeBalances.length === 0 ? (
-          <div className="small muted">No entitlement recorded for this year.</div>
+          <div className="small muted">{t("people_no_entitlement_year")}</div>
         ) : (
           <div className="grid three-col">
             {employeeBalances.map((balance) => {
               const type = (types.data ?? []).find((item) => item.id === balance.leave_type_id);
               return (
                 <div className="card card-pad" key={`${balance.leave_type_id}-${balance.year}`}>
-                  <div className="small muted">{type?.name ?? "Leave"}</div>
+                  <div className="small muted">{type?.name ?? t("people_leave_default")}</div>
                   <div style={{ fontSize: 24, fontWeight: 650, letterSpacing: "-0.03em" }}>
                     {formatDays(balance.entitled_x2 + balance.adjustment_x2 - balance.used_x2 - balance.pending_x2)}
                   </div>
                   <div className="small faint">
-                    {formatDays(balance.used_x2)} used · {formatDays(balance.pending_x2)} pending
+                    {t("people_used_pending", { used: formatDays(balance.used_x2), pending: formatDays(balance.pending_x2) })}
                   </div>
                 </div>
               );
@@ -682,48 +811,53 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
 
       <form onSubmit={record} className="grid" style={{ gap: 10 }}>
         <div className="row" style={{ justifyContent: "space-between" }}>
-          <div style={{ fontWeight: 620 }}>Record leave on behalf</div>
+          <div style={{ fontWeight: 620 }}>{t("people_record_leave_on_behalf")}</div>
           <CalendarDays size={15} className="faint" />
         </div>
         <div className="form-grid">
-          <Field label="Leave type">
+          <Field label={t("people_leave_type")}>
             <select value={effectiveType} onChange={(event) => setLeaveTypeId(event.target.value)} required>
               {(types.data ?? []).map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
             </select>
           </Field>
-          <Field label="Days">
-            <input type="number" step="0.5" min="0.5" value={days} onChange={(event) => setDays(event.target.value)} />
+          <Field label={t("people_days")} hint={t("people_days_hint")}>
+            <div className="row" style={{ gap: 6 }}>
+              <input type="number" step="0.5" min="0.5" value={days} onChange={(event) => setDays(event.target.value)} />
+              <button className="btn sm" type="button" onClick={calculateWorkdays} disabled={busy}>
+                {t("people_auto")}
+              </button>
+            </div>
           </Field>
-          <Field label="Start">
+          <Field label={t("common_start")}>
             <input type="date" value={start} onChange={(event) => setStart(event.target.value)} />
           </Field>
-          <Field label="End">
+          <Field label={t("common_end")}>
             <input type="date" value={end} onChange={(event) => setEnd(event.target.value)} />
           </Field>
-          <Field label="Reason" span>
-            <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Family event" required />
+          <Field label={t("common_reason")} span>
+            <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("people_reason_placeholder")} required />
           </Field>
-          <Field label="Half day">
+          <Field label={t("people_half_day")}>
             <select value={halfDay} onChange={(event) => setHalfDay(event.target.value as typeof halfDay)}>
-              <option value="none">Full day(s)</option>
-              <option value="single">Single half day</option>
-              <option value="start">Half day at start</option>
-              <option value="end">Half day at end</option>
+              <option value="none">{t("people_full_days")}</option>
+              <option value="single">{t("people_single_half")}</option>
+              <option value="start">{t("people_half_start")}</option>
+              <option value="end">{t("people_half_end")}</option>
             </select>
           </Field>
         </div>
         <div className="row">
           <button className="btn primary" type="submit" disabled={busy || !effectiveType || !reason}>
-            <Plus size={15} /> Record request
+            <Plus size={15} /> {t("people_record_request")}
           </button>
-          <span className="small faint">HR records and decides; there is no employee self-service login.</span>
+          <span className="small faint">{t("people_hr_decides")}</span>
         </div>
       </form>
 
       <div>
-        <div style={{ fontWeight: 620, marginBottom: 8 }}>Requests</div>
+        <div style={{ fontWeight: 620, marginBottom: 8 }}>{t("people_requests")}</div>
         {employeeRequests.length === 0 ? (
-          <div className="small muted">No leave recorded for {employee.full_name}.</div>
+          <div className="small muted">{t("people_no_leave_for", { name: employee.full_name })}</div>
         ) : (
           <div className="card">
             {employeeRequests.map((request) => (
@@ -739,8 +873,8 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
                 />
                 {request.status === "pending" ? (
                   <span className="row" style={{ gap: 6 }}>
-                    <button className="btn sm primary" onClick={() => decide(request, true)} disabled={busy}>Approve</button>
-                    <button className="btn sm" onClick={() => decide(request, false)} disabled={busy}>Reject</button>
+                    <button className="btn sm primary" onClick={() => decide(request, true)} disabled={busy}>{t("common_approve")}</button>
+                    <button className="btn sm" onClick={() => decide(request, false)} disabled={busy}>{t("common_reject")}</button>
                   </span>
                 ) : null}
               </div>
@@ -748,11 +882,127 @@ function LeaveTab({ employee, onError }: { employee: Employee; onError: (error: 
           </div>
         )}
       </div>
+      <div>
+        <div style={{ fontWeight: 620, marginBottom: 8 }}>{t("people_team_leave")}</div>
+        <div className="card">
+          {(requests.data ?? [])
+            .filter((request) => request.employee_id !== employee.id)
+            .slice(0, 25)
+            .map((request) => (
+              <div className="list-row" key={`team-${request.id}`}>
+                <span className="icon-box"><CalendarDays size={15} /></span>
+                <div className="grow">
+                  <div className="title">
+                    {employees.find((item) => item.id === request.employee_id)?.full_name ?? request.employee_id}
+                  </div>
+                  <div className="meta">
+                    {formatDate(request.start_date)} → {formatDate(request.end_date)} · {formatDays(request.days_x2)}
+                  </div>
+                </div>
+                <StatusPill
+                  tone={request.status === "approved" ? "ok" : request.status === "pending" ? "warn" : "bad"}
+                  label={request.status}
+                />
+              </div>
+            ))}
+          {(requests.data ?? []).filter((request) => request.employee_id !== employee.id).length === 0 ? (
+            <div className="card-pad small muted">{t("people_no_team_leave")}</div>
+          ) : null}
+        </div>
+      </div>
       <div className="notice">
         <ArrowRight size={15} />
-        <div>Approved leave reduces the balance and appears on the team calendar and audit chain.</div>
+        <div>{t("people_leave_notice")}</div>
       </div>
     </div>
+  );
+}
+
+function LeaveCalendarPanel() {
+  const t = useT();
+  const today = businessToday();
+  const [year, setYear] = useState(Number(today.slice(0, 4)));
+  const [month, setMonth] = useState(Number(today.slice(5, 7)));
+  const calendar = useQuery({
+    queryKey: ["leave-calendar", year, month],
+    queryFn: () => command<LeaveCalendar>("leave_calendar", { year, month }),
+  });
+  const data = calendar.data;
+  const shift = (delta: number) => {
+    const next = new Date(Date.UTC(year, month - 1 + delta, 1));
+    setYear(next.getUTCFullYear());
+    setMonth(next.getUTCMonth() + 1);
+  };
+  const leading = data?.days[0] ? (new Date(`${data.days[0].date}T00:00:00Z`).getUTCDay() + 6) % 7 : 0;
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>{t("people_leave_calendar")}</h2>
+        <span className="sub">
+          {data ? t("people_leave_calendar_meta", { approved: data.approved_requests, pending: data.pending_requests }) : t("loading")}
+        </span>
+        <div className="row" style={{ gap: 6, marginLeft: "auto" }}>
+          <button className="btn sm" type="button" onClick={() => shift(-1)} aria-label={t("people_prev_month")}>
+            <ChevronRight size={14} style={{ transform: "rotate(180deg)" }} />
+          </button>
+          <span className="small" style={{ minWidth: 120, textAlign: "center" }}>
+            {formatMonthYear(year, month)}
+          </span>
+          <button className="btn sm" type="button" onClick={() => shift(1)} aria-label={t("people_next_month")}>
+            <ChevronRight size={14} />
+          </button>
+        </div>
+      </div>
+      <div className="card-pad">
+        {calendar.isError ? <ErrorBox>{errorMessage(calendar.error)}</ErrorBox> : null}
+        <div className="leave-calendar" role="grid" aria-label={t("people_leave_calendar")}>
+          {[
+            t("people_weekday_mon"),
+            t("people_weekday_tue"),
+            t("people_weekday_wed"),
+            t("people_weekday_thu"),
+            t("people_weekday_fri"),
+            t("people_weekday_sat"),
+            t("people_weekday_sun"),
+          ].map((label) => (
+            <div className="leave-calendar-head" key={label} role="columnheader">{label}</div>
+          ))}
+          {Array.from({ length: leading }, (_, index) => (
+            <div key={`blank-${index}`} className="leave-calendar-blank" />
+          ))}
+          {(data?.days ?? []).map((day) => {
+            const entries = [...day.approved, ...day.pending];
+            return (
+              <div
+                key={day.date}
+                className={`leave-calendar-day ${day.working_day ? "" : "off"} ${day.holiday ? "holiday" : ""}`}
+                role="gridcell"
+                aria-label={`${day.date}${day.holiday ? `, ${day.holiday}` : ""}`}
+              >
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <span className="small" style={{ fontWeight: 600 }}>{Number(day.date.slice(8, 10))}</span>
+                  {day.holiday ? <span className="pill" style={{ fontSize: 10 }}>{t("people_holiday")}</span> : null}
+                </div>
+                {day.holiday ? <div className="leave-calendar-holiday">{day.holiday}</div> : null}
+                {entries.slice(0, 3).map((entry) => (
+                  <div
+                    key={`${entry.request_id}-${entry.status}`}
+                    className={`leave-chip ${entry.status}`}
+                    title={`${entry.employee_name} · ${entry.leave_type}${entry.half_day ? " (half day)" : ""}`}
+                  >
+                    {entry.employee_name.split(" ")[0]}
+                  </div>
+                ))}
+                {entries.length > 3 ? <div className="small muted">{t("people_more", { count: entries.length - 3 })}</div> : null}
+              </div>
+            );
+          })}
+        </div>
+        <div className="small faint" style={{ marginTop: 8 }}>
+          {t("people_leave_calendar_hint")}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -774,6 +1024,7 @@ function EditEmployeeDialog({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
+  const t = useT();
   const [fullName, setFullName] = useState(employee.full_name);
   const [employeeNo, setEmployeeNo] = useState(employee.employee_no);
   const [title, setTitle] = useState(employee.job_title);
@@ -836,47 +1087,47 @@ function EditEmployeeDialog({
 
   return (
     <Modal
-      title={`Edit ${employee.full_name}`}
-      subtitle="Correct contact, employment, payroll, and statutory identity fields. Every change is audited."
+      title={t("people_edit_title", { name: employee.full_name })}
+      subtitle={t("people_edit_subtitle")}
       onClose={onClose}
       wide
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn primary" form="edit-employee-form" type="submit" disabled={busy || !fullName || !title || (status === "exited" && !endDate)}>
-            {busy ? "Saving…" : "Save changes"}
+            {busy ? t("common_saving") : t("common_save_changes")}
           </button>
         </>
       }
     >
       <form id="edit-employee-form" className="form-grid" onSubmit={submit}>
-        <Field label="Employee number"><input value={employeeNo} onChange={(event) => setEmployeeNo(event.target.value)} required /></Field>
-        <Field label="Full name"><input value={fullName} onChange={(event) => setFullName(event.target.value)} required /></Field>
-        <Field label="Job title"><input value={title} onChange={(event) => setTitle(event.target.value)} required /></Field>
-        <Field label="Org unit"><input value={unit} onChange={(event) => setUnit(event.target.value)} required /></Field>
-        <Field label="Email"><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></Field>
-        <Field label="Phone"><input value={phone} onChange={(event) => setPhone(event.target.value)} /></Field>
-        <Field label="Status">
+        <Field label={t("common_employee_number")}><input value={employeeNo} onChange={(event) => setEmployeeNo(event.target.value)} required /></Field>
+        <Field label={t("people_full_name")}><input value={fullName} onChange={(event) => setFullName(event.target.value)} required /></Field>
+        <Field label={t("people_job_title")}><input value={title} onChange={(event) => setTitle(event.target.value)} required /></Field>
+        <Field label={t("common_department")}><input value={unit} onChange={(event) => setUnit(event.target.value)} required /></Field>
+        <Field label={t("people_email")}><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></Field>
+        <Field label={t("people_phone")}><input value={phone} onChange={(event) => setPhone(event.target.value)} /></Field>
+        <Field label={t("people_status")}>
           <select value={status} onChange={(event) => setStatus(event.target.value as Employee["status"])}>
-            <option value="active">active</option>
-            <option value="probation">probation</option>
-            <option value="notice">notice</option>
-            <option value="exited">exited</option>
+            <option value="active">{t("people_status_active")}</option>
+            <option value="probation">{t("people_status_probation")}</option>
+            <option value="notice">{t("people_status_notice")}</option>
+            <option value="exited">{t("people_status_exited")}</option>
           </select>
         </Field>
-        <Field label="Hire date"><input type="date" value={hireDate} onChange={(event) => setHireDate(event.target.value)} required /></Field>
-        <Field label="End date" hint="Required when the status is exited."><input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} /></Field>
-        <Field label="Birth date"><input type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} /></Field>
-        <Field label="PTKP status" hint="TK/0, K/1, K/2, …"><input value={ptkp} onChange={(event) => setPtkp(event.target.value)} /></Field>
-        <Field label="Dependents"><input type="number" min="0" max="3" value={dependents} onChange={(event) => setDependents(event.target.value)} /></Field>
-        <Field label="JKK risk class">
+        <Field label={t("people_fact_hire_date")}><input type="date" value={hireDate} onChange={(event) => setHireDate(event.target.value)} required /></Field>
+        <Field label={t("people_end_date")} hint={t("people_end_date_hint")}><input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} /></Field>
+        <Field label={t("people_birth_date")}><input type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} /></Field>
+        <Field label={t("people_ptkp_status")} hint={t("people_ptkp_hint")}><input value={ptkp} onChange={(event) => setPtkp(event.target.value)} /></Field>
+        <Field label={t("people_dependents_label")}><input type="number" min="0" max="3" value={dependents} onChange={(event) => setDependents(event.target.value)} /></Field>
+        <Field label={t("people_jkk_risk_class")}>
           <select value={jkk} onChange={(event) => setJkk(event.target.value)}>
-            {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>Class {value}</option>)}
+            {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{t("people_class", { value })}</option>)}
           </select>
         </Field>
-        <Field label="NPWP"><input value={npwp} onChange={(event) => setNpwp(event.target.value)} /></Field>
-        <Field label="Bank"><input value={bankName} onChange={(event) => setBankName(event.target.value)} /></Field>
-        <Field label="Bank account"><input value={bankAccount} onChange={(event) => setBankAccount(event.target.value)} /></Field>
+        <Field label={t("people_npwp")}><input value={npwp} onChange={(event) => setNpwp(event.target.value)} /></Field>
+        <Field label={t("people_bank")}><input value={bankName} onChange={(event) => setBankName(event.target.value)} /></Field>
+        <Field label={t("people_bank_account")}><input value={bankAccount} onChange={(event) => setBankAccount(event.target.value)} /></Field>
         <Field label="BPJS Kesehatan"><input value={bpjsKes} onChange={(event) => setBpjsKes(event.target.value)} /></Field>
         <Field label="BPJS Ketenagakerjaan"><input value={bpjsTk} onChange={(event) => setBpjsTk(event.target.value)} /></Field>
         {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}
@@ -892,6 +1143,7 @@ function CreateEmployeeDialog({
   onClose: () => void;
   onCreated: (employee: Employee) => Promise<void>;
 }) {
+  const t = useT();
   const [employeeNo, setEmployeeNo] = useState("E-003");
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
@@ -936,51 +1188,51 @@ function CreateEmployeeDialog({
 
   return (
     <Modal
-      title="Add an employee"
-      subtitle="The payroll profile is part of the record, so the first run does not guess."
+      title={t("people_create_title")}
+      subtitle={t("people_create_subtitle")}
       onClose={onClose}
       wide
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn primary" form="employee-form" type="submit" disabled={busy || !name || !title}>
-            {busy ? "Saving…" : "Create record"}
+            {busy ? t("common_saving") : t("people_create_record")}
             <ArrowRight size={15} />
           </button>
         </>
       }
     >
       <form id="employee-form" className="form-grid" onSubmit={submit}>
-        <Field label="Employee number">
+        <Field label={t("common_employee_number")}>
           <input value={employeeNo} onChange={(event) => setEmployeeNo(event.target.value)} required />
         </Field>
-        <Field label="Full name">
+        <Field label={t("people_full_name")}>
           <input value={name} onChange={(event) => setName(event.target.value)} required autoFocus />
         </Field>
-        <Field label="Job title">
+        <Field label={t("people_job_title")}>
           <input value={title} onChange={(event) => setTitle(event.target.value)} required />
         </Field>
-        <Field label="Org unit">
+        <Field label={t("common_department")}>
           <input value={unit} onChange={(event) => setUnit(event.target.value)} required />
         </Field>
-        <Field label="Email">
+        <Field label={t("people_email")}>
           <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
         </Field>
-        <Field label="Hire date">
+        <Field label={t("people_fact_hire_date")}>
           <input type="date" value={hireDate} onChange={(event) => setHireDate(event.target.value)} required />
         </Field>
-        <Field label="Dependents" hint="Used for PTKP and PPh 21.">
+        <Field label={t("people_dependents_label")} hint={t("people_dependents_hint")}>
           <input type="number" min="0" max="10" value={dependents} onChange={(event) => setDependents(event.target.value)} />
         </Field>
-        <Field label="BPJS JKK risk class" hint="Required before payroll can compute the employer share.">
+        <Field label={t("people_fact_jkk")} hint={t("people_jkk_hint")}>
           <select value={jkk} onChange={(event) => setJkk(event.target.value)}>
-            {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>Class {value}</option>)}
+            {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{t("people_class", { value })}</option>)}
           </select>
         </Field>
-        <Field label="Bank">
+        <Field label={t("people_bank")}>
           <input value={bankName} onChange={(event) => setBankName(event.target.value)} />
         </Field>
-        <Field label="Bank account">
+        <Field label={t("people_bank_account")}>
           <input value={bankAccount} onChange={(event) => setBankAccount(event.target.value)} />
         </Field>
         {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}

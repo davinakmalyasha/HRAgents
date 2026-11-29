@@ -87,10 +87,16 @@ At a glance:
 - **Proven:** deterministic scoring and payroll parity against the frozen Python
   oracle, encrypted database open/rekey/recovery, document encryption, audit
   chain, import slices, 1,000-line payroll computation, and service-level E2E.
-- **Partial:** batch CV intake, fully transactional write+audit, and some
-  growth/report polish remain incomplete.
+- **Partial:** accountant verification of the demo statutory tables, final-tax
+  treatment, some growth/report polish, and receipt atomicity remain incomplete.
+  Encrypted CV extraction, batch consent/scoring, CSV employee/attendance
+  import, offer-letter attestation, per-line payroll inputs, loans, annual
+  1721-A1 review, leave calendar, notifications,
+  audit anchoring, and the core hiring/leave/payroll receipts are covered by
+  tests.
 - **Absent by design:** employee/manager logins, candidate portal, SMTP auto-send,
-  bank files, e-sign, auto-update, and any phone-home.
+  bank files, qualified/third-party e-sign, auto-update, and any phone-home. The
+  offer acceptance is a local typed attestation, not a qualified e-signature.
 
 The repo does not claim live-model fairness, cost-per-application, or a signed
 installer. Those are open decisions, not shipped features.

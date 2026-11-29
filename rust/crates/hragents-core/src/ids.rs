@@ -76,6 +76,7 @@ id_type!(OnboardingPlanId, "ON");
 id_type!(LeaveRequestId, "L");
 id_type!(LeaveTypeId, "LT");
 id_type!(PayrollRunId, "R");
+id_type!(LoanId, "LN");
 id_type!(EvaluationId, "EV");
 id_type!(ConsentId, "CO");
 id_type!(ErasureRequestId, "ER");
