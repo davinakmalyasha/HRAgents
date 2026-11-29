@@ -10,6 +10,7 @@ use hragents_core::compliance::{
 use hragents_core::error::DomainError;
 use hragents_core::ids::OperatorId;
 use hragents_core::time::{BusinessDate, UtcInstant};
+use hragents_store::EFFECT_DELETE_DOCUMENTS;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RetentionDueItem {
@@ -54,10 +55,20 @@ impl AppService {
                 "tamper-evident evidence, never erased",
             ),
         ];
+        let existing_ids: std::collections::BTreeSet<String> = self
+            .store()
+            .list_retention_policies()?
+            .into_iter()
+            .map(|policy| policy.id)
+            .collect();
         let mut policies = Vec::new();
         for (record_type, months, action, basis) in defaults {
-            let policy = RetentionPolicy {
-                id: format!("retention-{record_type}"),
+            let id = format!("retention-{record_type}");
+            if existing_ids.contains(&id) {
+                continue;
+            }
+            policies.push(RetentionPolicy {
+                id,
                 record_type: record_type.into(),
                 retention_months: months,
                 action: match action {
@@ -67,18 +78,22 @@ impl AppService {
                 },
                 legal_basis: basis.into(),
                 active: true,
-            };
-            self.store_mut().save_retention_policy(&policy)?;
-            policies.push(policy);
+            });
         }
-        self.append_audit_pub(
+        let count = policies.len();
+        self.transact_audit(
             "retention.policies_seeded",
             "system",
             "retention",
-            serde_json::json!({"policies": policies.len()}),
+            serde_json::json!({"policies": count}),
             now,
-        )?;
-        Ok(policies)
+            |tx| {
+                for policy in &policies {
+                    tx.save_retention_policy(policy)?;
+                }
+                Ok(policies.clone())
+            },
+        )
     }
 
     pub fn list_retention_policies(&self) -> AppResult<Vec<RetentionPolicy>> {
@@ -111,29 +126,36 @@ impl AppService {
             created_by: operator_id,
             created_at: now,
         };
-        self.store_mut().save_retention_hold(&hold)?;
-        self.append_audit_pub(
+        let subject_label = subject_id.to_owned();
+        let reason_label = hold.reason.clone();
+        let id = hold.id.clone();
+        self.transact_audit(
             "retention.hold_created",
             "retention_hold",
-            &hold.id,
-            serde_json::json!({"subject_id": subject_id, "reason": hold.reason}),
+            &id,
+            serde_json::json!({"subject_id": subject_label, "reason": reason_label}),
             now,
-        )?;
-        Ok(hold)
+            |tx| {
+                tx.save_retention_hold(&hold)?;
+                Ok(hold.clone())
+            },
+        )
     }
 
     pub fn release_retention_hold(&mut self, hold_id: &str) -> AppResult<()> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
-        self.store_mut().delete_retention_hold(hold_id)?;
-        self.append_audit_pub(
+        self.transact_audit(
             "retention.hold_released",
             "retention_hold",
             hold_id,
             serde_json::json!({}),
             now,
-        )?;
-        Ok(())
+            |tx| {
+                tx.delete_retention_hold(hold_id)?;
+                Ok(())
+            },
+        )
     }
 
     pub fn list_retention_holds(&self) -> AppResult<Vec<RetentionHold>> {
@@ -173,11 +195,115 @@ impl AppService {
                         }
                     }
                 }
+                "employee_contact" => {
+                    for employee in self.store().list_employees()? {
+                        if employee.status != hragents_core::people::EmploymentStatus::Exited
+                            || employee.full_name.starts_with("Anonymized employee ")
+                        {
+                            continue;
+                        }
+                        let Some(end_date) = employee.end_date else {
+                            continue;
+                        };
+                        let due_on = policy.due_on(end_date);
+                        if due_on <= today {
+                            let blocked = holds.iter().any(|hold| {
+                                hold.subject_id == employee.id.to_string() && hold.blocks(today)
+                            });
+                            due.push(RetentionDueItem {
+                                record_type: policy.record_type.clone(),
+                                subject_type: "employee".into(),
+                                subject_id: employee.id.to_string(),
+                                subject_name: employee.full_name.clone(),
+                                record_created: end_date.to_string(),
+                                due_on: due_on.to_string(),
+                                action: format!("{:?}", policy.action).to_lowercase(),
+                                blocked_by_hold: blocked,
+                            });
+                        }
+                    }
+                }
                 _ => {}
             }
         }
         due.sort_by(|a, b| a.due_on.cmp(&b.due_on));
         Ok(due)
+    }
+
+    /// Execute the due candidate purge after a fresh reauth. Each subject is
+    /// purged through the same erasure lifecycle (request → approve → execute)
+    /// and audited individually; holds already block the sweep item.
+    pub fn purge_retention_due(&mut self, today: BusinessDate) -> AppResult<Vec<String>> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth_pub()?.operator_id;
+        let actor = self.actor()?;
+        let due = self.retention_sweep(today)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut purged = Vec::new();
+        for item in due {
+            if item.subject_type != "candidate"
+                || item.action != "purge"
+                || item.blocked_by_hold
+                || !seen.insert(item.subject_id.clone())
+            {
+                continue;
+            }
+            let mut request = ErasureRequest::new(
+                SubjectType::Candidate,
+                &item.subject_id,
+                &format!("retention policy due on {}", item.due_on),
+                now,
+            )?;
+            request.approve(operator_id, now)?;
+            let paths: Vec<String> = self
+                .store()
+                .list_documents(
+                    hragents_core::people::DocumentOwnerType::Candidate,
+                    &item.subject_id,
+                )?
+                .into_iter()
+                .filter_map(|document| self.store().document_path(document.id).ok())
+                .collect();
+            let request_id = request.id.to_string();
+            let document_count = paths.len();
+            let plan = self.store_mut().transact(|tx| {
+                let plan = tx.execute_erasure(&mut request, operator_id, None)?;
+                if !paths.is_empty() {
+                    tx.enqueue_effect(
+                        EFFECT_DELETE_DOCUMENTS,
+                        &serde_json::json!({
+                            "paths": paths,
+                            "request_id": request_id,
+                        }),
+                        now,
+                    )?;
+                }
+                tx.append_audit(
+                    &actor,
+                    "retention.purged",
+                    "candidate",
+                    &item.subject_id,
+                    serde_json::json!({
+                        "name": item.subject_name,
+                        "due_on": item.due_on,
+                        "record_type": item.record_type,
+                        "documents_queued": document_count,
+                        "purged": plan.purge,
+                        "retained": plan.retained,
+                        "reauth": true,
+                    }),
+                    now,
+                )?;
+                Ok(plan)
+            })?;
+            let _ = plan;
+            purged.push(item.subject_name);
+        }
+        if !purged.is_empty() {
+            let _ = self.store().vacuum();
+            let _ = self.drain_pending_effects(now);
+        }
+        Ok(purged)
     }
 
     // ------------------------------------------------------------------
@@ -193,15 +319,20 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let request = ErasureRequest::new(subject_type, subject_id, reason, now)?;
-        self.store_mut().save_erasure_request(&request)?;
-        self.append_audit_pub(
+        let subject_label = subject_id.to_owned();
+        let reason_label = request.reason.clone();
+        let id = request.id.to_string();
+        self.transact_audit(
             "erasure.requested",
             "erasure_request",
-            &request.id.to_string(),
-            serde_json::json!({"subject_id": subject_id, "reason": request.reason}),
+            &id,
+            serde_json::json!({"subject_id": subject_label, "reason": reason_label}),
             now,
-        )?;
-        Ok(request)
+            |tx| {
+                tx.save_erasure_request(&request)?;
+                Ok(request.clone())
+            },
+        )
     }
 
     fn erasure_request(
@@ -226,17 +357,25 @@ impl AppService {
         id: hragents_core::ids::ErasureRequestId,
     ) -> AppResult<ErasureRequest> {
         let now = UtcInstant::now();
-        let operator_id = self.require_reauth_pub()?.operator_id;
+        let (operator_id, actor) = {
+            let session = self.require_reauth_pub()?;
+            (session.operator_id, session.actor())
+        };
         let mut request = self.erasure_request(id)?;
         request.approve(operator_id, now)?;
-        self.store_mut().save_erasure_request(&request)?;
-        self.append_audit_pub(
-            "erasure.approved",
-            "erasure_request",
-            &request.id.to_string(),
-            serde_json::json!({"reauth": true}),
-            now,
-        )?;
+        let subject_id = request.id.to_string();
+        self.store_mut().transact(|tx| {
+            tx.save_erasure_request(&request)?;
+            tx.append_audit(
+                &actor,
+                "erasure.approved",
+                "erasure_request",
+                &subject_id,
+                serde_json::json!({"reauth": true}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(request)
     }
 
@@ -246,17 +385,25 @@ impl AppService {
         reason: &str,
     ) -> AppResult<ErasureRequest> {
         let now = UtcInstant::now();
-        let operator_id = self.require_active_pub()?.operator_id;
+        let (operator_id, actor) = {
+            let session = self.require_active_pub()?;
+            (session.operator_id, session.actor())
+        };
         let mut request = self.erasure_request(id)?;
         request.reject(operator_id, reason, now)?;
-        self.store_mut().save_erasure_request(&request)?;
-        self.append_audit_pub(
-            "erasure.rejected",
-            "erasure_request",
-            &request.id.to_string(),
-            serde_json::json!({"reason": reason}),
-            now,
-        )?;
+        let subject_id = request.id.to_string();
+        self.store_mut().transact(|tx| {
+            tx.save_erasure_request(&request)?;
+            tx.append_audit(
+                &actor,
+                "erasure.rejected",
+                "erasure_request",
+                &subject_id,
+                serde_json::json!({"reason": reason}),
+                now,
+            )?;
+            Ok(())
+        })?;
         Ok(request)
     }
 
@@ -268,7 +415,10 @@ impl AppService {
         id: hragents_core::ids::ErasureRequestId,
     ) -> AppResult<ErasureRequest> {
         let now = UtcInstant::now();
-        self.require_reauth_pub()?;
+        let (operator_id, actor) = {
+            let session = self.require_reauth_pub()?;
+            (session.operator_id, session.actor())
+        };
         let mut request = self.erasure_request(id)?;
         let today = BusinessDate::today();
         let hold = self
@@ -276,22 +426,119 @@ impl AppService {
             .list_retention_holds()?
             .into_iter()
             .find(|hold| hold.subject_id == request.subject_id && hold.blocks(today));
-        let plan = self
-            .store_mut()
-            .execute_erasure(&mut request, hold.as_ref())?;
-        self.append_audit_pub(
-            "erasure.executed",
-            "erasure_request",
-            &request.id.to_string(),
-            serde_json::json!({
-                "subject_id": request.subject_id,
-                "purged": plan.purge,
-                "retained": plan.retained,
-                "reauth": true,
-            }),
-            now,
-        )?;
+        // Collect document paths before the rows are deleted. The paths are
+        // queued in the same transaction as the purge; the drain deletes the
+        // encrypted blobs after commit and retries on the next unlock.
+        if request.subject_type == hragents_core::compliance::SubjectType::Employee {
+            let employee_id: hragents_core::ids::EmployeeId = request
+                .subject_id
+                .parse()
+                .map_err(|_| DomainError::validation("E_EMPLOYEE_ID", "invalid employee id"))?;
+            let employee = self.store().employee(employee_id)?;
+            let blockers = self.employee_retention_blockers(&employee)?;
+            if !blockers.is_empty() {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_EMPLOYEE_RETENTION_BLOCKED",
+                    blockers.join("; "),
+                )));
+            }
+        }
+        let owner_type = match request.subject_type {
+            hragents_core::compliance::SubjectType::Candidate => {
+                hragents_core::people::DocumentOwnerType::Candidate
+            }
+            hragents_core::compliance::SubjectType::Employee => {
+                hragents_core::people::DocumentOwnerType::Employee
+            }
+        };
+        let document_paths: Vec<String> = self
+            .store()
+            .list_documents(owner_type, &request.subject_id)?
+            .into_iter()
+            .filter_map(|document| self.store().document_path(document.id).ok())
+            .collect();
+        let document_count = document_paths.len();
+        let subject_id = request.subject_id.clone();
+        let request_id = request.id.to_string();
+        let plan = self.store_mut().transact(|tx| {
+            let plan = tx.execute_erasure(&mut request, operator_id, hold.as_ref())?;
+            if !document_paths.is_empty() {
+                tx.enqueue_effect(
+                    EFFECT_DELETE_DOCUMENTS,
+                    &serde_json::json!({
+                        "paths": document_paths,
+                        "request_id": request_id,
+                    }),
+                    now,
+                )?;
+            }
+            tx.append_audit(
+                &actor,
+                "erasure.executed",
+                "erasure_request",
+                &request_id,
+                serde_json::json!({
+                    "subject_id": subject_id,
+                    "purged": plan.purge,
+                    "retained": plan.retained,
+                    "documents_queued": document_count,
+                    "reauth": true,
+                }),
+                now,
+            )?;
+            Ok(plan)
+        })?;
+        let _ = plan;
+        let _ = self.store().vacuum();
+        let _ = self.drain_pending_effects(now);
         Ok(request)
+    }
+
+    /// Complete queued post-commit effects. Returns how many effects finished.
+    /// Blob paths are checked against the documents directory so a corrupted
+    /// outbox row cannot delete an arbitrary file.
+    pub fn drain_pending_effects(&mut self, now: UtcInstant) -> AppResult<usize> {
+        let effects = self.store().pending_effects()?;
+        let root = self
+            .documents_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.documents_dir.clone());
+        let mut completed = 0_usize;
+        for effect in effects {
+            if effect.kind != EFFECT_DELETE_DOCUMENTS {
+                continue;
+            }
+            let mut errors = Vec::new();
+            if let Some(paths) = effect
+                .payload
+                .get("paths")
+                .and_then(|value| value.as_array())
+            {
+                for path in paths.iter().filter_map(|value| value.as_str()) {
+                    let candidate = std::path::Path::new(path);
+                    let canonical = candidate
+                        .canonicalize()
+                        .unwrap_or_else(|_| candidate.to_path_buf());
+                    if !canonical.starts_with(&root) {
+                        errors.push(format!("{path}: outside the documents directory"));
+                        continue;
+                    }
+                    match std::fs::remove_file(candidate) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => errors.push(format!("{path}: {error}")),
+                    }
+                }
+            }
+            if errors.is_empty() {
+                self.store_mut().complete_effect(&effect.id, now)?;
+                completed += 1;
+            } else {
+                self.store_mut()
+                    .fail_effect(&effect.id, &errors.join("; "))?;
+            }
+        }
+        Ok(completed)
     }
 
     pub fn list_erasure_requests(&self) -> AppResult<Vec<ErasureRequest>> {
@@ -335,15 +582,19 @@ impl AppService {
             steps: Vec::new(),
             owner: operator_id,
         };
-        self.store_mut().save_breach(&incident)?;
-        self.append_audit_pub(
+        let id = incident.id.clone();
+        let title_label = incident.title.clone();
+        self.transact_audit(
             "breach.reported",
             "breach",
-            &incident.id,
-            serde_json::json!({"title": incident.title, "severity": format!("{severity:?}")}),
+            &id,
+            serde_json::json!({"title": title_label, "severity": format!("{severity:?}")}),
             now,
-        )?;
-        Ok(incident)
+            |tx| {
+                tx.save_breach(&incident)?;
+                Ok(incident.clone())
+            },
+        )
     }
 
     fn breach(&self, id: &str) -> AppResult<BreachIncident> {
@@ -364,15 +615,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut incident = self.breach(id)?;
         incident.contain(now, step)?;
-        self.store_mut().save_breach(&incident)?;
-        self.append_audit_pub(
+        let id = incident.id.clone();
+        self.transact_audit(
             "breach.contained",
             "breach",
-            &incident.id,
+            &id,
             serde_json::json!({"step": step}),
             now,
-        )?;
-        Ok(incident)
+            |tx| {
+                tx.save_breach(&incident)?;
+                Ok(incident.clone())
+            },
+        )
     }
 
     /// Mark the notifications sent (authority + affected people, outside the
@@ -392,15 +646,18 @@ impl AppService {
         }
         incident.status = hragents_core::compliance::BreachStatus::Notified;
         incident.notified_at = Some(now);
-        self.store_mut().save_breach(&incident)?;
-        self.append_audit_pub(
+        let id = incident.id.clone();
+        self.transact_audit(
             "breach.notified",
             "breach",
-            &incident.id,
+            &id,
             serde_json::json!({}),
             now,
-        )?;
-        Ok(incident)
+            |tx| {
+                tx.save_breach(&incident)?;
+                Ok(incident.clone())
+            },
+        )
     }
 
     pub fn close_breach(&mut self, id: &str) -> AppResult<BreachIncident> {
@@ -418,15 +675,18 @@ impl AppService {
             )));
         }
         incident.status = hragents_core::compliance::BreachStatus::Closed;
-        self.store_mut().save_breach(&incident)?;
-        self.append_audit_pub(
+        let id = incident.id.clone();
+        self.transact_audit(
             "breach.closed",
             "breach",
-            &incident.id,
+            &id,
             serde_json::json!({}),
             now,
-        )?;
-        Ok(incident)
+            |tx| {
+                tx.save_breach(&incident)?;
+                Ok(incident.clone())
+            },
+        )
     }
 
     pub fn list_breaches(&self) -> AppResult<Vec<BreachIncident>> {

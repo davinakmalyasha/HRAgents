@@ -49,6 +49,32 @@ export interface Employee {
   version: number;
 }
 
+export interface Compensation {
+  id: string;
+  employee_id: string;
+  effective_from: string;
+  base_salary: number;
+  fixed_allowances: number;
+  variable_allowances: number;
+  currency: string;
+  created_at: string;
+  created_by: string;
+}
+
+export type ContractKind = "permanent" | "fixed_term" | "probation" | "intern";
+export type ContractStatus = "draft" | "active" | "expired" | "terminated";
+
+export interface Contract {
+  id: string;
+  employee_id: string;
+  kind: ContractKind;
+  start_date: string;
+  end_date: string | null;
+  status: ContractStatus;
+  document_id: string | null;
+  created_at: string;
+}
+
 export interface OnboardingStep {
   key: string;
   title: string;
@@ -222,6 +248,8 @@ export interface Reminder {
   kind: string;
   title: string;
   detail: string;
+  code: string;
+  params: Record<string, string>;
   due_on: string | null;
   severity: ReminderSeverity;
   subject_type: string;
@@ -231,7 +259,7 @@ export interface Reminder {
 export interface TodayView {
   approvals: ApprovalRequest[];
   open_onboarding: string[];
-  expiring_documents: unknown[];
+  expiring_documents: Document[];
   recent_audit: AuditEntry[];
   headcount: number;
 }
@@ -243,6 +271,7 @@ export interface LeaveType {
   carry_over_max_x2: number;
   requires_attachment: boolean;
   active: boolean;
+  paid?: boolean;
 }
 
 export interface LeaveBalance {
@@ -293,12 +322,14 @@ export interface PayrollLine {
   allowances: Money;
   overtime_pay: Money;
   bonus: Money;
+  additional_allowance: Money;
   gross: Money;
   bpjs_kesehatan_employee: Money;
   bpjs_jht_employee: Money;
   bpjs_jp_employee: Money;
   pph21: Money;
   other_deductions: Money;
+  loan_deduction: Money;
   total_deductions: Money;
   net: Money;
   bpjs_kesehatan_employer: Money;
@@ -355,6 +386,7 @@ export interface PayrollRun {
   anomalies: PayrollAnomaly[];
   totals: PayrollTotals;
   rate_table_ids: string[];
+  operator_inputs: PayrollOperatorInput[];
   created_at: string;
   computed_at: string | null;
   approved_at: string | null;
@@ -372,6 +404,8 @@ export interface SearchHit {
   id: string;
   title: string;
   subtitle: string;
+  parent_kind?: string | null;
+  parent_id?: string | null;
 }
 
 export interface OperatorView {
@@ -383,6 +417,19 @@ export interface OperatorView {
   created_at: string;
 }
 
+export interface RateEntry {
+  key: string | null;
+  employee_share_bp: number;
+  employer_share_bp: number;
+  wage_cap: number | null;
+  flat_amount: number | null;
+  multiplier_bp: number | null;
+  lower_bound: number | null;
+  upper_bound: number | null;
+  hours_per_month: number | null;
+  note: string | null;
+}
+
 export interface RateTable {
   id: string;
   kind: string;
@@ -392,7 +439,7 @@ export interface RateTable {
   verified_by: string | null;
   verified_at: string | null;
   source_note: string | null;
-  entries: unknown[];
+  entries: RateEntry[];
 }
 
 export interface PayrollInput {
@@ -401,17 +448,120 @@ export interface PayrollInput {
   base_salary: Money;
   fixed_allowances: Money;
   variable_allowances: Money;
+  additional_allowance: Money;
   overtime_minutes: number;
   absence_days: number;
+  absence_half_days?: number;
   working_days: number;
   bonus: Money;
   other_deductions: Money;
   loan_deduction: Money;
   service_months: number;
+  thr_absence_proration?: boolean;
+  severance_pay: Money;
+  unused_leave_days_x2: number;
+  leave_payout_per_day: Money;
+  leave_payout_divisor_days: number;
+  thr_pph21_withhold: boolean;
+  note: string | null;
+}
+
+export interface PayrollPreviewLine {
+  input: PayrollInput;
+  employee_no: string;
+  job_title: string;
+  working_days: number;
+  eligible_workdays: number;
+  non_employed_workdays: number;
+  present_days: number;
+  paid_leave_x2: number;
+  unpaid_leave_x2: number;
+  missing_checkin_x2: number;
+  proposed_absence_x2: number;
+  proposed_overtime_minutes: number;
+  unused_leave_x2: number;
+  leave_payout_per_day: Money;
+  active_loan_id: string | null;
+  loan_outstanding: Money;
+  suggested_severance: Money;
+  requires_confirmation: boolean;
+  anomalies: string[];
+}
+
+export interface PayrollPreview {
+  period: string;
+  lines: PayrollPreviewLine[];
+  blocking: number;
+  requires_confirmation: boolean;
+  thr_policy: "no_absence_proration" | "prorate_by_absence";
+  thr_policy_confirmed: boolean;
+  thr_pph21_withhold: boolean;
+  thr_pph21_confirmed: boolean;
+  review_ready: boolean;
+  reviews: StatutoryReviewStatus[];
+}
+
+export interface PayrollOperatorInput {
+  employee_id: string | null;
+  bonus: Money;
+  additional_allowance: Money;
+  other_deductions: Money;
+  loan_deduction: Money;
+  loan_id: string | null;
   severance_pay: Money;
   unused_leave_days_x2: number;
   leave_payout_per_day: Money;
   note: string | null;
+}
+
+export interface PayrollDecision {
+  employee_id: string;
+  deduct_missing_checkin_x2: number;
+  approved_overtime_minutes: number;
+  bonus: number;
+  additional_allowance: number;
+  other_deductions: number;
+  loan_deduction: number;
+  loan_id: string | null;
+  severance_pay: number;
+  unused_leave_days_x2: number;
+  leave_payout_per_day: number;
+  leave_payout_divisor_days: number;
+  note: string;
+}
+
+export interface PayrollPeriodInfo {
+  period: string;
+  working_days: number;
+  holidays: { date: string; name: string }[];
+}
+
+export interface ImportTableOutcome {
+  table: string;
+  rows: number;
+  inserted: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface ImportOutcome {
+  source_hash: string;
+  committed: boolean;
+  tables: ImportTableOutcome[];
+  skipped_tables: { table: string; rows: number }[];
+  managers_linked: number;
+  managers_unresolved: number;
+  drafts_skipped: number;
+  non_final_skipped: number;
+  already_imported: boolean;
+}
+
+export interface ProviderCheckView {
+  ok: boolean;
+  code: string;
+  message: string;
+  latency_ms: number;
+  checked_at: string;
 }
 
 
@@ -546,6 +696,22 @@ export interface ScheduleProposal {
 
 export type OfferStatus = "draft" | "approved" | "sent" | "accepted" | "declined" | "expired";
 
+export interface AttendanceCsvOutcome {
+  imported: number;
+  errors: string[];
+}
+
+export interface EmployeeCsvOutcome {
+  imported: number;
+  errors: string[];
+}
+
+export interface CompanyProfileView {
+  legal_name: string;
+  npwp: string | null;
+  address: string | null;
+}
+
 export interface Offer {
   id: string;
   application_id: string;
@@ -555,6 +721,10 @@ export interface Offer {
   expires_on: string | null;
   status: OfferStatus;
   note: string | null;
+  letter_document_id: string | null;
+  signature_name: string | null;
+  signature_hash: string | null;
+  signed_at: string | null;
   created_at: string;
   decided_at: string | null;
 }
@@ -621,6 +791,61 @@ export interface RetentionDueItem {
   blocked_by_hold: boolean;
 }
 
+export interface EmployeeArchiveRecord {
+  id: string;
+  employee_id: string;
+  archive_name: string;
+  archive_sha256: string;
+  format_version: string;
+  created_at: string;
+  operator_id: string;
+}
+
+export interface EmployeeRetentionPreview {
+  employee_id: string;
+  employee_no: string;
+  employee_name: string;
+  end_date: string | null;
+  eligible: boolean;
+  block_reasons: string[];
+  documents: number;
+  payroll_runs: number;
+  audit_entries: number;
+  residual_pii: string[];
+}
+
+export interface AnonymizeEmployeeInput {
+  employee_id: string;
+  confirmation: string;
+  reason: string;
+}
+
+export interface ArchiveEmployeeInput {
+  employee_id: string;
+  path: string;
+  passphrase: string;
+  passphrase_confirmation: string;
+  confirmation: string;
+  reason: string;
+}
+
+export interface EmployeeRetentionResult {
+  employee: Employee;
+  archive: EmployeeArchiveRecord | null;
+  documents_queued: number;
+  residual_pii: string[];
+}
+
+export interface EmployeeArchiveVerification {
+  employee_id: string;
+  employee_name: string;
+  created_at: string;
+  documents: number;
+  payroll_runs: number;
+  audit_entries: number;
+  manifest_hash: string;
+}
+
 export type ErasureStatus = "pending" | "approved" | "rejected" | "completed" | "cancelled";
 
 export interface ErasureRequest {
@@ -665,6 +890,21 @@ export interface ConsentRecord {
   note: string | null;
 }
 
+export interface PolicyDocument {
+  slug: string;
+  title: string;
+  body: string;
+  effective_from: string | null;
+  owner: string | null;
+}
+
+export interface ProviderConfig {
+  provider: string;
+  base_url: string | null;
+  model: string;
+  api_key_env: string;
+}
+
 export interface RankedApplication {
   application_id: string;
   candidate_name: string;
@@ -675,6 +915,61 @@ export interface RankedApplication {
   has_evaluation: boolean;
 }
 
+export type ReviewSubjectKind = "rate_table" | "policy" | "payroll_run" | "annual_report";
+export type ReviewScope = "rate_table" | "thr_policy" | "final_settlement" | "annual_pph21";
+
+export interface StatutoryReview {
+  id: string;
+  subject_kind: ReviewSubjectKind;
+  subject_id: string;
+  content_hash: string;
+  reviewer_name: string;
+  reviewer_firm: string | null;
+  reviewer_reference: string;
+  reviewed_on: string;
+  scope: ReviewScope;
+  note: string | null;
+  created_at: string;
+  operator_id: string;
+}
+
+export interface StatutoryReviewStatus {
+  subject_kind: ReviewSubjectKind;
+  subject_id: string;
+  label: string;
+  content_hash: string;
+  verified: boolean | null;
+  reviewed: boolean;
+  reviewer_name: string | null;
+  reviewed_on: string | null;
+  detail: string | null;
+}
+
+export interface RecordStatutoryReviewInput {
+  subject_kind: ReviewSubjectKind;
+  subject_id: string;
+  scope: ReviewScope;
+  reviewer_name: string;
+  reviewer_firm: string | null;
+  reviewer_reference: string;
+  reviewed_on: string;
+  note: string | null;
+}
+
+export interface StatutoryPacketExport {
+  xlsx_path: string;
+  json_path: string;
+  packet_hash: string;
+  xlsx_bytes: number;
+  json_bytes: number;
+}
+
+export interface AnnualReportExport {
+  path: string;
+  report_hash: string;
+  bytes: number;
+}
+
 export interface PayrollReadiness {
   run_id: string;
   blocking: number;
@@ -682,6 +977,7 @@ export interface PayrollReadiness {
   lines: number;
   ready: boolean;
   sentences: string[];
+  reviews: StatutoryReviewStatus[];
 }
 
 export interface AttendanceFinding {
@@ -695,8 +991,15 @@ export interface DocumentHealth {
   overdue_requests: string[];
 }
 
+export interface BriefingItem {
+  code: string;
+  params: Record<string, string>;
+  text: string;
+}
+
 export interface DailyBriefing {
   sentences: string[];
+  items: BriefingItem[];
 }
 
 export interface PolicyHit {
@@ -711,4 +1014,130 @@ export interface AskResponse {
   citations: PolicyHit[];
   matched: boolean;
   provider_used: boolean;
+}
+
+export interface AskTurn {
+  question: string;
+  answer: string;
+  citations: PolicyHit[];
+  asked_at: string;
+  answered_at: string;
+}
+
+export interface ProviderConfigView {
+  provider: string;
+  base_url: string | null;
+  model: string;
+  api_key_env: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export type LoanStatus = "active" | "closed";
+
+export interface EmployeeLoan {
+  id: string;
+  employee_id: string;
+  principal: Money;
+  monthly_installment: Money;
+  outstanding: Money;
+  start_date: string;
+  status: LoanStatus;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LeaveCalendarEntry {
+  request_id: string;
+  employee_id: string;
+  employee_name: string;
+  leave_type: string;
+  paid: boolean;
+  status: "pending" | "approved" | "rejected" | "cancelled";
+  half_day: boolean;
+}
+
+export interface LeaveCalendarDay {
+  date: string;
+  working_day: boolean;
+  holiday: string | null;
+  approved: LeaveCalendarEntry[];
+  pending: LeaveCalendarEntry[];
+}
+
+export interface LeaveCalendar {
+  year: number;
+  month: number;
+  days: LeaveCalendarDay[];
+  approved_requests: number;
+  pending_requests: number;
+  approved_days_x2: number;
+  pending_days_x2: number;
+}
+
+export interface Notification {
+  id: string;
+  dedupe_key: string;
+  kind: string;
+  title: string;
+  detail: string;
+  code: string;
+  params: Record<string, string>;
+  due_on: string | null;
+  severity: "urgent" | "warning" | "info";
+  subject_type: string;
+  subject_id: string;
+  created_at: string;
+  read_at: string | null;
+  dismissed_at: string | null;
+}
+
+export interface AnnualTaxLine {
+  employee_id: string;
+  employee_name: string;
+  gross: Money;
+  employee_jht: Money;
+  employee_jp: Money;
+  occupational_allowance: Money;
+  ptkp: Money;
+  taxable: Money;
+  tax_due: Money;
+  withheld: Money;
+  over_withheld: Money;
+}
+
+export type AuditAnchorState =
+  | "ok"
+  | "missing"
+  | "file_only"
+  | "keychain_only"
+  | "mismatch"
+  | "invalid_mac"
+  | "truncated"
+  | "diverged"
+  | "unavailable";
+
+export interface AnchorSlotStatus {
+  state: "present" | "absent" | "unsupported" | "error";
+  detail: string;
+}
+
+export interface AuditAnchorStatus {
+  state: AuditAnchorState;
+  anchor_seq: number | null;
+  live_seq: number;
+  detail: string;
+  file: AnchorSlotStatus;
+  keychain: AnchorSlotStatus;
+  repairable: boolean;
+}
+
+export interface AnnualTaxReconciliation {
+  year: number;
+  lines: AnnualTaxLine[];
+  gross: Money;
+  withheld: Money;
+  tax_due: Money;
+  over_withheld: Money;
 }

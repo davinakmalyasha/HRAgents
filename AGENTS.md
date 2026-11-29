@@ -27,8 +27,9 @@ export PERL5LIB=/tmp/perllib MSYS2_ENV_CONV_EXCL=PERL5LIB PATH=/tmp/mkshim:$PATH
 cargo check -p hragents-desktop
 ```
 
-Design tokens are law: hex colors may only appear in the theme file
-(a guard test fails otherwise), and status colors always ship with icon + label.
+Design tokens are law: hex colours may only appear in the theme file for app
+code (`npm run check:tokens` enforces it); the pre-React shell in `index.html`
+is the documented exception, and status colours always ship with icon + label.
 
 ## Hard rules — never weaken these
 

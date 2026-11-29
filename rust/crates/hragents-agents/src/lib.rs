@@ -74,9 +74,42 @@ impl KeywordExtractor {
             .map(str::to_lowercase)
             .filter(|term| term.len() >= 3)
             .collect();
+        // Per-dimension vocabularies keep engineering calibrated; every other
+        // dimension falls back to generic action verbs so non-engineering CVs
+        // still produce evidence instead of a flat zero.
+        const GENERIC: &[&str] = &[
+            "built",
+            "led",
+            "managed",
+            "designed",
+            "delivered",
+            "improved",
+            "responsible",
+            "coordinated",
+            "trained",
+            "achieved",
+            "pengalaman",
+            "membuat",
+            "mengelola",
+            "memimpin",
+            "bertanggung",
+        ];
         keywords.extend(
             match dimension.key.as_str() {
-                "skills" => vec!["rust", "python", "sql", "typescript", "built", "engineer"],
+                "skills" => vec![
+                    "rust",
+                    "python",
+                    "sql",
+                    "typescript",
+                    "built",
+                    "engineer",
+                    "excel",
+                    "accounting",
+                    "nursing",
+                    "teaching",
+                    "selling",
+                    "design",
+                ],
                 "impact" => vec![
                     "led",
                     "reduced",
@@ -84,13 +117,58 @@ impl KeywordExtractor {
                     "shipped",
                     "latency",
                     "revenue",
+                    "improved",
+                    "saved",
+                    "grew",
+                    "meningkat",
                 ],
-                "systems" => vec!["designed", "architecture", "pipeline", "migration", "scale"],
-                _ => Vec::new(),
+                "systems" => vec![
+                    "designed",
+                    "architecture",
+                    "pipeline",
+                    "migration",
+                    "scale",
+                    "process",
+                    "system",
+                    "proses",
+                ],
+                "communication" => vec![
+                    "presented",
+                    "wrote",
+                    "negotiated",
+                    "client",
+                    "stakeholder",
+                    "komunikasi",
+                ],
+                "experience" => vec!["years", "experience", "worked", "pengalaman", "tahun"],
+                "education" => vec![
+                    "degree",
+                    "bachelor",
+                    "master",
+                    "diploma",
+                    "sarjana",
+                    "universitas",
+                    "school",
+                ],
+                "certification" => vec![
+                    "certified",
+                    "license",
+                    "sertifikasi",
+                    "lisensi",
+                    "credential",
+                ],
+                _ => GENERIC.to_vec(),
             }
             .into_iter()
             .map(str::to_owned),
         );
+        // Generic verbs apply to every dimension so a finance or nursing CV
+        // with action language still matches even when the rubric key is new.
+        for term in GENERIC {
+            if !keywords.contains(&term.to_string()) {
+                keywords.push(term.to_string());
+            }
+        }
         keywords.sort();
         keywords.dedup();
         keywords
@@ -300,5 +378,35 @@ mod tests {
         assert!(!unknown.matched);
         assert!(unknown.citations.is_empty());
         assert!(unknown.body.contains("will not guess"));
+    }
+
+    #[test]
+    fn generic_dimensions_score_non_engineering_cvs() {
+        let extractor = KeywordExtractor::new();
+        let request = ExtractionRequest {
+            document_text: "Mengelola pembukuan dan laporan keuangan selama 5 tahun. \
+                Membuat rekonsiliasi bank dan melatih dua staf junior."
+                .into(),
+            document_id: Some(DocumentId::new()),
+            dimensions: vec![
+                dimension("experience", "Experience"),
+                dimension("communication", "Communication"),
+            ],
+        };
+        let result = extractor.extract(&request).unwrap();
+        assert!(result.runs[0].dimension_scores["experience"] > 0);
+        assert!(!result.evidence.is_empty());
+    }
+
+    #[test]
+    fn finance_and_unknown_dimensions_do_not_flatline() {
+        let extractor = KeywordExtractor::new();
+        let request = ExtractionRequest {
+            document_text: "Managed monthly closing, delivered training, coordinated audit.".into(),
+            document_id: Some(DocumentId::new()),
+            dimensions: vec![dimension("leadership", "Leadership")],
+        };
+        let result = extractor.extract(&request).unwrap();
+        assert!(result.runs[0].dimension_scores["leadership"] > 0);
     }
 }

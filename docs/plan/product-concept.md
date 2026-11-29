@@ -1,6 +1,12 @@
 # Product Concept — HRAgents
 
-**Version:** 0.1.0 · **Status:** locked direction
+> **Superseded for the desktop edition (2026-11-01).** This page describes the
+> earlier web-first, multi-workspace product (Board/Queue/Chat, `web/` theme,
+> mobile layout). The current product is the local desktop cockpit in
+> [`desktop-migration/00-product-scope.md`](desktop-migration/00-product-scope.md).
+> Read this page for historical product reasoning only.
+
+**Version:** 0.1.0 · **Status:** historical
 **Audience:** the author (build decisions), contributors, and later the landing page.
 
 ---

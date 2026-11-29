@@ -90,10 +90,17 @@ fn tokenize(query: &str) -> BTreeSet<String> {
 
 fn best_excerpt(body: &str, terms: &BTreeSet<String>) -> String {
     let lower = body.to_lowercase();
+    // Lowercasing can change byte length (for example Turkish İ or a fancy
+    // Unicode fold). If it did, index arithmetic on `lower` cannot safely slice
+    // `body`; fall back to a character-safe prefix instead of panicking.
+    if lower.len() != body.len() {
+        return body.chars().take(240).collect();
+    }
     let mut best = 0_usize;
     let mut best_score = 0_usize;
     for (index, _) in lower.char_indices() {
-        let window = &lower[index..lower.len().min(index + 240)];
+        let end = floor_boundary(&lower, lower.len().min(index + 240));
+        let window = &lower[index..end];
         let score = terms
             .iter()
             .filter(|term| window.contains(term.as_str()))
@@ -103,8 +110,8 @@ fn best_excerpt(body: &str, terms: &BTreeSet<String>) -> String {
             best = index;
         }
     }
-    let start = best.saturating_sub(40);
-    let end = lower.len().min(start + 240);
+    let start = floor_boundary(body, best.saturating_sub(40));
+    let end = floor_boundary(body, body.len().min(start + 240));
     let mut excerpt = body[start..end].trim().to_owned();
     if start > 0 {
         excerpt.insert(0, '…');
@@ -113,6 +120,14 @@ fn best_excerpt(body: &str, terms: &BTreeSet<String>) -> String {
         excerpt.push('…');
     }
     excerpt
+}
+
+fn floor_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
 }
 
 const STOP_WORDS: &[&str] = &[
@@ -158,5 +173,25 @@ mod tests {
     #[test]
     fn no_match_returns_empty() {
         assert!(corpus().search("quantum entanglement", 3).is_empty());
+    }
+
+    #[test]
+    fn non_ascii_excerpt_never_panics() {
+        let corpus = PolicyCorpus::new(vec![PolicyDocument {
+            slug: "cuti".into(),
+            title: "Cuti tahunan".into(),
+            body: "Karyawan mendapat cuti tahunan 🏖️ dan tunjangan keluarga. \
+                   Pengajuan cuti dilakukan lewat HR paling lambat tiga hari sebelumnya."
+                .into(),
+            effective_from: None,
+            owner: Some("HR".into()),
+        }]);
+        for query in ["cuti", "tahunan", "keluarga"] {
+            let hits = corpus.search(query, 3);
+            assert!(!hits.is_empty(), "query {query:?} should match");
+            for hit in hits {
+                assert!(!hit.excerpt.is_empty());
+            }
+        }
     }
 }

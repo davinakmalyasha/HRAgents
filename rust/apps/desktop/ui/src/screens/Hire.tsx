@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -11,7 +11,8 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
-import { command, formatDate, shortRef } from "../api";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { bytesToBase64, command, formatDate, shortRef } from "../api";
 import { DocumentVault } from "./Documents";
 import { ConsentLine } from "./Compliance";
 import { FeedbackSection, MessageSection, OfferSection, ScheduleSection } from "./HireWorkflow";
@@ -25,8 +26,9 @@ import type {
   SessionView,
 } from "../types";
 import { ErrorBox, Field, Modal, ScoreBar, StatusPill } from "../components/ui";
+import { useT } from "../i18n";
 
-const DEMO_RUBRIC: Rubric = {
+const DEFAULT_RUBRIC: Rubric = {
   id: "backend-v1",
   name: "Backend Engineer",
   dimensions: [
@@ -37,6 +39,41 @@ const DEMO_RUBRIC: Rubric = {
   sigma_limit_bp: 500,
 };
 
+const RUBRIC_PRESETS: Rubric[] = [
+  DEFAULT_RUBRIC,
+  {
+    id: "finance-v1",
+    name: "Finance Staff",
+    dimensions: [
+      { key: "skills", label: "Accounting skills", weight_bp: 4000 },
+      { key: "experience", label: "Experience", weight_bp: 3000 },
+      { key: "communication", label: "Communication", weight_bp: 3000 },
+    ],
+    merit_floor_bp: 6000,
+    sigma_limit_bp: 500,
+  },
+  {
+    id: "general-v1",
+    name: "General Staff",
+    dimensions: [
+      { key: "experience", label: "Experience", weight_bp: 3500 },
+      { key: "skills", label: "Role skills", weight_bp: 3500 },
+      { key: "communication", label: "Communication", weight_bp: 3000 },
+    ],
+    merit_floor_bp: 6000,
+    sigma_limit_bp: 500,
+  },
+];
+
+function useJobRubric(jobId: string | null) {
+  const query = useQuery({
+    queryKey: ["job-rubric", jobId],
+    queryFn: () => command<Rubric | null>("job_rubric", { job_id: jobId }),
+    enabled: Boolean(jobId),
+  });
+  return { rubric: (query.data ?? DEFAULT_RUBRIC) as Rubric, isCustom: Boolean(query.data), refetch: query.refetch };
+}
+
 function stageTone(stage: Application["stage"]): "neutral" | "ok" | "warn" | "bad" | "info" {
   if (stage === "offer" || stage === "hired") return "ok";
   if (stage === "rejected" || stage === "withdrawn") return "bad";
@@ -44,12 +81,20 @@ function stageTone(stage: Application["stage"]): "neutral" | "ok" | "warn" | "ba
   return "neutral";
 }
 
-export function Hire({ session }: { session: SessionView }) {
+export function Hire({ session, focusId }: { session: SessionView; focusId?: string }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const [selectedApplication, setSelectedApplication] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [extractOpen, setExtractOpen] = useState(false);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [jobFilter, setJobFilter] = useState("");
+  const [jobOpen, setJobOpen] = useState(false);
+  const [jobTitle, setJobTitle] = useState("");
+  const [jobUnit, setJobUnit] = useState("Company");
+  const [stageBusy, setStageBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,10 +105,35 @@ export function Hire({ session }: { session: SessionView }) {
     queryFn: () => command<Application[]>("list_applications", { job_id: null }),
   });
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const pipeline = (applications.data ?? []).filter(
+    (application) => !jobFilter || application.job_id === jobFilter,
+  );
+  const rowVirtualizer = useVirtualizer({
+    count: pipeline.length,
+    getScrollElement: () => listRef.current,
+    estimateSize: () => 64,
+    overscan: 8,
+  });
+
   const activeApplication = useMemo(() => {
+    return pipeline.find((application) => application.id === selectedApplication) ?? pipeline[0] ?? null;
+  }, [pipeline, selectedApplication]);
+
+  useEffect(() => {
+    if (!focusId) return;
     const list = applications.data ?? [];
-    return list.find((application) => application.id === selectedApplication) ?? list[0] ?? null;
-  }, [applications.data, selectedApplication]);
+    const byApplication = list.find((application) => application.id === focusId);
+    const byCandidate = list.find((application) => application.candidate_id === focusId);
+    const target = byApplication ?? byCandidate;
+    if (target) setSelectedApplication(target.id);
+  }, [focusId, applications.data]);
+
+  const activeJob = useMemo(
+    () => (jobs.data ?? []).find((j) => j.id === activeApplication?.job_id) ?? (jobs.data ?? [])[0] ?? null,
+    [jobs.data, activeApplication],
+  );
+  const { rubric: activeRubric } = useJobRubric(activeJob?.id ?? null);
 
   const candidate = useMemo(
     () => (candidates.data ?? []).find((item) => item.id === activeApplication?.candidate_id) ?? null,
@@ -87,6 +157,27 @@ export function Hire({ session }: { session: SessionView }) {
   }
 
 
+  async function advanceStage(stage: string) {
+    if (!activeApplication || stage === activeApplication.stage) return;
+    setStageBusy(true);
+    setError(null);
+    try {
+      await command("advance_application", {
+        application_id: activeApplication.id,
+        stage,
+      });
+      await refresh();
+    } catch (caught) {
+      setError(
+        typeof caught === "object" && caught && "message" in caught
+          ? String((caught as { message: unknown }).message)
+          : String(caught),
+      );
+    } finally {
+      setStageBusy(false);
+    }
+  }
+
   async function createDefaultJob() {
     setBusy(true);
     try {
@@ -103,17 +194,23 @@ export function Hire({ session }: { session: SessionView }) {
     <>
       <div className="page-head">
         <div>
-          <h1>Hire</h1>
-          <p>One case file per candidate: CV, evidence, score, and a named decision.</p>
+          <h1>{t("nav_hire")}</h1>
+          <p>{t("hire_subtitle")}</p>
         </div>
         <div className="page-actions">
           {(jobs.data ?? []).length === 0 ? (
             <button className="btn" onClick={createDefaultJob} disabled={busy}>
-              <Briefcase size={15} /> Create first job
+              <Briefcase size={15} /> {t("hire_create_first_job")}
             </button>
           ) : null}
+          <button className="btn" onClick={() => setJobOpen(true)}>
+            <Briefcase size={15} /> {t("hire_new_job")}
+          </button>
           <button className="btn primary" onClick={() => setImportOpen(true)} disabled={(jobs.data ?? []).length === 0}>
-            <Upload size={15} /> Import CV
+            <Upload size={15} /> {t("hire_import_cv")}
+          </button>
+          <button className="btn" onClick={() => setBatchOpen(true)} disabled={(jobs.data ?? []).length === 0}>
+            {t("hire_batch_intake")}
           </button>
         </div>
       </div>
@@ -123,54 +220,93 @@ export function Hire({ session }: { session: SessionView }) {
       <div className="split">
         <section className="card" style={{ overflow: "hidden" }}>
           <div className="card-head">
-            <h2>Pipeline</h2>
-            <span className="sub">{(applications.data ?? []).length} candidate(s)</span>
+            <h2>{t("hire_pipeline")}</h2>
+            <span className="sub">{t("hire_candidates_count", { count: (applications.data ?? []).length })}</span>
           </div>
-          <div className="scroll-list">
-            {(applications.data ?? []).length === 0 ? (
+          <div className="scroll-list" ref={listRef} style={{ maxHeight: 520, overflow: "auto" }}>
+            {pipeline.length === 0 ? (
               <div className="empty">
                 <div className="icon"><FileSearch size={18} /></div>
-                <div style={{ fontWeight: 600, color: "var(--ink)" }}>No candidates yet</div>
-                <div className="small" style={{ marginTop: 4 }}>Import a CV to open the first case file.</div>
+                <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("hire_no_candidates")}</div>
+                <div className="small" style={{ marginTop: 4 }}>{t("hire_no_candidates_body")}</div>
               </div>
             ) : (
-              (applications.data ?? []).map((application) => {
-                const person = (candidates.data ?? []).find((item) => item.id === application.candidate_id);
-                const job = (jobs.data ?? []).find((item) => item.id === application.job_id);
-                return (
-                  <button
-                    key={application.id}
-                    className="list-row"
-                    style={{
-                      width: "100%",
-                      border: 0,
-                      borderBottom: "1px solid var(--line)",
-                      background: activeApplication?.id === application.id ? "var(--surface-muted)" : "transparent",
-                      textAlign: "left",
-                      cursor: "pointer",
-                    }}
-                    onClick={() => setSelectedApplication(application.id)}
-                  >
-                    <span className="icon-box">
-                      <span style={{ fontWeight: 700, fontSize: 12 }}>{person?.full_name.slice(0, 1) ?? "?"}</span>
-                    </span>
-                    <span className="grow">
-                      <span className="title" style={{ display: "block" }}>{person?.full_name ?? "Unknown candidate"}</span>
-                      <span className="meta" style={{ display: "block" }}>{job?.title ?? "—"} · {person?.source ?? ""}</span>
-                    </span>
-                    <StatusPill tone={stageTone(application.stage)} label={application.stage} />
-                  </button>
-                );
-              })
+              <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: "relative" }}>
+                {rowVirtualizer.getVirtualItems().map((virtual) => {
+                  const application = pipeline[virtual.index];
+                  if (!application) return null;
+                  const person = (candidates.data ?? []).find((item) => item.id === application.candidate_id);
+                  const job = (jobs.data ?? []).find((item) => item.id === application.job_id);
+                  const checked = compareIds.includes(application.id);
+                  return (
+                    <div
+                      key={application.id}
+                      className="list-row"
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        transform: `translateY(${virtual.start}px)`,
+                        borderBottom: "1px solid var(--line)",
+                        background: activeApplication?.id === application.id ? "var(--surface-muted)" : "var(--surface)",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => setCompareIds((cur) => checked ? cur.filter((id) => id !== application.id) : [...cur.slice(-2), application.id])}
+                        aria-label={t("hire_compare_aria", { name: person?.full_name ?? t("compliance_candidate") })}
+                        title={t("hire_compare_title")}
+                      />
+                      <button
+                        className="grow"
+                        style={{ border: 0, background: "transparent", textAlign: "left", cursor: "pointer", display: "flex", gap: 8, alignItems: "center", flex: 1 }}
+                        onClick={() => setSelectedApplication(application.id)}
+                      >
+                        <span className="icon-box">
+                          <span style={{ fontWeight: 700, fontSize: 12 }}>{person?.full_name.slice(0, 1) ?? "?"}</span>
+                        </span>
+                        <span className="grow">
+                          <span className="title" style={{ display: "block" }}>{person?.full_name ?? t("hire_unknown_candidate")}</span>
+                          <span className="meta" style={{ display: "block" }}>{job?.title ?? "—"} · {person?.source ?? ""}</span>
+                        </span>
+                        <StatusPill tone={stageTone(application.stage)} label={application.stage} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
           <div style={{ padding: 12, borderTop: "1px solid var(--line)" }}>
-            <div className="small faint">Open jobs</div>
+            <div className="small faint">{t("hire_open_jobs")}</div>
             <div className="row" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+              <button
+                className={`btn sm ${jobFilter ? "" : "primary"}`}
+                type="button"
+                onClick={() => setJobFilter("")}
+              >
+                {t("hire_all_jobs")}
+              </button>
               {(jobs.data ?? []).map((job) => (
-                <span className="pill" key={job.id}>{job.title}</span>
+                <button
+                  className={`btn sm ${jobFilter === job.id ? "primary" : ""}`}
+                  key={job.id}
+                  type="button"
+                  onClick={() => setJobFilter(job.id)}
+                >
+                  {job.title}
+                </button>
               ))}
             </div>
+            {activeJob ? (
+              <div className="row" style={{ marginTop: 8, gap: 6, alignItems: "center" }}>
+                <span className="small faint">{t("hire_rubric_summary", { name: activeRubric.name, floor: (activeRubric.merit_floor_bp / 100).toFixed(0) })}</span>
+                <RubricEditor job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
+              </div>
+            ) : null}
+            {compareIds.length >= 2 ? <ComparePanel applicationIds={compareIds} onClear={() => setCompareIds([])} /> : null}
           </div>
         </section>
 
@@ -184,21 +320,37 @@ export function Hire({ session }: { session: SessionView }) {
                       <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.03em" }}>{candidate.full_name}</h2>
                       <StatusPill
                         tone={candidate.consent === "granted" ? "ok" : candidate.consent === "withdrawn" ? "bad" : "warn"}
-                        label={`consent ${candidate.consent}`}
+                        label={t("hire_consent_status", { status: candidate.consent })}
                       />
                     </div>
-                    <div className="muted" style={{ marginTop: 3 }}>{candidate.headline ?? "Candidate"}</div>
+                    <div className="muted" style={{ marginTop: 3 }}>{candidate.headline ?? t("hire_candidate_fallback")}</div>
                     <div className="row small muted" style={{ gap: 14, marginTop: 9, flexWrap: "wrap" }}>
                       {candidate.email ? <span className="row" style={{ gap: 5 }}><Mail size={12} />{candidate.email}</span> : null}
                       {candidate.location ? <span className="row" style={{ gap: 5 }}><MapPin size={12} />{candidate.location}</span> : null}
-                      <span>Applied {formatDate(activeApplication.created_at)}</span>
+                      <span>{t("hire_applied", { date: formatDate(activeApplication.created_at) })}</span>
                     </div>
                   </div>
                   <div style={{ marginLeft: "auto", textAlign: "right" }}>
-                    <div className="faint small">Application</div>
+                    <div className="faint small">{t("hire_application")}</div>
                     <div className="mono">{shortRef(activeApplication.id, "A")}</div>
+                    <select
+                      aria-label={t("hire_application_stage")}
+                      value={activeApplication.stage}
+                      disabled={stageBusy || activeApplication.stage === "hired" || activeApplication.stage === "rejected" || activeApplication.stage === "withdrawn"}
+                      onChange={(event) => void advanceStage(event.target.value)}
+                      style={{ marginTop: 8, display: "block", width: "100%" }}
+                    >
+                      {(() => {
+                        const stages = ["imported", "screening", "review", "interview", "offer"];
+                        const index = stages.indexOf(activeApplication.stage);
+                        const options = index >= 0 ? stages.slice(index, index + 2) : [activeApplication.stage];
+                        return options.map((stage) => (
+                          <option key={stage} value={stage}>{stage}</option>
+                        ));
+                      })()}
+                    </select>
                     <button className="btn sm" style={{ marginTop: 8 }} onClick={() => setExtractOpen(true)} disabled={busy}>
-                      <Sparkles size={13} /> {evaluation.data ? "Re-run extraction" : "Extract & score"}
+                      <Sparkles size={13} /> {evaluation.data ? t("hire_reextract") : t("hire_extract")}
                     </button>
                   </div>
                 </div>
@@ -206,13 +358,18 @@ export function Hire({ session }: { session: SessionView }) {
 
               <div className="card-pad">
                 {evaluation.data ? (
-                  <EvaluationPanel evaluation={evaluation.data} />
+                  <>
+                    <EvaluationPanel
+                      evaluation={evaluation.data}
+                      meritFloorBp={activeRubric.merit_floor_bp}
+                    />
+                    <InterviewKit evaluation={evaluation.data} />
+                  </>
                 ) : (
                   <div className="notice" style={{ marginBottom: 14 }}>
                     <Sparkles size={15} />
                     <div>
-                      No evaluation yet. Run extraction to produce structured evidence and a deterministic score.
-                      The model never decides; the Rust scorer does.
+                      {t("hire_no_evaluation")}
                     </div>
                   </div>
                 )}
@@ -223,31 +380,31 @@ export function Hire({ session }: { session: SessionView }) {
                     onClick={() => setRejectOpen(true)}
                     disabled={activeApplication.stage === "rejected" || candidate.consent !== "granted"}
                   >
-                    <ShieldAlert size={15} /> Reject with reason
+                    <ShieldAlert size={15} /> {t("hire_reject")}
                   </button>
                   <button className="btn" onClick={() => document.getElementById("hire-schedule")?.scrollIntoView({ behavior: "smooth" })}>
-                    Schedule interview
+                    {t("hire_schedule")}
                   </button>
                   <button className="btn" onClick={() => document.getElementById("hire-messages")?.scrollIntoView({ behavior: "smooth" })}>
-                    Draft message
+                    {t("hire_draft_message")}
                   </button>
                   <span className="small faint" style={{ marginLeft: "auto" }}>
-                    Rejection above the merit floor needs re-authentication.
+                    {t("hire_reject_reauth")}
                   </span>
                 </div>
               </div>
 
               <div className="card-head" style={{ borderTop: "1px solid var(--line)" }}>
-                <h3>Consent and provenance</h3>
+                <h3>{t("hire_consent_provenance")}</h3>
               </div>
               <div className="card-pad detail-grid">
-                <Fact k="Source" v={candidate.source} />
+                <Fact k={t("common_source")} v={candidate.source} />
                 <div className="fact">
-                  <div className="k">Consent</div>
-                  <div className="v"><ConsentLine candidateId={candidate.id} consent={candidate.consent} /></div>
+                  <div className="k">{t("hire_consent")}</div>
+                  <div className="v"><ConsentLine candidateId={candidate.id} consent={candidate.consent} onChanged={refresh} /></div>
                 </div>
-                <Fact k="Candidate ref" v={shortRef(candidate.id, "C")} />
-                <Fact k="Documents" v={`${candidate.document_ids.length} attached`} />
+                <Fact k={t("hire_candidate_ref")} v={shortRef(candidate.id, "C")} />
+                <Fact k={t("nav_documents")} v={t("hire_documents_count", { count: candidate.document_ids.length })} />
               </div>
               <div className="card-pad grid" id="hire-schedule" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
                 <ScheduleSection application={activeApplication} onError={setError} />
@@ -269,14 +426,70 @@ export function Hire({ session }: { session: SessionView }) {
           ) : (
             <div className="empty" style={{ padding: "70px 24px" }}>
               <div className="icon"><FileSearch size={18} /></div>
-              <div style={{ fontWeight: 600, color: "var(--ink)" }}>Open a case file</div>
+              <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("hire_open_case")}</div>
               <div className="small" style={{ marginTop: 4 }}>
-                Import a CV or select a candidate to see evidence, score, and next actions.
+                {t("hire_open_case_body")}
               </div>
             </div>
           )}
         </section>
       </div>
+
+      {jobOpen ? (
+        <Modal
+          title={t("hire_create_job_title")}
+          subtitle={t("hire_create_job_subtitle")}
+          onClose={() => setJobOpen(false)}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={() => setJobOpen(false)}>{t("cancel")}</button>
+              <button
+                className="btn primary"
+                form="job-form"
+                type="submit"
+                disabled={busy || !jobTitle.trim()}
+              >
+                {busy ? t("hire_creating") : t("hire_create_job")}
+              </button>
+            </>
+          }
+        >
+          <form
+            id="job-form"
+            className="grid"
+            style={{ gap: 10 }}
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setBusy(true);
+              setError(null);
+              try {
+                await command("create_job", {
+                  title: jobTitle.trim(),
+                  org_unit: jobUnit.trim() || "Company",
+                });
+                setJobOpen(false);
+                setJobTitle("");
+                await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+              } catch (caught) {
+                setError(
+                  typeof caught === "object" && caught && "message" in caught
+                    ? String((caught as { message: unknown }).message)
+                    : String(caught),
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Field label={t("hire_job_title")}>
+              <input value={jobTitle} onChange={(event) => setJobTitle(event.target.value)} required autoFocus />
+            </Field>
+            <Field label={t("hire_org_unit")}>
+              <input value={jobUnit} onChange={(event) => setJobUnit(event.target.value)} />
+            </Field>
+          </form>
+        </Modal>
+      ) : null}
 
       {importOpen ? (
         <ImportDialog
@@ -290,10 +503,19 @@ export function Hire({ session }: { session: SessionView }) {
         />
       ) : null}
 
+      {batchOpen ? (
+        <BatchDialog
+          jobs={jobs.data ?? []}
+          onClose={() => setBatchOpen(false)}
+          onDone={refresh}
+        />
+      ) : null}
+
       {extractOpen && activeApplication ? (
         <ExtractDialog
           applicationId={activeApplication.id}
           candidateId={candidate?.id ?? activeApplication.candidate_id}
+          rubric={activeRubric}
           onClose={() => setExtractOpen(false)}
           onScored={async () => {
             setExtractOpen(false);
@@ -318,8 +540,16 @@ export function Hire({ session }: { session: SessionView }) {
   );
 }
 
-function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
+function EvaluationPanel({
+  evaluation,
+  meritFloorBp,
+}: {
+  evaluation: Evaluation;
+  meritFloorBp: number;
+}) {
+  const t = useT();
   const score = evaluation.overall_bp / 100;
+  const floor = meritFloorBp / 100;
   const sigma = evaluation.sigma_bp / 100;
   return (
     <div className="grid" style={{ gap: 14 }}>
@@ -329,13 +559,16 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
           <span className="pct">%</span>
         </div>
         <div style={{ paddingBottom: 6 }}>
-          <StatusPill tone={score >= 60 ? "ok" : "warn"} label={score >= 60 ? "above merit floor" : "human review"} />
+          <StatusPill
+            tone={score >= floor ? "ok" : "warn"}
+            label={score >= floor ? t("hire_eval_above", { floor: floor.toFixed(0) }) : t("hire_eval_review", { floor: floor.toFixed(0) })}
+          />
           <div className="small muted" style={{ marginTop: 4 }}>
-            σ {sigma.toFixed(1)}% across {evaluation.runs} extraction run(s)
+            {t("hire_sigma", { sigma: sigma.toFixed(1), count: evaluation.runs })}
           </div>
         </div>
         <div style={{ marginLeft: "auto", textAlign: "right" }} className="small muted">
-          rubric {evaluation.rubric_id}
+          {t("hire_rubric_id", { id: evaluation.rubric_id })}
           <div className="mono faint">{evaluation.id.slice(0, 8)}</div>
         </div>
       </div>
@@ -347,18 +580,18 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
               <span style={{ fontWeight: 600 }}>{key.replaceAll("_", " ")}</span>
               <span className="muted">{(value / 100).toFixed(1)}%</span>
             </div>
-            <ScoreBar value={value} />
+            <ScoreBar value={value} label={key.replaceAll("_", " ")} />
           </div>
         ))}
       </div>
 
       <div>
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-          <div style={{ fontWeight: 600 }}>Evidence</div>
-          <span className="pill">{evaluation.evidence.length} excerpt(s)</span>
+          <div style={{ fontWeight: 600 }}>{t("hire_evidence")}</div>
+          <span className="pill">{t("hire_excerpts", { count: evaluation.evidence.length })}</span>
         </div>
         {evaluation.evidence.length === 0 ? (
-          <div className="small muted">No evidence was recorded. The evaluation carries a missing-evidence flag.</div>
+          <div className="small muted">{t("hire_no_evidence")}</div>
         ) : (
           <div className="grid" style={{ gap: 8 }}>
             {evaluation.evidence.map((item) => (
@@ -373,7 +606,11 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
                 }}
               >
                 <div className="small" style={{ color: "var(--ink-soft)", fontWeight: 600 }}>
-                  {item.dimension} · page {item.page ?? "—"} · confidence {(item.confidence_bp / 100).toFixed(0)}%
+                  {t("hire_evidence_meta", {
+                    dimension: item.dimension,
+                    page: item.page ?? "—",
+                    confidence: (item.confidence_bp / 100).toFixed(0),
+                  })}
                 </div>
                 <div style={{ marginTop: 3 }}>“{item.quote}”</div>
               </blockquote>
@@ -382,7 +619,7 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
         )}
         {evaluation.flags.length > 0 ? (
           <div className="row small" style={{ marginTop: 8, gap: 6, color: "var(--warning)" }}>
-            <ShieldAlert size={13} /> Flags: {evaluation.flags.join(", ")}
+            <ShieldAlert size={13} /> {t("hire_flags", { flags: evaluation.flags.join(", ") })}
           </div>
         ) : null}
       </div>
@@ -390,8 +627,201 @@ function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
   );
 }
 
-function Fact({ k, v }: { k: string; v: string }) {
+interface BatchOutcome {
+  batch_id: string;
+  imported: number;
+  duplicates: number;
+  failed: number;
+  items: {
+    filename: string;
+    status: string;
+    candidate_id?: string | null;
+    application_id?: string | null;
+    document_id?: string | null;
+    error_detail?: string | null;
+  }[];
+}
+
+interface BatchScoreOutcome {
+  scored: number;
+  skipped_no_consent: number;
+  failed: number;
+}
+
+function BatchDialog({
+  jobs,
+  onClose,
+  onDone,
+}: {
+  jobs: Job[];
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const t = useT();
+  const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
+  const [files, setFiles] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<BatchOutcome | null>(null);
+  const [scoreOutcome, setScoreOutcome] = useState<BatchScoreOutcome | null>(null);
+  const [scoring, setScoring] = useState(false);
+  const [progress, setProgress] = useState<{
+    file: number;
+    files: number;
+    bytes: number;
+    totalBytes: number;
+  } | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (files.length === 0 || !jobId) return;
+    setBusy(true);
+    setError(null);
+    setOutcome(null);
+    setScoreOutcome(null);
+    const selected = files.slice(0, 100);
+    const totalBytes = selected.reduce((sum, file) => sum + file.size, 0);
+    let batchId: string | null = null;
+    try {
+      batchId = await command<string>("begin_import_batch", {
+        job_id: jobId,
+        files: selected.map((file) => ({
+          filename: file.name,
+          mime_type: file.type || "application/octet-stream",
+          size_bytes: file.size,
+        })),
+      });
+      let completedBytes = 0;
+      for (let index = 0; index < selected.length; index += 1) {
+        const file = selected[index];
+        const buffer = new Uint8Array(await file.arrayBuffer());
+        const chunkSize = 1024 * 1024;
+        for (let offset = 0; offset < buffer.length; offset += chunkSize) {
+          const end = Math.min(offset + chunkSize, buffer.length);
+          const chunk = buffer.subarray(offset, end);
+          await command("stage_import_batch_chunk", {
+            batch_id: batchId,
+            position: index,
+            offset,
+            chunk_base64: bytesToBase64(chunk),
+            last: end >= buffer.length,
+          });
+          setProgress({
+            file: index + 1,
+            files: selected.length,
+            bytes: completedBytes + end,
+            totalBytes,
+          });
+        }
+        completedBytes += buffer.length;
+      }
+      const result = await command<BatchOutcome>("commit_import_batch", {
+        batch_id: batchId,
+      });
+      setOutcome(result);
+      await onDone();
+    } catch (caught) {
+      if (batchId) {
+        await command("cancel_import_batch", { batch_id: batchId }).catch(() => undefined);
+      }
+      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+    } finally {
+      setProgress(null);
+      setBusy(false);
+    }
+  }
+
+  async function scoreBatch() {
+    if (!outcome) return;
+    setScoring(true);
+    setError(null);
+    try {
+      await command<number>("grant_batch_consent", { batch_id: outcome.batch_id });
+      const scored = await command<BatchScoreOutcome>("score_import_batch", {
+        batch_id: outcome.batch_id,
+      });
+      setScoreOutcome(scored);
+      await onDone();
+    } catch (caught) {
+      setError(
+        typeof caught === "object" && caught && "message" in caught
+          ? String((caught as { message: unknown }).message)
+          : String(caught),
+      );
+    } finally {
+      setScoring(false);
+    }
+  }
+
   return (
+    <Modal
+      title={t("hire_batch_title")}
+      subtitle={t("hire_batch_subtitle")}
+      onClose={onClose}
+      wide
+    >
+      <form onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <Field label={t("common_job")}>
+          <select value={jobId} onChange={(event) => setJobId(event.target.value)} required>
+            {jobs.map((job) => <option key={job.id} value={job.id}>{job.title}</option>)}
+          </select>
+        </Field>
+        <Field label={t("hire_cv_files")} hint={t("hire_cv_hint")}>
+          <input
+            type="file"
+            multiple
+            accept=".pdf,.docx,.txt"
+            onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
+            required
+          />
+        </Field>
+        <div className="small muted">{t("hire_files_selected", { count: files.length })}</div>
+        {progress ? (
+          <div className="small muted">
+            {t("hire_uploading", {
+              current: progress.file,
+              total: progress.files,
+              done: (progress.bytes / 1024 / 1024).toFixed(1),
+              size: (progress.totalBytes / 1024 / 1024).toFixed(1),
+            })}
+          </div>
+        ) : null}
+        {outcome ? (
+          <div className="notice">
+            <CheckCircle2 size={15} />
+            <div>
+              {t("hire_imported_summary", { imported: outcome.imported, duplicates: outcome.duplicates, failed: outcome.failed })}
+              {outcome.items.filter((item) => item.status !== "imported").map((item) => (
+                <div key={item.filename} className="small" style={{ marginTop: 4 }}>
+                  {item.filename}: {item.status}{item.error_detail ? ` — ${item.error_detail}` : ""}
+                </div>
+              ))}
+              {outcome.imported > 0 ? (
+                <button className="btn sm primary" type="button" disabled={scoring} onClick={scoreBatch} style={{ marginTop: 8 }}>
+                  {scoring ? t("hire_scoring") : t("hire_grant_score", { count: outcome.imported })}
+                </button>
+              ) : null}
+              {scoreOutcome ? (
+                <div className="small" style={{ marginTop: 6 }}>
+                  {t("hire_scored_summary", { scored: scoreOutcome.scored, skipped: scoreOutcome.skipped_no_consent, failed: scoreOutcome.failed })}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+        <div className="row">
+          <button className="btn" type="button" onClick={onClose}>{t("close")}</button>
+          <button className="btn primary" type="submit" disabled={busy || files.length === 0 || !jobId} style={{ marginLeft: "auto" }}>
+            {busy ? t("hire_importing") : t("hire_import_n", { count: files.length })}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function Fact({ k, v }: { k: string; v: string }) {  return (
     <div className="fact">
       <div className="k">{k}</div>
       <div className="v">{v}</div>
@@ -408,12 +838,13 @@ function ImportDialog({
   onClose: () => void;
   onImported: (application: Application) => Promise<void>;
 }) {
+  const t = useT();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [headline, setHeadline] = useState("");
   const [source, setSource] = useState("LinkedIn");
   const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
-  const [consent, setConsent] = useState<Candidate["consent"]>("granted");
+  const [consent, setConsent] = useState<Candidate["consent"]>("pending");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -444,53 +875,53 @@ function ImportDialog({
 
   return (
     <Modal
-      title="Import a candidate"
-      subtitle="Create the profile and open a case file. CV text extraction follows in the same case."
+      title={t("hire_import_title")}
+      subtitle={t("hire_import_subtitle")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn primary" form="import-form" type="submit" disabled={busy || !name || !jobId}>
-            {busy ? "Importing…" : "Import and open"}
+            {busy ? t("hire_importing") : t("hire_import_and_open")}
             <ArrowRight size={15} />
           </button>
         </>
       }
     >
       <form id="import-form" onSubmit={submit} className="form-grid">
-        <Field label="Full name">
+        <Field label={t("hire_full_name")}>
           <input value={name} onChange={(event) => setName(event.target.value)} required autoFocus />
         </Field>
-        <Field label="Email">
+        <Field label={t("people_email")}>
           <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
         </Field>
-        <Field label="Headline">
-          <input value={headline} onChange={(event) => setHeadline(event.target.value)} placeholder="Backend engineer · 6 years" />
+        <Field label={t("hire_headline")}>
+          <input value={headline} onChange={(event) => setHeadline(event.target.value)} placeholder={t("hire_headline_placeholder")} />
         </Field>
-        <Field label="Source">
+        <Field label={t("common_source")}>
           <select value={source} onChange={(event) => setSource(event.target.value)}>
             <option>LinkedIn</option>
-            <option>Referral</option>
-            <option>Job board</option>
-            <option>Manual</option>
+            <option value="Referral">{t("hire_source_referral")}</option>
+            <option value="Job board">{t("hire_source_job_board")}</option>
+            <option value="Manual">{t("hire_source_manual")}</option>
           </select>
         </Field>
-        <Field label="Job">
+        <Field label={t("common_job")}>
           <select value={jobId} onChange={(event) => setJobId(event.target.value)} required>
             {jobs.map((job) => <option key={job.id} value={job.id}>{job.title}</option>)}
           </select>
         </Field>
-        <Field label="Consent" hint="Processing and messaging are blocked until consent is granted.">
+        <Field label={t("hire_consent")} hint={t("hire_consent_hint")}>
           <select value={consent} onChange={(event) => setConsent(event.target.value as Candidate["consent"])}>
-            <option value="granted">Granted</option>
-            <option value="pending">Pending</option>
-            <option value="withdrawn">Withdrawn</option>
+            <option value="pending">{t("hire_consent_pending")}</option>
+            <option value="granted">{t("hire_consent_granted")}</option>
+            <option value="withdrawn">{t("hire_consent_withdrawn")}</option>
           </select>
         </Field>
         <div className="span-2">
           <div className="notice">
             <CheckCircle2 size={15} />
-            <div>No auto-rejection. This import creates a case file; every decision stays with you.</div>
+            <div>{t("hire_no_auto")}</div>
           </div>
         </div>
         {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}
@@ -512,6 +943,7 @@ function RejectDialog({
   onClose: () => void;
   onRejected: () => Promise<void>;
 }) {
+  const t = useT();
   const [reason, setReason] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -523,6 +955,17 @@ function RejectDialog({
     setError(null);
     try {
       await command("reauth", { password });
+      const approval = await command<{ id: string } | null>("request_rejection_override", {
+        application_id: applicationId,
+        reason,
+      });
+      if (approval) {
+        await command("decide_approval", {
+          approval_id: approval.id,
+          approve: true,
+          note: `Rejection sign-off: ${reason}`,
+        });
+      }
       await command("reject_candidate", {
         application_id: applicationId,
         reason,
@@ -537,14 +980,14 @@ function RejectDialog({
 
   return (
     <Modal
-      title={`Reject ${candidate.full_name}?`}
-      subtitle="This is a consequential decision. It needs a reason and a fresh sign-in."
+      title={t("hire_reject_title", { name: candidate.full_name })}
+      subtitle={t("hire_reject_subtitle")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn danger" form="reject-form" type="submit" disabled={busy || reason.trim().length < 10 || !password}>
-            {busy ? "Recording…" : "Record rejection"}
+            {busy ? t("hire_recording") : t("hire_record_rejection")}
           </button>
         </>
       }
@@ -553,14 +996,13 @@ function RejectDialog({
         <div className="notice">
           <ShieldAlert size={15} />
           <div>
-            The score is above the merit floor. The audit receipt records {session.display_name}'s name, the reason, and
-            the payload hash. Candidate consent must still be granted.
+            {t("hire_reject_notice", { name: session.display_name })}
           </div>
         </div>
-        <Field label="Reason" hint="At least 10 characters. This goes to the audit chain, not to the candidate.">
+        <Field label={t("common_reason")} hint={t("hire_reason_hint")}>
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} autoFocus />
         </Field>
-        <Field label="Confirm your password">
+        <Field label={t("offboarding_confirm_password")}>
           <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
@@ -574,22 +1016,27 @@ function RejectDialog({
 function ExtractDialog({
   applicationId,
   candidateId,
+  rubric,
   onClose,
   onScored,
 }: {
   applicationId: string;
   candidateId: string;
+  rubric: Rubric;
   onClose: () => void;
   onScored: () => Promise<void>;
 }) {
+  const t = useT();
   const [text, setText] = useState(
     "Built a Rust ingestion pipeline handling 2M events per day. Reduced p99 latency from 900ms to 180ms across checkout. Led a three-engineer migration to Postgres and introduced SQL query budgets.",
   );
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileBase64, setFileBase64] = useState<string | null>(null);
   const [fileMime, setFileMime] = useState("text/plain");
+  const [useLive, setUseLive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   async function onFile(file: File) {
@@ -620,7 +1067,9 @@ function ExtractDialog({
     event.preventDefault();
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
+      const activeRubric = rubric;
       if (isFile) {
         const uploaded = await command<Document>("upload_document", {
           owner_type: "candidate",
@@ -628,17 +1077,39 @@ function ExtractDialog({
           filename: fileName,
           mime_type: fileMime,
           base64: fileBase64,
+          expires_on: null,
         });
         await command("extract_and_evaluate", {
           application_id: applicationId,
           document_id: uploaded.id,
-          rubric: DEMO_RUBRIC,
+          rubric: activeRubric,
         });
+      } else if (useLive) {
+        try {
+          await command("extract_with_provider", {
+            application_id: applicationId,
+            document_text: text,
+            rubric: activeRubric,
+          });
+        } catch (caught) {
+          const msg = typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught);
+          // Fall back to offline so a missing key or quota never blocks hiring.
+          if (msg.includes("OPENCODE_API_KEY") || msg.includes("provider") || msg.includes("key")) {
+            setNotice(t("hire_live_fallback", { error: msg.slice(0, 120) }));
+            await command("evaluate_from_text", {
+              application_id: applicationId,
+              document_text: text,
+              rubric: activeRubric,
+            });
+          } else {
+            throw caught;
+          }
+        }
       } else {
         await command("evaluate_from_text", {
           application_id: applicationId,
           document_text: text,
-          rubric: DEMO_RUBRIC,
+          rubric: activeRubric,
         });
       }
       await onScored();
@@ -651,20 +1122,20 @@ function ExtractDialog({
 
   return (
     <Modal
-      title="Extract evidence and score"
-      subtitle="PDF, DOCX, or pasted text · deterministic offline extractor · every score needs a quote"
+      title={t("hire_extract_title")}
+      subtitle={t("hire_extract_subtitle", { name: rubric.name })}
       onClose={onClose}
       wide
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button
             className="btn primary"
             form="extract-form"
             type="submit"
             disabled={busy || (!isFile && text.trim().length < 20)}
           >
-            {busy ? "Extracting…" : "Run extraction"}
+            {busy ? t("hire_extracting") : t("hire_run_extraction")}
             <Sparkles size={15} />
           </button>
         </>
@@ -677,38 +1148,201 @@ function ExtractDialog({
             type="file"
             accept=".txt,.md,.pdf,.docx"
             style={{ display: "none" }}
-            aria-label="Choose a CV file"
+            aria-label={t("hire_choose_cv_aria")}
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) void onFile(file);
             }}
           />
           <button className="btn sm" type="button" onClick={() => fileRef.current?.click()}>
-            <Upload size={13} /> {fileName ?? "Choose .txt / .pdf / .docx"}
+            <Upload size={13} /> {fileName ?? t("hire_choose_file")}
           </button>
           {fileName ? (
             <span className="small faint">
               {/\.(pdf|docx)$/i.test(fileName)
-                ? "parsed in Rust, then scored"
-                : "read as text, then scored"}
+                ? t("hire_parsed_rust")
+                : t("hire_read_text")}
             </span>
           ) : null}
         </div>
         {!isFile ? (
-          <Field label="CV or portfolio text" hint="Paste the text you want scored. Prompt-injection text is treated as data.">
+          <Field label={t("hire_cv_text")} hint={t("hire_cv_text_hint")}>
             <textarea value={text} onChange={(event) => setText(event.target.value)} style={{ minHeight: 160 }} />
           </Field>
         ) : (
           <div className="notice">
             <Sparkles size={15} />
             <div>
-              {fileName} will be uploaded, parsed to text in Rust, and scored with evidence quotes
-              pointing at the stored file.
+              {t("hire_file_notice", { name: fileName ?? "" })}
             </div>
           </div>
         )}
+        {!isFile ? (
+          <label className="row small" style={{ gap: 8, alignItems: "flex-start" }}>
+            <input type="checkbox" checked={useLive} onChange={(e) => setUseLive(e.target.checked)} style={{ marginTop: 3 }} />
+            <span>
+              {t("hire_live_model")}
+            </span>
+          </label>
+        ) : null}
+        {notice ? <div className="notice"><Sparkles size={13} /><div>{notice}</div></div> : null}
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
     </Modal>
+  );
+}
+
+export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promise<void> }) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [dimensions, setDimensions] = useState<{ key: string; label: string; weight_bp: number }[]>([]);
+  const [merit, setMerit] = useState("60");
+  const [sigma, setSigma] = useState("5");
+  const [preset, setPreset] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load() {
+    setError(null);
+    try {
+      const existing = await command<Rubric | null>("job_rubric", { job_id: job.id });
+      const base = existing ?? DEFAULT_RUBRIC;
+      setDimensions(base.dimensions.map((d) => ({ ...d })));
+      setMerit(String(base.merit_floor_bp / 100));
+      setSigma(String(base.sigma_limit_bp / 100));
+    } catch (caught) {
+      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+    }
+  }
+
+  const total = dimensions.reduce((s, d) => s + (Number(d.weight_bp) || 0), 0);
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      const rubric: Rubric = {
+        id: `${job.title.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "role"}-v1`,
+        name: job.title,
+        dimensions: dimensions.map((d) => ({ key: d.key.trim().toLowerCase().replaceAll(/\s+/g, "_"), label: d.label.trim(), weight_bp: Math.round(Number(d.weight_bp)) })),
+        merit_floor_bp: Math.round(Number(merit) * 100),
+        sigma_limit_bp: Math.round(Number(sigma) * 100),
+      };
+      await command("save_job_rubric", { job_id: job.id, rubric });
+      await queryClient.invalidateQueries({ queryKey: ["job-rubric", job.id] });
+      await onSaved();
+      setOpen(false);
+    } catch (caught) {
+      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <button className="btn sm" onClick={() => { setOpen(true); void load(); }}>{t("hire_edit_rubric")}</button>
+      {open ? (
+        <Modal title={t("hire_rubric_title", { name: job.title })} subtitle={t("hire_rubric_subtitle")} onClose={() => setOpen(false)}
+          footer={<><button className="btn" onClick={() => setOpen(false)}>{t("cancel")}</button><button className="btn primary" onClick={save} disabled={busy || total !== 10_000 || dimensions.length === 0}>{busy ? t("common_saving") : t("hire_save_percent", { percent: (total / 100).toFixed(0) })}</button></>}>
+          <div className="grid" style={{ gap: 10 }}>
+            <Field label={t("hire_preset")} hint={t("hire_preset_hint")}>
+              <select value={preset} onChange={(e) => {
+                setPreset(e.target.value);
+                const found = RUBRIC_PRESETS.find((r) => r.id === e.target.value);
+                if (found) {
+                  setDimensions(found.dimensions.map((d) => ({ ...d })));
+                  setMerit(String(found.merit_floor_bp / 100));
+                  setSigma(String(found.sigma_limit_bp / 100));
+                }
+              }}>
+                <option value="">{t("hire_custom")}</option>
+                {RUBRIC_PRESETS.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+            </Field>
+            {dimensions.map((d, i) => (
+              <div className="row" key={i} style={{ gap: 6 }}>
+                <input value={d.label} onChange={(e) => setDimensions((cur) => cur.map((x, j) => j === i ? { ...x, label: e.target.value, key: e.target.value.toLowerCase().replaceAll(/\s+/g, "_") } : x))} placeholder={t("hire_dimension_label_aria")} style={{ flex: 2 }} aria-label={t("hire_dimension_label_aria")} />
+                <input type="number" value={Math.round(d.weight_bp / 100)} onChange={(e) => setDimensions((cur) => cur.map((x, j) => j === i ? { ...x, weight_bp: Number(e.target.value) * 100 } : x))} style={{ width: 70 }} aria-label={t("hire_weight_aria")} min={5} max={80} />
+                <span className="small faint">%</span>
+                <button className="btn sm" onClick={() => setDimensions((cur) => cur.filter((_, j) => j !== i))} disabled={dimensions.length <= 1}>{t("common_remove")}</button>
+              </div>
+            ))}
+            <button className="btn sm" onClick={() => setDimensions((cur) => [...cur, { key: `dim_${cur.length + 1}`, label: t("hire_new_dimension"), weight_bp: 1000 }])}>{t("hire_add_dimension")}</button>
+            <div className="row" style={{ gap: 8 }}>
+              <Field label={t("hire_merit_floor")}><input type="number" value={merit} onChange={(e) => setMerit(e.target.value)} min={40} max={90} /></Field>
+              <Field label={t("hire_sigma_limit")}><input type="number" value={sigma} onChange={(e) => setSigma(e.target.value)} min={1} max={20} /></Field>
+            </div>
+            {total !== 10_000 ? <ErrorBox>{t("hire_weights_sum", { total: (total / 100).toFixed(1) })}</ErrorBox> : null}
+            {error ? <ErrorBox>{error}</ErrorBox> : null}
+          </div>
+        </Modal>
+      ) : null}
+    </>
+  );
+}
+
+export function InterviewKit({ evaluation }: { evaluation: Evaluation }) {
+  const t = useT();
+  const questions: string[] = [];
+  for (const [key, score] of Object.entries(evaluation.dimension_scores)) {
+    const ev = evaluation.evidence.find((e) => e.dimension === key);
+    if (!ev) {
+      questions.push(t("hire_interview_q_missing", { dimension: key.replaceAll("_", " ") }));
+    } else if (score < 6000) {
+      questions.push(t("hire_interview_q_weak", { quote: ev.quote.slice(0, 90) }));
+    } else {
+      questions.push(t("hire_interview_q_strong", { quote: ev.quote.slice(0, 90) }));
+    }
+  }
+  if (evaluation.flags.includes("inconsistent_extraction")) {
+    questions.push(t("hire_interview_q_inconsistent"));
+  }
+  return (
+    <div className="card card-pad" style={{ marginTop: 12 }}>
+      <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("hire_interview_kit")}</div>
+      <ol className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
+        {questions.map((q, i) => <li key={i}>{q}</li>)}
+      </ol>
+      <div className="small faint" style={{ marginTop: 6 }}>{t("hire_interview_no_model")}</div>
+    </div>
+  );
+}
+
+function ComparePanel({ applicationIds, onClear }: { applicationIds: string[]; onClear: () => void }) {
+  const t = useT();
+  const evalQueries = useQuery({
+    queryKey: ["compare", applicationIds.join(",")],
+    queryFn: async () => {
+      const rows: { id: string; evaluation: Evaluation | null }[] = [];
+      for (const id of applicationIds.slice(0, 3)) {
+        const evaluation = await command<Evaluation | null>("evaluation_for", { application_id: id });
+        rows.push({ id, evaluation });
+      }
+      return rows;
+    },
+  });
+  const rows = evalQueries.data ?? [];
+  return (
+    <div className="card card-pad" style={{ marginTop: 10 }}>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>{t("hire_compare", { count: rows.length })}</div>
+        <button className="btn sm" onClick={onClear}>{t("common_clear")}</button>
+      </div>
+      {rows.length === 0 ? <div className="small muted">{t("loading")}</div> : (
+        <div className="grid" style={{ gap: 8 }}>
+          {rows.map(({ id, evaluation }) => (
+            <div key={id} className="row small" style={{ justifyContent: "space-between", gap: 8 }}>
+              <span className="mono faint">{id.slice(0, 6)}</span>
+              <span style={{ fontWeight: 600 }}>{evaluation ? `${(evaluation.overall_bp / 100).toFixed(1)}%` : t("hire_no_score")}</span>
+              <span className="muted">{evaluation ? Object.entries(evaluation.dimension_scores).map(([k, v]) => `${k} ${(v / 100).toFixed(0)}`).join(" · ") : "—"}</span>
+              <span className="faint">{evaluation?.flags.join(", ") || t("hire_no_flags")}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="small faint" style={{ marginTop: 6 }}>{t("hire_scores_only")}</div>
+    </div>
   );
 }

@@ -12,7 +12,7 @@ use hragents_core::time::BusinessDate;
 use std::collections::BTreeMap;
 use tauri::State;
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn create_review_cycle(
     state: State<'_, AppState>,
     name: String,
@@ -24,12 +24,12 @@ pub fn create_review_cycle(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_review_cycles(state: State<'_, AppState>) -> CmdResult<Vec<ReviewCycle>> {
     with_service(&state, |service| service.list_review_cycles())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn set_review_cycle_status(
     state: State<'_, AppState>,
     cycle_id: String,
@@ -41,7 +41,7 @@ pub fn set_review_cycle_status(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn create_review_assignment(
     state: State<'_, AppState>,
     cycle_id: String,
@@ -56,7 +56,7 @@ pub fn create_review_assignment(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn send_review_assignment(
     state: State<'_, AppState>,
     assignment_id: String,
@@ -67,7 +67,7 @@ pub fn send_review_assignment(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn submit_review_response(
     state: State<'_, AppState>,
     assignment_id: String,
@@ -79,7 +79,7 @@ pub fn submit_review_response(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn summarize_review(
     state: State<'_, AppState>,
     assignment_id: String,
@@ -88,7 +88,7 @@ pub fn summarize_review(
     with_service(&state, |service| service.summarize_review(assignment_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_review_assignments(
     state: State<'_, AppState>,
     cycle_id: Option<String>,
@@ -100,7 +100,7 @@ pub fn list_review_assignments(
     with_service(&state, |service| service.list_review_assignments(cycle_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn create_goal(
     state: State<'_, AppState>,
     employee_id: String,
@@ -110,7 +110,7 @@ pub fn create_goal(
     with_service(&state, |service| service.create_goal(employee_id, &title))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn update_goal_progress(
     state: State<'_, AppState>,
     goal_id: String,
@@ -122,7 +122,7 @@ pub fn update_goal_progress(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_goals(state: State<'_, AppState>, employee_id: Option<String>) -> CmdResult<Vec<Goal>> {
     let employee_id = employee_id
         .as_deref()
@@ -131,7 +131,7 @@ pub fn list_goals(state: State<'_, AppState>, employee_id: Option<String>) -> Cm
     with_service(&state, |service| service.list_goals(employee_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn start_offboarding(
     state: State<'_, AppState>,
     employee_id: String,
@@ -143,7 +143,7 @@ pub fn start_offboarding(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn offboarding_for(
     state: State<'_, AppState>,
     employee_id: String,
@@ -152,7 +152,7 @@ pub fn offboarding_for(
     with_service(&state, |service| service.offboarding_for(employee_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn complete_offboarding_step(
     state: State<'_, AppState>,
     employee_id: String,
@@ -164,7 +164,7 @@ pub fn complete_offboarding_step(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn record_offboarding_final_pay(
     state: State<'_, AppState>,
     employee_id: String,
@@ -177,7 +177,7 @@ pub fn record_offboarding_final_pay(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn finish_offboarding(
     state: State<'_, AppState>,
     employee_id: String,
@@ -186,7 +186,7 @@ pub fn finish_offboarding(
     with_service(&state, |service| service.finish_offboarding(employee_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn create_document_request(
     state: State<'_, AppState>,
     employee_id: String,
@@ -199,7 +199,7 @@ pub fn create_document_request(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_document_requests(
     state: State<'_, AppState>,
     employee_id: Option<String>,
@@ -213,7 +213,7 @@ pub fn list_document_requests(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn attach_document_request(
     state: State<'_, AppState>,
     request_id: String,
@@ -226,7 +226,7 @@ pub fn attach_document_request(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn verify_document_request(
     state: State<'_, AppState>,
     request_id: String,
@@ -237,7 +237,7 @@ pub fn verify_document_request(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn reject_document_request(
     state: State<'_, AppState>,
     request_id: String,

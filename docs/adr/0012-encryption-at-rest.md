@@ -1,6 +1,10 @@
 # ADR 0012 — SQLCipher on by default, with an Argon2id key hierarchy and the OS keychain
 
-**Status:** accepted · **Date:** 2026-11-01
+**Status:** superseded by ADR 0017 · **Date:** 2026-11-01
+
+> **Superseded 2026-11-23.** The key hierarchy described below was not built;
+> the shipped desktop used a DPAPI-wrapped raw key file. See
+> [ADR 0017](0017-password-bound-key-custody.md) for the accepted current model.
 
 ## Context
 

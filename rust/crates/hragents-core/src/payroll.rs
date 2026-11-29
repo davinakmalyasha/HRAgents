@@ -1,7 +1,8 @@
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{EmployeeId, OperatorId, PayrollRunId, RateTableId};
+use crate::ids::{EmployeeId, LoanId, OperatorId, PayrollRunId, RateTableId};
 use crate::money::Money;
 use crate::people::Employee;
+use crate::statutory::canonical_json_hash;
 use crate::time::{BusinessDate, UtcInstant};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,8 +19,10 @@ pub enum RateTableKind {
     BpjsJkm,
     Pph21Ter,
     Pph21Ptkp,
+    Pph21Annual,
     OvertimePremium,
     ThrFormula,
+    SeveranceFormula,
     MinimumWage,
 }
 
@@ -33,8 +36,10 @@ impl RateTableKind {
             Self::BpjsJkm => "bpjs_jkm",
             Self::Pph21Ter => "pph21_ter",
             Self::Pph21Ptkp => "pph21_ptkp",
+            Self::Pph21Annual => "pph21_annual",
             Self::OvertimePremium => "overtime_premium",
             Self::ThrFormula => "thr_formula",
+            Self::SeveranceFormula => "severance_formula",
             Self::MinimumWage => "minimum_wage",
         }
     }
@@ -132,6 +137,32 @@ pub struct RateTable {
 }
 
 impl RateTable {
+    /// Hash only the semantic table content. IDs and operator verification
+    /// metadata are deliberately excluded so re-verification does not
+    /// invalidate a review, while editing a rate, key, or effective date does.
+    pub fn content_hash(&self) -> String {
+        #[derive(Serialize)]
+        struct TableContent {
+            kind: RateTableKind,
+            effective_from: BusinessDate,
+            effective_to: Option<BusinessDate>,
+            entries: Vec<serde_json::Value>,
+        }
+
+        let mut entries: Vec<serde_json::Value> = self
+            .entries
+            .iter()
+            .map(|entry| serde_json::to_value(entry).expect("rate entry must serialize"))
+            .collect();
+        entries.sort_by_cached_key(|entry| serde_json::to_string(entry).unwrap_or_default());
+        canonical_json_hash(&TableContent {
+            kind: self.kind,
+            effective_from: self.effective_from,
+            effective_to: self.effective_to,
+            entries,
+        })
+    }
+
     pub fn is_effective_on(&self, date: BusinessDate) -> bool {
         self.effective_from <= date && self.effective_to.is_none_or(|end| date <= end)
     }
@@ -289,17 +320,43 @@ pub struct PayrollInput {
     pub base_salary: Money,
     pub fixed_allowances: Money,
     pub variable_allowances: Money,
+    /// One-period variable pay confirmed by the operator. Unlike
+    /// `variable_allowances` (a standing compensation term), this is an input
+    /// to a single run.
+    #[serde(default)]
+    pub additional_allowance: Money,
     pub overtime_minutes: i64,
     pub absence_days: u32,
+    /// Extra half-day of unpaid absence. `absence_days * 2 + absence_half_days`
+    /// is the exact deduction in half-days.
+    #[serde(default)]
+    pub absence_half_days: u32,
     pub working_days: u32,
     pub bonus: Money,
     pub other_deductions: Money,
     pub loan_deduction: Money,
     pub service_months: u32,
+    /// Whether absence prorates THR. Defaults to false: THR is service-month
+    /// based, and any absence policy is an explicit operator decision.
+    #[serde(default)]
+    pub thr_absence_proration: bool,
     pub severance_pay: Money,
     pub unused_leave_days_x2: i32,
     pub leave_payout_per_day: Money,
+    /// Divisor used when `leave_payout_per_day` is left to the server. A
+    /// monthly-wage / 30 default is common, but the value is recorded per run
+    /// so it can be reviewed rather than assumed silently.
+    #[serde(default = "default_leave_divisor")]
+    pub leave_payout_divisor_days: u32,
+    /// Whether this THR run withholds PPh 21 at the TER rate. Deferring is an
+    /// explicit policy choice and is reconciled annually.
+    #[serde(default)]
+    pub thr_pph21_withhold: bool,
     pub note: Option<String>,
+}
+
+const fn default_leave_divisor() -> u32 {
+    30
 }
 
 impl PayrollInput {
@@ -314,16 +371,21 @@ impl PayrollInput {
             base_salary,
             fixed_allowances: Money::ZERO,
             variable_allowances: Money::ZERO,
+            additional_allowance: Money::ZERO,
             overtime_minutes: 0,
             absence_days: 0,
+            absence_half_days: 0,
             working_days: 22,
             bonus: Money::ZERO,
             other_deductions: Money::ZERO,
             loan_deduction: Money::ZERO,
             service_months: 0,
+            thr_absence_proration: false,
             severance_pay: Money::ZERO,
             unused_leave_days_x2: 0,
             leave_payout_per_day: Money::ZERO,
+            leave_payout_divisor_days: default_leave_divisor(),
+            thr_pph21_withhold: true,
             note: None,
         }
     }
@@ -341,10 +403,24 @@ impl PayrollInput {
                 "absence days cannot exceed the working days in the period",
             ));
         }
+        if self.absence_half_days > 1 {
+            return Err(DomainError::validation(
+                "E_ABSENCE_HALF_DAYS",
+                "absence half-days must be zero or one",
+            ));
+        }
+        let absence_x2 = i64::from(self.absence_days) * 2 + i64::from(self.absence_half_days);
+        if absence_x2 > i64::from(self.working_days) * 2 {
+            return Err(DomainError::validation(
+                "E_ABSENCE_DAYS",
+                "absence cannot exceed the working days in the period",
+            ));
+        }
         for (name, amount) in [
             ("base salary", self.base_salary),
             ("fixed allowances", self.fixed_allowances),
             ("variable allowances", self.variable_allowances),
+            ("additional allowance", self.additional_allowance),
             ("bonus", self.bonus),
             ("other deductions", self.other_deductions),
             ("loan deduction", self.loan_deduction),
@@ -364,8 +440,40 @@ impl PayrollInput {
                 "overtime minutes cannot be negative",
             ));
         }
+        if self.leave_payout_divisor_days == 0 {
+            return Err(DomainError::validation(
+                "E_LEAVE_DIVISOR",
+                "the leave-payout divisor must be at least one day",
+            ));
+        }
         Ok(())
     }
+}
+
+/// The exact one-period figures a named operator entered for a line. This is
+/// recorded with the run so the signed result can be reconstructed without
+/// trusting a client-side payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PayrollOperatorInput {
+    pub employee_id: Option<EmployeeId>,
+    #[serde(default)]
+    pub bonus: Money,
+    #[serde(default)]
+    pub additional_allowance: Money,
+    #[serde(default)]
+    pub other_deductions: Money,
+    #[serde(default)]
+    pub loan_deduction: Money,
+    #[serde(default)]
+    pub loan_id: Option<LoanId>,
+    #[serde(default)]
+    pub severance_pay: Money,
+    #[serde(default)]
+    pub unused_leave_days_x2: i32,
+    #[serde(default)]
+    pub leave_payout_per_day: Money,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -376,12 +484,16 @@ pub struct PayrollLine {
     pub allowances: Money,
     pub overtime_pay: Money,
     pub bonus: Money,
+    #[serde(default)]
+    pub additional_allowance: Money,
     pub gross: Money,
     pub bpjs_kesehatan_employee: Money,
     pub bpjs_jht_employee: Money,
     pub bpjs_jp_employee: Money,
     pub pph21: Money,
     pub other_deductions: Money,
+    #[serde(default)]
+    pub loan_deduction: Money,
     pub total_deductions: Money,
     pub net: Money,
     pub bpjs_kesehatan_employer: Money,
@@ -405,6 +517,7 @@ impl PayrollLine {
             self.allowances,
             self.overtime_pay,
             self.bonus,
+            self.additional_allowance,
             self.severance_pay,
             self.leave_payout,
         ])?;
@@ -420,6 +533,7 @@ impl PayrollLine {
             self.bpjs_jp_employee,
             self.pph21,
             self.other_deductions,
+            self.loan_deduction,
         ])?;
         if deductions != self.total_deductions {
             return Err(DomainError::invariant(format!(
@@ -484,6 +598,8 @@ pub struct PayrollRun {
     pub anomalies: Vec<PayrollAnomaly>,
     pub totals: PayrollTotals,
     pub rate_table_ids: Vec<RateTableId>,
+    #[serde(default)]
+    pub operator_inputs: Vec<PayrollOperatorInput>,
     pub created_at: UtcInstant,
     pub computed_at: Option<UtcInstant>,
     pub approved_at: Option<UtcInstant>,
@@ -502,12 +618,56 @@ impl PayrollRun {
             anomalies: Vec::new(),
             totals: PayrollTotals::default(),
             rate_table_ids: Vec::new(),
+            operator_inputs: Vec::new(),
             created_at: now,
             computed_at: None,
             approved_at: None,
             approved_by: None,
             supersede_reason: None,
         }
+    }
+
+    /// Hash the payable content, excluding mutable workflow metadata. A final
+    /// run review is bound to this value, so recomputing or editing any line,
+    /// input, table reference, or total invalidates the review.
+    pub fn content_hash(&self) -> String {
+        #[derive(Serialize)]
+        struct RunContent {
+            kind: PayrollKind,
+            period: BusinessDate,
+            lines: Vec<PayrollLine>,
+            anomalies: Vec<PayrollAnomaly>,
+            totals: PayrollTotals,
+            rate_table_ids: Vec<RateTableId>,
+            operator_inputs: Vec<PayrollOperatorInput>,
+        }
+
+        let mut lines = self.lines.clone();
+        lines.sort_by_key(|line| line.employee_id.to_string());
+        let mut anomalies = self.anomalies.clone();
+        anomalies.sort_by(|left, right| {
+            (
+                left.code.as_str(),
+                left.employee_id.map(|id| id.to_string()),
+            )
+                .cmp(&(
+                    right.code.as_str(),
+                    right.employee_id.map(|id| id.to_string()),
+                ))
+        });
+        let mut table_ids = self.rate_table_ids.clone();
+        table_ids.sort_by_key(|id| id.to_string());
+        let mut inputs = self.operator_inputs.clone();
+        inputs.sort_by_key(|input| input.employee_id.map(|id| id.to_string()));
+        canonical_json_hash(&RunContent {
+            kind: self.kind,
+            period: self.period,
+            lines,
+            anomalies,
+            totals: self.totals.clone(),
+            rate_table_ids: table_ids,
+            operator_inputs: inputs,
+        })
     }
 
     pub fn has_blocking_anomalies(&self) -> bool {
@@ -566,6 +726,197 @@ impl PayrollRun {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AnnualTaxLine {
+    pub employee_id: EmployeeId,
+    pub employee_name: String,
+    pub gross: Money,
+    pub employee_jht: Money,
+    pub employee_jp: Money,
+    pub occupational_allowance: Money,
+    pub ptkp: Money,
+    pub taxable: Money,
+    pub tax_due: Money,
+    pub withheld: Money,
+    /// Positive means more tax was withheld than the annual liability.
+    pub over_withheld: Money,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AnnualTaxReconciliation {
+    pub year: i32,
+    pub lines: Vec<AnnualTaxLine>,
+    pub gross: Money,
+    pub withheld: Money,
+    pub tax_due: Money,
+    pub over_withheld: Money,
+}
+
+impl AnnualTaxReconciliation {
+    pub fn content_hash(&self) -> String {
+        #[derive(Serialize)]
+        struct AnnualContent {
+            year: i32,
+            lines: Vec<AnnualTaxLine>,
+            gross: Money,
+            withheld: Money,
+            tax_due: Money,
+            over_withheld: Money,
+        }
+
+        let mut lines = self.lines.clone();
+        lines.sort_by_key(|line| line.employee_id.to_string());
+        canonical_json_hash(&AnnualContent {
+            year: self.year,
+            lines,
+            gross: self.gross,
+            withheld: self.withheld,
+            tax_due: self.tax_due,
+            over_withheld: self.over_withheld,
+        })
+    }
+}
+
+/// Annual 1721-A1 reconciliation for regular income (monthly + THR runs).
+/// Final-settlement severance is deliberately excluded: it follows a separate
+/// final-tax treatment. All rates come from verified operator tables.
+pub fn reconcile_annual_pph21(
+    year: i32,
+    lines: &[PayrollLine],
+    employees: &BTreeMap<EmployeeId, Employee>,
+    tables: &RateTableSet,
+    on: BusinessDate,
+) -> DomainResult<AnnualTaxReconciliation> {
+    let annual = tables
+        .get(RateTableKind::Pph21Annual)
+        .filter(|table| table.is_usable(on))
+        .ok_or_else(|| DomainError::RateTableUnverified {
+            message: "annual PPh 21 reconciliation needs a verified pph21_annual table".into(),
+        })?;
+    let ptkp_table = tables
+        .get(RateTableKind::Pph21Ptkp)
+        .filter(|table| table.is_usable(on))
+        .ok_or_else(|| DomainError::RateTableUnverified {
+            message: "annual PPh 21 reconciliation needs a verified pph21_ptkp table".into(),
+        })?;
+    let occupational =
+        annual
+            .entry(Some("occupational"))
+            .ok_or_else(|| DomainError::RateTableUnverified {
+                message: "the pph21_annual table has no 'occupational' row".into(),
+            })?;
+    let occupational_rate_bp = occupational.multiplier_bp.unwrap_or(0);
+    let occupational_cap = occupational.flat_amount.unwrap_or(Money::ZERO);
+
+    #[derive(Default)]
+    struct Totals {
+        name: String,
+        gross: Money,
+        jht: Money,
+        jp: Money,
+        withheld: Money,
+    }
+    let mut totals: BTreeMap<EmployeeId, Totals> = BTreeMap::new();
+    for line in lines {
+        let slot = totals.entry(line.employee_id).or_default();
+        if slot.name.is_empty() {
+            slot.name = line.employee_name.clone();
+        }
+        slot.gross = slot.gross.checked_add(line.gross)?;
+        slot.jht = slot.jht.checked_add(line.bpjs_jht_employee)?;
+        slot.jp = slot.jp.checked_add(line.bpjs_jp_employee)?;
+        slot.withheld = slot.withheld.checked_add(line.pph21)?;
+    }
+    let mut result = Vec::with_capacity(totals.len());
+    for (employee_id, total) in totals {
+        let allowance = total.gross.percent_bp(occupational_rate_bp)?;
+        let allowance = if !occupational_cap.is_zero() && allowance > occupational_cap {
+            occupational_cap
+        } else {
+            allowance
+        };
+        let exemption = ptkp_exemption(employees.get(&employee_id), ptkp_table);
+        let deductions = Money::sum([allowance, total.jht, total.jp, exemption])?;
+        let taxable = total.gross.checked_sub(deductions)?.max(Money::ZERO);
+        let tax_due = compute_annual_pph21(annual, taxable)?;
+        let over_withheld = total.withheld.checked_sub(tax_due)?;
+        result.push(AnnualTaxLine {
+            employee_id,
+            employee_name: total.name,
+            gross: total.gross,
+            employee_jht: total.jht,
+            employee_jp: total.jp,
+            occupational_allowance: allowance,
+            ptkp: exemption,
+            taxable,
+            tax_due,
+            withheld: total.withheld,
+            over_withheld,
+        });
+    }
+    result.sort_by(|a, b| a.employee_name.cmp(&b.employee_name));
+    let gross = Money::sum(result.iter().map(|line| line.gross))?;
+    let withheld = Money::sum(result.iter().map(|line| line.withheld))?;
+    let tax_due = Money::sum(result.iter().map(|line| line.tax_due))?;
+    let over_withheld = withheld.checked_sub(tax_due)?;
+    Ok(AnnualTaxReconciliation {
+        year,
+        lines: result,
+        gross,
+        withheld,
+        tax_due,
+        over_withheld,
+    })
+}
+
+fn compute_annual_pph21(table: &RateTable, taxable: Money) -> DomainResult<Money> {
+    if taxable <= Money::ZERO {
+        return Ok(Money::ZERO);
+    }
+    let mut brackets: Vec<&RateEntry> = table
+        .entries
+        .iter()
+        .filter(|entry| entry.lower_bound.is_some())
+        .collect();
+    brackets.sort_by_key(|entry| entry.lower_bound.map(|value| value.sen()).unwrap_or(0));
+    if brackets.is_empty() {
+        return Err(DomainError::RateTableUnverified {
+            message: "the pph21_annual table has no income brackets".into(),
+        });
+    }
+    let mut tax = Money::ZERO;
+    for entry in &brackets {
+        let lower = entry.lower_bound.unwrap_or(Money::ZERO);
+        if taxable <= lower {
+            break;
+        }
+        let slab_top = match entry.upper_bound {
+            Some(upper) if upper < taxable => upper,
+            _ => taxable,
+        };
+        if slab_top <= lower {
+            continue;
+        }
+        let slab = slab_top.checked_sub(lower)?;
+        let rate_bp = entry.multiplier_bp.unwrap_or(entry.employee_share_bp);
+        tax = tax.checked_add(slab.percent_bp(rate_bp)?)?;
+        if entry.upper_bound.is_some_and(|upper| taxable <= upper) {
+            break;
+        }
+    }
+    if let Some(top) = brackets.last().and_then(|entry| entry.upper_bound)
+        && taxable > top
+    {
+        return Err(DomainError::RateTableUnverified {
+            message: format!(
+                "the pph21_annual brackets stop at {top} but taxable income is {taxable}; extend \
+                 and verify the table before reconciling"
+            ),
+        });
+    }
+    Ok(tax)
+}
+
 fn usable_on(table: Option<&RateTable>, on: BusinessDate) -> Option<&RateTable> {
     table.filter(|table| table.is_usable(on))
 }
@@ -605,6 +956,56 @@ fn ptkp_exemption(employee: Option<&Employee>, table: &RateTable) -> Money {
                 .unwrap_or(Money::ZERO),
         )
         .unwrap_or(personal)
+}
+
+/// PMK 168/2023 monthly TER categories. Unknown statuses fall back to A, the
+/// most common single-person category, and the table itself remains
+/// operator-verified.
+fn ter_category(employee: Option<&Employee>) -> &'static str {
+    let status = employee
+        .and_then(|employee| employee.ptkp_status.as_deref())
+        .unwrap_or("TK/0")
+        .replace(' ', "")
+        .to_uppercase();
+    match status.as_str() {
+        "TK/0" | "TK/1" | "K/0" => "A",
+        "TK/2" | "TK/3" | "K/1" | "K/2" => "B",
+        "K/3" => "C",
+        _ => "A",
+    }
+}
+
+/// Official monthly TER lookup when the table is keyed A/B/C: the bracket rate
+/// applies to gross monthly income, with no monthly PTKP subtraction. Annual
+/// reconciliation (1721-A1) remains outside this edition.
+fn compute_pph21_ter(
+    table: &RateTable,
+    gross: Money,
+    category: &str,
+) -> DomainResult<Option<Money>> {
+    let mut brackets: Vec<&RateEntry> = table
+        .entries
+        .iter()
+        .filter(|entry| entry.key.as_deref() == Some(category))
+        .filter(|entry| entry.lower_bound.is_some())
+        .collect();
+    if brackets.is_empty() {
+        return Ok(None);
+    }
+    brackets.sort_by_key(|entry| entry.lower_bound.map(|value| value.sen()).unwrap_or(0));
+    for entry in brackets {
+        let lower = entry.lower_bound.unwrap_or(Money::ZERO);
+        let within = gross >= lower && entry.upper_bound.is_none_or(|upper| gross <= upper);
+        if within {
+            return Ok(Some(gross.percent_bp(entry.employee_share_bp)?));
+        }
+    }
+    Err(DomainError::RateTableUnverified {
+        message: format!(
+            "the pph21_ter table has no {category} bracket covering gross {}; extend and verify the table",
+            gross
+        ),
+    })
 }
 
 pub fn compute_pph21(table: &RateTable, gross: Money, exemption: Money) -> DomainResult<Money> {
@@ -675,6 +1076,31 @@ fn overtime_multipliers(table: &RateTable) -> Option<(i64, i64)> {
     Some((first, rest))
 }
 
+pub fn suggested_severance(
+    monthly_wage: Money,
+    service_months: u32,
+    tables: &RateTableSet,
+    on: BusinessDate,
+) -> Option<Money> {
+    let table = tables
+        .get(RateTableKind::SeveranceFormula)
+        .filter(|table| table.is_usable(on))?;
+    let months_bp = severance_months_bp(service_months, table)?;
+    monthly_wage.mul_ratio(months_bp, 10_000).ok()
+}
+
+fn severance_months_bp(service_months: u32, table: &RateTable) -> Option<i64> {
+    let years = service_months / 12;
+    let key = if years >= 8 {
+        "8y_plus".to_owned()
+    } else {
+        format!("{years}y")
+    };
+    table
+        .entry(Some(&key))
+        .and_then(|entry| entry.multiplier_bp)
+}
+
 fn thr_months_bp(service_months: u32, table: &RateTable) -> Option<i64> {
     let key = if service_months < 12 {
         "under_1y".to_owned()
@@ -704,8 +1130,10 @@ pub fn compute_monthly_line(
     tables.require_monthly(on)?;
     let mut anomalies = Vec::new();
 
-    let paid_fraction_num = i64::from(input.working_days - input.absence_days);
-    let paid_fraction_den = i64::from(input.working_days);
+    let paid_fraction_num = i64::from(input.working_days) * 2
+        - i64::from(input.absence_days) * 2
+        - i64::from(input.absence_half_days);
+    let paid_fraction_den = i64::from(input.working_days) * 2;
     let wage = input.base_salary.checked_add(input.fixed_allowances)?;
 
     let base_paid = input
@@ -724,13 +1152,7 @@ pub fn compute_monthly_line(
         Some(table) if table.is_usable(on) => {
             match (monthly_hours(table), overtime_multipliers(table)) {
                 (Some(hours), Some((first_bp, rest_bp))) => {
-                    let paid_num = i64::from(input.working_days) - i64::from(input.absence_days);
-                    let days_worked = i64::max(
-                        1,
-                        (i64::from(input.working_days) * paid_num
-                            + i64::from(input.working_days) / 2)
-                            / i64::from(input.working_days),
-                    );
+                    let days_worked = i64::max(1, (paid_fraction_num + 1) / 2);
                     let first_minutes = input.overtime_minutes.min(days_worked * 60);
                     let rest_minutes = input.overtime_minutes - first_minutes;
                     // Round once at the end, like the Python oracle. Quantising
@@ -779,6 +1201,7 @@ pub fn compute_monthly_line(
         variable_paid,
         overtime_pay,
         input.bonus,
+        input.additional_allowance,
     ])?;
 
     if let Some(minimum_table) = tables
@@ -847,28 +1270,45 @@ pub fn compute_monthly_line(
     let pph_table = tables.get(RateTableKind::Pph21Ter);
     let pph21 = match pph_table {
         Some(table) if table.is_usable(on) => {
-            let exemption = match tables.get(RateTableKind::Pph21Ptkp) {
-                Some(ptkp) if ptkp.is_usable(on) => ptkp_exemption(employee, ptkp),
-                _ => Money::ZERO,
-            };
-            let tax = compute_pph21(table, gross, exemption)?;
-            if exemption.is_zero() {
-                anomalies.push(PayrollAnomaly::error(
-                    "pph21_ptkp_missing",
+            if let Some(tax) = compute_pph21_ter(table, gross, ter_category(employee))? {
+                tax
+            } else {
+                let exemption = match tables.get(RateTableKind::Pph21Ptkp) {
+                    Some(ptkp) if ptkp.is_usable(on) => ptkp_exemption(employee, ptkp),
+                    _ => Money::ZERO,
+                };
+                let tax = compute_pph21(table, gross, exemption)?;
+                anomalies.push(PayrollAnomaly::warning(
+                    "pph21_simplified_method",
                     Some(input.employee_id),
-                    format!(
-                        "TER withheld {tax} with no personal exemption applied because the \
-                         pph21_ptkp table has no usable 'personal' row"
-                    ),
+                    "the pph21_ter table has no A/B/C category rows; the fallback progressive \
+                     method is an estimate, not the official monthly TER lookup. Verify with an \
+                     accountant",
                 ));
+                if exemption.is_zero() {
+                    anomalies.push(PayrollAnomaly::error(
+                        "pph21_ptkp_missing",
+                        Some(input.employee_id),
+                        format!(
+                            "TER withheld {tax} with no personal exemption applied because the \
+                             pph21_ptkp table has no usable 'personal' row"
+                        ),
+                    ));
+                }
+                tax
             }
-            tax
         }
         _ => Money::ZERO,
     };
 
-    let other = input.other_deductions.checked_add(input.loan_deduction)?;
-    let total_deductions = Money::sum([kes_employee, jht_employee, jp_employee, pph21, other])?;
+    let total_deductions = Money::sum([
+        kes_employee,
+        jht_employee,
+        jp_employee,
+        pph21,
+        input.other_deductions,
+        input.loan_deduction,
+    ])?;
     let net = gross.checked_sub(total_deductions)?;
     if net.is_negative() {
         anomalies.push(PayrollAnomaly::error(
@@ -893,12 +1333,14 @@ pub fn compute_monthly_line(
         allowances: fixed_paid.checked_add(variable_paid)?,
         overtime_pay,
         bonus: input.bonus,
+        additional_allowance: input.additional_allowance,
         gross,
         bpjs_kesehatan_employee: kes_employee,
         bpjs_jht_employee: jht_employee,
         bpjs_jp_employee: jp_employee,
         pph21,
-        other_deductions: other,
+        other_deductions: input.other_deductions,
+        loan_deduction: input.loan_deduction,
         total_deductions,
         net,
         bpjs_kesehatan_employer: kes_employer,
@@ -921,7 +1363,7 @@ pub fn compute_monthly_line(
 /// unmodelled rather than silently applying the monthly contribution rules.
 pub fn compute_thr_line(
     input: &PayrollInput,
-    _employee: Option<&Employee>,
+    employee: Option<&Employee>,
     tables: &RateTableSet,
     on: BusinessDate,
 ) -> DomainResult<(PayrollLine, Vec<PayrollAnomaly>)> {
@@ -939,15 +1381,14 @@ pub fn compute_thr_line(
                 .to_owned(),
         });
     }
-    let mut anomalies = vec![PayrollAnomaly::error(
+    let mut anomalies = vec![PayrollAnomaly::warning(
         "thr_bpjs_unmodelled",
         Some(input.employee_id),
-        "BPJS contributions are not computed on this termination payout. Which \
-         contributions apply, and at what proration, depends on the employer's arrangement. \
-         A named human must settle this before sign-off",
+        "BPJS contributions are not computed on this THR payout. THR is normally outside the \
+         BPJS wage base; confirm the employer's arrangement before sign-off",
     )];
     let monthly_wage = input.base_salary.checked_add(input.fixed_allowances)?;
-    let months_bp = thr_months_bp(input.service_months, table).ok_or_else(|| {
+    let table_months_bp = thr_months_bp(input.service_months, table).ok_or_else(|| {
         DomainError::RateTableUnverified {
             message: format!(
                 "no thr_formula row covers {} months of service; enter and verify the table",
@@ -955,12 +1396,78 @@ pub fn compute_thr_line(
             ),
         }
     })?;
-    let paid_fraction_num = i64::from(input.working_days - input.absence_days);
-    let paid_fraction_den = i64::from(input.working_days);
+    // Permenaker 6/2016: one month's wage at twelve months, prorated by
+    // months/12 below that. The table supplies the entitlement; this cap is a
+    // statutory ceiling, so an over-entered table is capped with a visible
+    // warning instead of blocking an otherwise correct payout.
+    let statutory_cap_bp = if input.service_months < 12 {
+        i64::from(input.service_months) * 10_000 / 12
+    } else {
+        10_000
+    };
+    let months_bp = table_months_bp.min(statutory_cap_bp);
+    if table_months_bp > statutory_cap_bp {
+        anomalies.push(PayrollAnomaly::warning(
+            "thr_capped_to_statutory",
+            Some(input.employee_id),
+            format!(
+                "the thr_formula table grants {:.2} month(s) for {} months of service; the \
+                 statutory ceiling of {:.2} month(s) was applied",
+                table_months_bp as f64 / 10_000.0,
+                input.service_months,
+                statutory_cap_bp as f64 / 10_000.0
+            ),
+        ));
+    }
+    let paid_fraction_num = i64::from(input.working_days) * 2
+        - i64::from(input.absence_days) * 2
+        - i64::from(input.absence_half_days);
+    let paid_fraction_den = i64::from(input.working_days) * 2;
     let entitlement = monthly_wage.mul_ratio(months_bp, 10_000)?;
-    let thr_pay = entitlement.mul_ratio(paid_fraction_num, paid_fraction_den)?;
-    let other = input.other_deductions.checked_add(input.loan_deduction)?;
-    let net = thr_pay.checked_sub(other)?;
+    let thr_pay = if input.thr_absence_proration {
+        entitlement.mul_ratio(paid_fraction_num, paid_fraction_den)?
+    } else {
+        entitlement
+    };
+    let pph21 = if input.thr_pph21_withhold {
+        match tables.get(RateTableKind::Pph21Ter) {
+            Some(table) if table.is_usable(on) => {
+                let category = ter_category(employee);
+                match compute_pph21_ter(table, thr_pay, category)? {
+                    Some(tax) => tax,
+                    None => {
+                        anomalies.push(PayrollAnomaly::error(
+                            "thr_pph21_categories_missing",
+                            Some(input.employee_id),
+                            "the pph21_ter table has no A/B/C category rows, so THR withholding \
+                             cannot be computed. Add the keyed TER table or choose the defer to \
+                             annual reconciliation policy",
+                        ));
+                        Money::ZERO
+                    }
+                }
+            }
+            _ => {
+                anomalies.push(PayrollAnomaly::error(
+                    "thr_pph21_table_missing",
+                    Some(input.employee_id),
+                    "THR withholding is enabled but no verified pph21_ter table is effective; \
+                     enter the table or choose the defer policy",
+                ));
+                Money::ZERO
+            }
+        }
+    } else {
+        anomalies.push(PayrollAnomaly::warning(
+            "thr_pph21_deferred",
+            Some(input.employee_id),
+            "THR PPh 21 is deferred to the annual 1721-A1 reconciliation. Confirm that the \
+             annual true-up is paid or withheld before year-end",
+        ));
+        Money::ZERO
+    };
+    let total_deductions = Money::sum([pph21, input.other_deductions, input.loan_deduction])?;
+    let net = thr_pay.checked_sub(total_deductions)?;
     if net.is_negative() {
         anomalies.push(PayrollAnomaly::error(
             "negative_net",
@@ -975,13 +1482,15 @@ pub fn compute_thr_line(
         allowances: Money::ZERO,
         overtime_pay: Money::ZERO,
         bonus: Money::ZERO,
+        additional_allowance: Money::ZERO,
         gross: thr_pay,
         bpjs_kesehatan_employee: Money::ZERO,
         bpjs_jht_employee: Money::ZERO,
         bpjs_jp_employee: Money::ZERO,
-        pph21: Money::ZERO,
-        other_deductions: other,
-        total_deductions: other,
+        pph21,
+        other_deductions: input.other_deductions,
+        loan_deduction: input.loan_deduction,
+        total_deductions,
         net,
         bpjs_kesehatan_employer: Money::ZERO,
         bpjs_jht_employer: Money::ZERO,
@@ -1013,16 +1522,60 @@ pub fn compute_final_line(
     on: BusinessDate,
 ) -> DomainResult<(PayrollLine, Vec<PayrollAnomaly>)> {
     let (mut line, mut anomalies) = compute_monthly_line(input, employee, tables, on)?;
+    let monthly_wage = input.base_salary.checked_add(input.fixed_allowances)?;
     let leave_days = i64::from(input.unused_leave_days_x2);
-    let leave_payout = input.leave_payout_per_day.mul_ratio(leave_days, 2)?;
-    let severance = input.severance_pay;
-    if severance.is_zero() && input.service_months >= 12 {
+    let per_day = if input.leave_payout_per_day.is_zero() && leave_days > 0 {
         anomalies.push(PayrollAnomaly::warning(
-            "severance_not_entered",
+            "leave_payout_day_rate_defaulted",
             Some(input.employee_id),
-            "no severance was entered for a final settlement; confirm this is intentional",
+            format!(
+                "unused leave was priced at monthly wage / {} days because no day rate was entered",
+                input.leave_payout_divisor_days
+            ),
         ));
-    }
+        monthly_wage.mul_ratio(1, i64::from(input.leave_payout_divisor_days))?
+    } else {
+        input.leave_payout_per_day
+    };
+    let leave_payout = per_day.mul_ratio(leave_days, 2)?;
+    let severance = if input.severance_pay.is_zero() {
+        match tables
+            .get(RateTableKind::SeveranceFormula)
+            .filter(|table| table.is_usable(on))
+            .and_then(|table| severance_months_bp(input.service_months, table))
+        {
+            Some(months_bp) => {
+                let amount = monthly_wage.mul_ratio(months_bp, 10_000)?;
+                anomalies.push(PayrollAnomaly::warning(
+                    "severance_auto_calculated",
+                    Some(input.employee_id),
+                    format!(
+                        "severance of {amount} was calculated from the verified severance table \
+                         for {} months of service; review it with the named sign-off",
+                        input.service_months
+                    ),
+                ));
+                amount
+            }
+            None => {
+                anomalies.push(PayrollAnomaly::warning(
+                    "severance_not_entered",
+                    Some(input.employee_id),
+                    "no severance was entered and no verified severance_formula table covers this \
+                     service length; confirm this is intentional",
+                ));
+                Money::ZERO
+            }
+        }
+    } else {
+        anomalies.push(PayrollAnomaly::warning(
+            "severance_manual_override",
+            Some(input.employee_id),
+            "a manual severance amount was entered instead of the table calculation; the signed \
+             run records the override",
+        ));
+        input.severance_pay
+    };
     line.severance_pay = severance;
     line.leave_payout = leave_payout;
     line.gross = line
@@ -1076,6 +1629,14 @@ pub fn compute_run(
             PayrollKind::Thr => compute_thr_line(input, employee, tables, period)?,
             PayrollKind::Final => compute_final_line(input, employee, tables, period)?,
         };
+        if kind == PayrollKind::Adjustment {
+            anomalies.push(PayrollAnomaly::error(
+                "adjustment_unmodelled",
+                Some(input.employee_id),
+                "adjustment runs are not modelled as a delta; a full monthly line would double-pay. \
+                 Use a monthly run or record a named exception after an accountant review",
+            ));
+        }
         run.lines.push(line);
         run.anomalies.append(&mut anomalies);
     }
@@ -1115,6 +1676,61 @@ mod tests {
             source_note: Some("operator-verified fixture".into()),
             entries,
         }
+    }
+
+    #[test]
+    fn rate_table_hash_tracks_content_not_verification_metadata() {
+        let mut table = table(
+            RateTableKind::BpjsKesehatan,
+            vec![RateEntry::shares(None, 100, 400)],
+        );
+        let original = table.content_hash();
+        table.verified_by = Some("Another operator".into());
+        table.source_note = Some("new source note".into());
+        assert_eq!(table.content_hash(), original);
+        table.entries[0].employee_share_bp = 101;
+        assert_ne!(table.content_hash(), original);
+    }
+
+    #[test]
+    fn payroll_run_hash_tracks_lines_but_not_workflow_status() {
+        let mut run = PayrollRun::new(PayrollKind::Final, day(), now());
+        run.status = RunStatus::Computed;
+        run.lines.push(PayrollLine {
+            employee_id: EmployeeId::new(),
+            employee_name: "Ayu".into(),
+            base_salary: Money::from_rupiah(1_000_000).unwrap(),
+            allowances: Money::ZERO,
+            overtime_pay: Money::ZERO,
+            bonus: Money::ZERO,
+            additional_allowance: Money::ZERO,
+            gross: Money::from_rupiah(1_000_000).unwrap(),
+            bpjs_kesehatan_employee: Money::ZERO,
+            bpjs_jht_employee: Money::ZERO,
+            bpjs_jp_employee: Money::ZERO,
+            pph21: Money::ZERO,
+            other_deductions: Money::ZERO,
+            loan_deduction: Money::ZERO,
+            total_deductions: Money::ZERO,
+            net: Money::from_rupiah(1_000_000).unwrap(),
+            bpjs_kesehatan_employer: Money::ZERO,
+            bpjs_jht_employer: Money::ZERO,
+            bpjs_jp_employer: Money::ZERO,
+            bpjs_jkk_employer: Money::ZERO,
+            bpjs_jkm_employer: Money::ZERO,
+            employer_cost: Money::from_rupiah(1_000_000).unwrap(),
+            thr_months_bp: None,
+            severance_pay: Money::ZERO,
+            leave_payout: Money::ZERO,
+            notes: Vec::new(),
+        });
+        run.totals = PayrollTotals::from_lines(&run.lines).unwrap();
+        let original = run.content_hash();
+        run.status = RunStatus::Approved;
+        run.approved_at = Some(now());
+        assert_eq!(run.content_hash(), original);
+        run.lines[0].net = Money::from_rupiah(999_000).unwrap();
+        assert_ne!(run.content_hash(), original);
     }
 
     fn entries(kind: RateTableKind) -> Vec<RateEntry> {
@@ -1220,6 +1836,67 @@ mod tests {
                     note: None,
                 },
             ],
+            RateTableKind::Pph21Annual => {
+                let bracket = |lower: i64, upper: Option<i64>, rate: i64| RateEntry {
+                    key: Some("bracket".into()),
+                    employee_share_bp: 0,
+                    employer_share_bp: 0,
+                    wage_cap: None,
+                    flat_amount: None,
+                    multiplier_bp: Some(rate),
+                    lower_bound: Some(Money::from_rupiah(lower).unwrap()),
+                    upper_bound: upper.map(|value| Money::from_rupiah(value).unwrap()),
+                    hours_per_month: None,
+                    note: None,
+                };
+                vec![
+                    RateEntry {
+                        key: Some("occupational".into()),
+                        employee_share_bp: 0,
+                        employer_share_bp: 0,
+                        wage_cap: None,
+                        flat_amount: Some(Money::from_rupiah(6_000_000).unwrap()),
+                        multiplier_bp: Some(500),
+                        lower_bound: None,
+                        upper_bound: None,
+                        hours_per_month: None,
+                        note: None,
+                    },
+                    bracket(0, Some(60_000_000), 500),
+                    bracket(60_000_000, Some(250_000_000), 1_500),
+                    bracket(250_000_000, Some(500_000_000), 2_500),
+                    bracket(500_000_000, Some(5_000_000_000), 3_000),
+                    bracket(5_000_000_000, None, 3_500),
+                ]
+            }
+            RateTableKind::SeveranceFormula => ["0y", "1y", "2y", "3y", "4y", "5y", "6y", "7y"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| RateEntry {
+                    key: Some(key.into()),
+                    employee_share_bp: 0,
+                    employer_share_bp: 0,
+                    wage_cap: None,
+                    flat_amount: None,
+                    multiplier_bp: Some((index as i64 + 1) * 10_000),
+                    lower_bound: None,
+                    upper_bound: None,
+                    hours_per_month: None,
+                    note: None,
+                })
+                .chain(std::iter::once(RateEntry {
+                    key: Some("8y_plus".into()),
+                    employee_share_bp: 0,
+                    employer_share_bp: 0,
+                    wage_cap: None,
+                    flat_amount: None,
+                    multiplier_bp: Some(90_000),
+                    lower_bound: None,
+                    upper_bound: None,
+                    hours_per_month: None,
+                    note: None,
+                }))
+                .collect(),
             RateTableKind::MinimumWage => {
                 vec![RateEntry::flat(
                     None,
@@ -1239,8 +1916,10 @@ mod tests {
             RateTableKind::BpjsJkm,
             RateTableKind::Pph21Ter,
             RateTableKind::Pph21Ptkp,
+            RateTableKind::Pph21Annual,
             RateTableKind::OvertimePremium,
             RateTableKind::ThrFormula,
+            RateTableKind::SeveranceFormula,
             RateTableKind::MinimumWage,
         ] {
             set.insert(table(kind, entries(kind)));
@@ -1353,7 +2032,7 @@ mod tests {
     }
 
     #[test]
-    fn thr_uses_the_service_ladder_and_blocks_bpjs() {
+    fn thr_caps_an_overgenerous_table_and_flags_bpjs() {
         let input = input();
         let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
         let run = compute_run(
@@ -1366,14 +2045,191 @@ mod tests {
         )
         .unwrap();
         let line = &run.lines[0];
-        assert_eq!(line.thr_months_bp, Some(20_000));
-        assert_eq!(line.gross, Money::from_rupiah(24_000_000).unwrap());
-        assert!(run.has_blocking_anomalies());
+        assert_eq!(line.thr_months_bp, Some(10_000));
+        assert_eq!(line.gross, Money::from_rupiah(12_000_000).unwrap());
         assert!(
             run.anomalies
                 .iter()
-                .any(|a| a.code == "thr_bpjs_unmodelled")
+                .any(|a| { a.code == "thr_bpjs_unmodelled" && a.severity == Severity::Warning })
         );
+        assert!(
+            run.anomalies
+                .iter()
+                .any(|a| a.code == "thr_capped_to_statutory"),
+            "the two-month table must be capped, not paid"
+        );
+        // The fixture TER is unkeyed, so withholding is blocked until the
+        // operator supplies the official A/B/C table.
+        assert!(
+            run.anomalies
+                .iter()
+                .any(|a| a.code == "thr_pph21_categories_missing")
+        );
+    }
+
+    #[test]
+    fn thr_prorates_below_twelve_months() {
+        let mut input = input();
+        input.service_months = 5;
+        let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
+        let run = compute_run(
+            PayrollKind::Thr,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
+        let line = &run.lines[0];
+        assert_eq!(line.thr_months_bp, Some(4_166));
+        assert_eq!(line.gross, Money::from_rupiah(4_999_200).unwrap());
+    }
+
+    #[test]
+    fn annual_reconciliation_uses_verified_brackets_and_reports_the_delta() {
+        let employee_id = EmployeeId::new();
+        let line = PayrollLine {
+            employee_id,
+            employee_name: "Ayu Lestari".into(),
+            base_salary: Money::from_rupiah(10_000_000).unwrap(),
+            allowances: Money::ZERO,
+            overtime_pay: Money::ZERO,
+            bonus: Money::ZERO,
+            additional_allowance: Money::ZERO,
+            gross: Money::from_rupiah(10_000_000).unwrap(),
+            bpjs_kesehatan_employee: Money::ZERO,
+            bpjs_jht_employee: Money::from_rupiah(200_000).unwrap(),
+            bpjs_jp_employee: Money::from_rupiah(100_000).unwrap(),
+            pph21: Money::from_rupiah(150_000).unwrap(),
+            other_deductions: Money::ZERO,
+            loan_deduction: Money::ZERO,
+            total_deductions: Money::from_rupiah(450_000).unwrap(),
+            net: Money::from_rupiah(9_550_000).unwrap(),
+            bpjs_kesehatan_employer: Money::ZERO,
+            bpjs_jht_employer: Money::ZERO,
+            bpjs_jp_employer: Money::ZERO,
+            bpjs_jkk_employer: Money::ZERO,
+            bpjs_jkm_employer: Money::ZERO,
+            employer_cost: Money::ZERO,
+            thr_months_bp: None,
+            severance_pay: Money::ZERO,
+            leave_payout: Money::ZERO,
+            notes: Vec::new(),
+        };
+        let mut employee = Employee::new(
+            "E-001",
+            "Ayu Lestari",
+            "Engineer",
+            "Product",
+            BusinessDate::parse("2024-01-15").unwrap(),
+            now(),
+        );
+        employee.id = employee_id;
+        employee.dependents = 1;
+        let employees = BTreeMap::from([(employee_id, employee)]);
+        let reconciliation = reconcile_annual_pph21(
+            2026,
+            std::slice::from_ref(&line),
+            &employees,
+            &tables(),
+            day(),
+        )
+        .unwrap();
+        let row = &reconciliation.lines[0];
+        assert_eq!(
+            row.occupational_allowance,
+            Money::from_rupiah(500_000).unwrap()
+        );
+        assert_eq!(row.ptkp, Money::from_rupiah(58_500_000).unwrap());
+        assert_eq!(row.taxable, Money::ZERO);
+        assert_eq!(row.tax_due, Money::ZERO);
+        assert_eq!(row.over_withheld, Money::from_rupiah(150_000).unwrap());
+
+        let mut high = line.clone();
+        high.gross = Money::from_rupiah(600_000_000).unwrap();
+        high.bpjs_jht_employee = Money::from_rupiah(12_000_000).unwrap();
+        high.bpjs_jp_employee = Money::from_rupiah(6_000_000).unwrap();
+        high.pph21 = Money::from_rupiah(90_000_000).unwrap();
+        let reconciliation =
+            reconcile_annual_pph21(2026, &[high], &employees, &tables(), day()).unwrap();
+        let row = &reconciliation.lines[0];
+        assert_eq!(
+            row.occupational_allowance,
+            Money::from_rupiah(6_000_000).unwrap()
+        );
+        assert_eq!(row.taxable, Money::from_rupiah(517_500_000).unwrap());
+        assert_eq!(row.tax_due, Money::from_rupiah(99_250_000).unwrap());
+        assert_eq!(row.over_withheld, Money::from_rupiah(-9_250_000).unwrap());
+    }
+
+    #[test]
+    fn ter_category_table_uses_the_gross_bracket_not_annual_ptkp() {
+        let table = RateTable {
+            id: RateTableId::new(),
+            kind: RateTableKind::Pph21Ter,
+            effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+            effective_to: None,
+            verified: true,
+            verified_by: Some("Rina".into()),
+            verified_at: Some(now()),
+            source_note: Some("synthetic TER fixture".into()),
+            entries: vec![
+                RateEntry {
+                    key: Some("A".into()),
+                    employee_share_bp: 100,
+                    employer_share_bp: 0,
+                    wage_cap: None,
+                    flat_amount: None,
+                    multiplier_bp: None,
+                    lower_bound: Some(Money::from_rupiah(0).unwrap()),
+                    upper_bound: Some(Money::from_rupiah(10_000_000).unwrap()),
+                    hours_per_month: None,
+                    note: None,
+                },
+                RateEntry {
+                    key: Some("A".into()),
+                    employee_share_bp: 200,
+                    employer_share_bp: 0,
+                    wage_cap: None,
+                    flat_amount: None,
+                    multiplier_bp: None,
+                    lower_bound: Some(Money::from_rupiah(10_000_000).unwrap()),
+                    upper_bound: Some(Money::from_rupiah(20_000_000).unwrap()),
+                    hours_per_month: None,
+                    note: None,
+                },
+            ],
+        };
+        assert_eq!(
+            compute_pph21_ter(&table, Money::from_rupiah(12_000_000).unwrap(), "A").unwrap(),
+            Some(Money::from_rupiah(240_000).unwrap())
+        );
+        assert_eq!(
+            compute_pph21_ter(&table, Money::from_rupiah(12_000_000).unwrap(), "C").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn adjustment_runs_are_blocked_until_modelled_as_a_delta() {
+        let input = input();
+        let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
+        let run = compute_run(
+            PayrollKind::Adjustment,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
+        assert!(
+            run.anomalies
+                .iter()
+                .any(|anomaly| anomaly.code == "adjustment_unmodelled")
+        );
+        assert!(run.has_blocking_anomalies());
     }
 
     #[test]

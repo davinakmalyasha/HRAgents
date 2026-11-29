@@ -1,6 +1,6 @@
 # ADR 0006 — Single schema with `tenant_id` and forced row-level security
 
-**Status:** accepted · **Date:** 2026-09-12
+**Status:** superseded for the desktop edition by ADR 0010 · **Date:** 2026-09-12
 
 ## Context
 

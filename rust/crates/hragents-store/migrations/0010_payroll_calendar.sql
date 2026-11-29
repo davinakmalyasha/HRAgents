@@ -1,0 +1,9 @@
+-- Company calendar and payroll proration evidence.
+--
+-- Public holidays already live in the v1 `holidays` table
+-- (id, date, name, is_joint). v10 originally created a duplicate
+-- `public_holidays` table; v12 merges any rows written through that duplicate
+-- and drops it. New databases never create the duplicate.
+--
+-- `leave_types.paid` is added by the Rust migration guard because SQLite does
+-- not support ADD COLUMN IF NOT EXISTS on older builds.

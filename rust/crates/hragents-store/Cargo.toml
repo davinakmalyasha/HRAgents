@@ -16,12 +16,21 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
+hmac.workspace = true
 argon2.workspace = true
 getrandom = "0.3"
 chacha20poly1305 = "0.10"
+zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Credentials",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_System_Threading",
+] }
 
 [features]
 # Release builds enable SQLCipher. Default stays plain SQLite so the core test

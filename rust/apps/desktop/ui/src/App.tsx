@@ -1,8 +1,12 @@
 import { Suspense, lazy, useDeferredValue, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { listen } from "@tauri-apps/api/event";
 import {
+  BarChart3,
+  Bell,
   Briefcase,
+  CalendarDays,
   Lock,
   LogOut,
   MessageSquare,
@@ -13,8 +17,11 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import { command, isDesktop } from "./api";
-import type { AppInfo, SearchHit, SessionView, TodayView } from "./types";
+import { command, isDesktop, formatDate } from "./api";
+import { useT } from "./i18n";
+import { reminderDetail, reminderTitle } from "./localized-text";
+import type { StringKey } from "./i18n";
+import type { AppInfo, Notification, SearchHit, SessionView, TodayView } from "./types";
 import type { Surface } from "./nav";
 import { Login } from "./screens/Login";
 
@@ -25,7 +32,8 @@ const Today = lazy(() => import("./screens/Today").then((module) => ({ default: 
 const Recovery = lazy(() =>
   import("./screens/Recovery").then((module) => ({ default: module.Recovery })),
 );
-import { Avatar, ErrorBox, Field, Modal } from "./components/ui";
+import { Avatar, ErrorBox, Field, Modal, errorMessage } from "./components/ui";
+import { VirtualList } from "./components/VirtualList";
 
 // Landing screens stay in the main bundle; the rest load on first visit.
 const Hire = lazy(() => import("./screens/Hire").then((module) => ({ default: module.Hire })));
@@ -47,24 +55,29 @@ const PRELOAD: Partial<Record<Surface, () => void>> = {
   settings: () => void import("./screens/Settings"),
 };
 
-const NAV: { id: Surface; label: string; icon: typeof Sun }[] = [
-  { id: "today", label: "Today", icon: Sun },
-  { id: "hire", label: "Hire", icon: Briefcase },
-  { id: "people", label: "People", icon: Users },
-  { id: "pay", label: "Pay", icon: Wallet },
-  { id: "attendance", label: "Attendance", icon: Users },
-  { id: "reports", label: "Reports", icon: Wallet },
-  { id: "ask", label: "Ask", icon: MessageSquare },
-  { id: "settings", label: "Settings", icon: SettingsIcon },
+const NAV: { id: Surface; labelKey: StringKey; icon: typeof Sun }[] = [
+  { id: "today", labelKey: "nav_today", icon: Sun },
+  { id: "hire", labelKey: "nav_hire", icon: Briefcase },
+  { id: "people", labelKey: "nav_people", icon: Users },
+  { id: "pay", labelKey: "nav_pay", icon: Wallet },
+  { id: "attendance", labelKey: "nav_attendance", icon: CalendarDays },
+  { id: "reports", labelKey: "nav_reports", icon: BarChart3 },
+  { id: "ask", labelKey: "nav_ask", icon: MessageSquare },
+  { id: "settings", labelKey: "nav_settings", icon: SettingsIcon },
 ];
 
 export function App() {
   const queryClient = useQueryClient();
+  const t = useT();
   const [surface, setSurface] = useState<Surface>("today");
+  const [showRecovery, setShowRecovery] = useState(false);
+  const [focus, setFocus] = useState<{ surface: Surface; id: string } | null>(null);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const gPrefix = useRef<number | null>(null);
+  const hadSession = useRef(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
@@ -72,21 +85,54 @@ export function App() {
     queryKey: ["session"],
     queryFn: () => command<SessionView>("current_session"),
     retry: false,
-    // The backend enforces a 10-minute idle lock; poll so the UI actually
-    // shows the lock screen instead of waiting for the next failed command.
+    // `session-locked` is the primary path; this poll is only a fallback for
+    // an absolute expiry or a missed event.
     refetchInterval: 60_000,
   });
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<{ reason?: string; reauth_required?: boolean }>("session-locked", () => {
+      if (disposed) return;
+      // Drop cached payroll, people, and documents before showing the lock
+      // screen; otherwise a frozen webview can still paint old data.
+      queryClient.removeQueries({
+        predicate: (query) =>
+          query.queryKey[0] !== "session" && query.queryKey[0] !== "app-info",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["session"] });
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [queryClient]);
+  if (session.data) hadSession.current = true;
   const today = useQuery({
     queryKey: ["today"],
     queryFn: () => command<TodayView>("today"),
     enabled: Boolean(session.data) && !session.data?.locked,
+    retry: false,
   });
+  const notifications = useQuery({
+    queryKey: ["notifications"],
+    queryFn: () => command<Notification[]>("notifications", { include_dismissed: false }),
+    enabled: Boolean(session.data) && !session.data?.locked,
+    refetchInterval: 60_000,
+  });
+  const unread = (notifications.data ?? []).filter((item) => !item.read_at).length;
   const deferredSearch = useDeferredValue(search);
   const results = useQuery({
     queryKey: ["search", deferredSearch],
     queryFn: () => command<SearchHit[]>("search", { query: deferredSearch }),
     enabled: deferredSearch.trim().length > 1 && Boolean(session.data),
   });
+  const hits = results.data ?? [];
 
   useEffect(() => {
     function inEditable(target: EventTarget | null): boolean {
@@ -135,6 +181,8 @@ export function App() {
           h: "hire",
           p: "people",
           y: "pay",
+          e: "attendance",
+          r: "reports",
           a: "ask",
           s: "settings",
         };
@@ -151,15 +199,38 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [queryClient, session.data]);
 
+  useEffect(() => {
+    function unauthenticated(error: unknown): boolean {
+      if (!error || typeof error !== "object") return false;
+      const code = (error as { code?: unknown }).code;
+      const message = (error as { message?: unknown }).message;
+      return (
+        code === "E_UNAUTHENTICATED" ||
+        (typeof message === "string" && message.includes("E_UNAUTHENTICATED"))
+      );
+    }
+    // The 12-hour absolute cap is the only automatic expiry left. When any
+    // authenticated query reports it, drop the cached session so the UI
+    // returns to login with an explanation instead of failing silently.
+    if (
+      session.data &&
+      ((session.error && unauthenticated(session.error)) ||
+        (today.error && unauthenticated(today.error)))
+    ) {
+      queryClient.setQueryData<SessionView | null>(["session"], null);
+    }
+  }, [queryClient, session.data, session.error, today.error]);
+
   if (info.isLoading) {
-    return <div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>Opening HRAgents…</div>;
+    return <div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>{t("app_opening")}</div>;
   }
 
-  if (info.data?.recovery_required) {
+  if (info.data?.recovery_required || showRecovery) {
     return (
-      <Suspense fallback={<div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>Opening HRAgents…</div>}>
+      <Suspense fallback={<div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>{t("app_opening")}</div>}>
         <Recovery
           onRecovered={(recovered) => {
+            setShowRecovery(false);
             queryClient.setQueryData(["session"], recovered);
             queryClient.setQueryData<AppInfo>(["app-info"], (current) =>
               current ? { ...current, recovery_required: false } : current,
@@ -172,62 +243,80 @@ export function App() {
   }
 
   if (!session.data) {
+    const expired =
+      hadSession.current &&
+      (session.error != null ||
+        (today.error != null &&
+          typeof today.error === "object" &&
+          "code" in today.error &&
+          (today.error as { code?: unknown }).code === "E_UNAUTHENTICATED"));
     return (
       <Login
         setupRequired={info.data?.setup_required ?? true}
         company={info.data?.company ?? null}
         onSignedIn={async () => {
+          setShowRecovery(false);
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: ["session"] }),
             queryClient.invalidateQueries({ queryKey: ["app-info"] }),
             queryClient.invalidateQueries({ queryKey: ["today"] }),
           ]);
         }}
+        onRecover={() => setShowRecovery(true)}
+        sessionNotice={expired ? t("app_session_expired") : null}
       />
     );
   }
 
   if (session.data.locked) {
-    return <LockScreen session={session.data} onUnlocked={() => queryClient.invalidateQueries({ queryKey: ["session"] })} />;
+    return (
+      <LockScreen
+        session={session.data}
+        onUnlocked={() => queryClient.invalidateQueries({ queryKey: ["session"] })}
+        onRecover={() => setShowRecovery(true)}
+      />
+    );
   }
 
   const approvals = today.data?.approvals.length ?? 0;
 
-  function navigate(next: Surface) {
+  function navigate(next: Surface, id?: string) {
     setSurface(next);
+    setFocus(id ? { surface: next, id } : null);
     setSearchOpen(false);
     setSearch("");
   }
 
   return (
     <div className="app">
-      <a className="skip-link" href="#main-content">Skip to content</a>
+      <a className="skip-link" href="#main-content">{t("app_skip_content")}</a>
       <aside className="rail">
         <div className="brand">
           <span className="brand-mark">HR</span>
           <div>
             <div className="brand-name">HRAgents</div>
-            <div className="brand-sub">{info.data?.company ?? "HR cockpit"}</div>
+            <div className="brand-sub">{info.data?.company ?? t("app_hr_cockpit")}</div>
           </div>
         </div>
-        <nav className="rail-nav" aria-label="Primary">
-          <div className="rail-label">Workspace</div>
-          {NAV.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              className={`nav-item ${surface === id ? "active" : ""}`}
-              onClick={() => navigate(id)}
-              aria-label={label}
-              title={label}
-              onMouseEnter={() => PRELOAD[id]?.()}
-              onFocus={() => PRELOAD[id]?.()}
-              aria-current={surface === id ? "page" : undefined}
-            >
-              <Icon size={17} strokeWidth={1.9} />
-              <span>{label}</span>
-              {id === "today" && approvals > 0 ? <span className="count">{approvals}</span> : null}
-            </button>
-          ))}
+        <nav className="rail-nav" aria-label={t("app_nav_primary")}>
+          <div className="rail-label">{t("app_workspace")}</div>
+          {NAV.map(({ id, labelKey, icon: Icon }) => {
+            const label = t(labelKey);
+            return (
+              <button
+                key={id}
+                className={`nav-item ${surface === id ? "active" : ""}`}
+                onClick={() => navigate(id)}
+                onMouseEnter={() => PRELOAD[id]?.()}
+                onFocus={() => PRELOAD[id]?.()}
+                aria-current={surface === id ? "page" : undefined}
+              >
+                <Icon size={17} strokeWidth={1.9} />
+                <span>{label}</span>
+                {id === "today" && approvals > 0 ? <span className="count">{approvals}</span> : null}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="rail-footer">
@@ -235,7 +324,7 @@ export function App() {
             <Avatar name={session.data.display_name} />
             <div className="who" style={{ minWidth: 0 }}>
               <div style={{ fontWeight: 600, fontSize: 12.5 }}>{session.data.display_name}</div>
-              <div style={{ fontSize: 11 }} className="muted">HR operator</div>
+              <div style={{ fontSize: 11 }} className="muted">{t("app_hr_operator")}</div>
             </div>
           </div>
           <div className="row" style={{ gap: 4, padding: "4px 4px 0" }}>
@@ -243,20 +332,30 @@ export function App() {
               className="btn ghost sm"
               style={{ flex: 1 }}
               onClick={() => {
-                void command("lock").then(() => queryClient.invalidateQueries({ queryKey: ["session"] }));
+                void command("lock")
+                  .catch(() => undefined)
+                  .then(() => queryClient.invalidateQueries({ queryKey: ["session"] }));
               }}
             >
-              <Lock size={13} /> <span>Lock</span>
+              <Lock size={13} /> <span>{t("lock")}</span>
             </button>
             <button
               className="btn ghost sm"
               style={{ flex: 1 }}
               onClick={async () => {
-                await command("logout");
-                await queryClient.invalidateQueries();
+                // Sign-out must always land on login, even if the backend
+                // already considers the session dead.
+                try {
+                  await command("logout");
+                } catch {
+                  // Ignore: clearing the cache below is what signs out the UI.
+                } finally {
+                  queryClient.setQueryData<SessionView | null>(["session"], null);
+                  await queryClient.invalidateQueries();
+                }
               }}
             >
-              <LogOut size={13} /> <span>Sign out</span>
+              <LogOut size={13} /> <span>{t("sign_out")}</span>
             </button>
           </div>
         </div>
@@ -282,50 +381,78 @@ export function App() {
                   event.currentTarget.blur();
                 }
               }}
-              placeholder="Search people, candidates, documents…"
-              aria-label="Global search"
+              placeholder={t("app_search_placeholder")}
+              aria-label={t("app_search_aria")}
             />
             <span className="kbd" style={{ position: "absolute", right: 8, top: 8 }}>Ctrl K</span>
             {searchOpen && search.trim().length > 1 ? (
               <div className="card" style={{ position: "absolute", top: 42, left: 0, right: 0, zIndex: 40, overflow: "hidden" }}>
-                {(results.data ?? []).length === 0 ? (
-                  <div className="card-pad small muted">{results.isLoading ? "Searching…" : "No matches"}</div>
+                {hits.length === 0 ? (
+                  <div className="card-pad small muted">{results.isLoading ? t("app_searching") : t("common_no_results")}</div>
                 ) : (
-                  (results.data ?? []).map((hit) => (
-                    <button
-                      key={`${hit.kind}-${hit.id}`}
-                      className="list-row"
-                      style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer" }}
-                      onClick={() => navigate(hit.kind === "candidate" ? "hire" : "people")}
-                    >
-                      <span className="icon-box"><Search size={13} /></span>
-                      <span className="grow">
-                        <span className="title" style={{ display: "block" }}>{hit.title}</span>
-                        <span className="meta" style={{ display: "block" }}>{hit.subtitle}</span>
-                      </span>
-                      <span className="pill">{hit.kind}</span>
-                    </button>
-                  ))
+                  <VirtualList
+                    items={hits}
+                    getKey={(hit) => `${hit.kind}-${hit.id}`}
+                    ariaLabel={t("app_search_results")}
+                    height={Math.min(360, Math.max(56, hits.length * 56))}
+                    estimateSize={56}
+                    renderRow={(hit) => (
+                      <button
+                        className="list-row"
+                        style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer" }}
+                        onClick={() => {
+                          const surface: Surface = hit.kind === "candidate" || hit.kind === "job"
+                            ? "hire"
+                            : hit.kind === "policy"
+                              ? "ask"
+                              : hit.kind === "document"
+                                ? hit.parent_kind === "candidate" ? "hire" : "people"
+                                : "people";
+                          const focusId = hit.kind === "document" ? hit.parent_id ?? hit.id : hit.id;
+                          setFocus({ surface, id: focusId });
+                          setSurface(surface);
+                          setSearchOpen(false);
+                          setSearch("");
+                        }}
+                      >
+                        <span className="icon-box"><Search size={13} /></span>
+                        <span className="grow">
+                          <span className="title" style={{ display: "block" }}>{hit.title}</span>
+                          <span className="meta" style={{ display: "block" }}>{hit.subtitle}</span>
+                        </span>
+                        <span className="pill">{hit.kind}</span>
+                      </button>
+                    )}
+                  />
                 )}
               </div>
             ) : null}
           </div>
-          {!isDesktop ? <span className="preview-badge">Browser preview · demo data</span> : null}
+          {!isDesktop ? <span className="preview-badge">{t("preview_badge")}</span> : null}
           <div className="topbar-actions">
-            <span className="pill ok"><ShieldCheck size={11} /> audited</span>
-            <button className="btn ghost sm" onClick={() => setShortcutsOpen(true)} aria-label="Keyboard shortcuts">
-              <span className="kbd">?</span> shortcuts
+            <button
+              className="btn ghost sm"
+              onClick={() => setNotificationsOpen(true)}
+              aria-label={unread > 0 ? t("app_notifications_unread", { count: unread }) : t("app_notifications")}
+              style={{ position: "relative" }}
+            >
+              <Bell size={15} />
+              {unread > 0 ? <span className="count" style={{ position: "absolute", top: -6, right: -6 }}>{unread}</span> : null}
             </button>
-            <span className="small faint">Ctrl+Shift+L to lock</span>
+            <span className="pill ok"><ShieldCheck size={11} /> {t("app_audited")}</span>
+            <button className="btn ghost sm" onClick={() => setShortcutsOpen(true)} aria-label={t("app_keyboard_shortcuts")}>
+              <span className="kbd">?</span> {t("app_shortcuts")}
+            </button>
+            <span className="small faint">{t("app_lock_shortcut")}</span>
           </div>
         </header>
 
         <div className="content" onClick={() => setSearchOpen(false)}>
-          <Suspense fallback={<div className="empty">Loading…</div>}>
+          <Suspense fallback={<div className="empty">{t("loading")}</div>}>
             {surface === "today" ? <Today session={session.data} onNavigate={navigate} /> : null}
-            {surface === "hire" ? <Hire session={session.data} /> : null}
-            {surface === "people" ? <People /> : null}
-            {surface === "pay" ? <Pay session={session.data} /> : null}
+            {surface === "hire" ? <Hire session={session.data} focusId={focus?.surface === "hire" ? focus.id : undefined} /> : null}
+            {surface === "people" ? <People focusId={focus?.surface === "people" ? focus.id : undefined} /> : null}
+            {surface === "pay" ? <Pay session={session.data} focusId={focus?.surface === "pay" ? focus.id : undefined} /> : null}
             {surface === "attendance" ? <Attendance /> : null}
             {surface === "reports" ? <Reports /> : null}
             {surface === "ask" ? <Ask onNavigate={navigate} /> : null}
@@ -334,28 +461,86 @@ export function App() {
         </div>
       </main>
 
+      {notificationsOpen ? (
+        <Modal
+          title={t("app_notifications")}
+          subtitle={t("app_notifications_subtitle")}
+          onClose={() => setNotificationsOpen(false)}
+        >
+          {(notifications.data ?? []).length === 0 ? (
+            <div className="empty">{t("app_nothing_attention")}</div>
+          ) : (
+            <div className="grid" style={{ gap: 8 }}>
+              {(notifications.data ?? []).map((item) => (
+                <div
+                  className="list-row"
+                  key={item.id}
+                  style={{ opacity: item.read_at ? 0.62 : 1, alignItems: "flex-start" }}
+                >
+                  <span className={`icon-box ${item.severity === "urgent" ? "urgent" : item.severity === "warning" ? "warn" : ""}`}>
+                    <Bell size={14} />
+                  </span>
+                  <div className="grow">
+                    <div className="title">{reminderTitle(item, t)}</div>
+                    <div className="meta">{reminderDetail(item, t)}</div>
+                    <div className="small faint" style={{ marginTop: 2 }}>
+                      {item.due_on ? t("app_due", { date: formatDate(item.due_on) }) : item.kind.replaceAll("_", " ")}
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 4 }}>
+                    {!item.read_at ? (
+                      <button
+                        className="btn ghost sm"
+                        onClick={async () => {
+                          await command("mark_notification_read", { id: item.id });
+                          await notifications.refetch();
+                        }}
+                      >
+                        {t("common_read")}
+                      </button>
+                    ) : null}
+                    <button
+                      className="btn ghost sm"
+                      onClick={async () => {
+                        await command("dismiss_notification", { id: item.id });
+                        await notifications.refetch();
+                      }}
+                      aria-label={t("app_dismiss_item", { title: reminderTitle(item, t) })}
+                    >
+                      {t("common_dismiss")}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal>
+      ) : null}
+
       {shortcutsOpen ? (
         <Modal
-          title="Keyboard shortcuts"
-          subtitle="Press ? anywhere outside a text field to reopen this list."
+          title={t("app_keyboard_shortcuts")}
+          subtitle={t("app_shortcuts_subtitle")}
           onClose={() => setShortcutsOpen(false)}
         >
           <div className="grid" style={{ gap: 14 }}>
-            <ShortcutGroup title="Search">
-              <Shortcut keys="Ctrl K" label="Focus search" />
-              <Shortcut keys="/" label="Focus search" />
+            <ShortcutGroup title={t("app_group_search")}>
+              <Shortcut keys="Ctrl K" label={t("app_focus_search")} />
+              <Shortcut keys="/" label={t("app_focus_search")} />
             </ShortcutGroup>
-            <ShortcutGroup title="Navigate">
-              <Shortcut keys="G then T" label="Go to Today" />
-              <Shortcut keys="G then H" label="Go to Hire" />
-              <Shortcut keys="G then P" label="Go to People" />
-              <Shortcut keys="G then Y" label="Go to Pay" />
-              <Shortcut keys="G then A" label="Go to Ask" />
-              <Shortcut keys="G then S" label="Go to Settings" />
+            <ShortcutGroup title={t("app_group_navigate")}>
+              <Shortcut keys="G then T" label={t("app_go_today")} />
+              <Shortcut keys="G then H" label={t("app_go_hire")} />
+              <Shortcut keys="G then P" label={t("app_go_people")} />
+              <Shortcut keys="G then Y" label={t("app_go_pay")} />
+              <Shortcut keys="G then E" label={t("app_go_attendance")} />
+              <Shortcut keys="G then R" label={t("app_go_reports")} />
+              <Shortcut keys="G then A" label={t("app_go_ask")} />
+              <Shortcut keys="G then S" label={t("app_go_settings")} />
             </ShortcutGroup>
-            <ShortcutGroup title="Session">
-              <Shortcut keys="Ctrl Shift L" label="Lock the app" />
-              <Shortcut keys="Esc" label="Close a dialog" />
+            <ShortcutGroup title={t("app_group_session")}>
+              <Shortcut keys="Ctrl Shift L" label={t("app_lock_app")} />
+              <Shortcut keys="Esc" label={t("app_close_dialog")} />
             </ShortcutGroup>
           </div>
         </Modal>
@@ -364,7 +549,16 @@ export function App() {
   );
 }
 
-function LockScreen({ session, onUnlocked }: { session: SessionView; onUnlocked: () => Promise<unknown> }) {
+function LockScreen({
+  session,
+  onUnlocked,
+  onRecover,
+}: {
+  session: SessionView;
+  onUnlocked: () => Promise<unknown>;
+  onRecover: () => void;
+}) {
+  const t = useT();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -377,7 +571,7 @@ function LockScreen({ session, onUnlocked }: { session: SessionView; onUnlocked:
       await command("unlock", { password });
       await onUnlocked();
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -389,20 +583,40 @@ function LockScreen({ session, onUnlocked }: { session: SessionView; onUnlocked:
         <div className="row" style={{ marginBottom: 14 }}>
           <span className="icon-box"><Lock size={16} /></span>
           <div>
-            <div style={{ fontWeight: 650 }}>HRAgents is locked</div>
-            <div className="small muted">{session.display_name} · HR operator</div>
+            <div style={{ fontWeight: 650 }}>{t("app_locked_title")}</div>
+            <div className="small muted">{session.display_name} · {t("app_hr_operator")}</div>
           </div>
         </div>
-        <Field label="Password">
+        <Field label={t("common_password")}>
           <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
         <button className="btn primary" type="submit" disabled={busy || !password} style={{ width: "100%", marginTop: 12 }}>
-          {busy ? "Unlocking…" : "Unlock"}
+          {busy ? t("app_unlocking") : t("app_unlock")}
         </button>
         <div className="small faint" style={{ marginTop: 10 }}>
-          Unlock needs the password. Biometrics can satisfy re-auth for a fresh action, never unlock the database.
+          {t("app_unlock_hint")}
         </div>
+        <button
+          className="btn ghost sm"
+          type="button"
+          style={{ width: "100%", marginTop: 10 }}
+          onClick={onRecover}
+        >
+          {t("app_use_recovery_key")}
+        </button>
+        <button
+          className="btn ghost sm"
+          type="button"
+          style={{ width: "100%", marginTop: 6 }}
+          onClick={() => {
+            void command("logout").finally(() => {
+              window.location.reload();
+            });
+          }}
+        >
+          {t("sign_out")}
+        </button>
       </form>
     </div>
   );

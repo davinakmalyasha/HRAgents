@@ -1,0 +1,88 @@
+import { expect, test } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+
+test("preview loads with zero serious axe issues @a11y", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".brand-name")).toHaveText("HRAgents", {
+    timeout: 15000,
+  });
+  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+  const results = await new AxeBuilder({ page }).analyze();
+  const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+  expect(serious).toEqual([]);
+});
+
+test("every surface has zero serious axe issues @a11y", async ({ page }) => {
+  await page.goto("/");
+  for (const label of ["Hire", "People", "Pay", "Attendance", "Reports", "Ask", "Settings"]) {
+    await page.locator(".nav-item", { hasText: label }).click();
+    await page.waitForTimeout(400);
+    const results = await new AxeBuilder({ page }).analyze();
+    const serious = results.violations.filter(
+      (violation) => violation.impact === "serious" || violation.impact === "critical",
+    );
+    expect(serious, label).toEqual([]);
+  }
+});
+
+test("creates a job from the Hire surface", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Hire" }).click();
+  await page.getByRole("button", { name: "New job" }).click();
+  await page.getByLabel("Job title").fill("Finance Staff");
+  await page.getByLabel("Org unit").fill("Finance");
+  await page.getByRole("button", { name: "Create job" }).click();
+  await expect(page.getByRole("button", { name: "Finance Staff" })).toBeVisible();
+});
+
+test("pay review packet and accountant attestation are reachable", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Pay" }).click();
+  await page.getByRole("button", { name: "Review packet", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Statutory review packet" })).toBeVisible();
+  await page.getByRole("button", { name: "Export packet" }).click();
+  await expect(page.getByText(/Wrote statutory-review\.xlsx/)).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  await page.getByRole("button", { name: "Load demo shapes" }).click();
+  await page.getByRole("button", { name: "Rate tables" }).click();
+  await expect(page.getByRole("heading", { name: "Statutory rate tables" })).toBeVisible();
+  await page.getByRole("dialog", { name: "Statutory rate tables" }).getByRole("button", { name: "Record review" }).first().click();
+  const review = page.getByRole("dialog", { name: "Record accountant review" });
+  await expect(review).toBeVisible();
+  await review.getByLabel("Reviewer name").fill("Preview reviewer");
+  await review.getByLabel("Firm").fill("Preview firm");
+  await review.getByLabel("Reference").fill("PREVIEW-REF");
+  await review.getByLabel("Your password").fill("preview-password");
+  await review.getByRole("button", { name: "Record review" }).click();
+  await expect(review).toBeHidden();
+});
+
+test("employee retention preview explains residual evidence", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Settings" }).click();
+  await page.getByRole("button", { name: "Review", exact: true }).first().click();
+  await expect(page.getByRole("heading", { name: /Retention review/ })).toBeVisible();
+  await expect(page.getByText(/Signed payroll snapshots retain/)).toBeVisible();
+  await expect(page.getByLabel("Type employee number")).toBeVisible();
+  await expect(page.getByLabel("Archive destination")).toBeVisible();
+});
+
+test("theme and language controls update the shell", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Settings" }).click();
+  await page.getByLabel("Theme").selectOption("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByLabel("Language").selectOption("id");
+  await expect(page.locator(".nav-item", { hasText: "Gaji" })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "id");
+});
+
+test("dark theme loads and has zero serious axe issues @a11y", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("hragents.theme", "dark"));
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  const results = await new AxeBuilder({ page }).analyze();
+  const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+  expect(serious).toEqual([]);
+});

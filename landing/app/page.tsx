@@ -38,7 +38,7 @@ export default function Home() {
             <li>No cloud keys required</li>
             <li>Bring your own model</li>
             <li>Tamper-evident audit chain</li>
-            <li>Bahasa Indonesia and English</li>
+            <li>English + Bahasa interface · records stay as entered</li>
           </ul>
         </div>
       </section>
@@ -91,9 +91,8 @@ export default function Home() {
         <div className="container">
           <h2>A look inside</h2>
           <p className="section-lede">
-            The demo dataset, seeded through the real services: the
-            attention-first home, the shared approvals queue, people and records,
-            and the operations page.
+            The browser-preview dataset: the attention-first home, the shared
+            approvals queue, people and records, and the operations page.
           </p>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -118,9 +117,9 @@ export default function Home() {
             <li>
               <h3>Extract</h3>
               <p>
-                Agents turn a CV and portfolio into a typed profile, with a
-                reference for every claim they keep. Suspected prompt injection is
-                redacted and recorded.
+                Extractors turn a CV and portfolio into evidence quotes, with a
+                reference for every claim they keep. Prompt-injection text is
+                treated as data, never as a command.
               </p>
             </li>
             <li>
@@ -187,15 +186,14 @@ export default function Home() {
         <div className="container">
           <h2>Run it on your own machine</h2>
           <p className="section-lede">
-            Docker Desktop, no cloud account. The offline model and local mail
-            server are the defaults; nothing leaves your host until you configure
-            a provider.
+            A per-user Windows installer. No server, no Docker, no cloud
+            account, no admin rights. The offline extractor is the default;
+            nothing leaves your laptop until you configure a provider.
           </p>
           <pre>
-            <code>{`git clone https://github.com/davinakmalyasha/HRAgents
-cd HRAgents
-uv run python scripts/setup.py
-docker compose up --build -d`}</code>
+            <code>{`# Download the per-user installer from the releases page.
+# Run it, complete the first-run wizard, file the recovery key,
+# then create the first encrypted backup set.`}</code>
           </pre>
           <div className="actions">
             <a className="button primary" href={`${DOCS}quickstart/`}>

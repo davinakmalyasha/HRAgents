@@ -1,7 +1,7 @@
 version: 2
 updates:
-  - package-ecosystem: uv
-    directory: "/"
+  - package-ecosystem: cargo
+    directory: "/rust"
     schedule:
       interval: weekly
       day: monday
@@ -9,33 +9,18 @@ updates:
       timezone: Asia/Jakarta
     open-pull-requests-limit: 5
     groups:
-      python-dependencies:
-        patterns: ["*"]
-  - package-ecosystem: github-actions
-    directory: "/"
-    schedule:
-      interval: weekly
-      day: monday
-      time: "03:00"
-      timezone: Asia/Jakarta
-    groups:
-      github-actions:
+      rust-dependencies:
         patterns: ["*"]
   - package-ecosystem: npm
-    directory: "/web"
+    directory: "/rust/apps/desktop/ui"
     schedule:
       interval: weekly
       day: monday
       time: "03:00"
       timezone: Asia/Jakarta
     open-pull-requests-limit: 5
-    # openapi-typescript's peer range excludes TypeScript 7; the generator is
-    # part of the build, so a TS major bump has to wait for it.
-    ignore:
-      - dependency-name: "typescript"
-        update-types: ["version-update:semver-major"]
     groups:
-      web-dependencies:
+      desktop-ui-dependencies:
         patterns: ["*"]
   - package-ecosystem: npm
     directory: "/landing"
@@ -47,4 +32,14 @@ updates:
     open-pull-requests-limit: 3
     groups:
       landing-dependencies:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "03:00"
+      timezone: Asia/Jakarta
+    groups:
+      github-actions:
         patterns: ["*"]

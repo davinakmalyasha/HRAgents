@@ -332,10 +332,15 @@ a {
 
 .card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 13px 18px;
   border-bottom: 1px solid var(--line);
+}
+
+.card-head > * {
+  min-width: 0;
 }
 
 .card-head h2,
@@ -353,7 +358,12 @@ a {
 
 .grid {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+}
+
+.grid > * {
+  min-width: 0;
 }
 
 .kpis {
@@ -515,6 +525,68 @@ a {
   color: var(--warning);
 }
 
+.virtual-list {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.virtual-list-item {
+  contain: layout paint;
+}
+
+.virtual-list-item > .list-row {
+  border-bottom: 1px solid var(--line);
+}
+
+.virtual-table {
+  border-top: 1px solid var(--line);
+}
+
+.virtual-table-head,
+.virtual-table-row {
+  display: grid;
+  align-items: center;
+}
+
+.virtual-table-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--line);
+}
+
+.virtual-table-head > [role="columnheader"] {
+  padding: 9px 14px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+
+.virtual-table-body {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.virtual-table-row {
+  border-bottom: 1px solid var(--line);
+}
+
+.virtual-table-row:hover {
+  background: var(--surface-muted);
+}
+
+.virtual-table-row > [role="cell"] {
+  padding: 10px 14px;
+  min-width: 0;
+}
+
+.virtual-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -653,6 +725,31 @@ a {
   background: var(--surface-muted);
 }
 
+.update-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 55;
+  width: min(390px, calc(100vw - 40px));
+  padding: 14px;
+  box-shadow: 0 18px 50px rgb(28 26 23 / 0.18);
+}
+
+.update-progress {
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--line);
+}
+
+.update-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 180ms ease-out;
+}
+
 .empty {
   padding: 40px 22px;
   text-align: center;
@@ -740,6 +837,12 @@ a {
   grid-template-columns: 330px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+}
+
+/* Grid items default to min-width:auto, which lets a wide form push the
+   "330px" column into the detail column and cover its buttons. */
+.split > * {
+  min-width: 0;
 }
 
 .scroll-list {
@@ -1069,6 +1172,74 @@ a {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+.leave-calendar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.leave-calendar-head {
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 4px 6px;
+}
+
+.leave-calendar-blank {
+  min-height: 94px;
+}
+
+.leave-calendar-day {
+  min-height: 94px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 6px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.leave-calendar-day.off {
+  background: var(--surface-muted);
+  color: var(--muted);
+}
+
+.leave-calendar-day.holiday {
+  border-color: var(--warning);
+}
+
+.leave-calendar-holiday {
+  font-size: 10px;
+  color: var(--warning-ink, var(--warning));
+  line-height: 1.2;
+}
+
+.leave-chip {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.leave-chip.approved {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.leave-chip.pending {
+  border-color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 
 .skeleton {

@@ -120,6 +120,17 @@ pub struct RetentionPolicy {
     pub active: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EmployeeArchiveRecord {
+    pub id: String,
+    pub employee_id: String,
+    pub archive_name: String,
+    pub archive_sha256: String,
+    pub format_version: String,
+    pub created_at: UtcInstant,
+    pub operator_id: OperatorId,
+}
+
 impl RetentionPolicy {
     pub fn due_on(&self, record_created: BusinessDate) -> BusinessDate {
         // Month-end-safe: clamp to the last day of the target month.
@@ -183,6 +194,8 @@ pub struct ErasureRequest {
     pub requested_at: UtcInstant,
     pub decided_by: Option<OperatorId>,
     pub decided_at: Option<UtcInstant>,
+    #[serde(default)]
+    pub executed_by: Option<OperatorId>,
     pub executed_at: Option<UtcInstant>,
     pub retained: Vec<String>,
 }
@@ -209,6 +222,7 @@ impl ErasureRequest {
             requested_at: now,
             decided_by: None,
             decided_at: None,
+            executed_by: None,
             executed_at: None,
             retained: Vec::new(),
         })
@@ -276,7 +290,7 @@ impl ErasureRequest {
         }
         self.status = ErasureStatus::Completed;
         self.executed_at = Some(now);
-        self.decided_by = Some(operator_id);
+        self.executed_by = Some(operator_id);
         self.retained = vec![
             "audit_log (hash-chained evidence, never erased)".to_owned(),
             "payroll_runs (statutory payroll retention)".to_owned(),

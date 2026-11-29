@@ -1,6 +1,7 @@
 name: desktop
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "rust/**"
@@ -62,7 +63,7 @@ jobs:
       - run: cargo test -p hragents-ipc --features sqlcipher
 
   ui:
-    name: Desktop UI typecheck and build
+    name: Desktop UI checks
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -77,6 +78,81 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run i18n:verify
+      - run: npm run check:tokens
+      - run: npm test
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('rust/apps/desktop/ui/package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - run: npm run a11y
+
+  packaged-smoke:
+    name: Packaged launch smoke (clean Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: rust/apps/desktop/ui/package-lock.json
+      - name: UI install
+        run: npm ci
+        working-directory: rust/apps/desktop/ui
+      - name: Encrypted HR journey on clean Windows
+        run: cargo test -p hragents-ipc --features sqlcipher --test e2e_encrypted_hr_journey
+      - name: Build embedded release
+        run: npx --yes @tauri-apps/cli@2.13.0 build --no-bundle
+        working-directory: rust/apps/desktop
+      - name: Launch packaged app and verify its own log
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "hragents-clean-vm-smoke"
+          $env:HRAGENTS_DATA_DIR = $data
+          $exe = Join-Path $env:GITHUB_WORKSPACE "rust\target\release\hragents-desktop.exe"
+          $process = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 20
+          $log = Join-Path $data "logs\hragents.log"
+          if ($process.HasExited) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "packaged app exited with code $($process.ExitCode)"
+          }
+          if (-not (Test-Path $log)) { throw "packaged app produced no startup log" }
+          $text = Get-Content $log -Raw
+          if ($text -notmatch "desktop shell starting") {
+            Get-Content $log
+            throw "packaged app did not log a clean startup"
+          }
+          Stop-Process -Id $process.Id -Force
+          Write-Output "packaged app started and logged on the clean runner"
+      - name: Upload release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: hragents-windows-release
+          path: |
+            rust/target/release/hragents-desktop.exe
+            rust/target/release/WebView2Loader.dll
+          if-no-files-found: warn
+      - name: Upload smoke log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-smoke-failure
+          path: ${{ runner.temp }}/hragents-clean-vm-smoke
+          if-no-files-found: ignore
 
   parity:
     name: Parity fixtures frozen

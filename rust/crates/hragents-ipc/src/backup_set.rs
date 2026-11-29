@@ -1,12 +1,14 @@
-//! Encrypted backup set: database, uploaded documents, and the key file.
+//! Encrypted backup set: database, uploaded documents, and the key vault.
 //!
 //! The archive is a plain ZIP container (no meaningful compression on
 //! ciphertext). Every member is hashed in `manifest.json`, and restore verifies
-//! hashes before opening the database. The key file is OS-protected; on another
-//! machine restore with the exported recovery key instead.
+//! hashes before opening the database. The raw install key is never included;
+//! the password-bound vault travels with the archive, and a restore on another
+//! machine uses the exported recovery key.
 
 use crate::{AppError, AppResult};
-use hragents_store::{Store, keyfile};
+use hragents_core::error::DomainError;
+use hragents_store::{Store, keyfile, security};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -18,6 +20,7 @@ pub const FORMAT: &str = "hragents-backup-set/1";
 const MANIFEST: &str = "manifest.json";
 const DB_MEMBER: &str = "hragents.db";
 const KEY_MEMBER: &str = "hragents.key";
+const KEYS_MEMBER: &str = "hragents.keys.json";
 const DOCS_PREFIX: &str = "documents/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,6 +30,11 @@ pub struct Manifest {
     pub schema_version: i64,
     pub audit_entries: usize,
     pub key_included: bool,
+    #[serde(default)]
+    pub keys_included: bool,
+    /// `omitted` for a password-bound vault, or the legacy protection mode.
+    #[serde(default)]
+    pub key_protection: String,
     pub documents: usize,
     pub files: BTreeMap<String, String>,
 }
@@ -36,6 +44,7 @@ pub fn create(
     db: &Path,
     documents_dir: &Path,
     key_file: Option<&Path>,
+    keys_file: Option<&Path>,
     key_override: Option<&str>,
 ) -> AppResult<u64> {
     if !db.exists() {
@@ -44,12 +53,33 @@ pub fn create(
             db.display()
         )));
     }
+    if archive.exists() {
+        return Err(AppError::Export(format!(
+            "backup path already exists: {}",
+            archive.display()
+        )));
+    }
     let staging = archive.with_extension("hrbackup-tmp");
     remove_if_exists(&staging)?;
+    let mut staging_guard = FileGuard {
+        path: &staging,
+        armed: true,
+    };
+
+    // A backup set must never carry the raw install key. Require the
+    // password-bound vault, which is portable with the recovery key, and
+    // refuse a legacy install that has only `hragents.key`.
+    let vault_present = keys_file.is_some_and(|path| path.is_file());
+    if !vault_present {
+        return Err(AppError::Domain(DomainError::validation(
+            "E_BACKUP_NEEDS_VAULT",
+            "create a password-bound key vault and export the recovery key before making a backup set; the raw install key is never written into the archive",
+        )));
+    }
 
     let mut sources: Vec<(String, PathBuf)> = vec![(DB_MEMBER.to_owned(), db.to_path_buf())];
-    if let Some(key_file) = key_file.filter(|path| path.exists()) {
-        sources.push((KEY_MEMBER.to_owned(), key_file.to_path_buf()));
+    if let Some(keys_file) = keys_file.filter(|path| path.is_file()) {
+        sources.push((KEYS_MEMBER.to_owned(), keys_file.to_path_buf()));
     }
     let mut documents = 0usize;
     if documents_dir.is_dir() {
@@ -74,13 +104,21 @@ pub fn create(
     for (name, path) in &sources {
         files.insert(name.clone(), sha256_file(path)?);
     }
+    let plaintext = keyfile::is_plaintext_sqlite(db)?;
     let key = match key_override {
         Some(key) => Some(key.to_owned()),
+        None if plaintext => None,
         None => key_file
-            .filter(|path| path.exists())
+            .filter(|path| path.is_file())
             .map(keyfile::read_key)
             .transpose()?,
     };
+    if !plaintext && key.is_none() {
+        return Err(AppError::Domain(DomainError::validation(
+            "E_BACKUP_KEY_REQUIRED",
+            "the database is encrypted; unlock the app or supply the 64-hex recovery key to create a backup set",
+        )));
+    }
     let store = match key.as_deref() {
         Some(key) => Store::open_encrypted(db, key)?,
         None => Store::open(db)?,
@@ -91,14 +129,15 @@ pub fn create(
         created_at_ms: hragents_core::time::UtcInstant::now().millis(),
         schema_version: store.schema_version()?,
         audit_entries: store.verify_audit()?.entries,
-        key_included: key_file.is_some_and(Path::exists),
+        key_included: false,
+        keys_included: vault_present,
+        key_protection: "omitted".into(),
         documents,
         files,
     };
     drop(store);
 
-    let file = fs::File::create(&staging)
-        .map_err(|error| AppError::Export(format!("create backup set: {error}")))?;
+    let file = create_private_file(&staging)?;
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Stored)
@@ -120,8 +159,11 @@ pub fn create(
     }
     zip.finish()
         .map_err(|error| AppError::Export(format!("finish backup set: {error}")))?;
+    security::protect_path(&staging).map_err(AppError::Export)?;
     fs::rename(&staging, archive)
         .map_err(|error| AppError::Export(format!("install backup set: {error}")))?;
+    staging_guard.armed = false;
+    security::protect_path(archive).map_err(AppError::Export)?;
     Ok(fs::metadata(archive)
         .map_err(|error| AppError::Export(format!("stat backup set: {error}")))?
         .len())
@@ -136,8 +178,11 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
     }
     let staging = dest.with_extension("restore-staging");
     remove_dir_if_exists(&staging)?;
-    fs::create_dir_all(&staging)
-        .map_err(|error| AppError::Export(format!("create staging: {error}")))?;
+    let mut staging_guard = DirGuard {
+        path: &staging,
+        armed: true,
+    };
+    security::protect_dir(&staging).map_err(AppError::Export)?;
 
     let file = fs::File::open(archive)
         .map_err(|error| AppError::Export(format!("open backup set: {error}")))?;
@@ -172,9 +217,9 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
             fs::create_dir_all(parent).map_err(|error| {
                 AppError::Export(format!("create {}: {error}", parent.display()))
             })?;
+            security::protect_path(parent).map_err(AppError::Export)?;
         }
-        let mut handle = fs::File::create(&output)
-            .map_err(|error| AppError::Export(format!("write {name}: {error}")))?;
+        let mut handle = create_private_file(&output)?;
         let mut hasher = Sha256::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {
@@ -199,14 +244,26 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
 
     let db = staging.join(DB_MEMBER);
     let key_file = staging.join(KEY_MEMBER);
-    let key = match key_override {
-        Some(key) => Some(key.to_owned()),
-        None if key_file.exists() => Some(keyfile::read_key(&key_file).map_err(|error| {
-            AppError::Export(format!(
-                "{error}; restore with the exported recovery key instead"
-            ))
-        })?),
-        None => None,
+    let keys_file = staging.join(KEYS_MEMBER);
+    let plaintext = keyfile::is_plaintext_sqlite(&db)?;
+    let key = if plaintext {
+        None
+    } else {
+        match key_override {
+            Some(key) => Some(key.to_owned()),
+            None if key_file.is_file() => Some(keyfile::read_key(&key_file).map_err(|error| {
+                AppError::Export(format!(
+                    "{error}; restore with the exported recovery key instead"
+                ))
+            })?),
+            None if keys_file.is_file() => {
+                return Err(AppError::Export(
+                    "this backup uses a password-bound key vault; restore with the 64-hex recovery key"
+                        .into(),
+                ));
+            }
+            None => None,
+        }
     };
     let store = match key.as_deref() {
         Some(key) => Store::open_encrypted(&db, key)?,
@@ -227,11 +284,84 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
     drop(store);
     fs::rename(&staging, dest)
         .map_err(|error| AppError::Export(format!("install restored data: {error}")))?;
+    staging_guard.armed = false;
+    security::protect_dir(dest).map_err(AppError::Export)?;
+    for name in [DB_MEMBER, KEY_MEMBER, KEYS_MEMBER] {
+        let path = dest.join(name);
+        if path.is_file() {
+            security::protect_path(&path).map_err(AppError::Export)?;
+        }
+    }
+    let documents = dest.join(DOCS_PREFIX);
+    if documents.is_dir() {
+        security::protect_dir(&documents).map_err(AppError::Export)?;
+    }
+    if let Some(key) = key.as_deref() {
+        let store = Store::open_encrypted(dest.join(DB_MEMBER), key)?;
+        let (seq, head) = store.audit_tail()?;
+        if let Some(head) = head {
+            hragents_store::audit_anchor::write(
+                dest,
+                key,
+                seq,
+                &head,
+                hragents_core::time::UtcInstant::now().millis(),
+            )
+            .map_err(AppError::Export)?;
+        }
+    }
     Ok(manifest)
 }
 
+struct FileGuard<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for FileGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(self.path);
+        }
+    }
+}
+
+struct DirGuard<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for DirGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(self.path);
+        }
+    }
+}
+
+fn create_private_file(path: &Path) -> AppResult<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|error| AppError::Export(format!("create {}: {error}", path.display())))
+    }
+    #[cfg(not(unix))]
+    {
+        let file = fs::File::create(path)
+            .map_err(|error| AppError::Export(format!("create {}: {error}", path.display())))?;
+        security::protect_path(path).map_err(AppError::Export)?;
+        Ok(file)
+    }
+}
+
 fn valid_member_name(name: &str) -> bool {
-    if name == DB_MEMBER || name == KEY_MEMBER {
+    if name == DB_MEMBER || name == KEY_MEMBER || name == KEYS_MEMBER {
         return true;
     }
     let Some(document) = name.strip_prefix(DOCS_PREFIX) else {
@@ -290,5 +420,125 @@ fn remove_dir_if_exists(path: &Path) -> AppResult<()> {
             "remove {}: {error}",
             path.display()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plaintext_archive(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let db = dir.join("hragents.db");
+        drop(Store::open(&db).unwrap());
+        let documents = dir.join("documents");
+        fs::create_dir_all(&documents).unwrap();
+        fs::write(documents.join("cv.txt"), b"candidate cv").unwrap();
+        let key_file = dir.join("hragents.key");
+        fs::write(&key_file, b"raw key that must never be archived").unwrap();
+        let keys_file = dir.join("hragents.keys.json");
+        fs::write(&keys_file, b"{}").unwrap();
+        let archive = dir.join("set.hrbackup");
+        create(
+            &archive,
+            &db,
+            &documents,
+            Some(&key_file),
+            Some(&keys_file),
+            None,
+        )
+        .unwrap();
+        (db, keys_file, archive)
+    }
+
+    fn read_manifest(archive: &Path) -> (Manifest, Vec<String>) {
+        let file = fs::File::open(archive).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let manifest = {
+            let mut member = zip.by_name(MANIFEST).unwrap();
+            let mut raw = String::new();
+            member.read_to_string(&mut raw).unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        let mut names = Vec::with_capacity(zip.len());
+        for index in 0..zip.len() {
+            let name = zip.by_index(index).unwrap().name().unwrap().into_owned();
+            names.push(name);
+        }
+        (manifest, names)
+    }
+
+    #[test]
+    fn backup_set_requires_a_key_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hragents.db");
+        drop(Store::open(&db).unwrap());
+        let documents = dir.path().join("documents");
+        fs::create_dir_all(&documents).unwrap();
+        let key_file = dir.path().join("hragents.key");
+        fs::write(&key_file, b"raw key").unwrap();
+
+        let error = create(
+            &dir.path().join("no-vault.hrbackup"),
+            &db,
+            &documents,
+            Some(&key_file),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "E_BACKUP_NEEDS_VAULT");
+    }
+
+    #[test]
+    fn backup_set_omits_the_raw_key_when_a_vault_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_db, _keys_file, archive) = plaintext_archive(dir.path());
+
+        let (manifest, names) = read_manifest(&archive);
+        assert!(!manifest.key_included);
+        assert!(manifest.keys_included);
+        assert_eq!(manifest.key_protection, "omitted");
+        assert!(!manifest.files.contains_key(KEY_MEMBER));
+        assert!(!names.iter().any(|name| name == KEY_MEMBER));
+        assert!(names.iter().any(|name| name == KEYS_MEMBER));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&archive).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "archive must not be group/world readable");
+        }
+        #[cfg(windows)]
+        assert!(security::dacl_is_protected(&archive).unwrap());
+    }
+
+    #[test]
+    fn restore_protects_the_staging_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_db, _keys_file, archive) = plaintext_archive(dir.path());
+        let restored = dir.path().join("restored");
+        let manifest = restore(&archive, &restored, None).unwrap();
+        assert_eq!(manifest.documents, 1);
+        assert!(restored.join(DB_MEMBER).is_file());
+        assert!(restored.join(KEYS_MEMBER).is_file());
+        assert!(restored.join(DOCS_PREFIX).join("cv.txt").is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&restored), 0o700);
+            assert_eq!(mode(&restored.join(DB_MEMBER)), 0o600);
+            assert_eq!(mode(&restored.join(KEYS_MEMBER)), 0o600);
+            assert_eq!(mode(&restored.join(DOCS_PREFIX)), 0o700);
+            assert_eq!(mode(&restored.join(DOCS_PREFIX).join("cv.txt")), 0o600);
+        }
+        #[cfg(windows)]
+        {
+            assert!(security::dacl_is_protected(&restored).unwrap());
+            assert!(security::dacl_is_protected(&restored.join(DB_MEMBER)).unwrap());
+            assert!(security::dacl_is_protected(&restored.join(KEYS_MEMBER)).unwrap());
+            assert!(security::dacl_is_protected(&restored.join(DOCS_PREFIX)).unwrap());
+        }
     }
 }

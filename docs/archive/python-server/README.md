@@ -1,10 +1,8 @@
 # Archive: the Python server product
 
 These documents describe the **Python/FastAPI + Postgres server product**
-(HRAgents ≤ 0.15.x): Docker Compose deployment, the FastAPI API, the
-Python provider layer, server runbooks, and the Python release machinery.
-They are kept for the parity oracle and release archaeology — **not** as
-instructions for the current edition.
+(HRAgents ≤ 0.15.x). They are kept for the parity oracle and release
+archaeology — **not** as instructions for the current edition.
 
 The current edition is the desktop-first, HR-only cockpit
 (Tauri 2.12 + Rust + SQLite, free per-user install). Its source of truth is
@@ -13,22 +11,22 @@ The current edition is the desktop-first, HR-only cockpit
 
 ## What is here
 
-- `deployment.md` — Docker Compose + Postgres/MinIO/Mailpit operations.
-- `api.md`, `api/openapi.json` — the FastAPI surface (frozen spec).
 - `architecture/` — pipeline, HITL bounds, Python provider layer, Postgres
   storage, board transitions, server-era benchmarks.
-- `runbooks/` — provider failure, incident response, upgrade (Compose-based).
-- `data-governance.md`, `fairness.md`, `regions.md` — server-era governance,
-  monitoring, and region recipes.
 - `paper.md` — the 0.15.x design paper.
-- `mcp-server.md`, `mcp-catalog.md` — the Python MCP server and catalog.
-- `plan/remaining-work.md`, `plan/polish-backlog.md`, `plan/release-process.md` —
-  the Python-product backlog and release machinery (`release-please`, GHCR,
-  versioned docs).
 
-## Removed, not archived
+## Removed in the 2026-11-17 docs cleanup
 
-`docs/FINAL-SWEEP.md` and `docs/demo-video-script.md` were one-off scratch
-files with no live references; they were deleted, not archived. The single
-inbound link (an archived `remaining-work.md` footnote pointing at the demo
-script) dangles by design — this archive is a snapshot, not a maintained tree.
+Operational server docs were deleted, not archived, because they describe a
+deleted runtime (`src/`, `Dockerfile`, Compose, Postgres/Redis/MinIO) and are
+actively harmful if followed on desktop:
+
+- `deployment.md`, `api.md`, `api/openapi.json`
+- `mcp-server.md`, `mcp-catalog.md`
+- `data-governance.md`, `fairness.md`, `regions.md`
+- `runbooks/` (provider failure, incident response, upgrade)
+- `plan/remaining-work.md`, `plan/polish-backlog.md`, `plan/release-process.md`
+
+The Python master plan body was also retired; see
+[`../../plan/master-build-plan.md`](../../plan/master-build-plan.md) for the
+desktop pointer. The frozen parity corpus (`parity/`) remains the oracle.

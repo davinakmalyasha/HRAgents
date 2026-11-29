@@ -11,6 +11,7 @@ import type {
   ReviewCycle,
 } from "../types";
 import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
+import { useT } from "../i18n";
 
 export function GrowthTab({
   employee,
@@ -19,11 +20,12 @@ export function GrowthTab({
   employee: Employee;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const queryClient = useQueryClient();
-  const [cycleName, setCycleName] = useState("2026 H2 review");
+  const [cycleName, setCycleName] = useState("");
   const [startsOn, setStartsOn] = useState("2026-07-01");
   const [endsOn, setEndsOn] = useState("2026-12-31");
-  const [reviewer, setReviewer] = useState("Budi Santoso");
+  const [reviewer, setReviewer] = useState("");
   const [goalTitle, setGoalTitle] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -75,11 +77,11 @@ export function GrowthTab({
     <div className="grid" style={{ gap: 18 }}>
       <div>
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-          <div style={{ fontWeight: 620 }}>Review cycles</div>
-          <span className="pill">{(cycles.data ?? []).length} cycle(s)</span>
+          <div style={{ fontWeight: 620 }}>{t("growth_review_cycles")}</div>
+          <span className="pill">{t("growth_cycles_count", { count: (cycles.data ?? []).length })}</span>
         </div>
         {(cycles.data ?? []).length === 0 ? (
-          <div className="small muted">No review cycle yet. Create one to assign reviewers.</div>
+          <div className="small muted">{t("growth_no_cycle")}</div>
         ) : (
           <div className="card">
             {(cycles.data ?? []).map((cycle) => (
@@ -105,7 +107,7 @@ export function GrowthTab({
                       )
                     }
                   >
-                    Activate
+                    {t("common_activate")}
                   </button>
                 ) : null}
               </div>
@@ -126,21 +128,21 @@ export function GrowthTab({
             );
           }}
         >
-          <Field label="Cycle name">
+          <Field label={t("growth_cycle_name")}>
             <input value={cycleName} onChange={(event) => setCycleName(event.target.value)} />
           </Field>
-          <Field label="Reviewer">
+          <Field label={t("growth_reviewer")}>
             <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} />
           </Field>
-          <Field label="Starts">
+          <Field label={t("growth_starts")}>
             <input type="date" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
           </Field>
-          <Field label="Ends">
+          <Field label={t("growth_ends")}>
             <input type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
           </Field>
           <div className="span-2 row">
             <button className="btn" type="submit" disabled={busy || !cycleName}>
-              <Plus size={14} /> Create cycle
+              <Plus size={14} /> {t("growth_create_cycle")}
             </button>
             <button
               className="btn primary"
@@ -157,16 +159,16 @@ export function GrowthTab({
                 )
               }
             >
-              Assign reviewer
+              {t("growth_assign_reviewer")}
             </button>
           </div>
         </form>
       </div>
 
       <div>
-        <div style={{ fontWeight: 620, marginBottom: 8 }}>Review forms for {employee.full_name}</div>
+        <div style={{ fontWeight: 620, marginBottom: 8 }}>{t("growth_forms_for", { name: employee.full_name })}</div>
         {employeeAssignments.length === 0 ? (
-          <div className="small muted">No assignment yet.</div>
+          <div className="small muted">{t("growth_no_assignment")}</div>
         ) : (
           <div className="card">
             {employeeAssignments.map((assignment) => (
@@ -174,7 +176,7 @@ export function GrowthTab({
                 <div className="grow">
                   <div className="title">{assignment.reviewer_name}</div>
                   <div className="meta">
-                    {assignment.form.questions.length} questions · {assignment.status}
+                    {t("growth_questions", { count: assignment.form.questions.length })} · {assignment.status}
                   </div>
                 </div>
                 <StatusPill
@@ -191,30 +193,31 @@ export function GrowthTab({
                       )
                     }
                   >
-                    Send form
+                    {t("growth_send_form")}
                   </button>
                 ) : null}
                 {assignment.status === "sent" ? (
                   <button
                     className="btn sm"
                     disabled={busy}
-                    onClick={() =>
+                    onClick={() => {
+                      const text = window.prompt(t("growth_response_prompt"));
+                      if (!text || text.trim().length < 10) return;
+                      const ratingRaw = window.prompt(t("growth_rating_prompt"), "4");
+                      const rating = Number(ratingRaw);
+                      if (!Number.isInteger(rating) || rating < 1 || rating > 5) return;
                       void run(() =>
                         command("submit_review_response", {
                           assignment_id: assignment.id,
                           answers: {
-                            outcomes: {
-                              rating: null,
-                              text: "Signed off the desktop migration and mentored two engineers.",
-                              yes_no: null,
-                            },
-                            collaboration: { rating: 4, text: null, yes_no: null },
+                            outcomes: { rating: null, text, yes_no: null },
+                            collaboration: { rating, text: null, yes_no: null },
                           },
                         }),
-                      )
-                    }
+                      );
+                    }}
                   >
-                    Import response
+                    {t("growth_record_response")}
                   </button>
                 ) : null}
                 {assignment.status === "submitted" ? (
@@ -223,7 +226,7 @@ export function GrowthTab({
                     disabled={busy}
                     onClick={() => run(() => command("summarize_review", { assignment_id: assignment.id }))}
                   >
-                    Summarize
+                    {t("common_summarize")}
                   </button>
                 ) : null}
               </div>
@@ -233,7 +236,7 @@ export function GrowthTab({
       </div>
 
       <div>
-        <div style={{ fontWeight: 620, marginBottom: 8 }}>Goals</div>
+        <div style={{ fontWeight: 620, marginBottom: 8 }}>{t("growth_goals")}</div>
         <div className="card">
           {(goals.data ?? []).map((goal) => (
             <div className="list-row" key={goal.id}>
@@ -249,16 +252,20 @@ export function GrowthTab({
                 <button
                   className="btn sm"
                   disabled={busy}
-                  onClick={() =>
-                    run(() =>
+                  onClick={() => {
+                    const raw = window.prompt(t("growth_progress_prompt"), String(Math.round(goal.progress_bp / 100)));
+                    if (raw === null) return;
+                    const percent = Number(raw);
+                    if (!Number.isFinite(percent) || percent < 0 || percent > 100) return;
+                    void run(() =>
                       command("update_goal_progress", {
                         goal_id: goal.id,
-                        progress_bp: Math.min(10_000, goal.progress_bp + 2_500),
+                        progress_bp: Math.round(percent * 100),
                       }),
-                    )
-                  }
+                    );
+                  }}
                 >
-                  Update progress
+                  {t("growth_update_progress")}
                 </button>
               ) : null}
             </div>
@@ -276,11 +283,11 @@ export function GrowthTab({
             <input
               value={goalTitle}
               onChange={(event) => setGoalTitle(event.target.value)}
-              placeholder="New goal"
+              placeholder={t("growth_new_goal")}
               style={{ flex: 1, height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 10px" }}
             />
             <button className="btn" type="submit" disabled={busy || !goalTitle}>
-              <Plus size={14} /> Add goal
+              <Plus size={14} /> {t("growth_add_goal")}
             </button>
           </form>
         </div>
@@ -296,6 +303,7 @@ export function OffboardingTab({
   employee: Employee;
   onError: (error: string | null) => void;
 }) {
+  const t = useT();
   const queryClient = useQueryClient();
   const [lastDay, setLastDay] = useState("2026-12-31");
   const [busy, setBusy] = useState(false);
@@ -336,9 +344,9 @@ export function OffboardingTab({
     return (
       <div className="empty" style={{ padding: "34px 12px" }}>
         <div className="icon"><ArrowRight size={18} /></div>
-        <div style={{ fontWeight: 600, color: "var(--ink)" }}>No offboarding plan</div>
+        <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("offboarding_no_plan")}</div>
         <div className="small" style={{ marginTop: 4, marginBottom: 12 }}>
-          Start the checklist for {employee.full_name}. The final paycheck and every handover step are gated.
+          {t("offboarding_start_body", { name: employee.full_name })}
         </div>
         <div className="row" style={{ justifyContent: "center" }}>
           <input
@@ -356,7 +364,7 @@ export function OffboardingTab({
               )
             }
           >
-            <Plus size={15} /> Start offboarding
+            <Plus size={15} /> {t("offboarding_start")}
           </button>
         </div>
       </div>
@@ -369,10 +377,13 @@ export function OffboardingTab({
     <div className="grid" style={{ gap: 12 }}>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <div>
-          <div style={{ fontWeight: 620 }}>Last day {formatDate(value.last_day)}</div>
+          <div style={{ fontWeight: 620 }}>{t("offboarding_last_day", { date: formatDate(value.last_day) })}</div>
           <div className="small muted">
-            {done} of {value.steps.length} steps complete · final pay{" "}
-            {value.final_pay_run_id ? "recorded" : "not recorded"}
+            {t("offboarding_steps", {
+              done,
+              total: value.steps.length,
+              state: value.final_pay_run_id ? t("offboarding_recorded") : t("offboarding_not_recorded"),
+            })}
           </div>
         </div>
         <StatusPill tone={value.status === "completed" ? "ok" : "info"} label={value.status.replaceAll("_", " ")} />
@@ -390,13 +401,13 @@ export function OffboardingTab({
                 }),
               )
             }
-            aria-label={`Mark ${step.title} complete`}
+            aria-label={t("offboarding_mark_complete", { title: step.title })}
           >
             {step.status === "done" ? <Check size={13} /> : null}
           </button>
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 550 }}>{step.title}</div>
-            <div className="small muted">owner {step.owner}</div>
+            <div className="small muted">{t("offboarding_owner", { name: step.owner })}</div>
           </div>
           <StatusPill tone={step.status === "done" ? "ok" : "neutral"} label={step.status} />
         </div>
@@ -414,8 +425,10 @@ export function OffboardingTab({
           }
           style={{ height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 8px", flex: 1 }}
         >
-          <option value="">Record final payroll run…</option>
-          {(runs.data ?? []).map((run) => (
+          <option value="">{t("offboarding_record_final")}</option>
+          {(runs.data ?? [])
+            .filter((run) => run.kind === "final" && run.status === "approved")
+            .map((run) => (
             <option key={run.id} value={run.id}>
               {run.kind} {run.period.slice(0, 7)} · {formatIdr(run.totals.net)}
             </option>
@@ -426,7 +439,7 @@ export function OffboardingTab({
           disabled={busy || value.status === "completed"}
           onClick={() => setFinishOpen(true)}
         >
-          Finish offboarding
+          {t("offboarding_finish")}
         </button>
       </div>
       {finishOpen ? (
@@ -452,6 +465,7 @@ function FinishOffboardingDialog({
   onClose: () => void;
   onFinished: () => Promise<void>;
 }) {
+  const t = useT();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -477,20 +491,20 @@ function FinishOffboardingDialog({
 
   return (
     <Modal
-      title={`Finish ${employee.full_name}'s offboarding?`}
-      subtitle="A named human gate. Required steps and final pay must already be complete."
+      title={t("offboarding_finish_title", { name: employee.full_name })}
+      subtitle={t("offboarding_finish_subtitle")}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">Cancel</button>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
           <button className="btn primary" form="finish-offboarding" type="submit" disabled={busy || !password}>
-            {busy ? "Finishing…" : "Finish and freeze"}
+            {busy ? t("offboarding_finishing") : t("offboarding_finish_button")}
           </button>
         </>
       }
     >
       <form id="finish-offboarding" onSubmit={submit} className="grid" style={{ gap: 12 }}>
-        <Field label="Confirm your password">
+        <Field label={t("offboarding_confirm_password")}>
           <input
             type="password"
             value={password}

@@ -1,6 +1,6 @@
 # ADR 0015 — Python stays the offline parity oracle until Gate 5 and never ships
 
-**Status:** accepted · **Date:** 2026-11-01
+**Status:** completed at the Gate 5 cut (2026-11-04) · **Date:** 2026-11-01
 
 ## Context
 

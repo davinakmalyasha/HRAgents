@@ -123,8 +123,9 @@ export default function AtsAlternative() {
         <div className="container">
           <h2>Try the real thing</h2>
           <p className="section-lede">
-            The quickstart runs the API, worker, scheduler and messaging bridge
-            with the offline model and a local mail server. No keys, no network.
+            The desktop quickstart installs the per-user Windows build, walks
+            the first-run wizard, and makes the first encrypted backup. No
+            server, no keys, no network.
           </p>
           <div className="actions">
             <a className="button primary" href={`${DOCS}quickstart/`}>

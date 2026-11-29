@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.0] — desktop free edition (2026-11-23)
+
+Desktop-first HR cockpit: Tauri 2.12 shell, Rust 2024 core, encrypted SQLite,
+React 19 UI, deterministic hiring/payroll, audit chain, recovery, rotation,
+import slices, attendance, reports, and agent helpers. The Python/FastAPI server
+was deleted at the Gate 5 cut; its frozen parity corpus remains in `parity/`.
+
+The entries below are the **historical Python server** line and are kept for
+archaeology. They are not the current product.
+
+---
+
 ## [0.19.0](https://github.com/davinakmalyasha/HRAgents/compare/hr-agents-v0.18.0...hr-agents-v0.19.0) (2026-10-30)
 
 

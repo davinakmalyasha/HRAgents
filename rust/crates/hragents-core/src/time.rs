@@ -65,12 +65,42 @@ impl BusinessDate {
         self.0.month()
     }
 
+    pub fn day(self) -> u32 {
+        self.0.day()
+    }
+
     pub fn days_between(self, other: Self) -> i64 {
         (other.0 - self.0).num_days()
     }
 
+    /// Whole calendar months from `self` to `other`, counting a month only when
+    /// the same day-of-month has been reached. This replaces the old
+    /// `days / 30` approximation for THR and severance service length.
+    pub fn months_between(self, other: Self) -> u32 {
+        let mut months =
+            (other.year() - self.year()) * 12 + other.month() as i32 - self.month() as i32;
+        if other.day() < self.day() {
+            months -= 1;
+        }
+        u32::try_from(months.max(0)).unwrap_or(u32::MAX)
+    }
+
     pub fn add_days(self, days: i64) -> Self {
         Self(self.0 + chrono::Duration::days(days))
+    }
+
+    pub fn start_of_month(self) -> Self {
+        Self(chrono::NaiveDate::from_ymd_opt(self.year(), self.month(), 1).expect("valid month"))
+    }
+
+    pub fn end_of_month(self) -> Self {
+        let next = if self.month() == 12 {
+            chrono::NaiveDate::from_ymd_opt(self.year() + 1, 1, 1)
+        } else {
+            chrono::NaiveDate::from_ymd_opt(self.year(), self.month() + 1, 1)
+        }
+        .expect("valid month");
+        Self(next - chrono::Duration::days(1))
     }
 
     /// Working days in the calendar month, weekends only. Public holidays are

@@ -1,9 +1,9 @@
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = {
-  title: 'HR automation for Indonesian SMEs, self-hosted',
+  title: 'HR automation for Indonesian SMEs, local and audit-grade',
   description:
-    'Self-hosted HR automation for Indonesian SMEs: Bahasa Indonesia, Jakarta business dates, UU PDP consent and retention workflows, WhatsApp manual links, and operator-verified BPJS/PPh 21/THR tables.',
+    'Desktop HR automation for Indonesian SMEs: Jakarta business dates, UU PDP consent and retention workflows, human-sent candidate messages, and operator-verified BPJS/PPh 21/THR tables.',
   alternates: { canonical: '/hr-automation-indonesia/' },
 }
 
@@ -15,13 +15,13 @@ export default function Indonesia() {
     <>
       <section className="hero">
         <div className="container">
-          <p className="eyebrow">Indonesia · self-hosted</p>
+          <p className="eyebrow">Indonesia · local desktop</p>
           <h1>HR automation built for how Indonesian SMEs actually run.</h1>
           <p className="lede">
-            One HR person, a WhatsApp-first candidate pipeline, a Jakarta
-            calendar, and a data-protection law that expects consent and erasure
-            to be real. HRAgents runs on your own host, in Bahasa Indonesia and
-            English, and keeps the record.
+            One HR person, a candidate pipeline, a Jakarta calendar, and a
+            data-protection law that expects consent and erasure to be real.
+            HRAgents runs as a local desktop app on the HR laptop, with an
+            offline extractor by default, and keeps the record.
           </p>
           <div className="actions">
             <a className="button primary" href={DOCS}>
@@ -58,17 +58,18 @@ export default function Indonesia() {
             <article className="card">
               <h3>UU PDP workflows</h3>
               <p>
-                Consent is captured with a purpose, withdrawals need a reason,
-                erasure walks a ledger, and retention sweeps report what they
-                destroyed, spared and failed.
+                Consent is recorded with a purpose, withdrawals need a reason,
+                erasure walks a ledger, and retention computes what is due for
+                human review.
               </p>
             </article>
             <article className="card">
-              <h3>WhatsApp without an API bill</h3>
+              <h3>Human-sent messages</h3>
               <p>
-                Manual mode composes a <code>wa.me</code> link, a person sends
-                it, and the dispatch is recorded. The Meta Cloud adapter is
-                configuration-gated when an operator has it.
+                The app prepares the exact text or calendar file; a named
+                operator sends it through their own mail app, and
+                <code>mark_sent</code> records the act. There is no SMTP
+                auto-send and no messaging API.
               </p>
             </article>
           </div>
@@ -79,25 +80,25 @@ export default function Indonesia() {
         <div className="container">
           <h2>What leaves the host</h2>
           <p className="section-lede">
-            By default: nothing. The offline test model, hash embeddings, local
-            document storage and a local mail server are the defaults. An
-            operator who configures a hosted model or SMTP decides which provider
-            sees the data; the provider page says what is in use, and credentials
-            entered in the dashboard are encrypted at rest.
+            By default: nothing. The offline keyword extractor, local document
+            storage, and local SQLCipher database are the defaults. An operator
+            who configures DeepSeek through OpenCode Go decides that the CV or
+            policy text leaves the laptop; the key is read from the shell
+            environment and never stored.
           </p>
           <table>
             <tbody>
               <tr>
                 <td>Model</td>
-                <td>Offline test model by default; Ollama, Anthropic, OpenAI-compatible or Command Code when configured.</td>
+                <td>Offline keyword extractor by default; DeepSeek V4.1 Flash through OpenCode Go when configured.</td>
               </tr>
               <tr>
                 <td>Documents</td>
-                <td>PostgreSQL on your host. Optional ClamAV scanning before storage.</td>
+                <td>Encrypted local files beside the SQLCipher database.</td>
               </tr>
               <tr>
                 <td>Email</td>
-                <td>Mailpit locally; SMTP/IMAP or Resend when an operator connects a mailbox.</td>
+                <td>No auto-send. The app prepares mailto/ICS; the operator sends from their own mail app.</td>
               </tr>
               <tr>
                 <td>Analytics</td>
@@ -112,9 +113,8 @@ export default function Indonesia() {
         <div className="container">
           <h2>Getting started</h2>
           <p className="section-lede">
-            Docker Desktop, five minutes, no cloud keys. The demo dataset seeds
-            five employees, a hiring pipeline, a pending leave request and a
-            payroll run through the real services.
+            Five minutes, no admin rights, no cloud keys. The desktop build runs
+            through the real Rust services; the browser preview uses demo data.
           </p>
           <div className="actions">
             <a className="button primary" href={`${DOCS}quickstart/`}>

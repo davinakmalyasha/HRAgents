@@ -3,27 +3,69 @@ import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { command, isDesktop } from "../api";
 import type { SessionView } from "../types";
 import { ErrorBox, Field, errorMessage } from "../components/ui";
+import { useT } from "../i18n";
 
 export function Recovery({ onRecovered }: { onRecovered: (session: SessionView) => void }) {
+  const t = useT();
   const [key, setKey] = useState("");
   const [username, setUsername] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [enroll, setEnroll] = useState(false);
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [archive, setArchive] = useState("");
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
   const normalizedKey = key.replace(/[\s-]/g, "").toLowerCase();
   const validKey = normalizedKey.length === 64;
+  const mismatch = confirm.length > 0 && confirm !== password;
+
+  async function restore(event: React.FormEvent) {
+    event.preventDefault();
+    setRestoreBusy(true);
+    setRestoreError(null);
+    setRestoreNotice(null);
+    try {
+      const outcome = await command<{ snapshot_path: string; audit_entries: number; documents: number }>(
+        "restore_backup_set",
+        { archive, recovery_key: normalizedKey },
+      );
+      setRestoreNotice(
+        t("recovery_restore_notice", {
+          entries: outcome.audit_entries,
+          documents: outcome.documents,
+          path: outcome.snapshot_path,
+        }),
+      );
+    } catch (caught) {
+      setRestoreError(errorMessage(caught));
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (mismatch) {
+      setError(t("login_passwords_mismatch"));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const session = await command<SessionView>("recover_with_key", {
-        key: normalizedKey,
-        username,
-        password,
-      });
+      const session = await command<SessionView>(
+        enroll ? "recover_enroll_operator" : "recover_with_key",
+        {
+          key: normalizedKey,
+          username,
+          display_name: displayName,
+          password,
+        },
+      );
       onRecovered(session);
     } catch (caught) {
       setError(errorMessage(caught));
@@ -42,58 +84,57 @@ export function Recovery({ onRecovered }: { onRecovered: (session: SessionView) 
             </span>
             <div>
               <div style={{ fontWeight: 650 }}>HRAgents</div>
-              <div style={{ fontSize: 11, color: "var(--on-dark-muted)" }}>Desktop edition</div>
+              <div style={{ fontSize: 11, color: "var(--on-dark-muted)" }}>{t("login_desktop_edition")}</div>
             </div>
           </div>
-          <h2 style={{ marginTop: 64 }}>Recover this installation.</h2>
-          <p>
-            The database is encrypted and cannot be opened with the key on this machine. The
-            recovery key opens it once; the app then protects the key for this OS user.
-          </p>
+          <h2 style={{ marginTop: 64 }}>{t("recovery_heading")}</h2>
+          <p>{t("recovery_body")}</p>
           <div className="login-points">
             <div className="login-point">
               <KeyRound size={17} />
-              <span>The recovery key is 64 hexadecimal characters, exported from Settings.</span>
+              <span>{t("recovery_point_key")}</span>
             </div>
             <div className="login-point">
               <ShieldCheck size={17} />
-              <span>The recovery is written to the audit chain under the operator who signs in.</span>
+              <span>{t("recovery_point_audit")}</span>
             </div>
           </div>
         </div>
         <div className="small" style={{ color: "var(--on-dark-muted)" }}>
-          Apache-2.0 · data stays encrypted on this machine
+          {t("login_license")}
         </div>
       </aside>
 
       <main className="login-form-wrap">
-        <form className="login-form" onSubmit={submit}>
+        <div className="login-form">
           <div className="row" style={{ justifyContent: "space-between", marginBottom: 22 }}>
             <span className="pill">
-              <KeyRound size={11} /> recovery mode
+              <KeyRound size={11} /> {t("recovery_mode")}
             </span>
-            {!isDesktop ? <span className="preview-badge">Browser preview</span> : null}
+            {!isDesktop ? <span className="preview-badge">{t("login_browser_preview")}</span> : null}
           </div>
-          <h1>Recover this installation</h1>
-          <p className="lede">
-            Enter the recovery key you stored offline, then sign in with your HR operator account.
-            Nothing is reset and no data is replaced.
-          </p>
+          <h1>{t("recovery_title")}</h1>
+          <p className="lede">{t("recovery_lede")}</p>
 
-          <Field label="Recovery key" hint="64 hexadecimal characters. Spaces and dashes are ignored.">
+          <form onSubmit={submit} className="grid" style={{ gap: 10 }}>
+          <Field label={t("recovery_key")} hint={t("recovery_key_hint")}>
             <input
               value={key}
               onChange={(event) => setKey(event.target.value)}
               className="mono"
               autoComplete="off"
               spellCheck={false}
-              maxLength={80}
+              maxLength={96}
               placeholder="0123456789abcdef…"
-              aria-label="Recovery key"
+              aria-label={t("recovery_key")}
               required
             />
           </Field>
-          <Field label="Username">
+          <label className="row small" style={{ gap: 8 }}>
+            <input type="checkbox" checked={enroll} onChange={(event) => setEnroll(event.target.checked)} />
+            {t("recovery_enroll")}
+          </label>
+          <Field label={t("common_username")}>
             <input
               value={username}
               onChange={(event) => setUsername(event.target.value)}
@@ -101,34 +142,66 @@ export function Recovery({ onRecovered }: { onRecovered: (session: SessionView) 
               required
             />
           </Field>
-          <Field label="Password">
+          {enroll ? (
+            <Field label={t("recovery_display_name")}>
+              <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required />
+            </Field>
+          ) : null}
+          <Field label={t("common_new_password")} hint={t("recovery_new_password_hint")}>
             <input
               type="password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              autoComplete="current-password"
+              autoComplete="new-password"
               required
             />
           </Field>
+          <Field label={t("recovery_confirm_new_password")}>
+            <input
+              type="password"
+              value={confirm}
+              onChange={(event) => setConfirm(event.target.value)}
+              autoComplete="new-password"
+              required
+            />
+          </Field>
+          {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>{t("login_passwords_mismatch")}</div> : null}
 
           {error ? <ErrorBox>{error}</ErrorBox> : null}
 
           <button
             className="btn primary"
             type="submit"
-            disabled={busy || !validKey || !username.trim() || !password}
+            disabled={busy || !validKey || !username.trim() || (enroll && !displayName.trim()) || password.length < 12 || confirm !== password}
             style={{ width: "100%", marginTop: 16 }}
           >
-            {busy ? "Recovering…" : "Recover and sign in"}
+            {busy ? t("recovery_recovering") : enroll ? t("recovery_enroll_sign_in") : t("recovery_recover_sign_in")}
             <ArrowRight size={15} />
           </button>
+          </form>
+
+          <div className="card card-pad" style={{ marginTop: 16 }}>
+            <div style={{ fontWeight: 620 }}>{t("recovery_restore_title")}</div>
+            <div className="small muted" style={{ marginTop: 3 }}>
+              {t("recovery_restore_body")}
+            </div>
+            <form className="grid" style={{ gap: 8, marginTop: 10 }} onSubmit={restore}>
+              <Field label={t("recovery_backup_path")}>
+                <input value={archive} onChange={(event) => setArchive(event.target.value)} placeholder="D:\Backups\hragents-auto-2026-11-24.hrbackup" />
+              </Field>
+              <button className="btn sm" type="submit" disabled={restoreBusy || !archive.trim() || !validKey}>
+                {restoreBusy ? t("recovery_restoring") : t("recovery_restore_button")}
+              </button>
+              {restoreNotice ? <div className="small" style={{ color: "var(--success)" }}>{restoreNotice} <button className="btn sm" type="button" onClick={() => window.location.reload()}>{t("common_reload")}</button></div> : null}
+              {restoreError ? <ErrorBox>{restoreError}</ErrorBox> : null}
+            </form>
+          </div>
 
           <div className="login-foot">
-            The key is re-protected for this OS user and a <span className="mono">security.recovered</span>{" "}
-            audit entry is written. Keep the exported key: without it this database cannot be
-            opened again.
+            {t("recovery_foot_before")}{" "}
+            <span className="mono">{username || t("recovery_foot_account")}</span> {t("recovery_foot_after")}
           </div>
-        </form>
+        </div>
       </main>
     </div>
   );

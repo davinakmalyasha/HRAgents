@@ -4,9 +4,12 @@
 
 This is the executable drill behind entry criterion E2 of
 [`15-pilot.md`](15-pilot.md). Run it green on the release build before any
-pilot starts. It makes no claim about signing: until signing lands, run the
-drill on unsigned smoke builds for procedure only and re-run on the signed
-build before the pilot.
+pilot starts. This is an unsigned free edition; run the drill on the release
+build that will be used for the pilot.
+
+> **Vault-era note.** Encrypted CLI operations now require `--key <recovery-key>`
+> (or `--key-file` only for a legacy install). Use `backup-set` for the full
+> database + documents + key-vault archive; `backup` remains a DB-only copy.
 
 > **Status note.** An earlier draft of this drill noted that no `restore`
 > subcommand existed. It now does: `hragents-cli restore <backup> <db>
@@ -107,9 +110,9 @@ and the audit head matches.
 
 Follows `14-release-drill.md` §4; Tauri cannot downgrade in place:
 
-1. Install signed build N−1 on SPARE, create data, back up (`backup` +
+1. Install build N−1 on SPARE, create data, back up (`backup` +
    `verify`, hashes logged).
-2. Install signed build N; migration runs (backup first → migrate in one
+2. Install build N; migration runs (backup first → migrate in one
    transaction → `quick_check` → audit verify).
 3. Simulate a failed migration; confirm automatic restore of the pre-update
    backup and relaunch of the cached previous installer from `updates/cache/`
@@ -120,7 +123,7 @@ Follows `14-release-drill.md` §4; Tauri cannot downgrade in place:
    downgrade); record the exact error.
 
 On unsigned smoke builds, rehearse steps 1–4 for procedure and re-run on the
-signed build before claiming E2.
+release build before claiming E2.
 
 ## 7. Sign-off table
 

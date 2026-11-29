@@ -224,6 +224,8 @@ fn demo(path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
         end_date: BusinessDate::parse("2026-11-10")?,
         days_x2: 4,
         reason: "family event".into(),
+        half_day_start: false,
+        half_day_end: false,
     })?;
     let leave = service.decide_leave(leave.request.id, true, "approved")?;
     println!(
@@ -506,6 +508,7 @@ fn backup_set(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         &db,
         &data_dir.join("documents"),
         Some(&data_dir.join("hragents.key")),
+        Some(&data_dir.join(hragents_store::keyvault::KEYS_FILE_NAME)),
         key.as_deref(),
     )?;
     println!("backup set: {size} bytes at {}", output.display());
@@ -536,6 +539,12 @@ fn restore_set(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 manifest.audit_entries,
                 dest.display()
             );
+            if let Some(key) = key
+                && let Ok(mut store) =
+                    hragents_store::Store::open_encrypted(dest.join("hragents.db"), &key)
+            {
+                let _ = store.rebase_document_paths(&dest.join("documents"));
+            }
             Ok(())
         }
         Err(error) => {

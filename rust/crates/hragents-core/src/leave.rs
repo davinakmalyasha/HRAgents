@@ -14,6 +14,13 @@ pub struct LeaveType {
     pub carry_over_max_x2: i32,
     pub requires_attachment: bool,
     pub active: bool,
+    /// Paid leave does not reduce payroll for the days taken; unpaid leave does.
+    #[serde(default = "default_paid")]
+    pub paid: bool,
+}
+
+fn default_paid() -> bool {
+    true
 }
 
 impl LeaveType {
@@ -25,6 +32,19 @@ impl LeaveType {
             carry_over_max_x2: 0,
             requires_attachment: false,
             active: true,
+            paid: true,
+        }
+    }
+
+    pub fn unpaid(name: impl Into<String>) -> Self {
+        Self {
+            id: LeaveTypeId::new(),
+            name: name.into(),
+            annual_quota_x2: 0,
+            carry_over_max_x2: 0,
+            requires_attachment: false,
+            active: true,
+            paid: false,
         }
     }
 }

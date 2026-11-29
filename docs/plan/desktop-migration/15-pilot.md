@@ -1,9 +1,9 @@
 # 15 — Six-week pilot plan
 
-**Status:** draft · **Gates:** 5/6 candidate · **Date:** 2026-11-02 · **Related:** [`12-impact.md`](12-impact.md) (§8–9), [`13-implementation-status.md`](13-implementation-status.md) (gate table), [`14-release-drill.md`](14-release-drill.md)
+**Status:** draft · **Gates:** 5/6 candidate · **Date:** 2026-11-02 · **Related:** [`12-impact.md`](../../archive/desktop-plan/12-impact.md) (§8–9), [`13-implementation-status.md`](13-implementation-status.md) (gate table), [`14-release-drill.md`](14-release-drill.md)
 
 Gates G0–G4 pass on the dev slice only. G5 (no-Python cutover) and G6
-(signed installer + pilot) are open: code signing needs human-enrolled
+(installer + pilot) are open: the build is unsigned by design;
 certificates and has not happened. Nothing here claims G5 or G6 is passed.
 No pilot starts until the entry criteria in §1 are all green.
 
@@ -41,7 +41,7 @@ name the single HR operator who owns the laptop.
 | Week | Focus | Activities | Done when |
 |---|---|---|---|
 | 0 (pre) | Baseline | Observe one hiring cycle + one payroll cycle as-run: record time spent, tools used, failure points | Baseline sheet filled (§4 "before" column) |
-| 1 | Install + import | Signed installer on the HR laptop; first-run wizard; import 20–50 employees; print recovery key; first manual backup + verify | Install → first record < 5 min; `verify` ok; recovery key printed and filed |
+| 1 | Install + import | Installer on the HR laptop; first-run wizard; import 20–50 employees; print recovery key; first manual backup + verify | Install → first record < 5 min; `verify` ok; recovery key printed and filed |
 | 2–3 | Hiring cycle | Import CVs; run one real hiring cycle: extract → score → evidence review → gated decision (reason + sign-off recorded) | ≥1 evaluated candidate; every rejection above the merit floor has reason + named sign-off; 0 forgotten follow-ups (Today + reminders) |
 | 4 | Payroll cycle | Seed/verify rate tables (verified gate); compute monthly run; review anomalies; approve; export XLSX packet | 50-employee run < 15 min; packet reviewed; rates traceable to source |
 | 5 | Daily use | Today inbox + Ask daily; policy questions answered with citations; onboarding/document requests as needed | Ask answers < 30 s with citation; decision reconstruction < 1 min |
@@ -74,8 +74,9 @@ output, payroll timestamps). A target with no recorded evidence counts as missed
   There is no SaaS tenant and no server copy.
 - The **recovery key is printed on paper** at setup, filed by the operator, and
   never sent over the support channel.
-- Backups: daily automatic (keep 7) plus manual `.hrbackup` export before any
-  update, restore, rekey, or erasure. Each backup is verified at creation.
+- Backups: manual `.hrbackup` export before any update, restore, rekey, or
+  erasure. Automatic backup is scheduled work, not yet a guaranteed cadence;
+  each manual backup is verified at creation.
 - Support never asks for the database password or recovery key. `diag` bundles
   are PII-free by fixture test; nothing is pasted into support without
   operator consent.
@@ -90,14 +91,14 @@ output, payroll timestamps). A target with no recorded evidence counts as missed
   a named support contact). Posted hours, promised first response (next
   business day at latest), and an escalation name.
 - **Backup verification cadence:** operator runs `verify` weekly and posts the
-  one-line result; support checks daily automatic backups exist (keep 7) at
+  one-line result; support checks the latest manual backup exists at
   each weekly check-in. Any failed verification is a stop-work event until
   resolved.
 - **Incident triage:** (1) paste the `hragents-cli diag <db>` bundle (PII-free by fixture test); (2) `verify` the live
   DB and the latest backup; (3) do not touch the live DB until both results
   are recorded.
 - **Rollback = reinstall + restore verified backup.** There is no in-place
-  downgrade. Steps: reinstall the previous signed build (cached installer in
+  downgrade. Steps: reinstall the previous build (cached installer in
   `updates/cache/`, kept 7 days, or fresh download), restore the latest
   verified pre-update backup per `16-restore-drill.md`, re-run `verify`, resume.
   Rehearsed before the pilot counts as entry evidence (E2).

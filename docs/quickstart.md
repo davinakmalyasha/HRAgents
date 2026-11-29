@@ -10,56 +10,86 @@ changes. Data survives uninstall; the installer never touches it.
 
 ## 2. First run
 
-The first-run wizard asks for three things:
+The first-run wizard asks for:
 
 1. The company name.
-2. The HR operator's name and username.
-3. A password (Argon2id-hashed; it also unlocks the idle lock).
+2. The HR operator’s name and username.
+3. A password (at least 12 characters, typed twice).
+
+There is no email reset and no server account. The password unwraps the
+encrypted database; the recovery key is the break-glass secret.
 
 ## 3. File the recovery key
 
-Open **Settings → recovery** and print the 64-hex recovery key on paper, then
-file it where the company keeps important documents. If the Windows key
-wrapper is ever lost, the pre-login recovery screen re-opens the installation
-with this key — and nothing else will. Support never asks for it.
+The setup wizard shows the 64-hex recovery key once, with copy and download
+actions. File it where the company keeps important documents. If the password
+or key vault is lost, the pre-login recovery screen re-opens the installation
+with this key — and nothing else will. Settings can reveal it again with the
+password. Support never asks for it.
 
-## 4. Make the first backup
+## 4. Backups
 
-Run **Settings → backup** (or `hragents-cli backup-set`) and store the
-`.hrbackup` file off the machine. Then run verify: a green integrity result
-plus a passing audit chain is the definition of "it works".
+The app writes a full `.hrbackup` on setup and at the first unlock each day,
+keeping seven. Signed updates arrive through GitHub Releases: the app checks on
+launch and every six hours, downloads in the background, and installs at the
+sign-in or lock screen. It never updates during an open HR session. The first
+updater-enabled build must be installed manually once. The archive contains the encrypted database, encrypted documents,
+the wrapped key vault, and a SHA-256 manifest. Create a manual set from
+**Settings → backup** and store it off the machine. Then run verify:
+
+```bash
+cd rust
+cargo run -p hragents-cli --features sqlcipher -- verify <db-path> --key <recovery-key>
+```
+
+A green integrity result plus a passing audit chain is the definition of “it
+works”. Restore is available from the lock/recovery screen (it verifies the archive,
+snapshots the current files, and rebases document paths). The CLI path is:
+
+```bash
+cargo run -p hragents-cli --features sqlcipher -- restore <backup-path> <db-path> --key <recovery-key>
+cargo run -p hragents-cli --features sqlcipher -- restore-set <archive.hrbackup> <data-dir> --key <recovery-key>
+```
+
+See the [implementation status](plan/desktop-migration/13-implementation-status.md)
+for the current limits.
 
 ## 5. Bring existing data (optional)
 
-If you have a `hragents-export/1` JSON file produced by the legacy bridge
+If you have an `hragents-export/1` JSON file produced by the legacy bridge
 before the Gate 5 cut, dry-run first, then commit on the HR laptop:
 
 ```bash
-hragents-cli import hragents-export.json           # validates, writes nothing
-hragents-cli import hragents-export.json --commit  # one transaction per slice
+cd rust
+HRAGENTS_DB=<data-dir>/hragents.db cargo run -p hragents-cli -- import hragents-export.json
+HRAGENTS_DB=<data-dir>/hragents.db cargo run -p hragents-cli -- import hragents-export.json --commit
 ```
 
 Org units, employees, leave, approved payroll runs, and audit history import
-slice by slice; every slice is idempotent, and a re-run is a no-op. Tables
-outside those slices are reported with their row counts, never silently
-dropped. The legacy export bridge itself was removed at the cut — no new
-export files can be produced — but files generated earlier still import.
-Details: [implementation status](plan/desktop-migration/13-implementation-status.md).
+slice by slice; each slice is idempotent, and a re-run is a no-op. Tables outside
+those slices are reported with their row counts, never silently dropped. No new
+legacy export files can be produced after the cut, but files generated earlier
+still import.
+
+Encrypted databases need the SQLCipher feature for CLI commands:
+
+```bash
+cargo run -p hragents-cli --features sqlcipher -- verify <db> --key-file <key>
+```
 
 ## 6. Live provider key (optional)
 
-Extraction works offline out of the box. To use a hosted model (any
-OpenAI-compatible endpoint, including OpenCode Go), put the key in the
-**shell's** environment — `.env` files are not read automatically:
+Extraction works offline out of the box. To use DeepSeek V4.1 Flash through
+OpenCode Go, put the key in the **shell’s** environment — `.env` files are not
+read automatically:
 
 ```bash
 export OPENCODE_API_KEY='paste-key-here'
 ```
 
-(`set -a; source .env; set +a` loads the repo `.env` for the session instead.
-The desktop app and `cargo` never read `.env` themselves; docker compose and
-the Python provider layer do, which is the whole confusion — see
-`.env.example`.)
+Get the key from the OpenCode console (Go page); enable the Global region for
+DeepSeek models. The desktop app and `cargo` never read `.env`, and the key is
+read at call time, never stored.
 
 ## 7. Agent helpers
 
@@ -71,17 +101,17 @@ Every screen has a helper that reads and explains — never decides:
 - **Pay** shows a plain-words readiness checklist per run.
 - **People** shows attendance findings and document attention items.
 - **Ask** answers policy questions with citations, offline by default.
-  With a provider key, DeepSeek V4.1 Flash may rephrase the answer;
-  citations never change.
 
-Draft, preview, then **you** check with your password and send, approve,
-or lock. Nothing sends, approves, or pays on its own.
+Draft, preview, then **you** check with your password and send, approve, or
+lock. Nothing sends, approves, or pays on its own.
 
 ## Next
 
 - [Product scope](plan/desktop-migration/00-product-scope.md) — who it serves
   and what it deliberately does not do.
-- [Pilot plan](plan/desktop-migration/15-pilot.md) — entry criteria, the
-  six-week schedule, and the support runbook.
+- [Implementation status](plan/desktop-migration/13-implementation-status.md) —
+  the honest build inventory.
+- [Pilot plan](plan/desktop-migration/15-pilot.md) — entry criteria and the
+  pilot schedule.
 - [Restore drill](plan/desktop-migration/16-restore-drill.md) — the rehearsal
   that makes backups trustworthy.

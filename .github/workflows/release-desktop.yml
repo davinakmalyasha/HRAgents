@@ -1,109 +1,126 @@
 name: release-desktop
 
-# Gate 6 preparation: free, unsigned desktop distribution track.
-# Trigger: push a version tag like `desktop-v0.1.0`.
-# Tags are the release gate — no tag, no bundles, no draft release.
+# Push to main -> the desktop CI gate runs -> this workflow builds a signed
+# NSIS installer and publishes it as the latest GitHub release. Installed apps
+# read latest.json from that release and update themselves.
+#
+# A manual dispatch builds without publishing unless `publish` is checked and
+# the ref is main, which keeps branch experiments off the update channel.
 
 on:
-  push:
-    tags:
-      - "desktop-v*"
+  workflow_run:
+    workflows: ["desktop"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the signed build as the latest release (main only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+env:
+  # Every successful code push gets a new patch version. The run number is
+  # monotonic across the repository, so installed apps always see an upgrade.
+  RELEASE_VERSION: 0.1.${{ github.run_number }}
+
 jobs:
-  gates:
-    name: Release gates (tests + UI build)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: rust
+  windows:
+    name: Signed Windows release
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.99.1
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      # Workspace tests EXCLUDING the Tauri shell crate (same gate as desktop.yml).
-      - name: Rust workspace tests
-        run: cargo test --workspace --exclude hragents-desktop
+
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
           cache: npm
           cache-dependency-path: rust/apps/desktop/ui/package-lock.json
+
       - name: UI install
         run: npm ci
         working-directory: rust/apps/desktop/ui
-      - name: UI build
-        run: npm run build
-        working-directory: rust/apps/desktop/ui
 
-  build-windows:
-    name: Windows NSIS bundle
-    needs: gates
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "26"
-          cache: npm
-          cache-dependency-path: rust/apps/desktop/ui/package-lock.json
-      - name: Build and bundle (NSIS, unsigned)
-        # FREE EDITION: no code-signing certificate is required or referenced.
-        # Users click "More info -> Run anyway" once on first install. No paid
-        # account, no secrets, no hosted update endpoint.
+      - name: Write release config
+        shell: bash
+        run: |
+          node -e "require('fs').writeFileSync(process.env.GITHUB_WORKSPACE + '/release-config.json', JSON.stringify({ version: process.env.RELEASE_VERSION }))"
+          cat "$GITHUB_WORKSPACE/release-config.json"
+
+      - name: Build and publish signed NSIS release
+        if: >-
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.head_branch == 'main') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.publish &&
+           github.ref == 'refs/heads/main')
         uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: rust/apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "HRAgents ${{ github.ref_name }}"
-          releaseBody: "Free unsigned desktop build. See docs/plan/desktop-migration/14-release-drill.md."
-          releaseDraft: true
-          prerelease: false
-          args: --bundles nsis
+          tagName: desktop-v${{ env.RELEASE_VERSION }}
+          releaseName: "HRAgents Desktop v${{ env.RELEASE_VERSION }}"
+          releaseBody: |
+            Signed Windows build of HRAgents Desktop v${{ env.RELEASE_VERSION }}.
 
-  build-macos:
-    name: macOS dmg bundle (unsigned, free edition)
-    needs: gates
-    runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.99.1
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "26"
-          cache: npm
-          cache-dependency-path: rust/apps/desktop/ui/package-lock.json
-      - name: Build and bundle (dmg)
-        uses: tauri-apps/tauri-action@v0
-        with:
-          projectPath: rust/apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "HRAgents ${{ github.ref_name }}"
-          releaseBody: "Free unsigned desktop build. See docs/plan/desktop-migration/14-release-drill.md."
-          releaseDraft: true
+            This release is published only after the full desktop gate passed on
+            `${{ github.event.workflow_run.head_sha || github.sha }}`. Installed
+            apps verify the update signature before installing.
+
+            Your encrypted database stays on your machine. Updates never upload
+            company data.
+          releaseDraft: false
           prerelease: false
-          args: --bundles dmg --target universal-apple-darwin
+          includeUpdaterJson: true
+          args: --config "${{ github.workspace }}/release-config.json" --bundles nsis
+
+      - name: Build signed installer without publishing
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          inputs.publish == false
+        shell: bash
+        working-directory: rust/apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx --yes @tauri-apps/cli@2.13.0 build --config "$GITHUB_WORKSPACE/release-config.json" --bundles nsis
+
+      - name: Show signed artifacts
+        shell: bash
+        run: |
+          find rust/target/release/bundle/nsis -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
+
+      - name: Upload signed installer
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hragents-signed-nsis-${{ env.RELEASE_VERSION }}
+          path: |
+            rust/target/release/bundle/nsis/*.exe
+            rust/target/release/bundle/nsis/*.sig
+          if-no-files-found: warn

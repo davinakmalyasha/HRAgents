@@ -130,12 +130,25 @@ fn e2e_hr_journey() {
         })
         .unwrap();
     let _ = candidate;
+    assert!(
+        service
+            .advance_application(application.id, "offer")
+            .is_err(),
+        "an application must move one stage at a time"
+    );
     let advanced = service
         .advance_application(application.id, "screening")
         .unwrap();
     assert_eq!(
         advanced.stage,
         hragents_core::hiring::ApplicationStage::Screening
+    );
+    let advanced = service
+        .advance_application(application.id, "review")
+        .unwrap();
+    assert_eq!(
+        advanced.stage,
+        hragents_core::hiring::ApplicationStage::Review
     );
     let advanced = service
         .advance_application(application.id, "interview")

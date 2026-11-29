@@ -1,8 +1,10 @@
 use hragents_core::attendance::CheckinSource;
 use hragents_core::hiring::{Dimension, RunScores};
+use hragents_core::statutory::{ReviewScope, ReviewSubjectKind};
 use hragents_core::time::BusinessDate;
 use hragents_ipc::{
-    AppService, CreateEmployeeInput, EvaluateInput, ImportCandidateInput, SetupInput,
+    AppService, CreateEmployeeInput, EvaluateInput, ImportCandidateInput,
+    RecordStatutoryReviewInput, SetupInput,
 };
 use std::collections::BTreeMap;
 
@@ -17,6 +19,36 @@ fn service() -> AppService {
         })
         .unwrap();
     service
+}
+
+fn record_fixture_reviews(service: &mut AppService) {
+    service.reauth("correct horse battery staple").unwrap();
+    for table in service.rate_tables().unwrap() {
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::RateTable,
+                subject_id: table.id.to_string(),
+                scope: ReviewScope::RateTable,
+                reviewer_name: "Test fixture — not a real attestation".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-STATUTORY".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture; never a production approval.".into()),
+            })
+            .unwrap();
+    }
+    service
+        .record_statutory_review(RecordStatutoryReviewInput {
+            subject_kind: ReviewSubjectKind::Policy,
+            subject_id: "thr_pph21".into(),
+            scope: ReviewScope::ThrPolicy,
+            reviewer_name: "Test fixture — not a real attestation".into(),
+            reviewer_firm: Some("HRAgents test suite".into()),
+            reviewer_reference: "FIXTURE-THR-POLICY".into(),
+            reviewed_on: BusinessDate::today(),
+            note: Some("Automated test fixture; never a production approval.".into()),
+        })
+        .unwrap();
 }
 
 fn employee_input(no: &str, name: &str) -> CreateEmployeeInput {
@@ -145,6 +177,12 @@ fn pay_helper_readiness_explains_run() {
     service
         .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
         .unwrap();
+    for table in service.rate_tables().unwrap() {
+        service
+            .verify_rate_table(table.id, "test source: statutory regulation fixture")
+            .unwrap();
+    }
+    record_fixture_reviews(&mut service);
     let mut input = hragents_core::payroll::PayrollInput::new(
         employee.id,
         employee.full_name.clone(),
@@ -215,6 +253,34 @@ fn document_checker_and_briefing_are_read_only() {
     assert!(health.overdue_requests.is_empty());
     let briefing = service.daily_briefing().unwrap();
     assert!(!briefing.sentences.is_empty());
+    assert_eq!(briefing.items.len(), briefing.sentences.len());
+    assert_eq!(briefing.items[0].code, "approvals_open");
+    assert!(briefing.items[0].params.contains_key("count"));
+}
+
+#[test]
+fn ask_answers_read_only_people_and_leave_questions() {
+    let mut service = service();
+    let ayu = service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    let _budi = service
+        .create_employee(employee_input("E-002", "Budi Santoso"))
+        .unwrap();
+    let leave_type = service.create_leave_type("Annual leave", 12).unwrap();
+    service
+        .set_leave_entitlement(ayu.id, leave_type.id, BusinessDate::today().year(), 12)
+        .unwrap();
+    let headcount = service.ask_assistant("What is our headcount?").unwrap();
+    assert!(headcount.matched);
+    assert!(headcount.body.contains("2 active employee"));
+    assert_eq!(headcount.citations[0].slug, "local-records");
+    let balance = service
+        .ask_assistant("How many leave days does Ayu Lestari have left?")
+        .unwrap();
+    assert!(balance.matched);
+    assert!(balance.body.contains("12"));
+    assert_eq!(balance.citations[0].slug, "local-records");
 }
 
 /// Ask helper: matched questions cite sources offline; unknown questions say

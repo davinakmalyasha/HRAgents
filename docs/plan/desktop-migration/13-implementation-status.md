@@ -1,400 +1,351 @@
-# 13 — Implementation Status
+# 13 — Implementation status
 
-**Snapshot:** 2026-11-03 · **Branch:** `plan/desktop-rust-migration` · **Edition:** free (unsigned, no account, no telemetry)
+**Snapshot:** 2026-11-27 · **Edition:** free desktop (unsigned, no account, no telemetry)
 
-This file is evidence, not a plan. It records what now exists, what the gates can
-actually prove, and what is still open. It is updated at every merge.
+This file is evidence, not a plan. It records what the UI can actually reach,
+what the tests can prove, and what is deliberately still missing. The
+pre-build design drafts live in [`../../archive/desktop-plan/`](../../archive/desktop-plan/README.md).
 
----
-
-## 1. What is implemented
-
-| Area | State | Location |
-|---|---|---|
-| ADRs 0007–0016 | **Done** | `docs/adr/` |
-| Rust workspace (5 crates + Tauri app) | **Done** | `rust/Cargo.toml` |
-| Money in integer sen, half-away-from-zero | **Done, parity-tested** | `hragents-core/src/money.rs` |
-| Business timezone (`Asia/Jakarta`) | **Done** | `hragents-core/src/time.rs` |
-| Typed IDs with human short refs | **Done** | `hragents-core/src/ids.rs` |
-| SHA-256 append-only audit chain | **Done, parity-tested** | `hragents-core/src/audit.rs` |
-| Argon2id password + session lock/re-auth | **Done; UI polls for idle lock** | `hragents-core/src/{password,auth}.rs`, `App.tsx` |
-| Deterministic evaluation merge + policy gate | **Done** | `hragents-core/src/hiring.rs` |
-| People, contracts, documents, onboarding | **Done** | `hragents-core/src/people.rs` |
-| Leave balances and decisions | **Done** | `hragents-core/src/leave.rs` |
-| Payroll monthly/THR/final, BPJS, PPh 21, overtime | **Done, PPh 21 parity-tested** | `hragents-core/src/payroll.rs` |
-| Approvals/Today ordering | **Done** | `hragents-core/src/approvals.rs` |
-| Consent, retention, erasure, breach | **Done across core/store/IPC/UI** | `hragents-core/src/compliance.rs` |
-| Policy retrieval with citations | **Done (keyword fallback)** | `hragents-core/src/policy.rs` |
-| Deterministic extractor + agent contracts | **Done (offline keyword extractor)** | `hragents-agents/src/lib.rs` |
-| Document text extraction (TXT/PDF/DOCX) | **Done, fixture-tested** | `hragents-agents/src/documents_text.rs` |
-| Provider-backed extraction (`rig` 0.46) | **Done (ReplayClient tested, live test ignored)** | `hragents-agents/src/provider.rs` |
-| File-based scoring (upload → parse → score) | **Done (IPC + Tauri + UI)** | `extract_and_evaluate` |
-| Background scheduler (retention/offer/backup/audit/outbox) | **Done, wired in Tauri setup** | `hragents-ipc/src/scheduler.rs` |
-| Reminders (overdue/stalled/expiring) + outbox sweep | **Done, scheduler + Today UI** | `hragents-core/src/reminders.rs` |
-| Inbox poll (IMAP-gated explicit error) | **Done (config-gated)** | IPC `poll_replies` |
-| CLI restore with verify-first/refuse-newer/snapshot/atomic swap | **Done, drill-proven** | `hragents-cli restore` |
-| Pilot plan + restore-drill runbook | **Done** | `15-pilot.md`, `16-restore-drill.md` |
-| Parity corpus freeze | **Done** | `parity/FROZEN.md` |
-| Payroll review packet (XLSX) | **Done** | `hragents-ipc/src/lib.rs` export |
-| Read-only per-employee payslip | **Done: reconciled line, employer contributions, audited view** | `AppService::payslip`, `PaysScreen` modal |
-| Full payroll parity corpus | **Done: monthly (all components), THR, final wage component, BPJS, overtime, PPh 21, absence, 1,000 lines** | `parity/fixtures/payroll_*.json`, `payroll_parity.rs` |
-| 4-dimension scoring parity | **Done: 11 cases across run counts, weights, ties, sigma flags** | `scoring_dimensions.json`, `python_parity.rs` |
-| Provider replay | **Done: captured 3-run response sequence, no network, CI step** | `hragents-agents/tests/provider_replay.rs` |
-| Release profile (1,000 employees) | **Done: query medians + packaged first paint** | `hragents-cli bench`, 2026-11-03 run |
-| Startup contention | **Deferred: scheduler no longer fires on launch; Today/Recovery lazy** | `hragents-ipc/src/scheduler.rs`, `App.tsx` |
-| Growth cycles, review forms, goals | **Done across core/store/IPC/UI** | `hragents-core/src/growth.rs` |
-| Offboarding checklist + final-pay gate | **Done across core/store/IPC/UI** | `hragents-core/src/offboarding.rs` |
-| Document requests + vault upload/preview/verify | **Done** | `hragents-core/src/documents.rs`, `screens/Documents.tsx` |
-| Audit export (JSON) | **Done** | `export_audit`, Settings screen |
-| SQLite schema v2 (47 tables, 5 FTS5, 37 named indexes) | **Done; v1 databases upgrade in place** | `hragents-store/migrations/{0001_init,0002_indexes}.sql` |
-| Attendance: shifts, check-ins, monthly summary | **Done; fail-closed, overtime feeds payroll** | `hragents-core/src/attendance.rs`, `migrations/0005_attendance.sql` |
-| Company reports + org tree + employee file | **Done; read-only aggregates** | `hragents-core/src/reports.rs`, `AppService::company_report/org_tree/employee_file` |
-| Hiring flow completion | **Done; job draft/open/paused/closed, application advance** | `AppService::set_job_status/advance_application` |
-| Share-out helpers (mailto + calendar file) | **Done; no network, human sends** | `AppService::message_mailto/interview_ics` |
-| Attendance + Reports UI + preview mocks | **Done; lazy screens** | `screens/Attendance.tsx`, `screens/Reports.tsx` |
-| E2E HR journey test | **Done** | `hragents-ipc/tests/e2e_hr_journey.rs` |
-| Agent helpers (read-only, human gates all acts) | **Done** | `hragents-ipc/src/agent_helpers.rs` |
-| Hire shortlist ranking | **Done; evaluated first, flags travel** | `AppService::rank_applications`, Reports UI |
-| Payroll readiness explainer | **Done; plain sentences, ready flag** | `AppService::payroll_readiness`, Pay UI |
-| Attendance findings | **Done; late/overtime/absent sentences** | `AppService::attendance_findings`, People UI |
-| Document health | **Done; expiring + overdue** | `AppService::document_health`, People UI |
-| Daily briefing | **Done; one morning list** | `AppService::daily_briefing`, Today UI |
-| Ask backend (offline + optional DeepSeek) | **Done; citations immutable** | `AppService::ask_assistant`, Ask UI |
-| Logout audit ordering | **Fixed; audit before session take** | `AppService::logout` |
-| Agent e2e (5 tests) | **Done** | `hragents-ipc/tests/e2e_agents.rs` |
-| N+1 removal on Today/reminders | **Done** | `list_onboarding_plans` (two queries, not one per employee) |
-| WAL, FTS5, backup + integrity check | **Done** | `hragents-store/src/lib.rs` |
-| SQLCipher database encryption | **Enabled in the desktop build** | `Store::open_encrypted`, `apps/desktop` enables the feature |
-| Per-install key | **32 random bytes; DPAPI-wrapped on Windows, mode 0600 elsewhere** | `hragents-store/src/keyfile.rs` |
-| Python export import (slice 1) | **Done: org_units + employees, dry-run default, idempotent commit** | `hragents-ipc/src/import.rs`, `hragents-cli import` |
-| Python export import (slice 2) | **Done: leave policies + leave requests, same guarantees** | `hragents-ipc/src/import.rs`, schema v4 |
-| Python export import (slice 3) | **Done: approved payroll runs with reconciled lines, drafts skipped** | `hragents-ipc/src/import.rs`, schema v4 |
-| Python export import (slice 4) | **Done: audit history re-chained with original hashes preserved** | `hragents-ipc/src/import.rs`, `Store::import_audit` |
-| Legacy database bridge | **Done: read-only `HRAGENTS_DATABASE_URL` → `hragents-export/1` JSON** | `scripts/export_legacy.py` |
-| PII-free diagnostics | **Done: `diag` prints versions, counts, audit head, integrity — no PII** | `AppService::diagnostic_bundle`, `hragents-cli diag` |
-| Export fixture | **Done: real `hragents-export/1` from seeded SQLite, 55 tables** | `scripts/make_import_fixture.py`, `import_demo.json` |
-| Recovery-key export | **Reauth + password gated, audited, no key in audit payload** | `AppService::recovery_key` |
-| Pre-login recovery screen | **Accepts the 64-hex key, verifies the DB + operator, rewraps, audits** | `screens/Recovery.tsx`, `recover_encrypted_database` |
-| Key rewrap / recovery | **Rewrap the same key for the current OS user; CLI `rewrap` for another machine** | `AppService::rewrap_install_key`, CLI |
-| Full backup set | **ZIP: DB + documents + key + SHA-256 manifest; restore verifies every hash** | `hragents-ipc/src/backup_set.rs` |
-| Audited key rotation | **Rekey DB, re-encrypt documents, sealed journal, resumable** | `hragents-store/src/rotation.rs` |
-| Plaintext → encrypted migration | **In place, verified, plaintext copy removed** | `Store::encrypt_plaintext_in_place` |
-| Encrypted uploaded documents | **ChaCha20-Poly1305; legacy files migrate on open** | `crates/hragents-ipc` document vault |
-| Encrypted backups | **SQLCipher export; wrong key fails closed** | `Store::backup_to`, `Store::backup_to_key` |
-| CLI access to encrypted DBs | **`--key` / `--key-file`; explicit SQLCipher feature** | `hragents-cli` |
-| Typed application services (no Tauri dependency) | **Done** | `hragents-ipc/src/lib.rs` |
-| CLI demo / verify / backup / restore | **Done** | `hragents-cli/src/main.rs` |
-| Tauri 2.12 shell, typed commands, SQLite state | **Done; binary launches** | `rust/apps/desktop` |
-| Single-instance guard | **Done** | `tauri-plugin-single-instance` focuses the running window |
-| Strict CSP split (production vs dev) | **Done** | `tauri.conf.json` `security.csp` / `devCsp` |
-| NSIS installer (free edition: unsigned, per-user, no admin) | **Done locally: 7.27 MiB rebuild 2026-11-04, launch + single-instance + encrypted-DB verified** | `bundle/nsis/HRAgents_0.1.0_x64-setup.exe` |
-| Auto-update | **Intentionally absent.** No paid account, no hosted server, no phone-home. | Settings → Updates explains it |
-| Five-surface React UI + login/lock | **Done; all seven screens lazy, shell-first paint** | `rust/apps/desktop/ui` |
-| UI refinement pass | **Done: focus trap/restore, skip link, reduced motion, scoped table headers, associated labels, keyboard shortcuts, neutral count/status colour, loading skeleton** | `App.tsx`, `components/ui.tsx`, `styles.css`, `theme.css` |
-| Python parity export + golden tests | **Done (money, audit, PPh 21, scoring merge)** | `scripts/parity_export.py`, `parity/fixtures` |
-| CI for Rust, UI, and fixture regeneration | **Done** | `.github/workflows/desktop.yml` |
-
-### Evidence
-
-```text
-cargo test --workspace --exclude hragents-desktop
-  hragents-agents  16 passed, 1 ignored (live provider)
-  provider_replay   1 passed (recorded, no network)
-  hragents-core    67 passed
-  payroll_parity    8 passed
-  python_parity     6 passed
-  hragents-ipc     26 passed, 1 ignored (release benchmark)
-  hragents-store   18 passed (includes key-file and document-crypto tests)
-  total           142 passed, 2 ignored
-
-cargo clippy --workspace --exclude hragents-desktop --all-targets -- -D warnings
-  Finished (no warnings)
-
-cargo test -p hragents-store --features sqlcipher  (Windows GNU, Strawberry-perl transplant)
-  24 passed, including encrypted reopen, wrong-key rejection, raw 256-bit key,
-  plaintext-to-encrypted migration, encrypted backup round-trip, key rewrap,
-  full rotation, both crash-resume scenarios, and the v3 import_runs evolution
-
-cargo test -p hragents-ipc --features sqlcipher
-  34 passed, 1 ignored; the encryption/recovery/import/diag tests cover:
-  plaintext DB + document -> key file -> encrypted reopen -> login ->
-  encrypted document read -> encrypted backup -> reopen backup
-
-NSIS (free edition, unsigned, per-user, SQLCipher)
-  HRAgents_0.1.0_x64-setup.exe, 7,553,267 bytes (7.20 MiB)
-  SHA-256 27c03f24f52ddd69b1e6a6c977859266396cadd2afef3b913590a5363192a218
-  built binary launches; a second launch exits 0 while the first keeps running
-
-NSIS rebuild 2026-11-04 (attendance, agents, Ask backend included)
-  HRAgents_0.1.0_x64-setup.exe, 7,618,273 bytes (7.27 MiB)
-  SHA-256 29e68c2b9b23b03a32e38e334bf263a5d675b18553d5f291d55acf274cec7510
-  silent per-user install EXIT=0; data dir untouched by the installer
-  first instance runs and stays up; second launch exits 0 immediately
-  (single-instance guard holds); app closed cleanly
-  live DB after launch: CLI verify --key-file -> encrypted: yes,
-  integrity: ok (pre-launch backup kept at packagetest-backup)
-  build note: one benign linker warning (ld.exe .rsrc merge of
-  non-default manifests); NSIS installed via winget for the build
-
-live upgrade of the real local database (not a fixture):
-  before: header "SQLite format 3" magic, 679,936 bytes
-  after:  encrypted header, hragents.key = 262-byte DPAPI blob, 684,032 bytes
-  CLI verify --key-file hragents.key -> encrypted: yes, integrity: ok
-  wrong key -> "file is not a database" (fail closed)
-  encrypted backup 684,032 bytes (not plaintext) -> restore -> verify encrypted: yes
-  tampered document ciphertext -> read rejected
-
-recovery and full-set CLI drill:
-  recovery key export: wrong password rejected; correct password returns 64-hex; audited
-  pre-login recovery: key file deleted -> recover_with_key -> login + key rewrapped +
-  "security.recovered" audit entry; wrong key leaves the key file absent
-  key rotation: old key fails, new key opens, document re-encrypted, audited
-  interrupted rotation: DB rekeyed + documents old + key old -> resume finishes;
-  corrupted rekey -> pre-rotation backup restored and rekeyed
-  import: dry-run validates 3 employees + reports 50+ skipped tables; commit inserts
-  3 with 2 manager links and 1 audit entry; re-run is a no-op; bad rows fail closed
-  import slice 4: 3 audit entries re-chained with original hashes preserved;
-  chain verifies natively; bad actor/timestamp/entry-id rows fail closed
-  legacy bridge: `export_legacy.py` against a schema-created SQLite file writes
-  valid `hragents-export/1` (55 tables, 0 rows); the Rust dry-run accepts it
-  with every slice at 0 rows — script output and importer agree on the format
-  without a live Postgres source
-  diagnostics: `diag` on a PII-rich demo DB prints versions, 12 table counts,
-  audit head, and integrity ok; a fixture test asserts none of the seeded
-  names, emails, account numbers, or company names appear in the bundle
-  payslip: earnings/deductions/employer shares reconcile to the stored line;
-  leave import: 2 policies + 2 requests committed with manager-linked employees;
-  drafts skipped, dangling refs and bad enums fail closed with nothing written
-  unknown employee rejected; payslip.viewed audited
-
-payroll parity corpus (generated from the Python oracle, LF-frozen):
-  monthly_full: 6 cases x every line component
-  thr_full: 4 cases with absence, deductions, loans, notes
-  final: 3 cases; Python wage component matches exactly, Rust severance/leave
-         added once outside BPJS, tax-review warning asserted
-  1000 lines: all 1,000 lines and aggregate totals match Python to the sen
-  this corpus caught and fixed an overtime rounding bug (Rust quantised the
-  hourly rate before multiplying; now rounds once like the oracle)
-
-scoring parity (four dimensions):
-  scoring_dimensions.json: 11 cases over 1/2/3/5/7 runs, equal/skewed/partial
-  weights, boundary scores, half-basis-point ties, and sigma-flag thresholds
-  all dimension means, overall, sigma, and inconsistency flags match Python
-  this corpus caught a rounding mismatch: Rust rounded dimension means before
-  the weighted overall; Python uses unrounded means and rounds once
-
-provider replay:
-  recorded 3-run OpenAI-compatible response sequence (one fenced)
-  four dimensions parsed, evidence deduplicated, sigma > 0, merged score
-  matches the fixture; CI runs it without a key or network
-
-release profile, 1,000 encrypted employees, Windows GNU, 8 logical cores:
-  seed                         913 ms
-  today                        2.58 ms
-  reminders                    2.96 ms
-  search                       0.81 ms
-  list employees               2.49 ms
-  payroll runs                 0.01 ms
-  packaged desktop first paint 1,642 ms (window handle 2,137 ms cold)
-  (first-paint budget is 500 ms; WebView2 cold start dominates, not the DB.
-   The live data directory was restored and still verifies encrypted.)
-
-copy-parity release (attendance, reports, hiring flow, share-out, e2e):
-  cargo test --workspace --exclude hragents-desktop
-    total 151 passed, 0 failed (agents 18, core 73, payroll_parity 8,
-    python_parity 6, ipc 26, e2e_hr_journey 1, store 18, replay 1)
-    e2e covers employee -> shift -> check-ins -> summary -> job
-    pause/resume/close gate -> application advance -> mailto ->
-    reports/org/file -> audit verify
-  cargo clippy --workspace --exclude hragents-desktop --all-targets
-  -- -D warnings: clean. cargo fmt --check: clean.
-  UI tsc --noEmit clean; vite build ok (Attendance 3.16 kB, Reports 2.37 kB).
-  uv run python scripts/check.py: 2234 passed, 5 skipped, 92.41%.
-
-agent-helper release (this cut):
-  cargo test --workspace --exclude hragents-desktop
-    total 156 passed, 0 failed (agents 18, core 73, payroll_parity 8,
-    python_parity 6, ipc 26, e2e_agents 5, e2e_hr_journey 1, store 18,
-    replay 1)
-    e2e_agents covers shortlist ranking (incl. unknown-job refusal),
-    payroll readiness sentences, attendance late findings + no-shift path,
-    document health + briefing read-only shape, ask matched/refusal plus
-    gating after logout. The run also exposed and fixed a real bug:
-    logout audited after taking the session, so it always failed.
-  cargo clippy --all-targets -- -D warnings: clean, incl. hragents-desktop.
-  cargo fmt --check: clean. UI tsc --noEmit clean; vite build ok.
-  Pending at write time: uv run python scripts/check.py re-run (untouched
-  Python tree; last green 2234 passed, 5 skipped, 92.41%).
-  cargo check -p hragents-desktop for the 6 new Tauri commands: green
-  (EXIT=0, zero errors).
-  hragents-desktop check: green after fixing the two environment issues found
-  along the way. `cargo check -p hragents-desktop` passes with zero errors
-  (EXIT=0), so all 11 new Tauri commands are compiler-verified. Environment
-  notes: the vendored OpenSSL build needs the perl transplant
-  (`PERL5LIB=/tmp/perllib`, which supplies the missing
-  `Locale::Maketext::Simple`) and must run uninterrupted (a full OpenSSL
-  compile takes many minutes; interrupted attempts restart it and look like
-  a silent early exit). The same run caught and fixed 9 real E0277 errors in
-  the new commands: `?` inside `with_service` closures must yield `AppError`,
-  so every ID/date parse moved outside, using the existing `parse_id` helper
-  like `candidate` and `list_leave_requests` do.
-
-first-paint pass, same 1,000-employee encrypted database, new build:
-  initial bundle 331.61 kB / 99.60 kB gzip -> 319.77 kB / 97.31 kB gzip
-  (Today 8.28 kB and Recovery 3.57 kB now load on demand)
-  scheduler: retention/offer/reminder/outbox/inbox/backup plus the audit verify
-  no longer run at launch; first work happens after their intervals
-  packaged desktop first paint 1,324 ms / 1,433 ms warm (window handle 522/657 ms),
-  down from 1,642 ms on the previous build; a first cold-binary run measured
-  3,930 ms and is attributed to OS scan/cache warmup, not the app
-  budget 500 ms still not met; WebView2 cold start remains the dominant cost
-  shell fallback: `index.html` now paints a static branded "Opening HRAgents…"
-  inside `#root` (inline styles only, no JS) before the bundle parses, so a
-  cold start shows the brand instead of a blank window; React replaces it on
-  first render. UI build unchanged: index 319.77 kB / 97.31 kB gzip
-  packaged app with hragents.key temporarily removed: UI Automation reads
-  "Recover this installation", the 64-hex hint, username/password fields, and
-  "Recover and sign in"; the DB still verifies encrypted after the key returns
-  rewrap: same key, new OS-protected hragents.key; database still verifies encrypted: yes
-  backup-set: 684,968 bytes, members manifest.json + hragents.db + hragents.key
-  restore-set: 0 documents, 0 audit entries, verify encrypted: yes
-  restore-set with wrong key: exit 1, "file is not a database"
-
-uv run python scripts/check.py (Python oracle gate, unchanged runtime)
-  2234 passed, 5 skipped, coverage 92.41%, invariants ok
-
-cargo test -p hragents-ipc --release payroll_1000 -- --ignored --nocapture
-  1000 lines, ~12.7 ms (budget 2 s)
-
-cargo run -p hragents-cli -- verify <copy of a real v1 database>
-  ok: 0 audit entries, head (empty)
-  integrity: ok
-  PRAGMA user_version: 1 -> 2
-  schema_migrations: (1,), (2,)
-  index objects: 71 -> 88 (37 named; the rest are implicit PK/UNIQUE indexes)
-  missing legacy columns added: growth_assignments.reviewer_email/created_at/sent_at/submitted_at,
-                                offboarding_plans.final_pay_run_id
-
-UI build (initial bundle, five screens lazy-loaded):
-  index  331.60 kB / 99.59 kB gzip
-  Hire    35.34 kB, People 27.57 kB, Pay 14.57 kB, Settings 13.24 kB, Ask 7.09 kB
-  (before split: single 436.50 kB / 119.89 kB gzip initial)
-
-Playwright, 1024x700 and 1440x900 browser preview:
-  Today, Hire, People, Pay, Ask, Settings rendered; keyboard ? opens the grouped
-  shortcut dialog; Esc closes it and restores focus; g-t/g-h/g-p/g-y/g-a/g-s
-  navigate; skip link is first in tab order; reduced-motion and focus rings present.
-```
-
-The browser preview (`npm run dev`) uses the same typed command names as Tauri and
-the same gates; it is a review surface, not a second implementation.
+Legend: **Yes** = reachable from the app and covered by tests · **Partial** =
+backend exists but a UI path or safety gate is incomplete · **No** = absent.
 
 ---
 
-## 2. Gate status — honest
+## 1. Current tree
 
-| Gate | Proof required | Status |
+| Item | Value |
+|---|---|
+| Rust workspace | 5 crates + Tauri shell |
+| Database schema | **v16** — hash-bound statutory reviews, employee archive records, structured notification fields, plus v15 payroll inputs/loans/offer terms |
+| Tauri commands | 209 registered in `apps/desktop/src/` |
+| UI surfaces | 8 — Today, Hire, People, Pay, Attendance, Reports, Ask, Settings |
+| Test evidence | run §6 on the release commit; no historical total is claimed |
+
+---
+
+## 2. Reachable and tested
+
+| Area | State | Where |
 |---|---|---|
-| **G0** shell + DB + login | Packaged build, encrypted DB, login/lock/unlock/re-auth, audit after restart, no listening port | **Pass on the dev slice.** Shell, per-user install, login/lock/re-auth, audit-after-restart, and no-listening-port are proven. The app opens SQLCipher with a DPAPI-protected per-install key, converts a legacy plaintext DB in place, and stores documents and backups encrypted; a wrong key fails closed. |
-| **G1** employee/onboarding | Employee created, plan completed, audited receipt, parity fixture, Python not invoked | **Pass on the dev slice.** Covered by IPC tests and CLI demo. |
-| **G2** hiring case file | CV → extraction → score → evidence → review → rejection sign-off | **Pass on the dev slice.** Import, offline text extraction (TXT/PDF/DOCX), recorded provider replay, 4-dimension score/σ parity, evidence, gate, rejection, scheduling, offers, messaging, and candidate-safe feedback pass core/store/IPC/Tauri/UI tests. A live provider key is optional and untested. |
-| **G3** payroll | 1,000-employee run matches Python to the sen; verified tables; sign-off; immutable; export; payslip | **Pass on the dev slice.** Monthly, THR, BPJS, overtime, PPh 21, and absence cases match the Python oracle to the sen, including a deterministic 1,000-line run. Python does not model severance or leave payout; Rust matches its final wage component and tests the additive extension separately. Tables gate, anomalies, sign-off, immutability, XLSX export, and payslips are covered. |
-| **G4** docs/compliance | Leave, document requests, retention, erasure, consent, audit export, policy chat | **Pass on the dev slice.** Retention policies/holds/sweep, erasure request→approve→execute (reauth gates, holds block, audit survives), breach report→contain→notify→close, consent grant/withdraw, audit export, and policy retrieval pass core/store/IPC/Tauri/UI tests. |
-| **G4** data migration | `hragents-export/1` JSON → SQLite, dry-run first | **Slices 1–4 done.** Org units + employees, leave, approved payroll, and audit history (re-chained with original hashes preserved) — each in one transaction, idempotent re-runs, audited. The direct-database path is a read-only bridge: `scripts/export_legacy.py` streams any reachable legacy database (`HRAGENTS_DATABASE_URL`, Postgres in production) to the same JSON format, verified against SQLite; only a live source to run it against is still missing. |
-| **G5** no Python | Five journeys on packaged build, full parity green, no Python in bundle | **Cut executed 2026-11-04 by operator decision.** Python source deleted (534 files: `src/`, `tests/`, `migrations/`, `scripts/`, plus `pyproject.toml`, `uv.lock`, `alembic.ini`, `Dockerfile`, `docker-compose.yml`); frozen corpus kept (`parity/FROZEN.md` + `parity/fixtures/`, byte-pinned by CI hash check + LF `eol`); server workflows deleted (`release.yml`, `image.yml`, `audit.yml`, `benchmark.yml`), Python jobs removed from `ci.yml`/`desktop.yml`/`release-please.yml`/`codeql.yml`, docs publishing kept on pip-installed mkdocs. |
-| **G6** installable free build + recovery | Per-user installer, backup/restore drill, rollback, no paid dependency | **Pass for the free edition.** NSIS installs per-user without admin, data survives uninstall, backup/restore drill is green, audit exports, and nothing requires a certificate, paid account, hosted update server, or telemetry. Commercial signing/notarization is a future paid-distribution decision, not a gate. Pilot remains a human step. |
+| Shell, per-user install, single instance | **Yes** | `apps/desktop`, NSIS `currentUser` |
+| Schema migration safety | **Yes** — seeded v10→v12 chat and holiday tests; v11 repair is idempotent | `store` migration tests, `0011`, `Store::migrate_to` |
+| Password-bound key vault (Argon2id + ChaCha20-Poly1305) | **Yes** | `store/keyvault.rs`, `apps/desktop` startup/login |
+| Legacy DPAPI key migration | **Yes** | `login` Legacy path, verified vault write then key-file removal |
+| Recovery key (64-hex = data key), reset password, rebuild vault | **Yes** | `recover_with_key`, Recovery screen |
+| Change password, recovery-key reveal/rotation, key-vault rewrap | **Yes** | `change_password`, Settings |
+| Real lock: drop DB key + connection; unlock preserves 12h cap | **Yes** — idle lock is fail-safe, event-driven in the UI, and audit failure cannot leave the app unlocked | `lock`/`unlock`, `session_guard`, `App.tsx` |
+| Reads fail closed after lock/expiry | **Yes** | `require_read`, `e2e_session` |
+| Money in integer sen, business date | **Yes** | `core/money.rs`, `core/time.rs` |
+| SHA-256 audit chain, append-only triggers, verify | **Yes** | `core/audit.rs`, migration `0007` |
+| Audit truncation anchor | **Yes** — HMAC anchor in a protected sidecar + Windows Credential Manager; partial/mismatch states block login and require audited repair/re-anchor | `store/audit_anchor.rs`, `AuditAnchor.tsx` |
+| Local logs / diagnostics | **Yes** — protected rolling log, panic hook, redacted JSON bundle | `core/logging.rs`, `export_diagnostics` |
+| Deterministic scoring, evidence, policy outcome | **Yes** | `core/hiring.rs`, `Hire` |
+| Offline extraction TXT/PDF/DOCX | **Yes** | `agents/documents_text.rs` |
+| Encrypted CV extraction on the packaged path | **Yes** — uploaded bytes are decrypted before parsing; PDF and TXT covered by an encrypted-DB e2e | `tests/e2e_encrypted_documents.rs`, `extract_and_evaluate` |
+| Provider extraction + recorded replay | **Yes**; the model returns only verbatim evidence, deterministic code scores it | `agents/provider.rs`, `hiring_services.rs` |
+| Rejection over the merit floor needs a signed override | **Yes** | `request_rejection_override`, `decide_approval`, Reject dialog |
+| Job create, filter, and one-step pipeline stages | **Yes** — UI plus ordered transitions; closed jobs reject new candidates | `Hire.tsx`, `Application::advance` |
+| Candidate consent: pending default, grant, withdraw propagation | **Yes** — import now writes a consent record; withdrawal blocks scoring, offers, and messaging | `grant_consent`/`withdraw_consent`, `hiring_services.rs` |
+| Leave working days, overlap, approval closure | **Yes** — Auto button uses the work calendar; overlap refused; deciding closes the Today approval | `leave_workdays`, `record_leave`, `decide_leave` |
+| Payroll one approved run per period | **Yes** — service guard plus partial unique index; duplicate approved runs are refused | migration `14`, `compute_payroll`, `approve_payroll` |
+| Offer and message terms survive reload | **Yes** — `position_title`/`note`, message `kind`/`sent_at` | migration `14`, `store` roundtrip tests |
+| Company profile (legal name, NPWP, address) | **Yes** — editable in Settings; used by the company record | `update_company`, Settings |
+| Employee CSV import | **Yes** — header CSV, all rows validate before one transaction; optional payroll fields | `import_employees_csv`, Settings |
+| Attendance CSV import | **Yes** — `employee_no,date,in,out`, all-or-nothing, audited per row | `import_attendance_csv`, Attendance |
+| Document expiry and PDF/image preview under CSP | **Yes** — upload accepts an optional expiry; CSP allows the blob previews | `Documents.tsx`, `tauri.conf.json` |
+| Ask read-only records answers | **Yes** — headcount, who-is-on-leave-today, and a named employee's leave balance, cited as local records | `answer_from_records` |
+| Scheduling, offers, messages, feedback | **Partial** — offer→employee, mailto, ICS, encrypted offer-letter PDF, and typed acceptance attestation exist; message templates remain | `hiring_services.rs`, `offer_letter.rs`, `HireWorkflow.tsx` |
+| Offer letter + acceptance attestation | **Yes** — PDF generated from the approved terms, stored encrypted as a candidate document; typed name is checked and the letter SHA-256 is audited; explicitly not a qualified e-signature | `generate_offer_letter`, `sign_and_accept_offer` |
+| Staff loans / advances | **Yes** — loan ledger, outstanding balance, payroll deduction restricted to the balance, repayment posted only at sign-off | migration `15`, `create_loan`, `approve_payroll` |
+| Employee edit/exit + payroll profile | **Yes** | `update_employee`, People edit modal |
+| Contracts create/list/terminate | **Yes** | `create_contract`, People Overview |
+| Effective-dated compensation | **Yes** | `set_compensation`, People Overview |
+| Leave types + entitlements + decisions | **Yes** | `create_leave_type`, `People` Leave tab |
+| Attendance shifts + check-ins + summary | **Yes**; summary key now includes month/shift | `Attendance.tsx` |
+| Payroll monthly/THR/final arithmetic + parity | **Partial** — arithmetic/parity pass; keyed TER, THR cap, severance, annual review, and hash-bound accountant review gates exist. Compute/sign-off blocks until current named reviews are recorded; the external accountant attestation itself is still pending | `core/payroll.rs`, `core/statutory.rs`, `ipc/lib.rs`, `parity/` |
+| Payroll per-line inputs | **Yes** — bonus, additional allowance, loan, other deductions, severance, unused leave, day rate, and a mandatory reason; the signed run retains the operator inputs | `PayrollDecision`, migration `15`, `Pay.tsx` |
+| Annual PPh 21 / 1721-A1 | **Yes as a review report** — approved monthly+THR runs, occupational allowance, PTKP, progressive brackets, withheld/delta; no automatic refund or payment | `reconcile_annual_pph21`, `annual_tax_reconciliation`, `Pay.tsx` |
+| Leave calendar | **Yes** — month grid with holidays, working days, approved/pending requests, and half-day markers | `leave_calendar`, `People.tsx` |
+| Deadline notifications | **Yes** — deterministic reminders persisted and deduplicated, bell/unread count, read/dismiss; scheduler refreshes them | migration `15`, `notifications`, `App.tsx`, `scheduler.rs` |
+| Local logs + diagnostic bundle | **Yes** — rolling protected log, panic hook, JSON bundle with versions/counts/audit head and an operator-reviewable log tail | `core/logging.rs`, `export_diagnostics` |
+| Packaged WebView2 smoke | **Host CDP pass; clean Windows CI smoke pass** — the clean-built MSVC release did setup → recovery key → Hire → review gate → packet export → table verify → named review → Bahasa switch → lock/unlock via Playwright CDP on this host. The clean `packaged-smoke` job passes the encrypted HR journey and a packaged launch/log check on `windows-latest`; WebView2 CDP cannot attach in the hosted session, so the full CDP journey remains host/self-hosted evidence | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs`, `desktop.yml` |
+| Signed automatic updates | **Yes** — `tauri-plugin-updater` reads `latest.json` from the latest GitHub release, verifies the minisign signature, and installs only before sign-in or while locked. The release workflow runs only after the full desktop gate succeeds. First updater-enabled build still needs one manual install | `updater.ts`, `UpdateHost.tsx`, `release-desktop.yml`, `17-updates.md` |
+| HR role-play acceptance | **Host packaged pass** — a fresh install hired, onboarded, paid, backed up, and locked a 3-person company through the real WebView2 app. The pass found and fixed a Pay card-header overlap. Recorded in `18-hr-acceptance.md`; the reviewer/accountant fixtures are explicitly not production | `e2e/packaged.spec.ts`, `18-hr-acceptance.md` |
+| Audit truncation anchor | **Yes** — HMAC-keyed sidecar + Windows Credential Manager, verified at login/scheduler, reset on restore/rotation; repair and explicit re-anchor are audited | `store/audit_anchor.rs`, `audit_anchor_status` |
+| Recovery operator enrollment | **Yes** — a recovery-key holder can enroll a new operator when the old account is lost; audited before login | `enroll_operator_after_recovery`, Recovery |
+| Statutory rate table entry + reauth verification | **Yes**; demo rows are unverified | `RateTablesModal`, `upsert_rate_table`, `verify_rate_table` |
+| Blocking anomaly resolution with named reason | **Yes** | `resolve_payroll_anomaly`, Pay modal |
+| Company payroll from preview | **Yes** — server-rebuilt preview, explicit attendance decisions, explicit THR policy | `compute_payroll_from_preview` |
+| Payroll sign-off, payslip, XLSX packet | **Yes** | `approve_payroll`, `payslip`, `export_payroll` |
+| Today approvals from payroll/leave/document/rejection | **Yes** for those four; offers, interviews, growth, and offboarding are not queue items yet | `open_approval`/`close_approval` in the owning flows |
+| Reports + org tree | **Yes**; some month/error polish remains | `reports.rs`, `Reports.tsx` |
+| Growth cycles/assignments/goals | **Partial** — demo defaults and synthetic progress remain | `growth*.rs`, `PeopleGrowth.tsx` |
+| Offboarding checklist + final pay link | **Yes** — requires an approved FINAL run containing the employee | `offboarding.rs`, `growth_services.rs` |
+| Erasure: approval, executor, blob deletion, VACUUM | **Yes**; still not one SQL transaction | `compliance_services.rs`, migration `0007` |
+| Retention policies/holds/sweep/purge | **Yes** — due candidates purge through the erasure lifecycle after reauth | `purge_retention_due`, Compliance |
+| Breach report/contain/notify/close | **Yes** | `Compliance.tsx` |
+| Document vault upload/read/verify | **Yes**; PDF renders inline, verify re-hashes | `Documents.tsx`, `verify_document` |
+| Document request attach/verify/reject | **Yes** | `Documents.tsx`, `growth_services.rs` |
+| Full backup set (DB + documents + key vault + manifest) | **Yes** — the raw install key is never archived; archive, staging, and restored files are 0600/DACL-protected | `backup_set`, Settings |
+| Automatic backup on setup/unlock (24h, keep 7) | **Yes** | `maybe_auto_backup` |
+| In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
+| Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
+| Frontend bundle | **315.17 kB / 95.94 kB gzip** initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB | `npm run build` |
+| Ask with citations | **Yes** — persisted history, atomic clear, 90-day retention default | `agent_helpers.rs`, `Ask.tsx` |
+| Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
+| Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
+| i18n / dark theme | **Yes** — 1,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
+| Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
+| In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
+| Provider settings UI | **Yes** — server-side, reauth, connection test, no renderer endpoint | `Settings.tsx`, `provider.rs` |
+| Retention purge / employee anonymization | **Yes** — candidate purge and employee archive+anonymize use transactions and queued blob deletion; holds, unresolved payroll, typed confirmation, and residual-PII disclosure gate the employee path | `employee_retention.rs`, `archive_crypto.rs`, Compliance |
+| Audit write + domain write in one transaction | **Yes for domain writes** — offboarding, offer decline/expiry, ask-provider history, retention seed/purge, and employee archive/anonymize now join the existing transactional receipts; filesystem export receipts follow the completed export | `Store::transact`, `StoreTx`, `pending_effects` |
+| Velocity: command async/spawn_blocking | **Yes** — long operations run off the UI thread; search uses a read-only SQLCipher connection; payroll export has progress/cancel. Writes stay single-writer by design | `apps/desktop`, `Store::open_read_only` |
+
+---
+
+## 3. Safety gates
+
+- **No auto-rejection.** Overrides are explicit rows; `reject_candidate` refuses
+  an above-floor rejection without an approved override.
+- **No payment execution.** XLSX review packet only.
+- **No shell tools.** No command surface exists.
+- **No hardcoded statutory rates for production.** Demo rows are saved
+  unverified; verification requires a source note and fresh reauth.
+- **Named human.** Audit actor comes from the session, not the request body.
+- **Encryption at rest.** SQLCipher + ChaCha20-Poly1305 documents; backup
+  archives include the wrapped key vault, never a plaintext key.
+
+Known residual gaps:
+
+- Retention purges due candidates and supports employee archive+anonymize. The live profile loses direct identity, but signed payroll snapshots and append-only audit payloads retain the recorded name; the UI discloses this before action.
+- Erasure is not one SQL transaction; a crash between statements can leave a
+  partial purge (the receipt and status are written after the deletes).
+- Some growth/compliance/auth receipts still save and audit in separate
+  transactions; the scheduling, offer, message, feedback, attendance,
+  job/stage, leave, company, evaluation, and payroll paths are atomic.
+- Payroll now enforces a hash-bound accountant review ledger. Monthly/adjustment
+  compute requires current reviews for all seven monthly tables; THR also
+  requires the current THR PPh 21 policy review; final sign-off requires a
+  review bound to the computed run; annual export requires a report-hash review.
+  Preview remains available. The demo tables are still illustrative and the
+  external accountant attestation has not been supplied.
+- The `Pph21Annual` table drives a review report, not an automatic refund or
+  payment; the operator must decide how an under/over-withholding is settled.
+- Provider scoring is a transparent evidence-count policy, not a semantic
+  judgment; it must not be marketed as a model score.
+- The static UI, known status labels, mapped error codes, reminders, and
+  briefings are localized in English and Bahasa Indonesia. Unknown server text,
+  record data, and provider output remain as entered/English. `i18n:export`
+  produces the CSV review packet; `i18n:verify` checks placeholders and
+  untranslated text; `i18n:record-review` records a named reviewer and hash. A
+  native-speaker review is still pending.
+- The packaged WebView2 CDP smoke passes on this host (`npm run test:e2e:app`)
+  against the embedded-asset build. The clean `windows-latest` `packaged-smoke`
+  job passes the encrypted HR journey plus a packaged launch/log check. The
+  hosted runner cannot expose WebView2 CDP from its non-interactive session, so
+  the full packaged CDP journey still needs an interactive clean VM.
+- Domain writes and their audit receipts now commit together. File exports and
+  post-commit blob deletion are acknowledged separately; blob deletion is
+  queued in the same transaction and retried on the next unlock.
+- The audit anchor now has two slots on Windows: a protected sidecar and an
+  instance-scoped Credential Manager entry. Missing one slot blocks login and
+  offers repair; disagreement requires restore or explicit audited re-anchor.
+  This defends file deletion and casual rollback, not a compromised process
+  running as the same Windows user. Non-Windows builds report the second slot
+  as unsupported.
+- Local logs are ACL-protected but not encrypted at rest; they deliberately
+  avoid record contents, names, and amounts.
+- The current key file is removed after migration, but an OS-level secure erase
+  is not guaranteed.
+- `keys.json` uses the inherited Windows ACL; an explicit current-user DACL is
+  still to add.
+- Retention/backup/scheduler jobs only run while unlocked.
+
+---
+
+## 4. Gate status — honest
+
+| Gate | Status |
+|---|---|
+| **G0** shell + encrypted DB + login | **Pass on the dev slice, stronger model.** Password unwraps the vault; lock closes the DB; reads fail closed. |
+| **G1** employee/onboarding | **Pass on the dev slice.** Employee edit/exit and contracts are now present. |
+| **G2** hiring case file | **Partial.** Job create/filter, encrypted extraction, batch consent + scoring, scheduling, offers, feedback, encrypted offer-letter PDF, typed acceptance attestation, offer→employee with compensation/contract, and override sign-off exist; a richer offer terms dialog and message templates remain. |
+| **G3** payroll | **Closer.** Rate entry/verification, anomaly exceptions, company runs, per-line inputs, loans, duplicate-run guard, sign-off, payslip, export, THR cap, severance, annual review, and hash-bound accountant review gates exist. Mid-month hire/exit and unpaid leave prorate; the external accountant attestation for demo/operator tables remains. |
+| **G4** docs/compliance | **Closer.** Consent/rejection gates propagate; erasure and retention remove blobs through queued effects; employee archive+anonymize is passphrase-protected, hash-recorded, and audited with residual-PII disclosure. |
+| **G4** import | In-app legacy `hragents-export/1` import exists; employee/attendance CSV import does not. |
+| **G5** no Python | Cut executed 2026-11-04. `parity/` is frozen. |
+| **G6** installable free build + recovery | **Partial.** Installer, auto/manual backup, and in-app restore exist; pilot is open. |
 
 **Threat model.** Encryption protects a stolen disk, a copied database, or a
-backup without its key. It does not defend a process already running as the
-logged-in Windows user: DPAPI will unwrap the key for that user. OS login and
-full-disk encryption still matter, and the key file must be backed up separately.
-
-A gate is not opened by a green unit test. The pilot remains open until the
-missing evidence exists; G5 is cut and now needs only the post-cut green gate
-run as its evidence.
+backup without the password/recovery key. It does not defend a process already
+running as the logged-in Windows user; OS login and full-disk encryption still
+matter.
 
 ---
 
-## 3. What is deliberately still missing
+## 5. Documentation
 
-1. **Provider live key + streaming** — the `rig` adapter and recorded replay are
-   tested; OpenCode Go is live-tested (`provider_live_go_hello` and
-   `provider_live_go_deepseek` pass against `deepseek-v4.1-flash`; key read
-   at call time, never stored; `reasoning_effort: low` via additional
-   params). The live run caught and fixed a real prompt bug — the rubric
-   dimension keys were never sent to the model, so it invented its own. No
-   streaming UI yet. DeepSeek V4.1 Flash is the only live model, by operator
-   decision — no other model is configured or tested. The
-   offline extractor stays the default.
-2. **Python removal** — executed at the release cut 2026-11-04 by operator
-   decision. See the G5 row above for the inventory.
-3. **Import from the existing Postgres product** — JSON slices 1–4 (org units, employees, leave, approved payroll, audit history) are done and drilled, and `scripts/export_legacy.py` streams any reachable legacy database to the same JSON format (verified against SQLite). Only a live source with credentials to run it against is still missing.
-4. **Paid distribution track (optional)** — Authenticode/Apple notarization and a
-   signed auto-update feed are out of scope for this free edition.
-5. **Pilot** — needs real companies and a named human reviewer.
-6. **Bank disbursement file** — deliberately absent. `export_payroll_xlsx` is a
-   review packet, never a payment instruction, and the hard rule keeps payroll
-   at prepare/verify/export only. The operator carries the approved numbers to
-   the bank through the bank's own channel; the app never writes a transfer file.
-7. **SMTP auto-send** — deliberately absent. The human-gate rule requires a named
-   operator to approve every candidate-facing message; `message_mailto` and
-   `interview_ics` prepare the exact text and calendar file, and the operator
-   sends through their own mail app. `mark_sent` records that act.
-8. **Employee self-service login** — out of scope for the HR-only cockpit. This
-   edition ships one role (`hr_operator`), one local operator, and a per-install
-   DPAPI-wrapped key. Employee access would need a second credential store, a
-   second session model, and a reworked threat model. The read-only
-   `employee_file` view lets HR answer "what does my file look like" instead.
-9. **E-sign** — out of scope for the free offline edition. Legal validity needs
-   an external certificate authority; the document-request verify flow plus the
-   audit chain is the edition's evidence mechanism.
+- Current product/security/UI: `00`, `06`, `07`.
+- Status: this file.
+- Key-custody decision: [`../../adr/0017-password-bound-key-custody.md`](../../adr/0017-password-bound-key-custody.md).
+- Pre-build drafts: `../../archive/desktop-plan/` — history only.
 
 ---
 
-## 4. Next tasks, in order
-
-1. Reduce packaged first paint further: the current 1.32 s warm is above the 500 ms
-   aspiration; WebView2 cold start remains the dominant cost.
-2. Run the pilot entry checklist in `15-pilot.md` with a real HR operator.
-3. Decide the live-provider path (key, streaming, cost); offline remains default.
-4. Release cut executed 2026-11-04 (corpus frozen, Python deleted); re-run the
-   full gate suite on the final tree as G5 evidence.
-
----
-
-## 5. Replacement log — evaluated, not blindly swapped
-
-| Candidate | Decision | Why |
-|---|---|---|
-| `chrono` → `jiff` | **Keep chrono for now** | Date/time semantics are already isolated in `BusinessDate`/`UtcInstant`; jiff's better DST model only pays off if raw `chrono` types leak out. Revisit at the release cut. |
-| Base64 document IPC → raw `tauri::ipc::Response` | **Planned** | Base64 adds ~33% payload and an `atob` copy. The binary path needs blob-URL lifecycle work in the vault; document previews are small today, so it is not a release blocker. |
-| Custom DOCX extractor → `docx-rs` | **Keep custom** | Only text is needed; the current zip + XML walk is fixture-tested and avoids a large dependency with a different document model. |
-| `react-router` → none | **Removed** | The app switches five surfaces in local state; the dependency was unused. |
-| `tauri-specta` | **Planned** | Generating TS types from the Rust command surface removes hand-written drift, but the command surface must freeze first. |
-| Tailwind → plain CSS | **Keep Tailwind** | `theme.css` is the single token source; Tailwind supplies preflight only. Removing it would change resets across every screen for no runtime gain. |
-| `rusqlite` → `sqlx` | **Keep rusqlite** | One synchronous connection is the correct model for a one-window local app; SQLx's async pool buys nothing here. |
-| Zustand / i18next | **Not adopted** | TanStack Query + local state covers one window; the cockpit is English-only. |
-| `aes-gcm` → `chacha20poly1305` | **Chose ChaCha20-Poly1305** | Constant-time in software on every target; no AES-NI assumption for document encryption. |
-| `keyring` crate → Windows DPAPI | **Chose DPAPI directly** | Zero extra services, no DBus/Secret Service dependency; the key never leaves the OS user context. |
-
----
-
-## 6. How to run it now
+## 6. Reproducible evidence
 
 ```bash
-# Rust workspace
 cd rust
 cargo test --workspace --exclude hragents-desktop
-cargo run -p hragents-cli -- demo target/demo.db
-cargo run -p hragents-cli -- verify target/demo.db
-cargo build -p hragents-desktop
+cargo clippy --workspace --exclude hragents-desktop --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo test -p hragents-store --features sqlcipher
+cargo test -p hragents-ipc --features sqlcipher --test e2e_keyvault
+cargo test -p hragents-ipc --features sqlcipher --test e2e_encrypted_hr_journey
 
-# UI (browser preview uses the same typed command names)
-cd rust/apps/desktop/ui
-npm install
-npm run dev        # http://127.0.0.1:1420
+cd apps/desktop/ui
+npm run typecheck
 npm run build
+npm run check:tokens
+npm test
+npm run test:e2e
+npm run a11y
+# packaged WebView2 path: build embedded assets first, then point at the exe
+cd ../.. && npx --yes @tauri-apps/cli build --no-bundle
+cd ui && HRAGENTS_APP_EXE=<release>/hragents-desktop.exe npm run test:e2e:app
 ```
 
-The packaged app opens with the first-run wizard. In browser preview, demo data is
-loaded and no database is touched.
+Tauri shell:
+
+```bash
+export PERL5LIB=/tmp/perllib MSYS2_ENV_CONV_EXCL=PERL5LIB PATH=/tmp/mkshim:$PATH
+cargo check -p hragents-desktop
+cargo clippy -p hragents-desktop --all-targets -- -D warnings
+```
+
+Docs:
+
+```bash
+.venv/Scripts/python.exe -m mkdocs build --strict
+```
+
+---
+
+## 6a. Packaged installer drill (2026-11-25)
+
+The NSIS installer (`HRAgents_0.1.0_x64-setup.exe`, SHA-256
+`E301C3252E51554AE79E018C75FFEBA78C24AD121B4B001611226F60BFEAD23C`) installed
+silently into `D:\hragents-drill-install` and ran against a real v10 fixture.
+Login as `rina` upgraded the vault to schema 12 without losing the employee;
+Settings wrote `backup.hrbackup` (manifest `schema_version: 12`,
+`key_included: false`, `keys_included: true`, raw install key absent);
+manual lock/unlock worked; the recovery screen restored the set, wrote a
+pre-restore snapshot, and the app re-signed in after Reload. `inspect_vault`
+then reported
+`schema=12 employees=1 holidays=1 compensations=1 leave_balances=1 audit=6 integrity=ok`.
+
+Screenshots and `DRILL_OK` output: `D:\hragents-drill\results\`. The host's own
+app data was backed up before the drill and restored afterwards; the installer
+uninstalled with exit 0 and its directory was removed. This is not the clean-VM
+checklist in `14-release-drill.md` §2 — OS-image, second-instance, and elevation
+checks remain open.
+
+---
+
+## 6b. Hardening pass (2026-11-27)
+
+This pass closed the defects that made the packaged build differ from the test
+harness:
+
+- **Encrypted document extraction**: `extract_and_evaluate` now decrypts through
+  the same helper as preview/verify. Three encrypted-DB tests upload a real PDF
+  and TXT CV, extract/read/verify the bytes, and assert the evidence quote.
+  A fourth test runs the full journey: batch CV → consent → score → stages →
+  offer → employee/compensation/contract → verified rates → payroll sign-off.
+- **Model boundary**: the provider prompt no longer asks for a score. It returns
+  verbatim evidence only; the quote must be a substring of the document; code
+  scores validated evidence (one quote 60%, each extra 20%, capped at 100%).
+  A fabricated quote is an error.
+- **Payroll double-pay**: service checks refuse a second approved run for a
+  period, and migration 14 adds a partial unique index. Adjustment remains an
+  advanced path; the UI now warns that it bypasses compensation/attendance.
+- **Atomic receipts**: schedule, offer, message, feedback, shift, check-in,
+  job/stage, salary/company, leave decision, evaluation, and document-request
+  writes use one domain+audit transaction.
+- **Hiring flow**: job creation/filter and one-stage-at-a-time transitions are
+  reachable; offers require the offer stage and consent; accepted offers create
+  the employee, a permanent contract, and compensation from the offer salary.
+  Batch intake
+  now has an explicit “grant consent & score” action that decodes the stored
+  CVs and writes one audited evaluation per candidate.
+- **Leave/attendance**: entitlement uses the leave type's quota; the UI can
+  count working days through the calendar; overlaps are refused; decisions
+  close their Today approval; attendance summary subtracts approved leave.
+- **Persistence**: offer title/note and message kind/sent-at are stored and
+  round-trip tested. Consent granted at import writes a record, so withdrawal
+  works.
+- **Operability**: company profile is editable; employee and attendance CSV
+  import validate all rows before writing; document upload accepts an expiry
+  date; the CSP allows blob previews; the rate-table editor is reachable after
+  7/7; scheduler backups are pruned; rotation journals are resumed on
+  login/unlock/recovery; setup validates before creating a database.
+- **Honesty**: the static interface is fully translated; server messages and
+  record data stay as entered. The false "5 documents indexed" and "counts and
+  balances" claims were removed.
+
+Evidence:
+
+```bash
+cd rust
+cargo test --workspace --exclude hragents-desktop   # all pass
+cargo clippy --workspace --exclude hragents-desktop --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo test -p hragents-ipc --features sqlcipher --test e2e_encrypted_documents
+cargo test -p hragents-ipc --features sqlcipher --test e2e_encrypted_hr_journey
+cargo test -p hragents-store --features sqlcipher
+cd apps/desktop/ui
+npm run typecheck && npm run build && npm run test:e2e
+```
+
+Phase A evidence: `statutory_review_gate_blocks_compute_but_preview_stays_available`,
+`editing_a_reviewed_rate_table_invalidates_the_review`,
+`final_run_review_is_bound_to_the_computed_run_hash`,
+`annual_report_export_requires_a_current_named_review`, and
+`statutory_packet_exports_hash_and_signature_block` pass; the encrypted HR
+journey records fixture reviews before sign-off. Phase B evidence:
+`verification_distinguishes_missing_partial_and_mismatch`,
+`partial_slots_are_detected_and_repaired`, the real Credential Manager
+round-trip, and `audit_anchor_partial_and_mismatch_require_explicit_repair`
+pass; restore and key-rotation tests re-establish both slots. Phase C evidence:
+`offboarding_and_policy_seed_roll_back_when_the_receipt_fails`,
+`offer_decline_and_expiry_sweep_are_atomic`,
+`retention_purge_rolls_back_rows_and_queues_blob_deletion_after_commit`,
+`employee_retention_blocks_holds_and_unresolved_payroll`, and
+`archive_and_anonymize_preserves_payroll_audit_and_encrypted_evidence` pass.
+Phase D evidence: `i18n:verify` passes 1,318 keys with placeholder parity and
+an untranslated allowlist; `i18n:export` writes the review CSV; the UI unit
+test maps statuses and error codes into Bahasa; reminder/briefing DTOs carry
+codes and parameters round-trip tested through notification persistence.
+Phase F evidence: clean Windows run
+[46250847982](https://github.com/davinakmalyasha/HRAgents/actions/runs/46250847982)
+at `67f145a` passes Rust, SQLCipher, UI, parity, encrypted HR journey, and
+packaged launch/log smoke. The clean-built MSVC binary also passed the expanded
+packaged CDP journey on this host: review gate, packet export, table verify,
+named review, Bahasa switch, and lock/unlock. The preview E2E records an
+accountant review through the real modal, and the employee retention modal is
+exercised for blockers and residual-PII disclosure.
+
+Remaining high-priority work is listed in §7 and §3.
+
+## 7. Next, in order
+
+1. Record the external accountant's named review of the operator/demo TER,
+   annual, severance, THR, final-settlement, and 1721-A1 packet. The software
+   gate and review packet exist; the human attestation is still pending.
+2. Native-speaker review of the 1,318-key Bahasa catalog using the exported
+   CSV and hash-bound review record; unknown server text falls back to English.
+3. Run the full packaged CDP E2E on an interactive clean Windows VM. The
+   hosted `packaged-smoke` job proves encrypted-Journey plus packaged-launch on
+   a clean runner; it cannot expose WebView2 CDP.
+4. Message templates and the richer offer-terms dialog.

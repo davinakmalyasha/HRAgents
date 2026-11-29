@@ -38,7 +38,9 @@ impl Operator {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionPolicy {
-    /// Idle lock, in seconds. Default 10 minutes (07-ui-ux).
+    /// Idle timeout, in seconds. `0` (the default) disables the idle lock:
+    /// the session stays valid until the absolute timeout, manual lock, or
+    /// sign-out. Kept as a field for backwards-compatible deserialization.
     pub idle_timeout_seconds: i64,
     /// Hard session cap, in seconds. Default 12 hours.
     pub absolute_timeout_seconds: i64,
@@ -52,7 +54,9 @@ pub struct SessionPolicy {
 impl Default for SessionPolicy {
     fn default() -> Self {
         Self {
-            idle_timeout_seconds: 10 * 60,
+            // No automatic idle lock: the operator stays signed in until they
+            // lock, sign out, or the 12-hour absolute cap is reached.
+            idle_timeout_seconds: 0,
             absolute_timeout_seconds: 12 * 60 * 60,
             reauth_window_seconds: 5 * 60,
             max_failed_attempts: 5,
@@ -78,9 +82,19 @@ impl Session {
     }
 
     pub fn is_active(&self, now: UtcInstant, policy: SessionPolicy) -> bool {
-        !self.locked
-            && now.seconds_since(self.started_at) < policy.absolute_timeout_seconds
-            && now.seconds_since(self.last_activity_at) < policy.idle_timeout_seconds
+        if self.locked {
+            return false;
+        }
+        if now.seconds_since(self.started_at) >= policy.absolute_timeout_seconds {
+            return false;
+        }
+        // An idle timeout of 0 (the default) disables the idle lock entirely.
+        if policy.idle_timeout_seconds > 0
+            && now.seconds_since(self.last_activity_at) >= policy.idle_timeout_seconds
+        {
+            return false;
+        }
+        true
     }
 
     /// True when a consequential action may proceed without asking for the
@@ -276,16 +290,33 @@ mod tests {
     }
 
     #[test]
-    fn idle_timeout_locks_the_session() {
+    fn no_idle_timeout_by_default() {
         let mut service = AuthService::default();
         let operator = operator();
         let mut session = service
             .login(&operator, "correct horse battery staple", now())
             .unwrap()
             .session;
+        // Ten minutes of inactivity used to lock the session. It no longer
+        // does: only the 12-hour absolute cap, manual lock, or sign-out ends
+        // the session.
         let later = now().plus_seconds(601);
+        assert!(service.touch(&mut session, later).is_ok());
+        let an_hour_later = now().plus_seconds(3600);
+        assert!(service.touch(&mut session, an_hour_later).is_ok());
+    }
+
+    #[test]
+    fn absolute_timeout_still_ends_the_session() {
+        let mut service = AuthService::default();
+        let operator = operator();
+        let mut session = service
+            .login(&operator, "correct horse battery staple", now())
+            .unwrap()
+            .session;
+        let past_cap = now().plus_seconds(12 * 60 * 60 + 1);
         assert!(matches!(
-            service.touch(&mut session, later),
+            service.touch(&mut session, past_cap),
             Err(DomainError::Unauthenticated)
         ));
     }

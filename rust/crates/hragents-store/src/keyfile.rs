@@ -10,8 +10,9 @@
 
 use crate::{StoreError, StoreResult};
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use zeroize::Zeroize;
 
 pub const KEY_FILE_NAME: &str = "hragents.key";
 const KEY_LEN: usize = 32;
@@ -77,7 +78,8 @@ pub fn seal_file(path: &Path, bytes: &[u8]) -> StoreResult<()> {
     std::fs::rename(&staging, path).map_err(|error| {
         let _ = fs::remove_file(&staging);
         StoreError::Key(format!("replace {}: {error}", path.display()))
-    })
+    })?;
+    crate::security::protect_path(path).map_err(StoreError::Key)
 }
 
 pub fn open_sealed_file(path: &Path) -> StoreResult<Option<Vec<u8>>> {
@@ -100,7 +102,8 @@ pub fn write_key(data_dir: &Path, key: &str) -> StoreResult<()> {
     std::fs::rename(&staging, &path).map_err(|error| {
         let _ = std::fs::remove_file(&staging);
         StoreError::Key(format!("replace key {}: {error}", path.display()))
-    })
+    })?;
+    crate::security::protect_path(&path).map_err(StoreError::Key)
 }
 
 pub fn read_key(path: &Path) -> StoreResult<String> {
@@ -145,6 +148,58 @@ fn write_private(path: &Path, bytes: &[u8]) -> StoreResult<()> {
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| StoreError::Key(format!("write key {}: {error}", path.display())))?;
+    crate::security::protect_path(path).map_err(StoreError::Key)?;
+    Ok(())
+}
+
+/// Best-effort retirement of a key file that must no longer exist.
+///
+/// The file is overwritten with random bytes, then zeros, synced, renamed to a
+/// random tombstone, and deleted. On SSDs wear-levelling can retain an old
+/// block; this is not a physical-erasure guarantee. The encrypted database and
+/// OS full-disk encryption remain the real protection.
+pub fn retire(path: &Path) -> StoreResult<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let len = fs::metadata(path)
+        .map_err(|error| StoreError::Key(format!("stat {}: {error}", path.display())))?
+        .len();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|error| StoreError::Key(format!("open {}: {error}", path.display())))?;
+    let mut buffer = vec![0u8; 8192];
+    let mut written = 0_u64;
+    while written < len {
+        let take = usize::try_from((len - written).min(buffer.len() as u64)).unwrap_or(0);
+        getrandom::fill(&mut buffer[..take])
+            .map_err(|error| StoreError::Key(format!("random overwrite: {error}")))?;
+        file.write_all(&buffer[..take])
+            .map_err(|error| StoreError::Key(format!("overwrite {}: {error}", path.display())))?;
+        written += take as u64;
+    }
+    file.sync_all()
+        .map_err(|error| StoreError::Key(format!("sync {}: {error}", path.display())))?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| StoreError::Key(format!("seek {}: {error}", path.display())))?;
+    buffer.fill(0);
+    written = 0;
+    while written < len {
+        let take = usize::try_from((len - written).min(buffer.len() as u64)).unwrap_or(0);
+        file.write_all(&buffer[..take])
+            .map_err(|error| StoreError::Key(format!("zero {}: {error}", path.display())))?;
+        written += take as u64;
+    }
+    file.sync_all()
+        .map_err(|error| StoreError::Key(format!("sync {}: {error}", path.display())))?;
+    buffer.zeroize();
+    drop(file);
+    let tombstone = path.with_file_name(format!(".retired-{}", uuid::Uuid::new_v4().simple()));
+    fs::rename(path, &tombstone)
+        .map_err(|error| StoreError::Key(format!("retire {}: {error}", path.display())))?;
+    fs::remove_file(&tombstone)
+        .map_err(|error| StoreError::Key(format!("remove {}: {error}", tombstone.display())))?;
     Ok(())
 }
 
@@ -309,5 +364,20 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn retire_overwrites_and_removes_the_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = generate_key().unwrap();
+        write_key(dir.path(), &key).unwrap();
+        let path = key_path(dir.path());
+        assert!(path.exists());
+        retire(&path).unwrap();
+        assert!(!path.exists());
+        assert!(
+            retire(&path).is_ok(),
+            "retiring a missing file is idempotent"
+        );
     }
 }

@@ -9,7 +9,7 @@ use hragents_core::ids::{ApplicationId, CandidateId, MessageId, OfferId, Schedul
 use hragents_core::time::BusinessDate;
 use tauri::State;
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn propose_schedule(
     state: State<'_, AppState>,
     application_id: String,
@@ -21,7 +21,7 @@ pub fn propose_schedule(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn confirm_schedule(
     state: State<'_, AppState>,
     proposal_id: String,
@@ -33,7 +33,7 @@ pub fn confirm_schedule(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn decline_schedule(
     state: State<'_, AppState>,
     proposal_id: String,
@@ -45,7 +45,7 @@ pub fn decline_schedule(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_schedule_proposals(
     state: State<'_, AppState>,
     application_id: Option<String>,
@@ -59,7 +59,7 @@ pub fn list_schedule_proposals(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn create_offer(
     state: State<'_, AppState>,
     application_id: String,
@@ -80,25 +80,56 @@ pub fn create_offer(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn approve_offer(state: State<'_, AppState>, offer_id: String) -> CmdResult<Offer> {
     let offer_id: OfferId = parse_id(&offer_id)?;
     with_service(&state, |service| service.approve_offer(offer_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn send_offer(state: State<'_, AppState>, offer_id: String) -> CmdResult<Offer> {
     let offer_id: OfferId = parse_id(&offer_id)?;
     with_service(&state, |service| service.send_offer(offer_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+pub fn generate_offer_letter(
+    state: State<'_, AppState>,
+    offer_id: String,
+) -> CmdResult<hragents_core::people::Document> {
+    let offer_id: OfferId = parse_id(&offer_id)?;
+    with_service(&state, |service| service.generate_offer_letter(offer_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn sign_and_accept_offer(
+    state: State<'_, AppState>,
+    offer_id: String,
+    signer_name: String,
+    consent: bool,
+) -> CmdResult<Offer> {
+    let offer_id: OfferId = parse_id(&offer_id)?;
+    with_service(&state, |service| {
+        service.sign_and_accept_offer(offer_id, &signer_name, consent)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn accept_offer(state: State<'_, AppState>, offer_id: String) -> CmdResult<Offer> {
     let offer_id: OfferId = parse_id(&offer_id)?;
     with_service(&state, |service| service.accept_offer(offer_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
+pub fn onboard_accepted_offer(
+    state: State<'_, AppState>,
+    offer_id: String,
+) -> CmdResult<hragents_core::people::Employee> {
+    let offer_id: OfferId = parse_id(&offer_id)?;
+    with_service(&state, |service| service.onboard_accepted_offer(offer_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn decline_offer(
     state: State<'_, AppState>,
     offer_id: String,
@@ -108,12 +139,12 @@ pub fn decline_offer(
     with_service(&state, |service| service.decline_offer(offer_id, &reason))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn sweep_expired_offers(state: State<'_, AppState>, today: BusinessDate) -> CmdResult<usize> {
     with_service(&state, |service| service.sweep_expired_offers(today))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_offers(
     state: State<'_, AppState>,
     application_id: Option<String>,
@@ -125,7 +156,7 @@ pub fn list_offers(
     with_service(&state, |service| service.list_offers(application_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn draft_message(
     state: State<'_, AppState>,
     candidate_id: String,
@@ -145,7 +176,7 @@ pub fn draft_message(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn queue_message(
     state: State<'_, AppState>,
     message_id: String,
@@ -154,7 +185,7 @@ pub fn queue_message(
     with_service(&state, |service| service.queue_message(message_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn mark_message_sent(
     state: State<'_, AppState>,
     message_id: String,
@@ -163,7 +194,7 @@ pub fn mark_message_sent(
     with_service(&state, |service| service.mark_message_sent(message_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn cancel_message(
     state: State<'_, AppState>,
     message_id: String,
@@ -175,7 +206,7 @@ pub fn cancel_message(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn record_inbound_reply(
     state: State<'_, AppState>,
     candidate_id: String,
@@ -192,7 +223,7 @@ pub fn record_inbound_reply(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_messages(
     state: State<'_, AppState>,
     application_id: Option<String>,
@@ -204,7 +235,7 @@ pub fn list_messages(
     with_service(&state, |service| service.list_messages(application_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn generate_feedback(
     state: State<'_, AppState>,
     application_id: String,
@@ -213,7 +244,7 @@ pub fn generate_feedback(
     with_service(&state, |service| service.generate_feedback(application_id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn feedback_for(
     state: State<'_, AppState>,
     application_id: String,
