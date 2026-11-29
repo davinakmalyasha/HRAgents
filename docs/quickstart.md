@@ -30,7 +30,10 @@ password. Support never asks for it.
 ## 4. Backups
 
 The app writes a full `.hrbackup` on setup and at the first unlock each day,
-keeping seven. The archive contains the encrypted database, encrypted documents,
+keeping seven. Signed updates arrive through GitHub Releases: the app checks on
+launch and every six hours, downloads in the background, and installs at the
+sign-in or lock screen. It never updates during an open HR session. The first
+updater-enabled build must be installed manually once. The archive contains the encrypted database, encrypted documents,
 the wrapped key vault, and a SHA-256 manifest. Create a manual set from
 **Settings → backup** and store it off the machine. Then run verify:
 

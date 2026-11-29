@@ -590,7 +590,7 @@ where
 #[derive(Debug, Serialize)]
 struct AppInfo {
     name: &'static str,
-    version: &'static str,
+    version: String,
     company: Option<String>,
     setup_required: bool,
     role: &'static str,
@@ -837,10 +837,17 @@ fn import_employees_csv(state: State<'_, AppState>, csv: String) -> CmdResult<Em
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn app_info(state: State<'_, AppState>) -> CmdResult<AppInfo> {
+fn restart_app(app: AppHandle) {
+    app.restart();
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn app_info(app: AppHandle, state: State<'_, AppState>) -> CmdResult<AppInfo> {
     Ok(AppInfo {
         name: "HRAgents",
-        version: env!("CARGO_PKG_VERSION"),
+        // The bundle version can be overridden by the release build, so read
+        // the running package instead of the compiled-in crate version.
+        version: app.package_info().version.to_string(),
         company: state.company(),
         setup_required: state.mode() == AppMode::Setup,
         role: "hr_operator",
@@ -3153,6 +3160,10 @@ fn _types(_: JobId, _: Evidence, _: Rubric, _: RunScores) {}
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Signed updates from the latest GitHub release. The endpoint and
+        // minisign public key live in tauri.conf.json; the private key never
+        // leaves the release workflow.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // One process owns the database and scheduler. A second launch focuses
         // the running window instead of opening a second connection.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -3273,6 +3284,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            restart_app,
             company_profile,
             update_company,
             import_employees_csv,

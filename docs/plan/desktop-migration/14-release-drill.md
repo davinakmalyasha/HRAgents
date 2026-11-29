@@ -18,20 +18,24 @@ required to build, install, or run the app.
 |---|---|
 | Windows Authenticode / Azure Trusted Signing | **Not used.** Installer is unsigned; the first run shows "unknown publisher" once and the user chooses *Run anyway*. |
 | Apple Developer ID / notarization | **Not used.** macOS build is unsigned for local/team use. |
-| Updater minisign keypair / hosted `latest.json` | **Not used.** Automatic updates are disabled; upgrading means installing a newer build. `tauri.conf.json` has no updater plugin. |
+| Updater minisign keypair / hosted `latest.json` | **Used for the signed auto-update channel.** `tauri-plugin-updater` reads `latest.json` from the latest GitHub release; the private key lives only in Actions secrets. See [`17-updates.md`](17-updates.md). |
 | Installer elevation | **None.** NSIS `installMode` is `currentUser`, so no admin password is needed. |
 
-What this costs the product: no one-click trusted install for strangers and no
-background auto-update. For one HR team on its own laptop — the edition's whole
-use case — neither matters. If the product is ever distributed widely, signing
-becomes a paid distribution decision, not a technical blocker.
+What this costs the product: no one-click trusted install for strangers. The
+installer is still unsigned, but update *payloads* are minisign-verified by the
+updater. For one HR team on its own laptop — the edition's whole use case — the
+unsigned first install is acceptable; every later upgrade arrives automatically
+and is verified before it runs. If the product is ever distributed widely,
+Authenticode signing becomes a paid distribution decision, not a technical
+blocker.
 
 ## 1b. Earlier paid-distribution notes (not part of this free edition)
 
 The following were drafted for a future paid-distribution track and are **not
-required** for this build: Authenticode enrollment, Apple notarization, a pinned
-minisign pubkey, and a staged `latest.json` rollout. They are kept below only as
-a reference for that future decision.
+required** for this build: Authenticode enrollment, Apple notarization, and a
+staged update rollout. The minisign keypair and `latest.json` are now real parts
+of the free channel. The notes below are kept only as a reference for a future
+paid-distribution decision.
 
 ## 2. Clean-VM install checklist
 

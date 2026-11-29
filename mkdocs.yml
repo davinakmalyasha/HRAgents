@@ -89,6 +89,7 @@ nav:
       - Release drill: plan/desktop-migration/14-release-drill.md
       - Pilot plan: plan/desktop-migration/15-pilot.md
       - Restore drill: plan/desktop-migration/16-restore-drill.md
+      - Automatic updates: plan/desktop-migration/17-updates.md
   - Archive:
       - Python server: archive/python-server/README.md
       - Desktop design drafts: archive/desktop-plan/README.md

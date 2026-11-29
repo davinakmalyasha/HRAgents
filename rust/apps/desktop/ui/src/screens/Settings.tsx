@@ -8,11 +8,13 @@ import {
   KeyRound,
   Lock,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Users,
 } from "lucide-react";
 import { command, formatDateTime, isDesktop } from "../api";
 import type {
+  AppInfo,
   AuditAnchorStatus,
   AuditEntry,
   AuditVerification,
@@ -29,6 +31,14 @@ import type {
 import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
 import { AnchorStatusCard } from "../components/AuditAnchor";
 import { useLanguage, useTheme, useT } from "../i18n";
+import {
+  checkForUpdate,
+  installUpdate,
+  setAutoInstall,
+  updatePhaseText,
+  updateProgressPercent,
+  useUpdater,
+} from "../updater";
 import i18nStatus from "../i18n.status.json";
 import i18nReview from "../i18n.review.json";
 import { ComplianceSection } from "./Compliance";
@@ -71,7 +81,7 @@ export function Settings({ session }: { session: SessionView }) {
   const [idleError, setIdleError] = useState<string | null>(null);
   const [idleBusy, setIdleBusy] = useState(false);
 
-  const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<{ company: string | null }>("app_info") });
+  const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
   const company = useQuery({
     queryKey: ["company-profile"],
     queryFn: () => command<CompanyProfileView>("company_profile"),
@@ -516,7 +526,7 @@ export function Settings({ session }: { session: SessionView }) {
             <div className="small muted" style={{ marginTop: 4 }}>
               {t("settings_updates_hint")}
             </div>
-            <UpdateChecker />
+            <UpdateChecker version={info.data?.version ?? null} />
           </section>
 
           <section className="card card-pad">
@@ -973,11 +983,92 @@ function Fact({ k, v }: { k: string; v: string }) {  return (
   );
 }
 
-function UpdateChecker() {
+function UpdateChecker({ version }: { version: string | null }) {
   const t = useT();
+  const update = useUpdater();
+  const [installing, setInstalling] = useState(false);
+  const percent = updateProgressPercent();
+  const current = version ? `v${version.replace(/^v/, "")}` : "";
+  const canInstall = update.phase === "ready";
+  const busy = update.phase === "checking" || update.phase === "downloading" || installing;
+
+  async function install() {
+    setInstalling(true);
+    try {
+      // The installer exits the process. Closing the database first keeps the
+      // last write and the audit chain checkpointed.
+      await command("lock").catch(() => undefined);
+      await installUpdate();
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  if (!isDesktop) {
+    return (
+      <div className="small muted" style={{ marginTop: 8 }}>
+        {t("updates_unavailable")}
+      </div>
+    );
+  }
+
   return (
-    <div className="small muted" style={{ marginTop: 8 }}>
-      {t("settings_updates_body")}
+    <div className="grid" style={{ gap: 10, marginTop: 8 }}>
+      <div className="row" style={{ gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <div className="small muted">
+          {current ? t("updates_current", { version: current }) : t("updates_idle")}
+        </div>
+        <button
+          className="btn sm"
+          type="button"
+          disabled={busy}
+          onClick={() => void checkForUpdate({ manual: true, download: true })}
+        >
+          <RefreshCw size={13} /> {t("updates_check")}
+        </button>
+        {canInstall ? (
+          <button className="btn primary sm" type="button" disabled={installing} onClick={() => void install()}>
+            <ShieldCheck size={13} /> {t("updates_install")}
+          </button>
+        ) : null}
+      </div>
+
+      <div className="small" role="status" aria-live="polite" style={{ color: update.phase === "error" ? "var(--danger)" : undefined }}>
+        {updatePhaseText(t, update)}
+      </div>
+
+      {update.phase === "downloading" ? (
+        <div className="update-progress" aria-hidden="true">
+          <span style={{ width: percent === null ? "35%" : `${percent}%` }} />
+        </div>
+      ) : null}
+
+      {update.phase === "ready" && update.notes ? (
+        <details>
+          <summary className="small">{t("updates_release_notes")}</summary>
+          <div className="small muted" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>
+            {update.notes}
+          </div>
+        </details>
+      ) : null}
+
+      <label className="row small" style={{ gap: 8, alignItems: "flex-start" }}>
+        <input
+          type="checkbox"
+          checked={update.autoInstall}
+          onChange={(event) => setAutoInstall(event.target.checked)}
+          style={{ marginTop: 2 }}
+        />
+        <span>
+          <span style={{ fontWeight: 560 }}>{t("updates_auto")}</span>
+          <span className="muted" style={{ display: "block", marginTop: 2 }}>{t("updates_auto_hint")}</span>
+        </span>
+      </label>
+
+      <div className="small faint">{t("updates_secure")}</div>
+      {update.lastChecked ? (
+        <div className="small faint">{t("updates_last_checked", { date: formatDateTime(update.lastChecked) })}</div>
+      ) : null}
     </div>
   );
 }

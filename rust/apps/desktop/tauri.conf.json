@@ -40,7 +40,18 @@
       "nsis": {
         "installMode": "currentUser"
       }
-    }
+    },
+    "createUpdaterArtifacts": true
   },
-  "plugins": {}
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk5QjNGQzIwQkE2MDM2MkUKUldRdU5tQzZJUHl6bVpMT1FjeFI5bjNxVEwrd3F0VjU4UjE0cGlrWXk4aWxHZ1JqVlp6ZWdVOW4K",
+      "endpoints": [
+        "https://github.com/davinakmalyasha/HRAgents/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
 }

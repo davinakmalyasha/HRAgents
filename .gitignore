@@ -100,3 +100,7 @@ hragents-demo.db
 hragents-demo-backup.db
 ui-*.png
 .playwright-mcp/
+
+# Local release signing key (never commit)
+.secrets/
+release-config.json

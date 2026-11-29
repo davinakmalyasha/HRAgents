@@ -32,7 +32,9 @@ compliance from a single local application — no server, no account, no telemet
 
 - Per-user Windows installer, no admin required.
 - Unsigned build, no signing certificate, no hosted update server, no
-  phone-home. Updates are a fresh installer plus a verified backup restore.
+  phone-home. Signed updates arrive through GitHub Releases, verify before
+  installation, and install before sign-in or while locked — never mid-session.
+  Your encrypted database stays local.
 - Encrypted `.hrbackup` sets (database + documents + wrapped key vault +
   SHA-256 manifest). Automatic backups run on setup/unlock when the newest set
   is older than 24 hours and keep seven; restore is available from the
@@ -77,3 +79,5 @@ features. `13` is the only status source.
   criteria and the go/no-go template.
 - [Restore drill](plan/desktop-migration/16-restore-drill.md) — verify, backup,
   restore, re-verify, including failure injection.
+- [Automatic updates](plan/desktop-migration/17-updates.md) — signed releases,
+  the push-to-main pipeline, and what the operator sees.

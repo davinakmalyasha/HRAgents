@@ -98,8 +98,9 @@ At a glance:
   audit anchoring, and the core hiring/leave/payroll receipts are covered by
   tests.
 - **Absent by design:** employee/manager logins, candidate portal, SMTP auto-send,
-  bank files, qualified/third-party e-sign, auto-update, and any phone-home. The
-  offer acceptance is a local typed attestation, not a qualified e-signature.
+  bank files, qualified/third-party e-sign, and any phone-home. Signed automatic
+  updates are delivered from GitHub Releases; the app never uploads company data.
+  The offer acceptance is a local typed attestation, not a qualified e-signature.
 
 The repo does not claim live-model fairness, cost-per-application, or a signed
 installer. Those are open decisions, not shipped features.
