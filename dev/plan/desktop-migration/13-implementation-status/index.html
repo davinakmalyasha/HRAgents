@@ -1,0 +1,2666 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A virtual HR team for the HR department of one — deterministic scoring, human decisions, every outcome reconstructible.">
+      
+      
+      
+        <link rel="canonical" href="https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/13-implementation-status/">
+      
+      
+        <link rel="prev" href="../07-ui-ux/">
+      
+      
+        <link rel="next" href="../14-release-drill/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Implementation status - HRAgents</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#13-implementation-status" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="HRAgents" class="md-header__button md-logo" aria-label="HRAgents" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            HRAgents
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Implementation status
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="deep-orange"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="deep-orange"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/davinakmalyasha/HRAgents" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    davinakmalyasha/HRAgents
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="HRAgents" class="md-nav__button md-logo" aria-label="HRAgents" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    HRAgents
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/davinakmalyasha/HRAgents" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    davinakmalyasha/HRAgents
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decisions
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Decisions
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0001-llm-extracts-deterministic-scores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LLM extracts, code decides
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0002-hitl-bounds-in-code/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HITL bounds in code
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0003-no-shell-tools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    No shell tools, ever
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0004-provider-layer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The provider layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0005-sync-domain-async-edge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync domain, async edge
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0006-tenancy-rls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tenancy and RLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0007-tauri-2-desktop-shell/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tauri 2 desktop shell
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0008-rust-core-in-process-ipc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust core in-process IPC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0009-sqlite-rusqlite/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQLite and rusqlite
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0010-one-company-per-install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    One company per install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0011-single-hr-operator-role/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Single HR operator role
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0012-encryption-at-rest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Encryption at rest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0013-money-integer-sen/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Money in integer sen
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0014-rust-llm-layer-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust LLM layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0015-python-parity-oracle/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python parity oracle
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0016-server-edition-boundary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server-edition boundary
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0017-password-bound-key-custody/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Password-bound key custody
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Research
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Research
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../research/literature-review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Literature review
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data governance
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Data governance
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../legal/dpa-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DPA template
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Project
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../massive-polishment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Massive polishment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../00-product-scope/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Product scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../06-auth-security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Auth and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../07-ui-ux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI/UX
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Implementation status
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Implementation status
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-current-tree" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Current tree
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-reachable-and-tested" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Reachable and tested
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-safety-gates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Safety gates
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-gate-status-honest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Gate status — honest
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-documentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Documentation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-reproducible-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Reproducible evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6a-packaged-installer-drill-2026-11-25" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6a. Packaged installer drill (2026-11-25)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6b-hardening-pass-2026-11-27" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6b. Hardening pass (2026-11-27)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-next-in-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Next, in order
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../14-release-drill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release drill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../15-pilot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pilot plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../16-restore-drill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Restore drill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../17-updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../18-hr-acceptance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HR acceptance walkthrough
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Archive
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../archive/python-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../archive/desktop-plan/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop design drafts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../master-build-plan/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Master build plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../problem-statement/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Problem statement
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-current-tree" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Current tree
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-reachable-and-tested" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Reachable and tested
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-safety-gates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Safety gates
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-gate-status-honest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Gate status — honest
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-documentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Documentation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-reproducible-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Reproducible evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6a-packaged-installer-drill-2026-11-25" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6a. Packaged installer drill (2026-11-25)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6b-hardening-pass-2026-11-27" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6b. Hardening pass (2026-11-27)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-next-in-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Next, in order
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/davinakmalyasha/HRAgents/edit/main/docs/plan/desktop-migration/13-implementation-status.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="13-implementation-status">13 — Implementation status<a class="headerlink" href="#13-implementation-status" title="Permanent link">&para;</a></h1>
+<p><strong>Snapshot:</strong> 2026-11-27 · <strong>Edition:</strong> free desktop (unsigned, no account, no telemetry)</p>
+<p>This file is evidence, not a plan. It records what the UI can actually reach,
+what the tests can prove, and what is deliberately still missing. The
+pre-build design drafts live in <a href="../../../archive/desktop-plan/"><code>../../archive/desktop-plan/</code></a>.</p>
+<p>Legend: <strong>Yes</strong> = reachable from the app and covered by tests · <strong>Partial</strong> =
+backend exists but a UI path or safety gate is incomplete · <strong>No</strong> = absent.</p>
+<hr />
+<h2 id="1-current-tree">1. Current tree<a class="headerlink" href="#1-current-tree" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rust workspace</td>
+<td>5 crates + Tauri shell</td>
+</tr>
+<tr>
+<td>Database schema</td>
+<td><strong>v16</strong> — hash-bound statutory reviews, employee archive records, structured notification fields, plus v15 payroll inputs/loans/offer terms</td>
+</tr>
+<tr>
+<td>Tauri commands</td>
+<td>209 registered in <code>apps/desktop/src/</code></td>
+</tr>
+<tr>
+<td>UI surfaces</td>
+<td>8 — Today, Hire, People, Pay, Attendance, Reports, Ask, Settings</td>
+</tr>
+<tr>
+<td>Test evidence</td>
+<td>run §6 on the release commit; no historical total is claimed</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="2-reachable-and-tested">2. Reachable and tested<a class="headerlink" href="#2-reachable-and-tested" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>State</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shell, per-user install, single instance</td>
+<td><strong>Yes</strong></td>
+<td><code>apps/desktop</code>, NSIS <code>currentUser</code></td>
+</tr>
+<tr>
+<td>Schema migration safety</td>
+<td><strong>Yes</strong> — seeded v10→v12 chat and holiday tests; v11 repair is idempotent</td>
+<td><code>store</code> migration tests, <code>0011</code>, <code>Store::migrate_to</code></td>
+</tr>
+<tr>
+<td>Password-bound key vault (Argon2id + ChaCha20-Poly1305)</td>
+<td><strong>Yes</strong></td>
+<td><code>store/keyvault.rs</code>, <code>apps/desktop</code> startup/login</td>
+</tr>
+<tr>
+<td>Legacy DPAPI key migration</td>
+<td><strong>Yes</strong></td>
+<td><code>login</code> Legacy path, verified vault write then key-file removal</td>
+</tr>
+<tr>
+<td>Recovery key (64-hex = data key), reset password, rebuild vault</td>
+<td><strong>Yes</strong></td>
+<td><code>recover_with_key</code>, Recovery screen</td>
+</tr>
+<tr>
+<td>Change password, recovery-key reveal/rotation, key-vault rewrap</td>
+<td><strong>Yes</strong></td>
+<td><code>change_password</code>, Settings</td>
+</tr>
+<tr>
+<td>Real lock: drop DB key + connection; unlock preserves 12h cap</td>
+<td><strong>Yes</strong> — idle lock is fail-safe, event-driven in the UI, and audit failure cannot leave the app unlocked</td>
+<td><code>lock</code>/<code>unlock</code>, <code>session_guard</code>, <code>App.tsx</code></td>
+</tr>
+<tr>
+<td>Reads fail closed after lock/expiry</td>
+<td><strong>Yes</strong></td>
+<td><code>require_read</code>, <code>e2e_session</code></td>
+</tr>
+<tr>
+<td>Money in integer sen, business date</td>
+<td><strong>Yes</strong></td>
+<td><code>core/money.rs</code>, <code>core/time.rs</code></td>
+</tr>
+<tr>
+<td>SHA-256 audit chain, append-only triggers, verify</td>
+<td><strong>Yes</strong></td>
+<td><code>core/audit.rs</code>, migration <code>0007</code></td>
+</tr>
+<tr>
+<td>Audit truncation anchor</td>
+<td><strong>Yes</strong> — HMAC anchor in a protected sidecar + Windows Credential Manager; partial/mismatch states block login and require audited repair/re-anchor</td>
+<td><code>store/audit_anchor.rs</code>, <code>AuditAnchor.tsx</code></td>
+</tr>
+<tr>
+<td>Local logs / diagnostics</td>
+<td><strong>Yes</strong> — protected rolling log, panic hook, redacted JSON bundle</td>
+<td><code>core/logging.rs</code>, <code>export_diagnostics</code></td>
+</tr>
+<tr>
+<td>Deterministic scoring, evidence, policy outcome</td>
+<td><strong>Yes</strong></td>
+<td><code>core/hiring.rs</code>, <code>Hire</code></td>
+</tr>
+<tr>
+<td>Offline extraction TXT/PDF/DOCX</td>
+<td><strong>Yes</strong></td>
+<td><code>agents/documents_text.rs</code></td>
+</tr>
+<tr>
+<td>Encrypted CV extraction on the packaged path</td>
+<td><strong>Yes</strong> — uploaded bytes are decrypted before parsing; PDF and TXT covered by an encrypted-DB e2e</td>
+<td><code>tests/e2e_encrypted_documents.rs</code>, <code>extract_and_evaluate</code></td>
+</tr>
+<tr>
+<td>Provider extraction + recorded replay</td>
+<td><strong>Yes</strong>; the model returns only verbatim evidence, deterministic code scores it</td>
+<td><code>agents/provider.rs</code>, <code>hiring_services.rs</code></td>
+</tr>
+<tr>
+<td>Rejection over the merit floor needs a signed override</td>
+<td><strong>Yes</strong></td>
+<td><code>request_rejection_override</code>, <code>decide_approval</code>, Reject dialog</td>
+</tr>
+<tr>
+<td>Job create, filter, and one-step pipeline stages</td>
+<td><strong>Yes</strong> — UI plus ordered transitions; closed jobs reject new candidates</td>
+<td><code>Hire.tsx</code>, <code>Application::advance</code></td>
+</tr>
+<tr>
+<td>Candidate consent: pending default, grant, withdraw propagation</td>
+<td><strong>Yes</strong> — import now writes a consent record; withdrawal blocks scoring, offers, and messaging</td>
+<td><code>grant_consent</code>/<code>withdraw_consent</code>, <code>hiring_services.rs</code></td>
+</tr>
+<tr>
+<td>Leave working days, overlap, approval closure</td>
+<td><strong>Yes</strong> — Auto button uses the work calendar; overlap refused; deciding closes the Today approval</td>
+<td><code>leave_workdays</code>, <code>record_leave</code>, <code>decide_leave</code></td>
+</tr>
+<tr>
+<td>Payroll one approved run per period</td>
+<td><strong>Yes</strong> — service guard plus partial unique index; duplicate approved runs are refused</td>
+<td>migration <code>14</code>, <code>compute_payroll</code>, <code>approve_payroll</code></td>
+</tr>
+<tr>
+<td>Offer and message terms survive reload</td>
+<td><strong>Yes</strong> — <code>position_title</code>/<code>note</code>, message <code>kind</code>/<code>sent_at</code></td>
+<td>migration <code>14</code>, <code>store</code> roundtrip tests</td>
+</tr>
+<tr>
+<td>Company profile (legal name, NPWP, address)</td>
+<td><strong>Yes</strong> — editable in Settings; used by the company record</td>
+<td><code>update_company</code>, Settings</td>
+</tr>
+<tr>
+<td>Employee CSV import</td>
+<td><strong>Yes</strong> — header CSV, all rows validate before one transaction; optional payroll fields</td>
+<td><code>import_employees_csv</code>, Settings</td>
+</tr>
+<tr>
+<td>Attendance CSV import</td>
+<td><strong>Yes</strong> — <code>employee_no,date,in,out</code>, all-or-nothing, audited per row</td>
+<td><code>import_attendance_csv</code>, Attendance</td>
+</tr>
+<tr>
+<td>Document expiry and PDF/image preview under CSP</td>
+<td><strong>Yes</strong> — upload accepts an optional expiry; CSP allows the blob previews</td>
+<td><code>Documents.tsx</code>, <code>tauri.conf.json</code></td>
+</tr>
+<tr>
+<td>Ask read-only records answers</td>
+<td><strong>Yes</strong> — headcount, who-is-on-leave-today, and a named employee's leave balance, cited as local records</td>
+<td><code>answer_from_records</code></td>
+</tr>
+<tr>
+<td>Scheduling, offers, messages, feedback</td>
+<td><strong>Partial</strong> — offer→employee, mailto, ICS, encrypted offer-letter PDF, and typed acceptance attestation exist; message templates remain</td>
+<td><code>hiring_services.rs</code>, <code>offer_letter.rs</code>, <code>HireWorkflow.tsx</code></td>
+</tr>
+<tr>
+<td>Offer letter + acceptance attestation</td>
+<td><strong>Yes</strong> — PDF generated from the approved terms, stored encrypted as a candidate document; typed name is checked and the letter SHA-256 is audited; explicitly not a qualified e-signature</td>
+<td><code>generate_offer_letter</code>, <code>sign_and_accept_offer</code></td>
+</tr>
+<tr>
+<td>Staff loans / advances</td>
+<td><strong>Yes</strong> — loan ledger, outstanding balance, payroll deduction restricted to the balance, repayment posted only at sign-off</td>
+<td>migration <code>15</code>, <code>create_loan</code>, <code>approve_payroll</code></td>
+</tr>
+<tr>
+<td>Employee edit/exit + payroll profile</td>
+<td><strong>Yes</strong></td>
+<td><code>update_employee</code>, People edit modal</td>
+</tr>
+<tr>
+<td>Contracts create/list/terminate</td>
+<td><strong>Yes</strong></td>
+<td><code>create_contract</code>, People Overview</td>
+</tr>
+<tr>
+<td>Effective-dated compensation</td>
+<td><strong>Yes</strong></td>
+<td><code>set_compensation</code>, People Overview</td>
+</tr>
+<tr>
+<td>Leave types + entitlements + decisions</td>
+<td><strong>Yes</strong></td>
+<td><code>create_leave_type</code>, <code>People</code> Leave tab</td>
+</tr>
+<tr>
+<td>Attendance shifts + check-ins + summary</td>
+<td><strong>Yes</strong>; summary key now includes month/shift</td>
+<td><code>Attendance.tsx</code></td>
+</tr>
+<tr>
+<td>Payroll monthly/THR/final arithmetic + parity</td>
+<td><strong>Partial</strong> — arithmetic/parity pass; keyed TER, THR cap, severance, annual review, and hash-bound accountant review gates exist. Compute/sign-off blocks until current named reviews are recorded; the external accountant attestation itself is still pending</td>
+<td><code>core/payroll.rs</code>, <code>core/statutory.rs</code>, <code>ipc/lib.rs</code>, <code>parity/</code></td>
+</tr>
+<tr>
+<td>Payroll per-line inputs</td>
+<td><strong>Yes</strong> — bonus, additional allowance, loan, other deductions, severance, unused leave, day rate, and a mandatory reason; the signed run retains the operator inputs</td>
+<td><code>PayrollDecision</code>, migration <code>15</code>, <code>Pay.tsx</code></td>
+</tr>
+<tr>
+<td>Annual PPh 21 / 1721-A1</td>
+<td><strong>Yes as a review report</strong> — approved monthly+THR runs, occupational allowance, PTKP, progressive brackets, withheld/delta; no automatic refund or payment</td>
+<td><code>reconcile_annual_pph21</code>, <code>annual_tax_reconciliation</code>, <code>Pay.tsx</code></td>
+</tr>
+<tr>
+<td>Leave calendar</td>
+<td><strong>Yes</strong> — month grid with holidays, working days, approved/pending requests, and half-day markers</td>
+<td><code>leave_calendar</code>, <code>People.tsx</code></td>
+</tr>
+<tr>
+<td>Deadline notifications</td>
+<td><strong>Yes</strong> — deterministic reminders persisted and deduplicated, bell/unread count, read/dismiss; scheduler refreshes them</td>
+<td>migration <code>15</code>, <code>notifications</code>, <code>App.tsx</code>, <code>scheduler.rs</code></td>
+</tr>
+<tr>
+<td>Local logs + diagnostic bundle</td>
+<td><strong>Yes</strong> — rolling protected log, panic hook, JSON bundle with versions/counts/audit head and an operator-reviewable log tail</td>
+<td><code>core/logging.rs</code>, <code>export_diagnostics</code></td>
+</tr>
+<tr>
+<td>Packaged WebView2 smoke</td>
+<td><strong>Host CDP pass; clean Windows CI smoke pass</strong> — the clean-built MSVC release did setup → recovery key → Hire → review gate → packet export → table verify → named review → Bahasa switch → lock/unlock via Playwright CDP on this host. The clean <code>packaged-smoke</code> job passes the encrypted HR journey and a packaged launch/log check on <code>windows-latest</code>; WebView2 CDP cannot attach in the hosted session, so the full CDP journey remains host/self-hosted evidence</td>
+<td><code>e2e/packaged.spec.ts</code>, <code>scripts/run-packaged-e2e.mjs</code>, <code>desktop.yml</code></td>
+</tr>
+<tr>
+<td>Signed automatic updates</td>
+<td><strong>Yes</strong> — <code>tauri-plugin-updater</code> reads <code>latest.json</code> from the latest GitHub release, verifies the minisign signature, and installs only before sign-in or while locked. The release workflow runs only after the full desktop gate succeeds. Live 0.1.5 → 0.1.6 automatic install at the sign-in screen passed with data intact; the first updater-enabled build still needs one manual install</td>
+<td><code>updater.ts</code>, <code>UpdateHost.tsx</code>, <code>release-desktop.yml</code>, <code>17-updates.md</code></td>
+</tr>
+<tr>
+<td>HR role-play acceptance</td>
+<td><strong>Host packaged pass</strong> — a fresh install hired, onboarded, paid, backed up, and locked a 3-person company through the real WebView2 app. The pass found and fixed a Pay card-header overlap. Recorded in <code>18-hr-acceptance.md</code>; the reviewer/accountant fixtures are explicitly not production</td>
+<td><code>e2e/packaged.spec.ts</code>, <code>18-hr-acceptance.md</code></td>
+</tr>
+<tr>
+<td>Audit truncation anchor</td>
+<td><strong>Yes</strong> — HMAC-keyed sidecar + Windows Credential Manager, verified at login/scheduler, reset on restore/rotation; repair and explicit re-anchor are audited</td>
+<td><code>store/audit_anchor.rs</code>, <code>audit_anchor_status</code></td>
+</tr>
+<tr>
+<td>Recovery operator enrollment</td>
+<td><strong>Yes</strong> — a recovery-key holder can enroll a new operator when the old account is lost; audited before login</td>
+<td><code>enroll_operator_after_recovery</code>, Recovery</td>
+</tr>
+<tr>
+<td>Statutory rate table entry + reauth verification</td>
+<td><strong>Yes</strong>; demo rows are unverified</td>
+<td><code>RateTablesModal</code>, <code>upsert_rate_table</code>, <code>verify_rate_table</code></td>
+</tr>
+<tr>
+<td>Blocking anomaly resolution with named reason</td>
+<td><strong>Yes</strong></td>
+<td><code>resolve_payroll_anomaly</code>, Pay modal</td>
+</tr>
+<tr>
+<td>Company payroll from preview</td>
+<td><strong>Yes</strong> — server-rebuilt preview, explicit attendance decisions, explicit THR policy</td>
+<td><code>compute_payroll_from_preview</code></td>
+</tr>
+<tr>
+<td>Payroll sign-off, payslip, XLSX packet</td>
+<td><strong>Yes</strong></td>
+<td><code>approve_payroll</code>, <code>payslip</code>, <code>export_payroll</code></td>
+</tr>
+<tr>
+<td>Today approvals from payroll/leave/document/rejection</td>
+<td><strong>Yes</strong> for those four; offers, interviews, growth, and offboarding are not queue items yet</td>
+<td><code>open_approval</code>/<code>close_approval</code> in the owning flows</td>
+</tr>
+<tr>
+<td>Reports + org tree</td>
+<td><strong>Yes</strong>; some month/error polish remains</td>
+<td><code>reports.rs</code>, <code>Reports.tsx</code></td>
+</tr>
+<tr>
+<td>Growth cycles/assignments/goals</td>
+<td><strong>Partial</strong> — demo defaults and synthetic progress remain</td>
+<td><code>growth*.rs</code>, <code>PeopleGrowth.tsx</code></td>
+</tr>
+<tr>
+<td>Offboarding checklist + final pay link</td>
+<td><strong>Yes</strong> — requires an approved FINAL run containing the employee</td>
+<td><code>offboarding.rs</code>, <code>growth_services.rs</code></td>
+</tr>
+<tr>
+<td>Erasure: approval, executor, blob deletion, VACUUM</td>
+<td><strong>Yes</strong>; still not one SQL transaction</td>
+<td><code>compliance_services.rs</code>, migration <code>0007</code></td>
+</tr>
+<tr>
+<td>Retention policies/holds/sweep/purge</td>
+<td><strong>Yes</strong> — due candidates purge through the erasure lifecycle after reauth</td>
+<td><code>purge_retention_due</code>, Compliance</td>
+</tr>
+<tr>
+<td>Breach report/contain/notify/close</td>
+<td><strong>Yes</strong></td>
+<td><code>Compliance.tsx</code></td>
+</tr>
+<tr>
+<td>Document vault upload/read/verify</td>
+<td><strong>Yes</strong>; PDF renders inline, verify re-hashes</td>
+<td><code>Documents.tsx</code>, <code>verify_document</code></td>
+</tr>
+<tr>
+<td>Document request attach/verify/reject</td>
+<td><strong>Yes</strong></td>
+<td><code>Documents.tsx</code>, <code>growth_services.rs</code></td>
+</tr>
+<tr>
+<td>Full backup set (DB + documents + key vault + manifest)</td>
+<td><strong>Yes</strong> — the raw install key is never archived; archive, staging, and restored files are 0600/DACL-protected</td>
+<td><code>backup_set</code>, Settings</td>
+</tr>
+<tr>
+<td>Automatic backup on setup/unlock (24h, keep 7)</td>
+<td><strong>Yes</strong></td>
+<td><code>maybe_auto_backup</code></td>
+</tr>
+<tr>
+<td>In-app restore with pre-restore snapshot + path rebase</td>
+<td><strong>Yes</strong></td>
+<td><code>restore_backup_set</code>, Recovery</td>
+</tr>
+<tr>
+<td>Global search over people/candidates/jobs/policies/documents</td>
+<td><strong>Yes</strong>; hits open the record</td>
+<td><code>ipc/search</code>, <code>App.tsx</code></td>
+</tr>
+<tr>
+<td>Frontend bundle</td>
+<td><strong>315.17 kB / 95.94 kB gzip</strong> initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB</td>
+<td><code>npm run build</code></td>
+</tr>
+<tr>
+<td>Ask with citations</td>
+<td><strong>Yes</strong> — persisted history, atomic clear, 90-day retention default</td>
+<td><code>agent_helpers.rs</code>, <code>Ask.tsx</code></td>
+</tr>
+<tr>
+<td>Multi-operator add/disable UI</td>
+<td><strong>Yes</strong> — 1–3 accounts, reauth, last-operator guard</td>
+<td><code>Settings</code>, <code>create_operator</code>, <code>keyvault.rs</code></td>
+</tr>
+<tr>
+<td>Rate-table editor UX</td>
+<td><strong>Per-field editor + review ledger</strong> — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets</td>
+<td><code>RateTables.tsx</code>, <code>StatutoryReview.tsx</code>, <code>validate_rate_table_shape</code></td>
+</tr>
+<tr>
+<td>i18n / dark theme</td>
+<td><strong>Yes</strong> — 1,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
+</tr>
+<tr>
+<td>Batch CV intake / offer→employee / mailto-ICS buttons</td>
+<td><strong>Yes</strong> — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist</td>
+<td><code>batch_stream.rs</code>, <code>Hire.tsx</code>, <code>HireWorkflow.tsx</code></td>
+</tr>
+<tr>
+<td>In-app import of legacy JSON</td>
+<td><strong>Yes</strong> — Rust file picker, pre-import backup, preview/commit</td>
+<td><code>legacy_import_*</code>, Settings</td>
+</tr>
+<tr>
+<td>Provider settings UI</td>
+<td><strong>Yes</strong> — server-side, reauth, connection test, no renderer endpoint</td>
+<td><code>Settings.tsx</code>, <code>provider.rs</code></td>
+</tr>
+<tr>
+<td>Retention purge / employee anonymization</td>
+<td><strong>Yes</strong> — candidate purge and employee archive+anonymize use transactions and queued blob deletion; holds, unresolved payroll, typed confirmation, and residual-PII disclosure gate the employee path</td>
+<td><code>employee_retention.rs</code>, <code>archive_crypto.rs</code>, Compliance</td>
+</tr>
+<tr>
+<td>Audit write + domain write in one transaction</td>
+<td><strong>Yes for domain writes</strong> — offboarding, offer decline/expiry, ask-provider history, retention seed/purge, and employee archive/anonymize now join the existing transactional receipts; filesystem export receipts follow the completed export</td>
+<td><code>Store::transact</code>, <code>StoreTx</code>, <code>pending_effects</code></td>
+</tr>
+<tr>
+<td>Velocity: command async/spawn_blocking</td>
+<td><strong>Yes</strong> — long operations run off the UI thread; search uses a read-only SQLCipher connection; payroll export has progress/cancel. Writes stay single-writer by design</td>
+<td><code>apps/desktop</code>, <code>Store::open_read_only</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="3-safety-gates">3. Safety gates<a class="headerlink" href="#3-safety-gates" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>No auto-rejection.</strong> Overrides are explicit rows; <code>reject_candidate</code> refuses
+  an above-floor rejection without an approved override.</li>
+<li><strong>No payment execution.</strong> XLSX review packet only.</li>
+<li><strong>No shell tools.</strong> No command surface exists.</li>
+<li><strong>No hardcoded statutory rates for production.</strong> Demo rows are saved
+  unverified; verification requires a source note and fresh reauth.</li>
+<li><strong>Named human.</strong> Audit actor comes from the session, not the request body.</li>
+<li><strong>Encryption at rest.</strong> SQLCipher + ChaCha20-Poly1305 documents; backup
+  archives include the wrapped key vault, never a plaintext key.</li>
+</ul>
+<p>Known residual gaps:</p>
+<ul>
+<li>Retention purges due candidates and supports employee archive+anonymize. The live profile loses direct identity, but signed payroll snapshots and append-only audit payloads retain the recorded name; the UI discloses this before action.</li>
+<li>Erasure is not one SQL transaction; a crash between statements can leave a
+  partial purge (the receipt and status are written after the deletes).</li>
+<li>Some growth/compliance/auth receipts still save and audit in separate
+  transactions; the scheduling, offer, message, feedback, attendance,
+  job/stage, leave, company, evaluation, and payroll paths are atomic.</li>
+<li>Payroll now enforces a hash-bound accountant review ledger. Monthly/adjustment
+  compute requires current reviews for all seven monthly tables; THR also
+  requires the current THR PPh 21 policy review; final sign-off requires a
+  review bound to the computed run; annual export requires a report-hash review.
+  Preview remains available. The demo tables are still illustrative and the
+  external accountant attestation has not been supplied.</li>
+<li>The <code>Pph21Annual</code> table drives a review report, not an automatic refund or
+  payment; the operator must decide how an under/over-withholding is settled.</li>
+<li>Provider scoring is a transparent evidence-count policy, not a semantic
+  judgment; it must not be marketed as a model score.</li>
+<li>The static UI, known status labels, mapped error codes, reminders, and
+  briefings are localized in English and Bahasa Indonesia. Unknown server text,
+  record data, and provider output remain as entered/English. <code>i18n:export</code>
+  produces the CSV review packet; <code>i18n:verify</code> checks placeholders and
+  untranslated text; <code>i18n:record-review</code> records a named reviewer and hash. A
+  native-speaker review is still pending.</li>
+<li>The packaged WebView2 CDP smoke passes on this host (<code>npm run test:e2e:app</code>)
+  against the embedded-asset build. The clean <code>windows-latest</code> <code>packaged-smoke</code>
+  job passes the encrypted HR journey plus a packaged launch/log check. The
+  hosted runner cannot expose WebView2 CDP from its non-interactive session, so
+  the full packaged CDP journey still needs an interactive clean VM.</li>
+<li>Domain writes and their audit receipts now commit together. File exports and
+  post-commit blob deletion are acknowledged separately; blob deletion is
+  queued in the same transaction and retried on the next unlock.</li>
+<li>The audit anchor now has two slots on Windows: a protected sidecar and an
+  instance-scoped Credential Manager entry. Missing one slot blocks login and
+  offers repair; disagreement requires restore or explicit audited re-anchor.
+  This defends file deletion and casual rollback, not a compromised process
+  running as the same Windows user. Non-Windows builds report the second slot
+  as unsupported.</li>
+<li>Local logs are ACL-protected but not encrypted at rest; they deliberately
+  avoid record contents, names, and amounts.</li>
+<li>The current key file is removed after migration, but an OS-level secure erase
+  is not guaranteed.</li>
+<li><code>keys.json</code> uses the inherited Windows ACL; an explicit current-user DACL is
+  still to add.</li>
+<li>Retention/backup/scheduler jobs only run while unlocked.</li>
+</ul>
+<hr />
+<h2 id="4-gate-status-honest">4. Gate status — honest<a class="headerlink" href="#4-gate-status-honest" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>G0</strong> shell + encrypted DB + login</td>
+<td><strong>Pass on the dev slice, stronger model.</strong> Password unwraps the vault; lock closes the DB; reads fail closed.</td>
+</tr>
+<tr>
+<td><strong>G1</strong> employee/onboarding</td>
+<td><strong>Pass on the dev slice.</strong> Employee edit/exit and contracts are now present.</td>
+</tr>
+<tr>
+<td><strong>G2</strong> hiring case file</td>
+<td><strong>Partial.</strong> Job create/filter, encrypted extraction, batch consent + scoring, scheduling, offers, feedback, encrypted offer-letter PDF, typed acceptance attestation, offer→employee with compensation/contract, and override sign-off exist; a richer offer terms dialog and message templates remain.</td>
+</tr>
+<tr>
+<td><strong>G3</strong> payroll</td>
+<td><strong>Closer.</strong> Rate entry/verification, anomaly exceptions, company runs, per-line inputs, loans, duplicate-run guard, sign-off, payslip, export, THR cap, severance, annual review, and hash-bound accountant review gates exist. Mid-month hire/exit and unpaid leave prorate; the external accountant attestation for demo/operator tables remains.</td>
+</tr>
+<tr>
+<td><strong>G4</strong> docs/compliance</td>
+<td><strong>Closer.</strong> Consent/rejection gates propagate; erasure and retention remove blobs through queued effects; employee archive+anonymize is passphrase-protected, hash-recorded, and audited with residual-PII disclosure.</td>
+</tr>
+<tr>
+<td><strong>G4</strong> import</td>
+<td>In-app legacy <code>hragents-export/1</code> import exists; employee/attendance CSV import does not.</td>
+</tr>
+<tr>
+<td><strong>G5</strong> no Python</td>
+<td>Cut executed 2026-11-04. <code>parity/</code> is frozen.</td>
+</tr>
+<tr>
+<td><strong>G6</strong> installable free build + recovery</td>
+<td><strong>Partial.</strong> Installer, auto/manual backup, and in-app restore exist; pilot is open.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Threat model.</strong> Encryption protects a stolen disk, a copied database, or a
+backup without the password/recovery key. It does not defend a process already
+running as the logged-in Windows user; OS login and full-disk encryption still
+matter.</p>
+<hr />
+<h2 id="5-documentation">5. Documentation<a class="headerlink" href="#5-documentation" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Current product/security/UI: <code>00</code>, <code>06</code>, <code>07</code>.</li>
+<li>Status: this file.</li>
+<li>Key-custody decision: <a href="../../../adr/0017-password-bound-key-custody/"><code>../../adr/0017-password-bound-key-custody.md</code></a>.</li>
+<li>Pre-build drafts: <code>../../archive/desktop-plan/</code> — history only.</li>
+</ul>
+<hr />
+<h2 id="6-reproducible-evidence">6. Reproducible evidence<a class="headerlink" href="#6-reproducible-evidence" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="nb">cd</span><span class="w"> </span>rust
+cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--workspace<span class="w"> </span>--exclude<span class="w"> </span>hragents-desktop
+cargo<span class="w"> </span>clippy<span class="w"> </span>--workspace<span class="w"> </span>--exclude<span class="w"> </span>hragents-desktop<span class="w"> </span>--all-targets<span class="w"> </span>--<span class="w"> </span>-D<span class="w"> </span>warnings
+cargo<span class="w"> </span>fmt<span class="w"> </span>--all<span class="w"> </span>--<span class="w"> </span>--check
+cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>hragents-store<span class="w"> </span>--features<span class="w"> </span>sqlcipher
+cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>hragents-ipc<span class="w"> </span>--features<span class="w"> </span>sqlcipher<span class="w"> </span>--test<span class="w"> </span>e2e_keyvault
+cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>hragents-ipc<span class="w"> </span>--features<span class="w"> </span>sqlcipher<span class="w"> </span>--test<span class="w"> </span>e2e_encrypted_hr_journey
+
+<span class="nb">cd</span><span class="w"> </span>apps/desktop/ui
+npm<span class="w"> </span>run<span class="w"> </span>typecheck
+npm<span class="w"> </span>run<span class="w"> </span>build
+npm<span class="w"> </span>run<span class="w"> </span>check:tokens
+npm<span class="w"> </span><span class="nb">test</span>
+npm<span class="w"> </span>run<span class="w"> </span>test:e2e
+npm<span class="w"> </span>run<span class="w"> </span>a11y
+<span class="c1"># packaged WebView2 path: build embedded assets first, then point at the exe</span>
+<span class="nb">cd</span><span class="w"> </span>../..<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>npx<span class="w"> </span>--yes<span class="w"> </span>@tauri-apps/cli<span class="w"> </span>build<span class="w"> </span>--no-bundle
+<span class="nb">cd</span><span class="w"> </span>ui<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nv">HRAGENTS_APP_EXE</span><span class="o">=</span>&lt;release&gt;/hragents-desktop.exe<span class="w"> </span>npm<span class="w"> </span>run<span class="w"> </span>test:e2e:app
+</code></pre></div>
+<p>Tauri shell:</p>
+<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">PERL5LIB</span><span class="o">=</span>/tmp/perllib<span class="w"> </span><span class="nv">MSYS2_ENV_CONV_EXCL</span><span class="o">=</span>PERL5LIB<span class="w"> </span><span class="nv">PATH</span><span class="o">=</span>/tmp/mkshim:<span class="nv">$PATH</span>
+cargo<span class="w"> </span>check<span class="w"> </span>-p<span class="w"> </span>hragents-desktop
+cargo<span class="w"> </span>clippy<span class="w"> </span>-p<span class="w"> </span>hragents-desktop<span class="w"> </span>--all-targets<span class="w"> </span>--<span class="w"> </span>-D<span class="w"> </span>warnings
+</code></pre></div>
+<p>Docs:</p>
+<div class="highlight"><pre><span></span><code>.venv/Scripts/python.exe<span class="w"> </span>-m<span class="w"> </span>mkdocs<span class="w"> </span>build<span class="w"> </span>--strict
+</code></pre></div>
+<hr />
+<h2 id="6a-packaged-installer-drill-2026-11-25">6a. Packaged installer drill (2026-11-25)<a class="headerlink" href="#6a-packaged-installer-drill-2026-11-25" title="Permanent link">&para;</a></h2>
+<p>The NSIS installer (<code>HRAgents_0.1.0_x64-setup.exe</code>, SHA-256
+<code>E301C3252E51554AE79E018C75FFEBA78C24AD121B4B001611226F60BFEAD23C</code>) installed
+silently into <code>D:\hragents-drill-install</code> and ran against a real v10 fixture.
+Login as <code>rina</code> upgraded the vault to schema 12 without losing the employee;
+Settings wrote <code>backup.hrbackup</code> (manifest <code>schema_version: 12</code>,
+<code>key_included: false</code>, <code>keys_included: true</code>, raw install key absent);
+manual lock/unlock worked; the recovery screen restored the set, wrote a
+pre-restore snapshot, and the app re-signed in after Reload. <code>inspect_vault</code>
+then reported
+<code>schema=12 employees=1 holidays=1 compensations=1 leave_balances=1 audit=6 integrity=ok</code>.</p>
+<p>Screenshots and <code>DRILL_OK</code> output: <code>D:\hragents-drill\results\</code>. The host's own
+app data was backed up before the drill and restored afterwards; the installer
+uninstalled with exit 0 and its directory was removed. This is not the clean-VM
+checklist in <code>14-release-drill.md</code> §2 — OS-image, second-instance, and elevation
+checks remain open.</p>
+<hr />
+<h2 id="6b-hardening-pass-2026-11-27">6b. Hardening pass (2026-11-27)<a class="headerlink" href="#6b-hardening-pass-2026-11-27" title="Permanent link">&para;</a></h2>
+<p>This pass closed the defects that made the packaged build differ from the test
+harness:</p>
+<ul>
+<li><strong>Encrypted document extraction</strong>: <code>extract_and_evaluate</code> now decrypts through
+  the same helper as preview/verify. Three encrypted-DB tests upload a real PDF
+  and TXT CV, extract/read/verify the bytes, and assert the evidence quote.
+  A fourth test runs the full journey: batch CV → consent → score → stages →
+  offer → employee/compensation/contract → verified rates → payroll sign-off.</li>
+<li><strong>Model boundary</strong>: the provider prompt no longer asks for a score. It returns
+  verbatim evidence only; the quote must be a substring of the document; code
+  scores validated evidence (one quote 60%, each extra 20%, capped at 100%).
+  A fabricated quote is an error.</li>
+<li><strong>Payroll double-pay</strong>: service checks refuse a second approved run for a
+  period, and migration 14 adds a partial unique index. Adjustment remains an
+  advanced path; the UI now warns that it bypasses compensation/attendance.</li>
+<li><strong>Atomic receipts</strong>: schedule, offer, message, feedback, shift, check-in,
+  job/stage, salary/company, leave decision, evaluation, and document-request
+  writes use one domain+audit transaction.</li>
+<li><strong>Hiring flow</strong>: job creation/filter and one-stage-at-a-time transitions are
+  reachable; offers require the offer stage and consent; accepted offers create
+  the employee, a permanent contract, and compensation from the offer salary.
+  Batch intake
+  now has an explicit “grant consent &amp; score” action that decodes the stored
+  CVs and writes one audited evaluation per candidate.</li>
+<li><strong>Leave/attendance</strong>: entitlement uses the leave type's quota; the UI can
+  count working days through the calendar; overlaps are refused; decisions
+  close their Today approval; attendance summary subtracts approved leave.</li>
+<li><strong>Persistence</strong>: offer title/note and message kind/sent-at are stored and
+  round-trip tested. Consent granted at import writes a record, so withdrawal
+  works.</li>
+<li><strong>Operability</strong>: company profile is editable; employee and attendance CSV
+  import validate all rows before writing; document upload accepts an expiry
+  date; the CSP allows blob previews; the rate-table editor is reachable after
+  7/7; scheduler backups are pruned; rotation journals are resumed on
+  login/unlock/recovery; setup validates before creating a database.</li>
+<li><strong>Honesty</strong>: the static interface is fully translated; server messages and
+  record data stay as entered. The false "5 documents indexed" and "counts and
+  balances" claims were removed.</li>
+</ul>
+<p>Evidence:</p>
+<div class="highlight"><pre><span></span><code><span class="nb">cd</span><span class="w"> </span>rust
+cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--workspace<span class="w"> </span>--exclude<span class="w"> </span>hragents-desktop<span class="w">   </span><span class="c1"># all pass</span>
+cargo<span class="w"> </span>clippy<span class="w"> </span>--workspace<span class="w"> </span>--exclude<span class="w"> </span>hragents-desktop<span class="w"> </span>--all-targets<span class="w"> </span>--<span class="w"> </span>-D<span class="w"> </span>warnings
+cargo<span class="w"> </span>fmt<span class="w"> </span>--all<span class="w"> </span>--<span class="w"> </span>--check
+cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>hragents-ipc<span class="w"> </span>--features<span class="w"> </span>sqlcipher<span class="w"> </span>--test<span class="w"> </span>e2e_encrypted_documents
+cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>hragents-ipc<span class="w"> </span>--features<span class="w"> </span>sqlcipher<span class="w"> </span>--test<span class="w"> </span>e2e_encrypted_hr_journey
+cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>hragents-store<span class="w"> </span>--features<span class="w"> </span>sqlcipher
+<span class="nb">cd</span><span class="w"> </span>apps/desktop/ui
+npm<span class="w"> </span>run<span class="w"> </span>typecheck<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>npm<span class="w"> </span>run<span class="w"> </span>build<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>npm<span class="w"> </span>run<span class="w"> </span>test:e2e
+</code></pre></div>
+<p>Phase A evidence: <code>statutory_review_gate_blocks_compute_but_preview_stays_available</code>,
+<code>editing_a_reviewed_rate_table_invalidates_the_review</code>,
+<code>final_run_review_is_bound_to_the_computed_run_hash</code>,
+<code>annual_report_export_requires_a_current_named_review</code>, and
+<code>statutory_packet_exports_hash_and_signature_block</code> pass; the encrypted HR
+journey records fixture reviews before sign-off. Phase B evidence:
+<code>verification_distinguishes_missing_partial_and_mismatch</code>,
+<code>partial_slots_are_detected_and_repaired</code>, the real Credential Manager
+round-trip, and <code>audit_anchor_partial_and_mismatch_require_explicit_repair</code>
+pass; restore and key-rotation tests re-establish both slots. Phase C evidence:
+<code>offboarding_and_policy_seed_roll_back_when_the_receipt_fails</code>,
+<code>offer_decline_and_expiry_sweep_are_atomic</code>,
+<code>retention_purge_rolls_back_rows_and_queues_blob_deletion_after_commit</code>,
+<code>employee_retention_blocks_holds_and_unresolved_payroll</code>, and
+<code>archive_and_anonymize_preserves_payroll_audit_and_encrypted_evidence</code> pass.
+Phase D evidence: <code>i18n:verify</code> passes 1,318 keys with placeholder parity and
+an untranslated allowlist; <code>i18n:export</code> writes the review CSV; the UI unit
+test maps statuses and error codes into Bahasa; reminder/briefing DTOs carry
+codes and parameters round-trip tested through notification persistence.
+Phase F evidence: clean Windows run
+<a href="https://github.com/davinakmalyasha/HRAgents/actions/runs/46250847982">46250847982</a>
+at <code>67f145a</code> passes Rust, SQLCipher, UI, parity, encrypted HR journey, and
+packaged launch/log smoke. The clean-built MSVC binary also passed the expanded
+packaged CDP journey on this host: review gate, packet export, table verify,
+named review, Bahasa switch, and lock/unlock. The preview E2E records an
+accountant review through the real modal, and the employee retention modal is
+exercised for blockers and residual-PII disclosure.</p>
+<p>Remaining high-priority work is listed in §7 and §3.</p>
+<h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Record the external accountant's named review of the operator/demo TER,
+   annual, severance, THR, final-settlement, and 1721-A1 packet. The software
+   gate and review packet exist; the human attestation is still pending.</li>
+<li>Native-speaker review of the 1,318-key Bahasa catalog using the exported
+   CSV and hash-bound review record; unknown server text falls back to English.</li>
+<li>Run the full packaged CDP E2E on an interactive clean Windows VM. The
+   hosted <code>packaged-smoke</code> job proves encrypted-Journey plus packaged-launch on
+   a clean runner; it cannot expose WebView2 CDP.</li>
+<li>Message templates and the richer offer-terms dialog.</li>
+</ol>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../07-ui-ux/" class="md-footer__link md-footer__link--prev" aria-label="Previous: UI/UX">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                UI/UX
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../14-release-drill/" class="md-footer__link md-footer__link--next" aria-label="Next: Release drill">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Release drill
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Apache-2.0 · built in Jakarta
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

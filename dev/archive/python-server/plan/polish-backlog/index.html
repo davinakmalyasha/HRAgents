@@ -1,0 +1,2052 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A virtual HR team for the HR department of one — deterministic scoring, human decisions, every outcome reconstructible.">
+      
+      
+      
+        <link rel="canonical" href="https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/plan/polish-backlog/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Polish Backlog — deferred optimization work - HRAgents</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#polish-backlog-deferred-optimization-work" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../../.." title="HRAgents" class="md-header__button md-logo" aria-label="HRAgents" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            HRAgents
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Polish Backlog — deferred optimization work
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="deep-orange"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="deep-orange"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/davinakmalyasha/HRAgents" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    davinakmalyasha/HRAgents
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../../.." title="HRAgents" class="md-nav__button md-logo" aria-label="HRAgents" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    HRAgents
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/davinakmalyasha/HRAgents" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    davinakmalyasha/HRAgents
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decisions
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Decisions
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0001-llm-extracts-deterministic-scores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LLM extracts, code decides
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0002-hitl-bounds-in-code/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HITL bounds in code
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0003-no-shell-tools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    No shell tools, ever
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0004-provider-layer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The provider layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0005-sync-domain-async-edge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync domain, async edge
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0006-tenancy-rls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tenancy and RLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0007-tauri-2-desktop-shell/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tauri 2 desktop shell
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0008-rust-core-in-process-ipc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust core in-process IPC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0009-sqlite-rusqlite/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQLite and rusqlite
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0010-one-company-per-install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    One company per install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0011-single-hr-operator-role/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Single HR operator role
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0012-encryption-at-rest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Encryption at rest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0013-money-integer-sen/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Money in integer sen
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0014-rust-llm-layer-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust LLM layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0015-python-parity-oracle/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python parity oracle
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0016-server-edition-boundary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server-edition boundary
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../adr/0017-password-bound-key-custody/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Password-bound key custody
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Research
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Research
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../research/literature-review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Literature review
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data governance
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Data governance
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../legal/dpa-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DPA template
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Project
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/massive-polishment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Massive polishment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/00-product-scope/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Product scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/06-auth-security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Auth and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/07-ui-ux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI/UX
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/13-implementation-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Implementation status
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/14-release-drill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release drill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/15-pilot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pilot plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/16-restore-drill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Restore drill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/17-updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/desktop-migration/18-hr-acceptance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HR acceptance walkthrough
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Archive
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../desktop-plan/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop design drafts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/master-build-plan/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Master build plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../plan/problem-statement/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Problem statement
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#performance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Performance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#observability" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Observability
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#security-maximization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security maximization
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reliability" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reliability
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#beauty-ux" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Beauty / UX
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#docs-developer-experience" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Docs &amp; developer experience
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deferred-by-design-do-not-re-litigate-without-demand" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deferred by design (do not re-litigate without demand)
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/davinakmalyasha/HRAgents/edit/main/docs/archive/python-server/plan/polish-backlog.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="polish-backlog-deferred-optimization-work">Polish Backlog — deferred optimization work<a class="headerlink" href="#polish-backlog-deferred-optimization-work" title="Permanent link">&para;</a></h1>
+<p><strong>Purpose:</strong> everything we deliberately defer while widening must land here, or it is lost.
+This is the worklist for the final hardening phase (performance, security, beauty, reliability,
+docs). Nothing here is a feature — if it is missing functionality, it belongs in
+<code>remaining-work.md</code> instead.</p>
+<p><strong>Status:</strong> active · created 2026-09-12 · entries are added the moment a deferral is made.</p>
+<p>Legend: <code>[ ]</code> open · <code>[~]</code> partially addressed · <code>[x]</code> done.</p>
+<h2 id="performance">Performance<a class="headerlink" href="#performance" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[x] Database: index review per hot query. Every named case is covered: approvals
+      (<code>assignee_role,status</code>; <code>subject,subject_id</code>; <code>sla_deadline</code>), tasks (<code>status,due_on</code>;
+      <code>assignee_role,status</code>; <code>related_subject,related_id</code>), communications
+      (<code>status,created_at</code>; normalized provider message id), the approval-sync queue
+      (<code>consumed_at,created_at</code>), evaluations (<code>application_id</code>; <code>candidate_id,job_id</code>;
+      <code>recommendation</code>), applications (<code>job_id,priority_score</code>; <code>candidate_id</code>), and audit
+      (<code>subject_type,subject_id</code>; <code>created_at</code>; <code>seq</code> is the primary key). A live <code>EXPLAIN</code>
+      pass on production-sized data is the remaining verification, not missing indexes.</li>
+<li>[x] Pagination on every collection endpoint: all 49 list routes answer the <code>Page[T]</code>
+      envelope, and every list that grows with the business now runs its predicate, ORDER BY,
+      LIMIT/OFFSET and count in SQL rather than <code>select(Table)</code> plus a Python <code>sorted</code></li>
+<li>[~] Home attention lists: the home reads one page (50 items) per queue instead of walking
+      every page of three queues on every load, and it says what it did not show ("Showing 50
+      of 143 approvals") with a link to the queue for the rest. Long-list virtualization is
+      not needed at that size.</li>
+<li>[x] Manual pipeline stage transitions on the board: designed transition policy first
+      (<code>docs/architecture/board-transitions.md</code>), then dnd-kit drag with keyboard support</li>
+<li>[x] Home: role-scoped 403s are named ("Not available for your role") instead of rendering
+      as empty queues, and any other failure shows a retryable alert; "nothing needs you" only
+      appears when all three queues answered.</li>
+<li>[x] N+1 audit of DB adapters once Postgres persistence lands (eager loading for timelines)</li>
+<li>[x] <strong>LLM latency: the k extraction runs now execute concurrently</strong> (<code>asyncio.gather</code>) instead of
+      sequentially — k runs were k× the wall clock for no added signal</li>
+<li>[x] Cache policy: evaluated and deliberately not added. Provider health checks are local
+      config validation (no network), the skill fingerprint is a small deterministic hash with
+      no hot caller, and rate tables must never serve a cached statutory value while an
+      operator is correcting one. There is no measured hot path to justify the staleness risk;
+      revisit only with a profile that names one.</li>
+<li>[ ] pgvector: HNSW/IVFFlat index parameters tuned against real corpus sizes — <strong>blocked on a
+      production-sized corpus</strong>; tuning against synthetic vectors would encode a guess into a
+      schema. The default index is correct, just not optimal for a scale we have not measured.</li>
+<li>[x] Web bundle: route-level code splitting shipped (workspace, application detail, import,
+      jobs and operations load on demand; entry 891 KB → 425 KB, TBT 190 ms → 60 ms in the
+      Lighthouse mobile run). A gzip budget now gates CI: <code>npm run size</code> fails over 180 KB for
+      the entry chunk, 50 KB CSS or 400 KB total (<code>web/scripts/check-bundle-size.mjs</code>). The
+      current build is 145/29/319 KB. Lighthouse itself is not in CI; the bundle budget is the
+      regression gate chosen, because it catches the accidental-import failure mode cheaply.</li>
+<li>[x] Ingest path: extraction is bounded (200k characters, 200 PDF pages) and a cut-short
+      document says so -- the flag travels on the queue message and the evaluation raises
+      <code>document_truncated</code>, which routes the candidate to a person instead of scoring the part
+      that was read. The streaming hash was not needed: the body ceiling already bounds the
+      upload at 10 MiB and the bytes are in memory for storage.</li>
+</ul>
+<h2 id="observability">Observability<a class="headerlink" href="#observability" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[x] <code>/metrics</code> in Prometheus text format (<code>curl</code> is enough, no exporter stack), with the two
+      canaries that would have caught the missing worker on day one:
+      <code>hragents_applications_stuck_queued</code> and <code>hragents_scheduler_last_success_timestamp</code></li>
+<li>[x] Scheduler and messaging loops write a JSON report to a shared volume every tick; <code>/metrics</code>
+      reads it, so a job failing inside the scheduler loop goes stale instead of silent. Every loop
+      container has a <code>HEALTHCHECK</code></li>
+<li>[x] <code>/readyz</code> now checks <code>queue</code> and <code>skills</code> as well — it reports <code>degraded</code> when the product
+      cannot work, not just when it cannot start</li>
+<li>[x] Request timing middleware with an <code>X-Response-Time-Ms</code> response header</li>
+<li>[x] Dead letters carry their reason: <code>QueueMessage.failed_reason</code> / <code>failed_at</code> are populated by
+      all three backends, so an operator can see why a message died</li>
+<li>[~] Structured logging through the service layer: the pipeline's decision, the worker's
+      per-message outcome, each scheduler job, approval creation/decisions, the retention sweep's
+      summary and dead-letter requeues emit structured lines, and every request carries a
+      correlation id that the logs inherit and the response echoes. The rest of the service layer
+      is still silent</li>
+<li>[x] Request/correlation id bound to <code>structlog.contextvars</code> and echoed in responses</li>
+<li>[x] Dead-letter dashboard (<code>/app/ops</code>: metadata only, reason-gated requeue recorded
+      on the audit chain) and the worker stuck-job reaper (<code>queue-reaper</code> scheduler job,
+      leases expired beyond five minutes go back to pending with the attempt counted);
+      the dead-letter alert ships in <code>ops/alerts/hragents.rules.yml</code></li>
+<li>[x] OTel traces: the three unwired packages (<code>opentelemetry-sdk</code>,
+      <code>opentelemetry-instrumentation-fastapi</code>, <code>opentelemetry-exporter-otlp-proto-http</code>) are out
+      of the runtime dependencies, so the production image no longer carries them; the tracing
+      itself stays open under Phase 9 observability</li>
+<li>[x] Cost tracking: tokens are recorded per evaluation/application, and the provider config
+      carries operator-entered USD prices per million tokens (input, output, cache read). A
+      price snapshot is stored on each ledger row, so a later price change cannot rewrite
+      history. <code>GET /v1/ops/usage</code> aggregates by provider/model; <code>GET
+      /v1/ops/usage/applications/{id}</code> and <code>GET /v1/ops/usage/candidates/{id}</code> roll up tokens,
+      cost and the per-model split. An unpriced entry makes the rollup cost null with
+      <code>uncosted_entries</code> set, never a partial sum that reads as the whole bill.</li>
+<li>[x] Dependency and setting hygiene: <code>lizard</code> is used (<code>services/ast_analysis.py</code>, with
+      <code>radon</code> for Python), so it stays; <code>tenacity</code> and <code>orjson</code> were never imported and are
+      gone; <code>Settings.github_token</code>, <code>crossref_mailto</code>, <code>telegram_bot_token</code> and the two
+      WhatsApp credentials were read by nobody and have been removed, and
+      <code>tests/test_env_example.py</code> now fails if <code>.env.example</code> advertises a setting that does
+      not exist</li>
+</ul>
+<h2 id="security-maximization">Security maximization<a class="headerlink" href="#security-maximization" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[x] Rate limits on public surfaces: the authentication middleware resolves the principal
+      before the limiter runs, so the bucket is per principal; otherwise it is per client
+      address, and <code>X-Forwarded-For</code> is honoured only behind an explicit
+      <code>HRAGENTS_TRUST_PROXY_HEADERS=true</code></li>
+<li>[x] Rate-limiter key eviction: the bucket table is bounded by <code>max_tracked_keys</code>, expired
+      buckets are pruned first, and what goes next is the least recently used -- never the
+      principal being checked, whose window a refusal must not reset</li>
+<li>[x] Shared rate limit for multi-replica deployments: <code>HRAGENTS_RATE_LIMIT_BACKEND=redis</code>
+      moves the sliding window into one Redis sorted set per bucket, updated in a
+      transaction so two processes cannot both take the last slot. The in-process
+      limiter stays the default for the single-container install; an unreachable
+      store fails open and logs, because the queue is down in that state too.</li>
+<li>[x] Body-size ceiling: the middleware counts bytes as they stream in, so a chunked upload
+      is stopped mid-flight, and a declared length is refused without reading a byte; the
+      document endpoint's own limit matches the middleware's</li>
+<li>[x] Key management: rotation procedure for API keys and provider credentials —
+      <code>docs/deployment.md</code> §"Secrets and rotation" (prepend the new settings key, reload, revoke
+      at the issuer; every rotation is audited) and the provider-credential settings key rotates
+      through <code>services/sealing.py</code>'s Fernet key list</li>
+<li>[x] Upload scanning hook (ClamAV adapter) behind the storage provider — <code>services/scanning.py</code>
+      records clean, refuses infected, and refuses a configured-but-unreachable scanner rather
+      than storing unscanned. <strong>Format validation</strong> (<code>services/documents.py</code>) sniffs the bytes
+      before scanning: PDF by <code>%PDF-</code>, DOCX only when the archive really contains
+      <code>word/document.xml</code>, otherwise UTF-8 text; a suffix that disagrees with the bytes is
+      refused, legacy <code>.doc</code>/<code>.xls</code>/<code>.ppt</code> are refused with guidance, and arbitrary binaries
+      never reach a text parser. DOCX is now actually extracted from
+      <code>word/document.xml</code> (bounded), matching the architecture's claim.</li>
+<li>[ ] Pen-test checklist executed against a staging instance; findings triaged here</li>
+<li>[x] <strong>RLS actually applies in the shipped stack</strong>: <code>docker/postgres/10-non-superuser.sql</code> demotes
+      the image-created superuser on first init (ADR 0006 knew it was bypassed and deferred it).
+      Existing volumes need the <code>ALTER ROLE</code> by hand</li>
+<li>[x] Log-redaction pass: every provider's declared <code>secret_fields</code> is checked to be a
+      <code>SecretStr</code> (or <code>SecretStr | None</code>), and a Hypothesis fuzz asserts masking a nested
+      payload never returns the raw secret for any printable value
+      (<code>tests/providers/test_secret_hygiene.py</code>). A plain-<code>str</code> token can no longer be
+      declared secret and leak through <code>mask_secrets</code>.</li>
+<li>[x] Dependency scanning cadence: Dependabot covers uv, GitHub Actions and npm weekly
+      (<code>.github/dependabot.yml</code>), CodeQL runs in CI, and <code>.github/workflows/audit.yml</code> runs
+      <code>pip-audit --strict</code> against the exported lockfile every Monday (plus manual dispatch).
+      Its first run found and cleared advisories in <code>pypdf</code>, <code>joserfc</code> and <code>pyasn1</code>.</li>
+<li>[x] Session/auth hardening review: keys are compared with <code>secrets.compare_digest</code>, a managed
+      install distinguishes <code>auth_required</code> from <code>auth_invalid</code> (401) and role refusal (403), the
+      dashboard has a sign-in screen and keeps the key in <code>sessionStorage</code> (not <code>localStorage</code>),
+      and the no-keys state is an explicit local-operator mode documented as localhost-only. The
+      prior trap — keys configured but no login screen — no longer exists; both branches have UI
+      and tests.</li>
+<li>[x] Handoff queue reads: listing <code>GET /v1/chat/handoffs</code> now requires <code>people:read</code>, not just
+      <code>chat:use</code>. There is no per-principal workspace membership in the model, so scoping to
+      "workspaces you belong to" cannot be expressed; the queue's free text can carry
+      employee/candidate context, and an employee asking another team for help is still allowed
+      to create one (<code>chat:use</code>). The read is an HR-operations view.</li>
+</ul>
+<h2 id="reliability">Reliability<a class="headerlink" href="#reliability" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[~] Communication outbox: the email transport bridge consumes the queue
+      (<code>scripts/run_messaging.py</code>; SMTP send + IMAP poll, dispatch evidence and captured
+      replies surfaced in the communication panel) and WhatsApp runs in manual-link mode.
+      Meta Cloud transport, delivery/webhook status sync, and automatic retry scheduling
+      still to come</li>
+<li>[x] Messaging is sandboxed in Compose by default. It shipped the other way round, and a test
+      asserted the live value under a name claiming the opposite — an operator following the docs
+      and pointing SMTP at a real relay would have started sending candidate email from a stack they
+      believed was sandboxed</li>
+<li>[~] Retry/backoff policy audit per provider (failed sends stay queued and retry on the
+      next run); circuit breakers for flaky integrations</li>
+<li>[~] <code>send_attempts</code> and <code>last_attempt_at</code> drive an exponential backoff (15 min, 30, 60 …
+      capped at 24 h) so a bounced address is no longer retried on every scheduler tick;
+      the message stays queued throughout and the outcome is reported as <code>deferred</code>, not
+      failed. A dispatch lease (<code>claimed_by</code>/<code>claimed_until</code>, migration <code>0037</code>) stops two
+      overlapping runs from sending the same message; an expired lease after a crash is
+      claimable again (at-least-once). Still open: no alert on repeated failures, and no
+      circuit breaker per provider</li>
+<li>[x] <code>/readyz</code> endpoint (DB + messaging + audit + <strong>queue</strong> + <strong>skills</strong> checks, 503 when degraded),
+      distinct from <code>/healthz</code>; security headers, body-size ceiling, and per-principal rate limits in
+      <code>api/hardening.py</code></li>
+<li>[x] Graceful shutdown: the worker drains its in-flight batch on SIGTERM, and the
+      scheduler/messaging loops run in Python (<code>--loop</code>, <code>services/periodic.py</code>) instead of
+      <code>sh -c 'while true'</code>, so the signal reaches the process and the running tick finishes.
+      Compose gives each a <code>stop_grace_period</code> longer than its work (worker 6m vs the 300s
+      lease, scheduler 5m, messaging 2m); the old shell loop never forwarded SIGTERM to the
+      Python child.</li>
+<li>[x] Backup/restore drill documented and scripted (<code>scripts/backup.py --verify</code> restores into a
+      scratch database and re-verifies the audit chain; runbook in <code>docs/deployment.md</code>). The image
+      now installs <code>postgresql-client</code> so the documented command actually runs, and <code>/app/data/backups</code>
+      is a volume</li>
+<li>[x] Audit chain verification scheduled: the <code>audit-verify</code> scheduler job runs from the compose
+      <code>scheduler</code> service; an automated after-restore check is available via <code>backup.py --verify</code></li>
+<li>[~] Half-state repair: <strong>the approval pair is transactional now.</strong> <code>ApprovalEngine</code>
+      writes the decided approval and its <code>pending_approval_syncs</code> row in one Postgres
+      transaction (migration <code>0039</code>), and <code>approval-reconcile</code> consumes the row
+      idempotently (domain refusal = already settled; store failure retried up to five
+      attempts; then <code>gave_up</code> with the last error). Open: the same treatment for the
+      other linked pairs (offers, scheduling, erasure) and a unit of work spanning
+      arbitrary services</li>
+</ul>
+<h2 id="beauty-ux">Beauty / UX<a class="headerlink" href="#beauty-ux" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[x] Chat: progressive token streaming + tool-call visibility (agent, tools read, citations) —
+      <code>PolicyAssistant.ask_stream</code> reports growth of the structured answer, <code>/v1/chat/stream</code>
+      emits <code>delta</code> events before the final <code>reply</code>, and the client renders them into one
+      placeholder that the grounded answer replaces. Only append-only growth is emitted,
+      because a structured stream can revise a partial object; the final reply is
+      authoritative. Tool usage ships on the same reply (<code>tools_used</code>)</li>
+<li>[x] Communication panel: pre-queue preview endpoint for rejection messages —
+      <code>POST /v1/candidates/{id}/communications/rejection/preview</code> returns the exact
+      subject/body and the blockers without storing anything, and the panel refuses to
+      queue until that preview has been read (re-previewing when a field changes)</li>
+<li>[~] Motion pass: reduced-motion is global (<code>styles/globals.css</code> collapses animation and
+      transition duration for <code>prefers-reduced-motion: reduce</code>) and skeleton loaders cover
+      the workspaces that fetch (57 uses). Still open: optimistic updates where a local
+      mutation is safe to show before the server confirms it.</li>
+<li>[x] Empty states, error states, and offline states: every workspace component renders
+      <code>EmptyState</code> (2–9 uses each: records, approvals, leave, offboarding, payroll, growth,
+      compliance), API failures render named/retryable errors (52 components handle <code>isError</code>),
+      and the shell renders a global offline notice driven by the browser's <code>online</code>/<code>offline</code>
+      events, with an icon plus a full-sentence label so it is never color-only.</li>
+<li>[~] Accessibility audit (axe + screen-reader pass): <code>axe-core</code> structural audits now run on the
+      home, application-detail and operations pages and pass (color-contrast is disabled under
+      jsdom and covered instead by <code>theme.contrast.test.ts</code>); the manual keyboard and WCAG AA
+      contrast pass is done (2026-10, light+dark, all boards + palette). Remaining: add the same axe
+      assertion to each workspace as its component test harness grows, and a screen-reader pass.</li>
+<li>[~] EN/ID microcopy review: structural parity is enforced (<code>i18n.test.ts</code> checks identical key
+      sets, non-empty values, and matching <code>{{placeholders}}</code> in both languages), and date/number
+      formatting is pinned by the existing formatting tests. Still blocked on a native HR speaker
+      for wording quality; no machine translation is presented as reviewed copy.</li>
+<li>[~] Design token audit against <code>product-concept.md</code> §7: colors are structurally guarded
+      (<code>theme.guard.test.ts</code> confines every hex literal to <code>theme.css</code>; the contrast test pins
+      WCAG AA in light and dark). A spacing pass found no off-scale large padding/margin; the
+      only arbitrary value is shadcn's <code>p-[3px]</code> tabs inset, and the half-steps (<code>0.5</code>/<code>1.5</code>/
+      <code>2.5</code> = 2/6/10px) are Tailwind density primitives. Enforcing the 4px scale as a hard guard
+      would mean rewriting upstream component micro-spacing for no visible gain, so the audit is
+      recorded rather than codified.</li>
+</ul>
+<h2 id="docs-developer-experience">Docs &amp; developer experience<a class="headerlink" href="#docs-developer-experience" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[x] Docs site (mkdocs-material + Pages) with versioned API reference — <code>mkdocs.yml</code>,
+      <code>.github/workflows/docs.yml</code> deploys <code>dev</code> on main and a tagged version with <code>mike</code>,
+      old versions stay addressable</li>
+<li>[x] Postgres adapters for <code>ConversationStore</code> and <code>WorkspaceRequestStore</code> —
+      <code>DbConversationStore</code> / <code>DbWorkspaceRequestStore</code> in <code>db/workspace.py</code> persist both
+      through the configured session factory, so queues survive a restart</li>
+<li>[x] Operator runbooks: provider failures (<code>runbooks/provider-failure.md</code>), incident
+      response (<code>runbooks/incident-response.md</code>) and upgrade/rollback
+      (<code>runbooks/upgrade.md</code>), linked from the docs nav. They name the commands and the
+      evidence to check rather than restating the deployment guide.</li>
+<li>[x] Reproduce benchmarks from a clean clone (script + CI artifact) —
+      <code>scripts/benchmark_ingestion.py --json</code> prints one machine-readable object, and
+      <code>.github/workflows/benchmark.yml</code> runs it weekly on a clean checkout and uploads
+      <code>ingestion-benchmark</code> (30-day retention). The measured table stays in
+      <code>docs/architecture/benchmarks.md</code>, with the CI caveat that runner hardware varies.</li>
+<li>[x] Type strictness evaluated: <code>mypy --strict src/hr_agents</code> reports 72 errors in 43 files —
+      57 <code>no-any-return</code> (mostly <code>getattr(request.app.state, ...)</code>), 8 <code>attr-defined</code>,
+      6 <code>type-arg</code>, 1 <code>redundant-cast</code>. Not adopted: the current flags already reject untyped
+      defs and implicit optionals, and strict would mostly add casts around dynamic app state.
+      Revisit when <code>AppState</code> is typed; the exact list is reproducible with the command above.</li>
+<li>[x] Branch coverage 100% on the invariant modules: scoring, policy, priority, audit and
+      payroll are all at 100% lines and branches. <code>scripts/check_invariant_coverage.py</code>
+      reads the JSON report and fails the gate (and CI) if any of the five loses a branch,
+      so the global 90% floor cannot hide a regression in the code that decides money and
+      truth.</li>
+<li>[x] Web: Storybook 10 for the component kit. <code>npm run storybook</code> runs the catalog and
+      <code>npm run build-storybook</code> builds it; CI builds it after the app bundle. The first story is
+      <code>Status/StatusBadge</code> (waiting/error/done). The config drops the app's PWA plugin, whose
+      service-worker generation targets the app entry and fails on a catalog build. Output is
+      gitignored and excluded from lint/format scans.</li>
+</ul>
+<h2 id="deferred-by-design-do-not-re-litigate-without-demand">Deferred by design (do not re-litigate without demand)<a class="headerlink" href="#deferred-by-design-do-not-re-litigate-without-demand" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[~] Live provider adapters: email (SMTP send + IMAP poll + Gmail API send), WhatsApp Cloud
+      <strong>sending and inbound</strong>, Telegram Bot <strong>send, channel dispatch and inbound</strong>, and Google
+      Calendar free/busy <strong>feeding the interviewer directory</strong> are live and tested over
+      respx/MockTransport. Remaining, and <strong>credential-blocked for live verification</strong>:
+      Google Drive/Sheets (needs its own OAuth scopes and file-picker flows) and Microsoft
+      Graph (needs an Azure app registration and the client-credentials grant). Not
+      credential-blocked but still open: calendar invites/reschedules are manual.</li>
+<li>[-] Managed cloud SaaS + billing</li>
+<li>[-] Office Connector folder-sync agent</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Apache-2.0 · built in Jakarta
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -1,0 +1,2204 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A virtual HR team for the HR department of one — deterministic scoring, human decisions, every outcome reconstructible.">
+      
+      
+      
+        <link rel="canonical" href="https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/05-tauri-desktop/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>05 — Tauri desktop application - HRAgents</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#05-tauri-desktop-application" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="HRAgents" class="md-header__button md-logo" aria-label="HRAgents" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            HRAgents
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              05 — Tauri desktop application
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="deep-orange"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="deep-orange"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/davinakmalyasha/HRAgents" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    davinakmalyasha/HRAgents
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="HRAgents" class="md-nav__button md-logo" aria-label="HRAgents" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    HRAgents
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/davinakmalyasha/HRAgents" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    davinakmalyasha/HRAgents
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decisions
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Decisions
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0001-llm-extracts-deterministic-scores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LLM extracts, code decides
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0002-hitl-bounds-in-code/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HITL bounds in code
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0003-no-shell-tools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    No shell tools, ever
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0004-provider-layer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The provider layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0005-sync-domain-async-edge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync domain, async edge
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0006-tenancy-rls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tenancy and RLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0007-tauri-2-desktop-shell/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tauri 2 desktop shell
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0008-rust-core-in-process-ipc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust core in-process IPC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0009-sqlite-rusqlite/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQLite and rusqlite
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0010-one-company-per-install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    One company per install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0011-single-hr-operator-role/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Single HR operator role
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0012-encryption-at-rest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Encryption at rest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0013-money-integer-sen/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Money in integer sen
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0014-rust-llm-layer-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust LLM layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0015-python-parity-oracle/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python parity oracle
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0016-server-edition-boundary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server-edition boundary
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0017-password-bound-key-custody/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Password-bound key custody
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Research
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Research
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../research/literature-review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Literature review
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data governance
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Data governance
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../legal/dpa-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DPA template
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Project
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/massive-polishment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Massive polishment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/00-product-scope/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Product scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/06-auth-security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Auth and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/07-ui-ux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI/UX
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/13-implementation-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Implementation status
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/14-release-drill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release drill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/15-pilot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pilot plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/16-restore-drill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Restore drill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/17-updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/18-hr-acceptance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HR acceptance walkthrough
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Archive
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop design drafts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/master-build-plan/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Master build plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/problem-statement/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Problem statement
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-why-tauri-212" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Why Tauri 2.12
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-process-and-thread-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Process and thread model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-window-and-app-ux" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Window and app UX
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-frontend-integration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Frontend integration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-packaging-and-distribution" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Packaging and distribution
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-install-update-backup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Install, update, backup
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-performance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Performance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-observability-and-crash" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Observability and crash
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-acceptance-criteria-and-risks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Acceptance criteria and risks
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/davinakmalyasha/HRAgents/edit/main/docs/archive/desktop-plan/05-tauri-desktop.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="05-tauri-desktop-application">05 — Tauri desktop application<a class="headerlink" href="#05-tauri-desktop-application" title="Permanent link">&para;</a></h1>
+<p><strong>Status:</strong> draft · <strong>Target:</strong> Tauri 2.12.x · <strong>App:</strong> HRAgents Desktop (<code>com.hragents.desktop</code>)</p>
+<p>The desktop edition replaces the FastAPI/Postgres server with an in-process Rust core and embedded
+SQLite. One single-role HR team per install (1–3 local accounts, §06). No localhost HTTP, no Python,
+no browser tab.</p>
+<h2 id="1-why-tauri-212">1. Why Tauri 2.12<a class="headerlink" href="#1-why-tauri-212" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Size:</strong> 15–30 MB installer and ~150–200 MB idle RAM (Electron: 80–150 MB / 250–400 MB) because
+  the OS webview is shared — WebView2, WKWebView, or WebKitGTK 4.1.</li>
+<li><strong>Rust integration:</strong> <code>hragents-core</code> is a workspace crate linked in-process — no sidecar,
+  bundled Python/Node, second IPC protocol, extra signing target, or 200–600 ms startup.</li>
+<li><strong>Updater and capabilities</strong> are first-party: signed manifests, allowlisted commands, and an
+  unprivileged webview.</li>
+<li><strong>Version note:</strong> 2.12.x is the current stable line (Nov 2026). <strong>Tauri 3 is not stable</strong>; do not
+  adopt previews. Pin <code>tauri</code>/<code>tauri-build</code> 2.12, <code>@tauri-apps/api</code> 2.12.x, plugins 2.x; commit
+  both lockfiles and build with <code>--locked</code>.</li>
+</ul>
+<h2 id="2-process-and-thread-model">2. Process and thread model<a class="headerlink" href="#2-process-and-thread-model" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Runs on</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>UI</td>
+<td>webview process</td>
+<td>React, rendering; no DB/FS/network</td>
+</tr>
+<tr>
+<td>IPC</td>
+<td>Tauri main process</td>
+<td>allowlist, serialize, route</td>
+</tr>
+<tr>
+<td>Core</td>
+<td>main process, Tokio</td>
+<td>auth, validation, deterministic logic, audit</td>
+</tr>
+<tr>
+<td>DB writer</td>
+<td>one task + mpsc</td>
+<td>serialized transactions</td>
+</tr>
+<tr>
+<td>DB readers</td>
+<td>pool of 4</td>
+<td>queries, WAL snapshots</td>
+</tr>
+<tr>
+<td>Jobs</td>
+<td>Tokio tasks</td>
+<td>import, scoring, export, backup, sync</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>No HTTP listener, no loopback port, no CORS.</strong> The webview reaches Rust only through
+  <code>invoke()</code> and <code>Channel</code>. <code>tauri-plugin-shell</code> is not installed (no shell tools); <code>opener</code> accepts
+  only allowlisted <code>https:</code>/<code>mailto:</code> URLs.</li>
+<li><strong>Commands</strong> are <code>#[tauri::command] #[specta::specta] async fn</code>. <code>tauri-specta</code> generates
+  <code>src/lib/ipc/bindings.ts</code>; CI fails on drift (<code>cargo test export_bindings &amp;&amp; git diff --exit-code</code>).</li>
+<li><strong>Async discipline:</strong> parsing, hashing, XLSX/PDF, and SQLite run on <code>spawn_blocking</code> or DB tasks;
+  no lock is held across <code>.await</code>.</li>
+<li><strong>Events</strong> are coarse: <code>db://changed {table, ids}</code> invalidates queries; <code>update://state</code> drives the
+  updater UI; job progress is throttled to 10 Hz; token streaming uses <code>tauri::ipc::Channel&lt;String&gt;</code>.
+  Payloads carry IDs, never PII.</li>
+<li><strong>Jobs</strong> persist in <code>jobs</code> (<code>queued/running/succeeded/failed/cancelled</code>), are claimed atomically,
+  resume after crash, and allow one worker per kind. Quit waits ≤10 s.</li>
+<li><strong>Single-instance plugin</strong> forwards argv/deep links to the running app and exits 0 — two processes
+  must never write one database. A renderer crash reloads the shell; Rust keeps the DB consistent.</li>
+</ul>
+<h2 id="3-window-and-app-ux">3. Window and app UX<a class="headerlink" href="#3-window-and-app-ux" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Window</td>
+<td>min 1024×700 (rail collapses below 1100), default 1280×860, restore geometry/maximized/display</td>
+</tr>
+<tr>
+<td>Menu</td>
+<td>Native menu: app menu (macOS); File (Import, Export, Backup, Lock, Quit); Edit; View; Window; Help</td>
+</tr>
+<tr>
+<td>Shortcuts</td>
+<td><code>Cmd/Ctrl+K</code> palette · <code>Cmd/Ctrl+N</code> new · <code>Cmd/Ctrl+O</code> import · <code>Cmd/Ctrl+Shift+L</code> lock · <code>Cmd/Ctrl+,</code> settings</td>
+</tr>
+<tr>
+<td>Tray</td>
+<td>Show/Hide, Lock, pending count, Check updates, Quit; left-click toggles</td>
+</tr>
+<tr>
+<td>Notifications</td>
+<td>unfocused only, no PII (“3 items need you”), click routes, quiet hours</td>
+</tr>
+<tr>
+<td>Drag-drop</td>
+<td>CVs/imports; validate extension, MIME, size ≤20 MB; stage, then preview — never auto-commit</td>
+</tr>
+<tr>
+<td>Files/links</td>
+<td><code>.hrpacket</code>/<code>.hrbackup</code> open a preview; <code>hragents://candidate/{id}</code> routes after auth; no action execution</td>
+</tr>
+<tr>
+<td>Offline</td>
+<td>local-first; badge only for unreachable LLM/integrations; outbound sends queue in an outbox</td>
+</tr>
+<tr>
+<td>Auto-lock</td>
+<td>Rust timer, default 15 min, 60 s warning; lock on sleep/session-lock/screensaver; privacy curtain</td>
+</tr>
+<tr>
+<td>Quit</td>
+<td>Windows/Linux: close quits, confirm if a job runs; macOS: close hides, <code>Cmd+Q</code> quits; tray-hide opt-in</td>
+</tr>
+<tr>
+<td>Crash</td>
+<td>unclean-shutdown detection and safe mode (§8)</td>
+</tr>
+</tbody>
+</table>
+<p>Auto-lock is authoritative in Rust because background tabs throttle JS timers. Lock zeroizes session
+key material, closes the DB pool, and revokes the token (§06); unlock needs the password, while
+biometrics may satisfy re-auth.</p>
+<h2 id="4-frontend-integration">4. Frontend integration<a class="headerlink" href="#4-frontend-integration" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Version</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>React</td>
+<td>19.3.1</td>
+<td>UI, concurrent features</td>
+</tr>
+<tr>
+<td>Vite</td>
+<td>8.3.5</td>
+<td>build, <code>@tailwindcss/vite</code></td>
+</tr>
+<tr>
+<td>TypeScript</td>
+<td>7.0.2</td>
+<td>strict, <code>noUncheckedIndexedAccess</code></td>
+</tr>
+<tr>
+<td>Tailwind</td>
+<td>4.3.3</td>
+<td>tokens from <code>styles/theme.css</code> only</td>
+</tr>
+<tr>
+<td>TanStack Query</td>
+<td>5.x</td>
+<td>server-state cache over IPC</td>
+</tr>
+<tr>
+<td>Zustand</td>
+<td>5.x</td>
+<td>ephemeral UI state only</td>
+</tr>
+<tr>
+<td>react-router</td>
+<td>8.x</td>
+<td>hash router under the asset protocol</td>
+</tr>
+<tr>
+<td>i18next</td>
+<td>26.x</td>
+<td>EN/ID, persisted locale</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>One IPC client</strong>, generated by tauri-specta and wrapped in <code>src/lib/ipc/client.ts</code> (error
+  mapping, auth-lock handling, tracing). <code>fetch</code>, <code>axios</code>, and OpenAPI clients are banned in <code>src/</code>
+  by lint rule; there is no HTTP API.</li>
+<li><strong>Query wrappers:</strong> <code>queryOptions</code> factories with stable keys, <code>staleTime</code> 30 s, <code>gcTime</code> 5 min,
+  no cache persistence (PII must not reach IndexedDB). <code>db://changed</code> invalidates affected keys.</li>
+<li><strong>Mutations</strong> call one command then invalidate. Optimistic updates only for reversible local
+  changes (stage, tag, note) with snapshot rollback; payroll sign-off, erasure, and rejection
+  override wait for the audit receipt.</li>
+<li>No PWA/service worker in the desktop build. Zustand never stores server data. Route-level code
+  splitting via <code>lazy()</code> + Suspense; XLSX/PDF load on demand. Dates come from Rust’s business-day
+  logic, not the OS clock.</li>
+</ul>
+<h2 id="5-packaging-and-distribution">5. Packaging and distribution<a class="headerlink" href="#5-packaging-and-distribution" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Target</th>
+<th>Artifact</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows 11 / 10 22H2</td>
+<td>NSIS <code>.exe</code> (updater), MSI (enterprise)</td>
+<td>per-user default, per-machine optional</td>
+</tr>
+<tr>
+<td>macOS 13+</td>
+<td>universal <code>.dmg</code></td>
+<td>hardened runtime, notarized, stapled</td>
+</tr>
+<tr>
+<td>Linux</td>
+<td><code>.AppImage</code>, <code>.deb</code></td>
+<td>Ubuntu 22.04+, WebKitGTK 4.1</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Size:</strong> installer ≤35 MB hard cap (target 22–30 MB), installed ≤90 MB, delta ≤10 MB, initial JS
+  ≤250 KB gzip. WebView2 uses <code>embedBootstrapper</code> (+~1.8 MB), which downloads the shared Evergreen
+  runtime; the ~130 MB offline runtime bundle is not shipped.</li>
+<li><strong>Signing:</strong> Authenticode (Azure Trusted Signing or OV) + RFC 3161 timestamp; Apple Developer ID,
+  <code>notarytool</code>, staple; AppImage minisign; <code>.deb</code> checksums. Unsigned dev builds refuse to update.</li>
+<li><strong>Updater:</strong> <code>tauri-plugin-updater</code>, signed <code>latest.json</code> per channel, minisign pubkey pinned in
+  <code>tauri.conf.json</code>, HTTPS only. Endpoints:
+  <code>https://updates.hragents.id/{stable|beta}/latest.json</code>.</li>
+<li><strong>Channels:</strong> <code>stable</code> default, <code>beta</code> opt-in, nightly internal. Manifests carry <code>rollout</code> 0–100;
+  clients bucket on <code>SHA-256(device_id + version)</code> and follow 5% → 25% → 100%. A signed
+  <code>yanked_versions</code> list prompts rollback.</li>
+<li><strong>Rollback:</strong> Tauri cannot downgrade in place. Keep the previous installer in <code>updates/cache/</code>
+  for 7 days; “Roll back” reinstalls it, restores the pre-update backup, and re-verifies audit. A
+  failed migration does this automatically.</li>
+</ul>
+<h2 id="6-install-update-backup">6. Install, update, backup<a class="headerlink" href="#6-install-update-backup" title="Permanent link">&para;</a></h2>
+<p>First-run wizard (works offline once WebView2 is present): language → company profile (name, address,
+optional NPWP, <code>Asia/Jakarta</code>, IDR) → first operator → recovery key (show once, confirm 4 words,
+acknowledge loss) → data location → optional demo data → optional providers (skip = offline mode).</p>
+<table>
+<thead>
+<tr>
+<th>OS</th>
+<th>Data root</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows</td>
+<td><code>%LOCALAPPDATA%\HRAgents</code></td>
+</tr>
+<tr>
+<td>macOS</td>
+<td><code>~/Library/Application Support/com.hragents.desktop</code></td>
+</tr>
+<tr>
+<td>Linux</td>
+<td><code>~/.local/share/hragents</code></td>
+</tr>
+</tbody>
+</table>
+<p>Contains <code>&lt;company&gt;/hragents.db</code> plus <code>backups/</code>, <code>logs/</code>, <code>imports/</code>, <code>cache/</code>, <code>crash/</code> (§04).
+<strong>Portable mode</strong> is opt-in (<code>portable.flag</code> beside the exe → <code>.\data</code>): no installer/registry, but
+the key remains in the OS keychain, so moving machines needs the recovery key. Supported, not
+recommended for shared USB.</p>
+<ul>
+<li><strong>Migrations</strong> are forward-only, versioned in <code>PRAGMA user_version</code> + <code>schema_migrations</code> (§04),
+  one transaction each. A newer schema than the binary refuses to open. Every update backs up first,
+  then migrates, <code>quick_check</code>, and verifies audit; failure restores and relaunches the cached
+  previous version.</li>
+<li><strong>Backups:</strong> first run, daily (keep 7), before update/restore/rekey/erasure, and manual. Internal
+  runs are SQLCipher <code>.db</code> copies verified by <code>rusqlite::backup</code> (§04); a manual export writes a
+  sealed <code>.hrbackup</code> (snapshot + manifest with schema, counts, audit head, SHA-256). Both are
+  verified at creation and restore.</li>
+<li><strong>Restore</strong> never merges: verify signature/hash/schema → password (plus recovery key if foreign)
+  → snapshot current DB → restore to temp → verify audit → atomic swap → restart. Accounts and
+  audit history survive.</li>
+<li><strong>Uninstall keeps data by default</strong> and prints the path. Deletion needs a checkbox, typed
+  confirmation, and the recovery key. Keychain items, autostart, deep-link, and file-association
+  registrations are removed; external backups are untouched.</li>
+</ul>
+<h2 id="7-performance">7. Performance<a class="headerlink" href="#7-performance" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Budget (p95, 4-core/8 GB SSD)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cold start → interactive</td>
+<td>≤1.5 s</td>
+</tr>
+<tr>
+<td>First paint</td>
+<td>≤500 ms</td>
+</tr>
+<tr>
+<td>Route transition</td>
+<td>≤100 ms</td>
+</tr>
+<tr>
+<td>Simple command</td>
+<td>≤50 ms</td>
+</tr>
+<tr>
+<td>List (10k rows, 50/page)</td>
+<td>≤250 ms</td>
+</tr>
+<tr>
+<td>Memory idle / active</td>
+<td>≤180 / ≤350 MB</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Release profile:</strong> <code>opt-level = 3</code>, <code>lto = "fat"</code>, <code>codegen-units = 1</code>, <code>strip = "symbols"</code>,
+  <code>panic = "abort"</code>, <code>incremental = false</code>; tests keep unwind. <code>panic=abort</code> removes landing pads
+  but forbids <code>catch_unwind</code> — all fallible paths return <code>Result</code>.</li>
+<li><strong>Startup:</strong> native splash immediately; main window hidden until React mounts and the first query
+  resolves (or 300 ms); updater check deferred 30 s after idle.</li>
+<li><strong>SQLite:</strong> WAL, <code>synchronous=NORMAL</code>, <code>mmap_size=256MB</code>, <code>cache_size=-64MB</code>,
+  <code>temp_store=MEMORY</code>, <code>foreign_keys=ON</code>, <code>busy_timeout=5000</code>; keyset pagination, FTS5, batched
+  writes, one command returns each screen’s aggregate (no N+1 over IPC).</li>
+<li><strong>JS:</strong> no moment/lodash/chart bundle on first route; charts/XLSX/PDF dynamic; virtualize above
+  200 rows (<code>@tanstack/react-virtual</code>); selectors + <code>memo</code>; <code>useDeferredValue</code> for search; bundle
+  budget enforced in CI.</li>
+</ul>
+<h2 id="8-observability-and-crash">8. Observability and crash<a class="headerlink" href="#8-observability-and-crash" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>tracing</code> JSON logs, daily rotation, 14 files / 50 MB cap, redaction (NIK, NPWP, phone, email,
+  tokens, paths), level switchable in Settings.</li>
+<li>No telemetry or analytics by default. Network calls are only: update check, configured LLM
+  providers, opt-in crash-report upload, optional integrations. Settings lists network activity.</li>
+<li>Panic hook records version, thread, backtrace hash, and last 50 trace events, then aborts; no DB
+  content, CV text, or keys. OS crash dumps are disabled where policy allows.</li>
+<li>On unclean start: <code>quick_check</code>, audit verify, orphaned-job recovery, banner offering diagnostics
+  or restore.</li>
+<li><strong>Diagnostic bundle</strong> (<code>hragents-cli diag</code>, PII-free by fixture test): app
+  version, schema version, per-table row counts, audit entries + head hash,
+  integrity result, encrypted flag. The user reviews the JSON before pasting
+  it into support. OS/WebView versions and log capture remain planned.</li>
+</ul>
+<h2 id="9-acceptance-criteria-and-risks">9. Acceptance criteria and risks<a class="headerlink" href="#9-acceptance-criteria-and-risks" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[ ] Cold start ≤1.5 s, first paint ≤500 ms; nightly benchmark.</li>
+<li>[ ] Installer ≤35 MB on all targets; no full WebView2 runtime, Python, or Node payload.</li>
+<li>[ ] Second launch focuses the running window and exits 0; no second DB writer.</li>
+<li>[ ] Bindings drift and <code>fetch</code>/OpenAPI use fail CI.</li>
+<li>[ ] Deep links and file associations open a preview, never execute.</li>
+<li>[ ] Auto-lock fires from Rust while backgrounded; sleep locks immediately.</li>
+<li>[ ] Bad update signature is rejected; rollback restores version and backup.</li>
+<li>[ ] Uninstall retains data and prints the path; destructive mode is opt-in.</li>
+<li>[ ] Diagnostic bundle contains no PII or secrets (fixture test).</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Impact</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>WebView2 drift/missing</td>
+<td>blank window</td>
+<td>bootstrapper, version check, guidance</td>
+</tr>
+<tr>
+<td>WebKitGTK bugs</td>
+<td>broken Linux UI</td>
+<td>CI on 22.04/24.04, smoke, support tier</td>
+</tr>
+<tr>
+<td>SQLCipher + WAL cost</td>
+<td>slow lists</td>
+<td>benchmarks, cache tuning, keyset paging</td>
+</tr>
+<tr>
+<td>Large migration overruns quit</td>
+<td>bad state</td>
+<td>backup, transactional migration, resume</td>
+</tr>
+<tr>
+<td>Signing key loss</td>
+<td>no updates</td>
+<td>HSM, dual control, rotation drill</td>
+</tr>
+<tr>
+<td>Updater supply chain</td>
+<td>RCE</td>
+<td>pinned key, signed manifest, staged rollout, SBOM</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Apache-2.0 · built in Jakarta
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

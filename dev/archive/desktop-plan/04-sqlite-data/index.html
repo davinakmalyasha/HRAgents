@@ -1,0 +1,2192 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A virtual HR team for the HR department of one — deterministic scoring, human decisions, every outcome reconstructible.">
+      
+      
+      
+        <link rel="canonical" href="https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/04-sqlite-data/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>04 — SQLite data layer - HRAgents</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#04-sqlite-data-layer" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="HRAgents" class="md-header__button md-logo" aria-label="HRAgents" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            HRAgents
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              04 — SQLite data layer
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="deep-orange"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="deep-orange"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/davinakmalyasha/HRAgents" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    davinakmalyasha/HRAgents
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="HRAgents" class="md-nav__button md-logo" aria-label="HRAgents" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    HRAgents
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/davinakmalyasha/HRAgents" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    davinakmalyasha/HRAgents
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decisions
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Decisions
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0001-llm-extracts-deterministic-scores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LLM extracts, code decides
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0002-hitl-bounds-in-code/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HITL bounds in code
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0003-no-shell-tools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    No shell tools, ever
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0004-provider-layer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The provider layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0005-sync-domain-async-edge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync domain, async edge
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0006-tenancy-rls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tenancy and RLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0007-tauri-2-desktop-shell/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tauri 2 desktop shell
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0008-rust-core-in-process-ipc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust core in-process IPC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0009-sqlite-rusqlite/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQLite and rusqlite
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0010-one-company-per-install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    One company per install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0011-single-hr-operator-role/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Single HR operator role
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0012-encryption-at-rest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Encryption at rest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0013-money-integer-sen/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Money in integer sen
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0014-rust-llm-layer-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust LLM layer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0015-python-parity-oracle/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python parity oracle
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0016-server-edition-boundary/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server-edition boundary
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../adr/0017-password-bound-key-custody/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Password-bound key custody
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Research
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Research
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../research/literature-review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Literature review
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data governance
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Data governance
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../legal/dpa-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DPA template
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Project
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/massive-polishment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Massive polishment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/00-product-scope/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Product scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/06-auth-security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Auth and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/07-ui-ux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI/UX
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/13-implementation-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Implementation status
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/14-release-drill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release drill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/15-pilot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pilot plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/16-restore-drill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Restore drill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/17-updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/desktop-migration/18-hr-acceptance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HR acceptance walkthrough
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Archive
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop design drafts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/master-build-plan/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Master build plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../plan/problem-statement/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Problem statement
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-why-sqlite" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Why SQLite
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-schema-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Schema strategy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Configuration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-migrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Migrations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-type-mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Type mapping
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-search" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Search
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-vector-rag" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Vector / RAG
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-queue-and-scheduler" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Queue and scheduler
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-backup-and-restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Backup and restore
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#10-encryption" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10. Encryption
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11. Import
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#12-performance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        12. Performance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#13-acceptance-criteria" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        13. Acceptance criteria
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#14-risks-and-open-decisions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        14. Risks and open decisions
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/davinakmalyasha/HRAgents/edit/main/docs/archive/desktop-plan/04-sqlite-data.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="04-sqlite-data-layer">04 — SQLite data layer<a class="headerlink" href="#04-sqlite-data-layer" title="Permanent link">&para;</a></h1>
+<p><strong>Status:</strong> draft · <strong>Target:</strong> Tauri 2.12 + Rust · <strong>Supersedes for the desktop edition:</strong>
+<code>docs/archive/python-server/architecture/data-storage.md</code> §1–3 (PostgreSQL 16 + pgvector + Redis + MinIO). The
+server edition keeps that stack.</p>
+<h2 id="1-why-sqlite">1. Why SQLite<a class="headerlink" href="#1-why-sqlite" title="Permanent link">&para;</a></h2>
+<p>One company per install, one file: <code>%LOCALAPPDATA%\HRAgents\&lt;company&gt;\hragents.db</code>. No
+server, no port, no <code>docker-compose.yml</code>, no Redis, no MinIO; backup is a file copy plus an
+integrity check, restore is the reverse. The concurrency model <em>is</em> single-writer — one HR
+operator, one machine — so MVCC, RLS and pooling buy nothing. With no IPC a lookup is a
+B-tree probe in-process, and a 10k-candidate DB (~40 MB) fits in page cache.</p>
+<p><strong>Why not embedded Postgres.</strong> It ships a ~200 MB server, needs a supervised child process
+and a private port, and its Windows fsync/upgrade story (<code>initdb</code>, <code>pg_dump</code> across versions,
+a locked data directory) is the operational surface this edition deletes. Concurrency,
+JSONB, pgvector and RLS are exactly what it removes.</p>
+<h2 id="2-schema-strategy">2. Schema strategy<a class="headerlink" href="#2-schema-strategy" title="Permanent link">&para;</a></h2>
+<p>Drop <code>tenant_id</code> from all 54 tenant-scoped tables and delete <code>src/hr_agents/db/rls.py</code>
+(54 columns, 54 indexes, 54 policies, the <code>app.tenant_id</code> dance). Keep <code>version</code> from
+<code>TenantScoped</code> (<code>src/hr_agents/db/base.py:48</code>): two Tauri windows can still collide, and
+<code>save_model</code> already refuses stale writes. New core tables: <code>company</code> (one row — the
+<code>db_meta.company_id</code> identity from <code>03-rust-backend.md</code> §8, plus legal name, NPWP, timezone,
+currency), <code>operator</code> (username, Argon2id hash + salt, role <code>hr_operator</code>, optional
+<code>employee_id</code>), <code>settings</code> (key, JSON value), plus <code>jobs</code>, <code>schema_migrations</code>, <code>backup_runs</code>,
+<code>import_runs</code>.</p>
+<p>Measured from <code>Base.metadata</code>: <strong>55 tables, 54 tenant-scoped, 89 indexes</strong> (the migration
+brief's 45 is out of date). Mapping by module under <code>src/hr_agents/db/</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Desktop fate</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tables.py</code> recruiting: candidates, jobs, applications, evaluations, evaluation_overrides, feedback_reports, schedule_proposals, scheduling_availability, rubric_versions, candidate_communications, candidate_replies, email_application_drafts</td>
+<td>keep (12)</td>
+</tr>
+<tr>
+<td><code>tables.py</code>: conversations, messages</td>
+<td><strong>merge</strong> — thread = <code>(candidate_id, channel)</code> on <code>messages</code>; drop <code>conversations</code></td>
+</tr>
+<tr>
+<td><code>tables.py</code>: candidate_documents</td>
+<td>keep metadata; <code>content</code> BLOB → <code>documents/&lt;sha256&gt;</code></td>
+</tr>
+<tr>
+<td><code>tables.py</code>: provider_settings, credential_registries, llm_usage, mcp_servers</td>
+<td>keep (4)</td>
+</tr>
+<tr>
+<td><code>tables.py</code>: push_subscriptions</td>
+<td><strong>drop</strong> — use <code>tauri-plugin-notification</code></td>
+</tr>
+<tr>
+<td><code>tables.py</code>: audit_log</td>
+<td>keep; drop <code>tenant_id</code>, keep the <code>seq</code>/<code>prev_hash</code>/<code>entry_hash</code> chain (<code>src/hr_agents/db/audit.py</code>)</td>
+</tr>
+<tr>
+<td><code>people_tables.py</code>: employees, org_units, employee_documents, contracts, approvals, tasks, rate_tables, pending_approval_syncs</td>
+<td>keep 7; last → <code>jobs</code> kind <code>approval.sync</code></td>
+</tr>
+<tr>
+<td><code>payroll_tables.py</code>, <code>leave_tables.py</code>, <code>growth_tables.py</code></td>
+<td>keep (10)</td>
+</tr>
+<tr>
+<td><code>onboarding_</code>, <code>offboarding_</code>, <code>offers_tables.py</code></td>
+<td>keep (7)</td>
+</tr>
+<tr>
+<td><code>compliance_tables.py</code>: consent_records, retention_*, erasure_requests, breach_incidents, compliance_calendar_entries, purge_jobs</td>
+<td>keep 6; <code>purge_jobs</code> → <code>jobs</code></td>
+</tr>
+<tr>
+<td><code>workspace_tables.py</code>: chat_conversations, workspace_requests</td>
+<td>keep</td>
+</tr>
+</tbody>
+</table>
+<p>55 − 4 (push, conversations, purge_jobs, pending_approval_syncs) = 51 kept, + 7 new →
+<strong>58 tables</strong>; 35 non-tenant indexes survive.</p>
+<h2 id="3-configuration">3. Configuration<a class="headerlink" href="#3-configuration" title="Permanent link">&para;</a></h2>
+<p><strong>Use <code>rusqlite</code> 0.41</strong>, not SQLx 0.9 (closing open decision 1 in <code>03-rust-backend.md</code> §14):
+it exposes the backup API, <code>bundled-sqlcipher-vendored-openssl</code>, static <code>sqlite-vec</code>
+registration and <code>prepare_cached</code> directly. SQLx wraps the same blocking calls, has no
+first-class backup API (you would <code>VACUUM INTO</code>, unsafe under SQLCipher), and needs <code>.sqlx</code>
+metadata at build time. Run rusqlite in <code>spawn_blocking</code>; Tauri commands stay async.</p>
+<div class="highlight"><pre><span></span><code><span class="n">PRAGMA</span><span class="w"> </span><span class="n">page_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">8192</span><span class="p">;</span><span class="w">          </span><span class="c1">// before first write: 4 KiB wastes B-tree fanout</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">journal_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">WAL</span><span class="p">;</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">synchronous</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">NORMAL</span><span class="p">;</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">foreign_keys</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ON</span><span class="p">;</span><span class="w">         </span><span class="c1">// per connection, not persisted</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">busy_timeout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5000</span><span class="p">;</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">cache_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">-</span><span class="mi">65536</span><span class="p">;</span><span class="w">       </span><span class="c1">// 64 MiB</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">mmap_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">268435456</span><span class="p">;</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">temp_store</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">MEMORY</span><span class="p">;</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">journal_size_limit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">67108864</span><span class="p">;</span>
+<span class="n">PRAGMA</span><span class="w"> </span><span class="n">wal_autocheckpoint</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2000</span><span class="p">;</span><span class="w"> </span><span class="c1">// ~16 MB</span>
+</code></pre></div>
+<p>One writer: a Tokio <code>mpsc</code> channel into a connection-owning task. Readers: <code>deadpool-sqlite</code>,
+4 connections (WAL readers never block the writer). Use <code>synchronous=FULL</code> for the payroll
+sign-off transaction only — <code>NORMAL</code> survives an app crash but can lose the last commit on
+power loss, acceptable everywhere except a signed payslip. Cache statements with
+<code>prepare_cached</code>.</p>
+<h2 id="4-migrations">4. Migrations<a class="headerlink" href="#4-migrations" title="Permanent link">&para;</a></h2>
+<p><code>rusqlite_migration</code> over <code>include_str!</code>-embedded SQL in <code>src-tauri/migrations/</code>,
+forward-only:</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">schema_migrations</span><span class="w"> </span><span class="p">(</span><span class="k">version</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="p">,</span><span class="w"> </span><span class="n">name</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">  </span><span class="n">checksum</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span><span class="w"> </span><span class="n">applied_at</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">);</span>
+</code></pre></div>
+<p><code>PRAGMA user_version</code> is the fast path; the table is the audit trail. No <code>down</code> — an
+irreversible migration ships a backup instead. Each migration runs in one transaction after
+a pre-migration backup (§9); if the backup or <code>integrity_check</code> fails, the app refuses to
+migrate. Tests create from empty at every version and migrate a fixture at each prior
+<code>user_version</code>.</p>
+<h2 id="5-type-mapping">5. Type mapping<a class="headerlink" href="#5-type-mapping" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Storage</th>
+<th>Note</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>UUID</td>
+<td><code>TEXT</code> 36-char</td>
+<td>Tauri/JS sends strings; BLOB(16) only past 1 GB</td>
+</tr>
+<tr>
+<td>Instant</td>
+<td><code>INTEGER</code> epoch millis UTC</td>
+<td>sortable, compact</td>
+</tr>
+<tr>
+<td>Civil date</td>
+<td><code>TEXT</code> <code>YYYY-MM-DD</code></td>
+<td>hires, expiries, due dates</td>
+</tr>
+<tr>
+<td>Money</td>
+<td><code>INTEGER</code> minor units (<code>*_sen</code>)</td>
+<td><code>Money</code> is 2-dp <code>ROUND_HALF_UP</code> (<code>src/hr_agents/models/money.py</code>), so ×100 is lossless</td>
+</tr>
+<tr>
+<td>JSON</td>
+<td><code>TEXT</code> + <code>CHECK (json_valid(col))</code></td>
+<td><code>json_extract</code> for hot fields</td>
+</tr>
+<tr>
+<td>Enum</td>
+<td><code>TEXT</code> + <code>CHECK (col IN (...))</code></td>
+<td>mirrors <code>String(32)</code> + Pydantic</td>
+</tr>
+<tr>
+<td>Boolean</td>
+<td><code>INTEGER</code> <code>CHECK (col IN (0,1))</code></td>
+<td></td>
+</tr>
+<tr>
+<td>Array</td>
+<td><code>TEXT</code> JSON</td>
+<td>none native today; junction only if it becomes a filter</td>
+</tr>
+</tbody>
+</table>
+<p>Timestamps are UTC, rendered in <code>company.timezone</code>; <code>business_today()</code>
+(<code>src/hr_agents/models/common.py:65</code>) becomes a <code>chrono-tz</code> helper, never
+<code>Local::now().date_naive()</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">payroll_lines</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">id</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="p">,</span><span class="w"> </span><span class="n">run_id</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">REFERENCES</span><span class="w"> </span><span class="n">payroll_runs</span><span class="p">(</span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="k">DELETE</span><span class="w"> </span><span class="k">CASCADE</span><span class="p">,</span>
+<span class="w">  </span><span class="n">employee_id</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">REFERENCES</span><span class="w"> </span><span class="n">employees</span><span class="p">(</span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="k">DELETE</span><span class="w"> </span><span class="k">CASCADE</span><span class="p">,</span>
+<span class="w">  </span><span class="n">gross_sen</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="p">(</span><span class="n">gross_sen</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mi">0</span><span class="p">),</span>
+<span class="w">  </span><span class="n">total_deductions_sen</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="p">(</span><span class="n">total_deductions_sen</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mi">0</span><span class="p">),</span>
+<span class="w">  </span><span class="n">net_sen</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="p">(</span><span class="n">net_sen</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mi">0</span><span class="p">),</span>
+<span class="w">  </span><span class="n">status</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="p">(</span><span class="n">status</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="s1">'computed'</span><span class="p">,</span><span class="s1">'approved'</span><span class="p">,</span><span class="s1">'paid'</span><span class="p">)),</span>
+<span class="w">  </span><span class="k">UNIQUE</span><span class="w"> </span><span class="p">(</span><span class="n">run_id</span><span class="p">,</span><span class="w"> </span><span class="n">employee_id</span><span class="p">),</span>
+<span class="w">  </span><span class="k">CHECK</span><span class="w"> </span><span class="p">(</span><span class="n">net_sen</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">gross_sen</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">total_deductions_sen</span><span class="p">))</span><span class="w"> </span><span class="k">STRICT</span><span class="p">;</span>
+</code></pre></div>
+<p><code>STRICT</code> everywhere: it rejects the float/string coercion that silently corrupts money. The
+four <code>payroll_lines</code> identities in <code>src/hr_agents/db/payroll_tables.py</code> port verbatim.</p>
+<h2 id="6-search">6. Search<a class="headerlink" href="#6-search" title="Permanent link">&para;</a></h2>
+<p>FTS5 external-content tables, trigger-synced:</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="n">VIRTUAL</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">candidates_fts</span><span class="w"> </span><span class="k">USING</span><span class="w"> </span><span class="n">fts5</span><span class="p">(</span>
+<span class="w">  </span><span class="n">full_name</span><span class="p">,</span><span class="w"> </span><span class="n">headline</span><span class="p">,</span><span class="w"> </span><span class="n">profile_text</span><span class="p">,</span><span class="w"> </span><span class="n">content</span><span class="o">=</span><span class="s1">'candidates'</span><span class="p">,</span><span class="w"> </span><span class="n">content_rowid</span><span class="o">=</span><span class="s1">'rowid'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">tokenize</span><span class="o">=</span><span class="ss">"unicode61 remove_diacritics 2"</span><span class="p">,</span><span class="w"> </span><span class="k">prefix</span><span class="o">=</span><span class="s1">'2 3'</span><span class="p">);</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">TRIGGER</span><span class="w"> </span><span class="n">candidates_ai</span><span class="w"> </span><span class="k">AFTER</span><span class="w"> </span><span class="k">INSERT</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">candidates</span><span class="w"> </span><span class="k">BEGIN</span>
+<span class="w">  </span><span class="k">INSERT</span><span class="w"> </span><span class="k">INTO</span><span class="w"> </span><span class="n">candidates_fts</span><span class="p">(</span><span class="n">rowid</span><span class="p">,</span><span class="w"> </span><span class="n">full_name</span><span class="p">,</span><span class="w"> </span><span class="n">headline</span><span class="p">,</span><span class="w"> </span><span class="n">profile_text</span><span class="p">)</span>
+<span class="w">  </span><span class="k">VALUES</span><span class="w"> </span><span class="p">(</span><span class="k">new</span><span class="p">.</span><span class="n">rowid</span><span class="p">,</span><span class="w"> </span><span class="k">new</span><span class="p">.</span><span class="n">full_name</span><span class="p">,</span><span class="w"> </span><span class="k">new</span><span class="p">.</span><span class="n">headline</span><span class="p">,</span><span class="w"> </span><span class="k">new</span><span class="p">.</span><span class="n">profile_text</span><span class="p">);</span><span class="w"> </span><span class="k">END</span><span class="p">;</span>
+<span class="c1">-- UPDATE/DELETE use the FTS5 'delete' command with the old row, never a plain DELETE</span>
+</code></pre></div>
+<p>Also <code>people_fts</code>, <code>jobs_fts</code>, <code>documents_fts</code>, <code>audit_fts</code>. Rank with
+<code>bm25(candidates_fts, 10.0, 4.0, 1.0)</code>; return <code>snippet(..., '**','**','…',12)</code>. JSON
+profiles get a generated <code>profile_text</code>, so FTS never parses JSON at query time. No
+<code>LIKE '%…%'</code> on a user-facing path.</p>
+<h2 id="7-vector-rag">7. Vector / RAG<a class="headerlink" href="#7-vector-rag" title="Permanent link">&para;</a></h2>
+<p>The corpus is small (hundreds to low thousands of chunks), so <strong>brute-force cosine
+in-process is the default</strong>, not an extension. Store little-endian <code>f32</code> BLOBs in
+<code>vectors(owner_kind, owner_id, model, dim, vec)</code>; 5k × 256 floats is 5 MB and a full scan is
+~1.3 M multiply-adds — sub-millisecond with <code>rayon</code>. The embedder is already local
+(<code>hash-bow-v1-256</code>, <code>src/hr_agents/knowledge/embeddings.py</code>).</p>
+<p><code>sqlite-vec</code> (<code>vec0</code>, <code>vec_distance_cosine</code>) is the upgrade past ~50k vectors: register it
+with <code>sqlite3_auto_extension</code> at startup, not <code>load_extension</code> at query time, so the bundled
+binary needs no filesystem path. If it fails to load, log once and fall back to the scan —
+never fail startup. Re-embedding is a <code>jobs</code> kind <code>vectors.rebuild</code>: delete by <code>model</code>,
+re-insert in batches, swap <code>settings.embedding_model</code> in one transaction. No pgvector.</p>
+<h2 id="8-queue-and-scheduler">8. Queue and scheduler<a class="headerlink" href="#8-queue-and-scheduler" title="Permanent link">&para;</a></h2>
+<p>Redis and the <code>SKIP LOCKED</code> backend (<code>src/hr_agents/providers/queue/postgres.py</code>) collapse
+into one table plus Tokio tasks:</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">jobs</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">id</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="p">,</span><span class="w"> </span><span class="n">kind</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span><span class="w"> </span><span class="n">payload</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="p">(</span><span class="n">json_valid</span><span class="p">(</span><span class="n">payload</span><span class="p">)),</span>
+<span class="w">  </span><span class="n">status</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">DEFAULT</span><span class="w"> </span><span class="s1">'pending'</span>
+<span class="w">    </span><span class="k">CHECK</span><span class="w"> </span><span class="p">(</span><span class="n">status</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="s1">'pending'</span><span class="p">,</span><span class="s1">'running'</span><span class="p">,</span><span class="s1">'done'</span><span class="p">,</span><span class="s1">'failed'</span><span class="p">,</span><span class="s1">'cancelled'</span><span class="p">)),</span>
+<span class="w">  </span><span class="n">run_after</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span><span class="w"> </span><span class="n">attempts</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">DEFAULT</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">  </span><span class="n">max_attempts</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">DEFAULT</span><span class="w"> </span><span class="mi">5</span><span class="p">,</span><span class="w"> </span><span class="n">lease_until</span><span class="w"> </span><span class="nb">INTEGER</span><span class="p">,</span><span class="w"> </span><span class="n">dedup_key</span><span class="w"> </span><span class="nb">TEXT</span><span class="w"> </span><span class="k">UNIQUE</span><span class="p">,</span>
+<span class="w">  </span><span class="n">last_error</span><span class="w"> </span><span class="nb">TEXT</span><span class="p">,</span><span class="w"> </span><span class="n">created_at</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span><span class="w"> </span><span class="n">updated_at</span><span class="w"> </span><span class="nb">INTEGER</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">)</span><span class="w"> </span><span class="k">STRICT</span><span class="p">;</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">ix_jobs_claim</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">jobs</span><span class="p">(</span><span class="n">run_after</span><span class="p">)</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'pending'</span><span class="p">;</span>
+
+<span class="k">UPDATE</span><span class="w"> </span><span class="n">jobs</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">status</span><span class="o">=</span><span class="s1">'running'</span><span class="p">,</span><span class="w"> </span><span class="n">attempts</span><span class="o">=</span><span class="n">attempts</span><span class="o">+</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="n">lease_until</span><span class="o">=?</span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="n">updated_at</span><span class="o">=?</span><span class="mi">3</span>
+<span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="k">SELECT</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">jobs</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">status</span><span class="o">=</span><span class="s1">'pending'</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">run_after</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="o">?</span><span class="mi">1</span>
+<span class="w">            </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">run_after</span><span class="w"> </span><span class="k">LIMIT</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="n">RETURNING</span><span class="w"> </span><span class="o">*</span><span class="p">;</span><span class="w">   </span><span class="c1">-- inside BEGIN IMMEDIATE</span>
+</code></pre></div>
+<p>Workers are <code>tokio::spawn</code>ed behind a <code>Semaphore</code> sized by <code>settings.max_workers</code>; the
+scheduler is a 30 s <code>interval</code>. On startup every <code>running</code> row is stale, so reset it to
+<code>pending</code> and retry with backoff; past <code>max_attempts</code> → <code>failed</code>, surfaced in the dashboard.
+Work due while the app was closed runs on next launch: reminders are late, never lost.</p>
+<h2 id="9-backup-and-restore">9. Backup and restore<a class="headerlink" href="#9-backup-and-restore" title="Permanent link">&para;</a></h2>
+<p>Daily at first launch after the local date changes, plus every 6 hours: <code>PRAGMA
+wal_checkpoint(TRUNCATE)</code> → <code>rusqlite::backup::Backup</code> to
+<code>backups/hragents-&lt;YYYYMMDD-HHMMSS&gt;.db</code> (restartable, safe while running) →
+<code>PRAGMA integrity_check</code> on the copy, deleted if it fails. The <code>documents/</code> tree is copied
+into the same timestamped folder. Retain 14 daily + 3 monthly.</p>
+<p>Restore: close the app (single-instance lock), move the live DB to
+<code>hragents.corrupt-&lt;ts&gt;.db</code> — never delete — copy the backup in, <code>integrity_check</code>,
+checkpoint. If the live DB fails at startup, open read-only, refuse to write, and offer the
+newest backup that passes; corruption never triggers silent recovery.
+<code>backup_runs(id, path, bytes, started_at, status, integrity_ok)</code> records it. Exports stay
+<code>hragents-export/1</code> JSON (<code>src/hr_agents/services/export.py</code>) plus CSV/XLSX writers over the
+same iterator.</p>
+<h2 id="10-encryption">10. Encryption<a class="headerlink" href="#10-encryption" title="Permanent link">&para;</a></h2>
+<p><strong>Recommended default (resolves ADR-006): SQLCipher</strong> (<code>bundled-sqlcipher-vendored-openssl</code>):
+the file holds salaries, NPWP numbers and identity documents, and the threat is a stolen
+laptop — OS full-disk encryption is an assumption the operator can disable, and a copied
+<code>.db</code> bypasses it.</p>
+<ul>
+<li>Argon2id (64 MiB, t=3, p=1, matching <code>03-rust-backend.md</code> §8) over the login password + a
+  16-byte salt. The salt and an optional wrapped key for auto-unlock live in the OS keychain;
+  the raw key never touches disk. <code>PRAGMA key = "x'&lt;hex&gt;'"</code>, then <code>SELECT count(*) FROM
+  sqlite_master</code> to force the first decrypt.</li>
+<li>Key storage: Windows Credential Manager via <code>keyring</code> (DPAPI). A printed recovery key at
+  setup is mandatory — a forgotten password without one is unrecoverable data loss.</li>
+<li>Password change: rewrap MK (no DB rewrite); MK rotation uses <code>PRAGMA rekey</code> after a backup, with a progress dialog.</li>
+<li>Benchmark encrypted vs plain: expect 5–15 % on I/O-bound work, near-zero on cached reads.
+  If a hot path breaks the §12 budgets, document encryption-off; the payroll default stays on.</li>
+</ul>
+<h2 id="11-import">11. Import<a class="headerlink" href="#11-import" title="Permanent link">&para;</a></h2>
+<p><code>hragents-import</code> CLI: (A) <code>hragents-export/1</code> JSON from the current app, streamed per table;
+(B) direct Postgres via the <code>postgres</code> crate, <code>--postgres-url</code>, one read-only transaction;
+(C) CSV/XLSX per entity with a column map.</p>
+<p>Parse → validate against structs mirroring the Pydantic models → resolve FKs by natural key
+(<code>employee_number</code>, <code>candidate.primary_email</code>) → <strong>dry-run by default</strong>: the import runs in a
+transaction and <code>ROLLBACK</code>s, printing counts and every error with its source row. <code>--commit</code>
+writes. Idempotency: <code>import_runs(id, source_hash, table, rows, status)</code> plus <code>ON CONFLICT
+DO NOTHING</code> on natural keys, so re-running a file is a no-op. One audit entry per table with
+<code>actor_type='import'</code>, file hash and row count.</p>
+<h2 id="12-performance">12. Performance<a class="headerlink" href="#12-performance" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">ix_applications_job_priority</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">applications</span><span class="p">(</span><span class="n">job_id</span><span class="p">,</span><span class="w"> </span><span class="n">priority_score</span><span class="w"> </span><span class="k">DESC</span><span class="p">);</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">ix_comm_queue</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">candidate_communications</span><span class="p">(</span><span class="n">created_at</span><span class="p">)</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="s1">'queued'</span><span class="p">,</span><span class="s1">'sending'</span><span class="p">);</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">ix_leave_open</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">leave_requests</span><span class="p">(</span><span class="n">employee_id</span><span class="p">,</span><span class="w"> </span><span class="n">start_date</span><span class="p">)</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'pending'</span><span class="p">;</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">ix_tasks_due</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">tasks</span><span class="p">(</span><span class="n">due_on</span><span class="p">)</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">&lt;&gt;</span><span class="w"> </span><span class="s1">'done'</span><span class="p">;</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">ix_audit_subject</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">audit_log</span><span class="p">(</span><span class="n">subject_type</span><span class="p">,</span><span class="w"> </span><span class="n">subject_id</span><span class="p">,</span><span class="w"> </span><span class="n">seq</span><span class="w"> </span><span class="k">DESC</span><span class="p">);</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Query</th>
+<th>Budget</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Candidate/person FTS over 10k rows</td>
+<td>&lt; 20 ms p95</td>
+</tr>
+<tr>
+<td>Application board, one job (500 rows)</td>
+<td>&lt; 10 ms</td>
+</tr>
+<tr>
+<td>Dashboard counts (5 aggregates)</td>
+<td>&lt; 5 ms</td>
+</tr>
+<tr>
+<td>Payroll, 1,000 employees (compute + write)</td>
+<td>&lt; 2 s</td>
+</tr>
+<tr>
+<td>Audit page (50 rows)</td>
+<td>&lt; 5 ms</td>
+</tr>
+</tbody>
+</table>
+<p>Size at 10k candidates / 1k employees / 100k audit entries: candidates + profiles ≈ 40 MB,
+evaluations ≈ 60 MB, audit + FTS ≈ 120 MB, payroll (24 runs × 1k lines) ≈ 12 MB, document
+metadata ≈ 6 MB, indexes ≈ 40 MB → <strong>≈ 300 MB</strong>, documents excluded. Maintenance: <code>PRAGMA
+optimize</code> on shutdown and after imports, <code>ANALYZE</code> after import, checkpoint in the backup
+job, <code>incremental_vacuum(1000)</code> weekly; benchmark with <code>criterion</code> on generated fixtures.</p>
+<h2 id="13-acceptance-criteria">13. Acceptance criteria<a class="headerlink" href="#13-acceptance-criteria" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Fresh install creates 58 tables, <code>integrity_check</code> = <code>ok</code>, cold open &lt; 300 ms.</li>
+<li>Every migration applies from empty and from a fixture at each prior <code>user_version</code>.</li>
+<li>Backup → delete live DB → restore gives identical counts and an audit chain whose
+   <code>verify()</code> returns the same entry count.</li>
+<li><code>hragents-import</code> ingests 10,000 candidates + 1,000 employees; dry-run writes nothing;
+   re-running the same file changes zero rows.</li>
+<li>Search p95 &lt; 20 ms over those rows.</li>
+<li>A 1,000-employee payroll run completes in &lt; 2 s and passes the four arithmetic checks.</li>
+<li><code>kill -9</code> mid-payroll leaves a DB that passes <code>integrity_check</code> with either the whole run
+   or none of it; <code>jobs</code> recovers on next start.</li>
+</ol>
+<h2 id="14-risks-and-open-decisions">14. Risks and open decisions<a class="headerlink" href="#14-risks-and-open-decisions" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Single file, single point of failure.</strong> WAL + daily backups + integrity gates mitigate;
+  no PITR. Accept and document.</li>
+<li><strong>Synced/network folders</strong> (OneDrive, SMB) break locking. Refuse to open outside
+  <code>%LOCALAPPDATA%</code> except an explicit restored copy.</li>
+<li><strong><code>synchronous=NORMAL</code></strong> can lose the last commit on power loss; payroll sign-off uses
+  <code>FULL</code>, everything else accepts it.</li>
+<li><strong>SQLCipher + FTS5 + <code>sqlite-vec</code></strong> is three native surfaces in one binary. Pin versions
+  and run §13 on all three platforms before release.</li>
+<li><strong>Documents vs DB atomicity</strong>: content-addressed files reconcile by hash scan; a missing
+  file is reported, never silently recreated.</li>
+<li><strong>Open</strong>: merge <code>chat_conversations</code> into the candidate thread model? Keep
+  <code>workspace_requests</code> with one workspace per install? Decide before the phase-2 freeze.</li>
+<li><strong>Open</strong>: should <code>employee_documents</code> keep small PDFs (&lt; 1 MB) as BLOBs?</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Apache-2.0 · built in Jakarta
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
