@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -26,6 +26,7 @@ const dataDir = process.env.HRAGENTS_E2E_DATA_DIR
   ? path.resolve(process.env.HRAGENTS_E2E_DATA_DIR)
   : mkdtempSync(path.join(tmpdir(), "hragents-packaged-e2e-"));
 mkdirSync(dataDir, { recursive: true });
+const appLog = openSync(path.join(dataDir, "app.log"), "a");
 const child = spawn(executable, [], {
   env: {
     ...process.env,
@@ -33,11 +34,19 @@ const child = spawn(executable, [], {
     HRAGENTS_CDP_URL: `http://127.0.0.1:${port}`,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
   },
-  stdio: "inherit",
+  stdio: ["ignore", appLog, appLog],
+});
+closeSync(appLog);
+let exit = null;
+child.on("exit", (code, signal) => {
+  exit = { code, signal };
 });
 
 async function waitForCdp() {
   for (let attempt = 0; attempt < 120; attempt += 1) {
+    if (exit) {
+      throw new Error(`app exited before CDP was ready: ${JSON.stringify(exit)}`);
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${port}/json/version`);
       if (response.ok) return;
@@ -46,7 +55,7 @@ async function waitForCdp() {
     }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  throw new Error("WebView2 CDP endpoint did not become reachable");
+  throw new Error(`WebView2 CDP endpoint did not become reachable; app exit: ${JSON.stringify(exit)}`);
 }
 
 try {
