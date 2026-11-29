@@ -100,6 +100,10 @@ GitHub release page; every release after that is automatic.
     the app downloaded the release, displayed "Installing v0.1.6", restarted
     itself, and reported `app_info.version = 0.1.6` with the Nusantara Kopi
     Sejahtera data intact.
+  - The final chain was push-only: a normal push to `main` published `0.1.8`;
+    the installed `0.1.6` checked, downloaded, and auto-installed it on the next
+    launch without a click, then reported `app_info.version = 0.1.8` with the
+    same company data.
 - The release version is stamped into `rust/Cargo.toml` and the Tauri config
   before the build, so the running app, the bundle, and `latest.json` all agree.
 - The first updater-enabled build still needs one manual install; after that the
