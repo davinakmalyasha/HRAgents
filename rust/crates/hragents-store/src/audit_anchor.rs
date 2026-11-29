@@ -268,10 +268,16 @@ fn verify_slots(
                 "both audit anchor slots are missing; restore a backup or explicitly re-anchor the verified database".into()
             },
         ),
+        (Some(file), None) if !keychain_supported => (
+            AuditAnchorState::Ok,
+            Some(file),
+            false,
+            String::new(),
+        ),
         (Some(file), None) => (
             AuditAnchorState::FileOnly,
             Some(file),
-            keychain_supported,
+            true,
             "the sidecar exists but the OS keychain anchor is missing".into(),
         ),
         (None, Some(keychain)) => (
@@ -571,6 +577,16 @@ mod tests {
         );
         assert_eq!(keychain_only.state, AuditAnchorState::KeychainOnly);
         assert!(keychain_only.repairable);
+        let unsupported = verify_slots(
+            Ok(Some(value.clone())),
+            Ok(None),
+            false,
+            key,
+            1,
+            Some("head"),
+            |_| Some("head".into()),
+        );
+        assert_eq!(unsupported.state, AuditAnchorState::Ok);
         let other = anchor(key, 1, "other");
         let mismatch = verify_slots(
             Ok(Some(value)),

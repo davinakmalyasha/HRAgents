@@ -38,7 +38,7 @@ test("creates a job from the Hire surface", async ({ page }) => {
 test("pay review packet and accountant attestation are reachable", async ({ page }) => {
   await page.goto("/");
   await page.locator(".nav-item", { hasText: "Pay" }).click();
-  await page.getByRole("button", { name: "Review packet" }).click();
+  await page.getByRole("button", { name: "Review packet", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Statutory review packet" })).toBeVisible();
   await page.getByRole("button", { name: "Export packet" }).click();
   await expect(page.getByText(/Wrote statutory-review\.xlsx/)).toBeVisible();
