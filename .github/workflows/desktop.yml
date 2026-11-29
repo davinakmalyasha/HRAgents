@@ -138,6 +138,14 @@ jobs:
           }
           Stop-Process -Id $process.Id -Force
           Write-Output "packaged app started and logged on the clean runner"
+      - name: Upload release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: hragents-windows-release
+          path: |
+            rust/target/release/hragents-desktop.exe
+            rust/target/release/WebView2Loader.dll
+          if-no-files-found: warn
       - name: Upload smoke log on failure
         if: failure()
         uses: actions/upload-artifact@v4
