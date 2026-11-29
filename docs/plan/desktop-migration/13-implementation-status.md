@@ -68,7 +68,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Leave calendar | **Yes** — month grid with holidays, working days, approved/pending requests, and half-day markers | `leave_calendar`, `People.tsx` |
 | Deadline notifications | **Yes** — deterministic reminders persisted and deduplicated, bell/unread count, read/dismiss; scheduler refreshes them | migration `15`, `notifications`, `App.tsx`, `scheduler.rs` |
 | Local logs + diagnostic bundle | **Yes** — rolling protected log, panic hook, JSON bundle with versions/counts/audit head and an operator-reviewable log tail | `core/logging.rs`, `export_diagnostics` |
-| Packaged WebView2 smoke | **Yes locally; clean-runner job added** — embedded release, WebView2, encrypted DB, setup, recovery key, Hire, lock/unlock via Playwright CDP; `packaged-ui` builds and runs it on `windows-latest` with failure artifacts. The CI result is still pending | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs`, `desktop.yml` |
+| Packaged WebView2 smoke | **Host CDP pass; clean Windows CI smoke pass** — the embedded release did setup → recovery key → Today → Hire → lock/unlock via Playwright CDP on this host. The clean `packaged-smoke` job passes the encrypted HR journey and a packaged launch/log check on `windows-latest`; WebView2 CDP cannot attach in the hosted session, so full packaged CDP E2E remains host/self-hosted evidence | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs`, `desktop.yml` |
 | Audit truncation anchor | **Yes** — HMAC-keyed sidecar + Windows Credential Manager, verified at login/scheduler, reset on restore/rotation; repair and explicit re-anchor are audited | `store/audit_anchor.rs`, `audit_anchor_status` |
 | Recovery operator enrollment | **Yes** — a recovery-key holder can enroll a new operator when the old account is lost; audited before login | `enroll_operator_after_recovery`, Recovery |
 | Statutory rate table entry + reauth verification | **Yes**; demo rows are unverified | `RateTablesModal`, `upsert_rate_table`, `verify_rate_table` |
@@ -88,7 +88,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Automatic backup on setup/unlock (24h, keep 7) | **Yes** | `maybe_auto_backup` |
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
-| Frontend bundle | **315.35 kB / 95.98 kB gzip** initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB | `npm run build` |
+| Frontend bundle | **315.17 kB / 95.94 kB gzip** initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB | `npm run build` |
 | Ask with citations | **Yes** — persisted history, atomic clear, 90-day retention default | `agent_helpers.rs`, `Ask.tsx` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
@@ -138,10 +138,11 @@ Known residual gaps:
   produces the CSV review packet; `i18n:verify` checks placeholders and
   untranslated text; `i18n:record-review` records a named reviewer and hash. A
   native-speaker review is still pending.
-- The packaged WebView2 smoke passes on this host (`npm run test:e2e:app`)
-  against the embedded-asset build. The `packaged-ui` CI job now performs the
-  same run on a clean `windows-latest` VM; its first recorded result is pending
-  until the branch is pushed.
+- The packaged WebView2 CDP smoke passes on this host (`npm run test:e2e:app`)
+  against the embedded-asset build. The clean `windows-latest` `packaged-smoke`
+  job passes the encrypted HR journey plus a packaged launch/log check. The
+  hosted runner cannot expose WebView2 CDP from its non-interactive session, so
+  the full packaged CDP journey still needs an interactive clean VM.
 - Domain writes and their audit receipts now commit together. File exports and
   post-commit blob deletion are acknowledged separately; blob deletion is
   queued in the same transaction and retried on the next unlock.
@@ -324,6 +325,12 @@ Phase D evidence: `i18n:verify` passes 1,318 keys with placeholder parity and
 an untranslated allowlist; `i18n:export` writes the review CSV; the UI unit
 test maps statuses and error codes into Bahasa; reminder/briefing DTOs carry
 codes and parameters round-trip tested through notification persistence.
+Phase F evidence: clean Windows run
+[46250847982](https://github.com/davinakmalyasha/HRAgents/actions/runs/46250847982)
+at `67f145a` passes Rust, SQLCipher, UI, parity, encrypted HR journey, and
+packaged launch/log smoke. Host packaged CDP E2E passes separately. The preview
+E2E now records an accountant review through the real modal, and the employee
+retention modal is exercised for blockers and residual-PII disclosure.
 
 Remaining high-priority work is listed in §7 and §3.
 
@@ -334,6 +341,7 @@ Remaining high-priority work is listed in §7 and §3.
    gate and review packet exist; the human attestation is still pending.
 2. Native-speaker review of the 1,318-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.
-3. Push the branch and record the `packaged-ui` clean-Windows CI result; the
-   job is wired and locally rehearsed, but the runner result is the proof.
+3. Run the full packaged CDP E2E on an interactive clean Windows VM. The
+   hosted `packaged-smoke` job proves encrypted-Journey plus packaged-launch on
+   a clean runner; it cannot expose WebView2 CDP.
 4. Message templates and the richer offer-terms dialog.

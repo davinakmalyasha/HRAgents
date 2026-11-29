@@ -59,8 +59,9 @@ is the honest list. It currently records, among others:
   and a native-speaker review is pending;
 - CSV employee/attendance import, leave calendar, deadline notifications,
   two-slot audit anchoring (sidecar + Windows Credential Manager), and
-  logs/diagnostics are built; the packaged WebView2 E2E runs on a clean
-  `windows-latest` CI job, with the first remote result still pending.
+  logs/diagnostics are built; the clean `windows-latest` CI job passes the
+  encrypted HR journey and packaged launch/log smoke. Full WebView2 CDP E2E
+  still needs an interactive clean VM; it passes on this host.
 
 Do not read the design documents under `plan/desktop-migration/` as shipped
 features. `13` is the only status source.

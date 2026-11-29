@@ -46,8 +46,9 @@ Run on a fresh VM snapshot per OS (Windows 11 / 10 22H2, macOS 13+, Ubuntu
 - [ ] Cold start ≤1.5 s, first paint ≤500 ms on 4-core/8 GB SSD reference.
 - [ ] Uninstall keeps data by default and prints the path; destructive mode needs checkbox + typed confirmation + recovery key.
 - [x] Host WebView2 smoke passes: `npm run test:e2e:app` with `HRAGENTS_APP_EXE` pointing at the embedded-asset release binary. It covers setup → recovery key → Today → Hire → lock → unlock with no dev server.
-- [x] `packaged-ui` job added to `.github/workflows/desktop.yml`: clean `windows-latest`, embedded release build, packaged CDP journey, failure artifacts, and a fresh `HRAGENTS_E2E_DATA_DIR`.
-- [ ] First `packaged-ui` CI run recorded green on the pushed branch. Until then, the clean-VM gate is prepared but unproven.
+- [x] `packaged-smoke` job added to `.github/workflows/desktop.yml`: clean `windows-latest`, encrypted HR journey, embedded release build, packaged launch/log check, failure artifacts, and a fresh data directory.
+- [x] First clean-runner result is green: [run 46250847982](https://github.com/davinakmalyasha/HRAgents/actions/runs/46250847982) at `67f145a`.
+- [ ] Full packaged WebView2 CDP E2E on an interactive clean VM. The hosted runner cannot expose CDP from its non-interactive session; the host CDP run remains the current full-journey evidence.
 
 ### 2a. Recorded packaged drill — 2026-11-25 (host, not a clean VM)
 

@@ -46,7 +46,7 @@ only when scope or gates change.
 | Ask HR | Partial — builtin + imported policy library, citations, refuse-to-guess; no persisted history |
 | People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance / Reports | Partial — employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, offer→employee, and employee/attendance CSV import exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa is complete |
 | Agent helpers | Done — rank, readiness, findings, health, briefing; all read-only |
-| E2E | Service-level only (`e2e_hr_journey`, `e2e_agents`, `e2e_session`, replay, parity); no packaged-UI automation |
+| E2E | Service-level suite, host packaged WebView2 CDP journey, and clean-Windows CI encrypted journey + packaged launch smoke; full CDP E2E on an interactive clean VM remains |
 | Pilot | Open — needs a real company + named reviewer (`15-pilot.md`) |
 | Paid distribution | Out of scope — no signing/notarization/auto-update feed |
 
@@ -74,8 +74,8 @@ only when scope or gates change.
    Done 2026-11-27; document chase messages remain.
 5. Quality: filterable audit viewer, local logs/diagnostics, static English/
    Bahasa i18n with status/error/reminder localization and CSV/hash review
-   tooling, and the packaged UI smoke are done; a native-speaker review and a
-   clean-VM packaged run remain.
+   tooling, and the hosted clean-Windows packaged launch smoke are done; a
+   native-speaker review and full CDP E2E on an interactive clean VM remain.
 
 
 ---

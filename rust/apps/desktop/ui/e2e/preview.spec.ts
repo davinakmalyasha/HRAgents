@@ -48,9 +48,14 @@ test("pay review packet and accountant attestation are reachable", async ({ page
   await page.getByRole("button", { name: "Rate tables" }).click();
   await expect(page.getByRole("heading", { name: "Statutory rate tables" })).toBeVisible();
   await page.getByRole("dialog", { name: "Statutory rate tables" }).getByRole("button", { name: "Record review" }).first().click();
-  await expect(page.getByRole("heading", { name: "Record accountant review" })).toBeVisible();
-  await expect(page.getByLabel("Reviewer name")).toBeVisible();
-  await expect(page.getByLabel("Reference")).toBeVisible();
+  const review = page.getByRole("dialog", { name: "Record accountant review" });
+  await expect(review).toBeVisible();
+  await review.getByLabel("Reviewer name").fill("Preview reviewer");
+  await review.getByLabel("Firm").fill("Preview firm");
+  await review.getByLabel("Reference").fill("PREVIEW-REF");
+  await review.getByLabel("Your password").fill("preview-password");
+  await review.getByRole("button", { name: "Record review" }).click();
+  await expect(review).toBeHidden();
 });
 
 test("employee retention preview explains residual evidence", async ({ page }) => {
