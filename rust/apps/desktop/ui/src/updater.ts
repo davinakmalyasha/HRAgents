@@ -1,3 +1,5 @@
+// Every green push to main publishes a signed patch release from the latest
+// GitHub release; installed apps read that channel automatically.
 import { useSyncExternalStore } from "react";
 import { errorMessage } from "./components/ui";
 import { isDesktop } from "./api";
