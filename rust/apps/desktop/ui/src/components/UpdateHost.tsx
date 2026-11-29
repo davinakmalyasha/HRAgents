@@ -32,7 +32,10 @@ export function UpdateHost() {
   const autoTried = useRef<string | null>(null);
 
   const setupRequired = info.data?.setup_required ?? true;
-  const sessionSettled = session.isFetched && !session.isError;
+  // A login screen has no session and may report E_UNAUTHENTICATED. That is
+  // the safest moment to install: the database is closed. Only wait while the
+  // first session probe is still in flight.
+  const sessionSettled = !session.isLoading;
   const unlocked = Boolean(session.data && !session.data.locked);
   const hasUpdate =
     update.phase === "available" ||
