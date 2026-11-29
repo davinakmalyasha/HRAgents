@@ -89,7 +89,18 @@ GitHub release page; every release after that is automatic.
   check resolves to "up to date" rather than an error.
 - The release workflow builds the NSIS installer with the minisign key from
   Actions secrets and uploads the `.exe`, `.sig`, and `latest.json`.
-- A live cross-version install drill (install vN, publish vN+1, observe the
-  update install on next launch) is recorded here after the first signed
-  release exists. Until then, the plugin wiring and manifest are proven, but
-  the full network update is not claimed.
+- **Live cross-version drill (2026-11-29/30):**
+  - Installed the signed `0.1.2` NSIS build on this host.
+  - A green push to `main` published `0.1.3` through `desktop` → `release-desktop`.
+    The installed `0.1.2` showed "Downloading v0.1.3"; the manual install
+    restarted into `0.1.3` with the same company and payroll data.
+  - `0.1.3` → `0.1.4` and `0.1.4` → `0.1.5` were exercised through the real
+    GitHub release channel, including signature verification and restart.
+  - `0.1.5` → `0.1.6` was left to the **automatic** path: at the sign-in screen
+    the app downloaded the release, displayed "Installing v0.1.6", restarted
+    itself, and reported `app_info.version = 0.1.6` with the Nusantara Kopi
+    Sejahtera data intact.
+- The release version is stamped into `rust/Cargo.toml` and the Tauri config
+  before the build, so the running app, the bundle, and `latest.json` all agree.
+- The first updater-enabled build still needs one manual install; after that the
+  channel is hands-off.

@@ -86,7 +86,10 @@ At a glance:
 
 - **Proven:** deterministic scoring and payroll parity against the frozen Python
   oracle, encrypted database open/rekey/recovery, document encryption, audit
-  chain, import slices, 1,000-line payroll computation, and service-level E2E.
+  chain, import slices, 1,000-line payroll computation, service-level E2E, and
+  a packaged HR role-play from setup through signed payroll. Signed automatic
+  updates were exercised live from v0.1.5 to v0.1.6 at the sign-in screen, with
+  the database and company data intact.
 - **Partial:** the external accountant attestation for demo/operator statutory
   tables and final-tax treatment, native-speaker review, full CDP E2E on an
   interactive clean VM, and some growth/report polish remain incomplete.
