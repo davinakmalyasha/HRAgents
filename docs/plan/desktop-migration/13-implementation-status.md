@@ -68,7 +68,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Leave calendar | **Yes** — month grid with holidays, working days, approved/pending requests, and half-day markers | `leave_calendar`, `People.tsx` |
 | Deadline notifications | **Yes** — deterministic reminders persisted and deduplicated, bell/unread count, read/dismiss; scheduler refreshes them | migration `15`, `notifications`, `App.tsx`, `scheduler.rs` |
 | Local logs + diagnostic bundle | **Yes** — rolling protected log, panic hook, JSON bundle with versions/counts/audit head and an operator-reviewable log tail | `core/logging.rs`, `export_diagnostics` |
-| Packaged WebView2 smoke | **Host CDP pass; clean Windows CI smoke pass** — the embedded release did setup → recovery key → Today → Hire → lock/unlock via Playwright CDP on this host. The clean `packaged-smoke` job passes the encrypted HR journey and a packaged launch/log check on `windows-latest`; WebView2 CDP cannot attach in the hosted session, so full packaged CDP E2E remains host/self-hosted evidence | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs`, `desktop.yml` |
+| Packaged WebView2 smoke | **Host CDP pass; clean Windows CI smoke pass** — the clean-built MSVC release did setup → recovery key → Hire → review gate → packet export → table verify → named review → Bahasa switch → lock/unlock via Playwright CDP on this host. The clean `packaged-smoke` job passes the encrypted HR journey and a packaged launch/log check on `windows-latest`; WebView2 CDP cannot attach in the hosted session, so the full CDP journey remains host/self-hosted evidence | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs`, `desktop.yml` |
 | Audit truncation anchor | **Yes** — HMAC-keyed sidecar + Windows Credential Manager, verified at login/scheduler, reset on restore/rotation; repair and explicit re-anchor are audited | `store/audit_anchor.rs`, `audit_anchor_status` |
 | Recovery operator enrollment | **Yes** — a recovery-key holder can enroll a new operator when the old account is lost; audited before login | `enroll_operator_after_recovery`, Recovery |
 | Statutory rate table entry + reauth verification | **Yes**; demo rows are unverified | `RateTablesModal`, `upsert_rate_table`, `verify_rate_table` |
@@ -328,9 +328,11 @@ codes and parameters round-trip tested through notification persistence.
 Phase F evidence: clean Windows run
 [46250847982](https://github.com/davinakmalyasha/HRAgents/actions/runs/46250847982)
 at `67f145a` passes Rust, SQLCipher, UI, parity, encrypted HR journey, and
-packaged launch/log smoke. Host packaged CDP E2E passes separately. The preview
-E2E now records an accountant review through the real modal, and the employee
-retention modal is exercised for blockers and residual-PII disclosure.
+packaged launch/log smoke. The clean-built MSVC binary also passed the expanded
+packaged CDP journey on this host: review gate, packet export, table verify,
+named review, Bahasa switch, and lock/unlock. The preview E2E records an
+accountant review through the real modal, and the employee retention modal is
+exercised for blockers and residual-PII disclosure.
 
 Remaining high-priority work is listed in §7 and §3.
 
