@@ -10,4 +10,6 @@ export default defineConfig({
   expect: { timeout: 20_000 },
   fullyParallel: false,
   workers: 1,
+  trace: "retain-on-failure",
+  screenshot: "only-on-failure",
 });

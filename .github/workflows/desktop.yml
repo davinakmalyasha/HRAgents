@@ -88,6 +88,46 @@ jobs:
       - run: npm run test:e2e
       - run: npm run a11y
 
+  packaged-ui:
+    name: Packaged WebView2 E2E (clean Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: rust/apps/desktop/ui/package-lock.json
+      - name: UI install
+        run: npm ci
+        working-directory: rust/apps/desktop/ui
+      - name: Build embedded release
+        run: npx --yes @tauri-apps/cli@2.13.0 build --no-bundle
+        working-directory: rust/apps/desktop
+      - name: Packaged app journey
+        run: npm run test:e2e:app
+        working-directory: rust/apps/desktop/ui
+        env:
+          HRAGENTS_APP_EXE: ${{ github.workspace }}/rust/target/release/hragents-desktop.exe
+          HRAGENTS_E2E_DATA_DIR: ${{ github.workspace }}/e2e-data
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-e2e-failure
+          path: |
+            rust/apps/desktop/ui/playwright-report
+            rust/apps/desktop/ui/test-results
+            e2e-data
+          if-no-files-found: ignore
+
   parity:
     name: Parity fixtures frozen
     runs-on: ubuntu-latest

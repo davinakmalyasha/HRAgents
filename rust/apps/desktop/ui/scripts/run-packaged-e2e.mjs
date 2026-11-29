@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -22,7 +22,10 @@ if (!executable) {
   process.exit(2);
 }
 
-const dataDir = mkdtempSync(path.join(tmpdir(), "hragents-packaged-e2e-"));
+const dataDir = process.env.HRAGENTS_E2E_DATA_DIR
+  ? path.resolve(process.env.HRAGENTS_E2E_DATA_DIR)
+  : mkdtempSync(path.join(tmpdir(), "hragents-packaged-e2e-"));
+mkdirSync(dataDir, { recursive: true });
 const child = spawn(executable, [], {
   env: {
     ...process.env,

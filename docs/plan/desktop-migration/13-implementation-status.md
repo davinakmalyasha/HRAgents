@@ -68,7 +68,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Leave calendar | **Yes** — month grid with holidays, working days, approved/pending requests, and half-day markers | `leave_calendar`, `People.tsx` |
 | Deadline notifications | **Yes** — deterministic reminders persisted and deduplicated, bell/unread count, read/dismiss; scheduler refreshes them | migration `15`, `notifications`, `App.tsx`, `scheduler.rs` |
 | Local logs + diagnostic bundle | **Yes** — rolling protected log, panic hook, JSON bundle with versions/counts/audit head and an operator-reviewable log tail | `core/logging.rs`, `export_diagnostics` |
-| Packaged WebView2 smoke | **Yes** — the embedded-asset release binary, WebView2, encrypted DB, setup, recovery-key screen, Hire, lock, and unlock ran through Playwright CDP with no dev server | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs` |
+| Packaged WebView2 smoke | **Yes locally; clean-runner job added** — embedded release, WebView2, encrypted DB, setup, recovery key, Hire, lock/unlock via Playwright CDP; `packaged-ui` builds and runs it on `windows-latest` with failure artifacts. The CI result is still pending | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs`, `desktop.yml` |
 | Audit truncation anchor | **Yes** — HMAC-keyed sidecar + Windows Credential Manager, verified at login/scheduler, reset on restore/rotation; repair and explicit re-anchor are audited | `store/audit_anchor.rs`, `audit_anchor_status` |
 | Recovery operator enrollment | **Yes** — a recovery-key holder can enroll a new operator when the old account is lost; audited before login | `enroll_operator_after_recovery`, Recovery |
 | Statutory rate table entry + reauth verification | **Yes**; demo rows are unverified | `RateTablesModal`, `upsert_rate_table`, `verify_rate_table` |
@@ -139,8 +139,9 @@ Known residual gaps:
   untranslated text; `i18n:record-review` records a named reviewer and hash. A
   native-speaker review is still pending.
 - The packaged WebView2 smoke passes on this host (`npm run test:e2e:app`)
-  against the embedded-asset build; a clean Windows profile still needs a
-  recorded run.
+  against the embedded-asset build. The `packaged-ui` CI job now performs the
+  same run on a clean `windows-latest` VM; its first recorded result is pending
+  until the branch is pushed.
 - Domain writes and their audit receipts now commit together. File exports and
   post-commit blob deletion are acknowledged separately; blob deletion is
   queued in the same transaction and retried on the next unlock.
@@ -333,6 +334,6 @@ Remaining high-priority work is listed in §7 and §3.
    gate and review packet exist; the human attestation is still pending.
 2. Native-speaker review of the 1,318-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.
-3. Run the packaged WebView2 E2E on a clean Windows profile and add it to the
-   release gate; the harness now exists.
+3. Push the branch and record the `packaged-ui` clean-Windows CI result; the
+   job is wired and locally rehearsed, but the runner result is the proof.
 4. Message templates and the richer offer-terms dialog.
