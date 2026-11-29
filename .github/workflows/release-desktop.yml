@@ -67,7 +67,16 @@ jobs:
       - name: Write release config
         shell: bash
         run: |
-          node -e "require('fs').writeFileSync(process.env.GITHUB_WORKSPACE + '/release-config.json', JSON.stringify({ version: process.env.RELEASE_VERSION }))"
+          node - <<'NODE'
+          const fs = require("fs");
+          const version = process.env.RELEASE_VERSION;
+          const manifest = `${process.env.GITHUB_WORKSPACE}/rust/Cargo.toml`;
+          let text = fs.readFileSync(manifest, "utf8");
+          text = text.replace(/(\[workspace\.package\][\s\S]*?version = ")[^"]+(")/, `$1${version}$2`);
+          fs.writeFileSync(manifest, text);
+          fs.writeFileSync(`${process.env.GITHUB_WORKSPACE}/release-config.json`, JSON.stringify({ version }));
+          NODE
+          grep -n '^version' rust/Cargo.toml
           cat "$GITHUB_WORKSPACE/release-config.json"
 
       - name: Build and publish signed NSIS release
