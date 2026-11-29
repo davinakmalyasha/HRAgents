@@ -25,7 +25,7 @@ jobs:
       run:
         working-directory: rust
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.99.1
@@ -51,7 +51,7 @@ jobs:
       run:
         working-directory: rust
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.99.1
@@ -69,8 +69,8 @@ jobs:
       run:
         working-directory: rust/apps/desktop/ui
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "26"
           cache: npm
@@ -81,7 +81,7 @@ jobs:
       - run: npm run i18n:verify
       - run: npm run check:tokens
       - run: npm test
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('rust/apps/desktop/ui/package-lock.json') }}
@@ -97,14 +97,14 @@ jobs:
       run:
         working-directory: rust
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "26"
           cache: npm
@@ -139,7 +139,7 @@ jobs:
           Stop-Process -Id $process.Id -Force
           Write-Output "packaged app started and logged on the clean runner"
       - name: Upload release binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hragents-windows-release
           path: |
@@ -148,7 +148,7 @@ jobs:
           if-no-files-found: warn
       - name: Upload smoke log on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: packaged-smoke-failure
           path: ${{ runner.temp }}/hragents-clean-vm-smoke
@@ -158,7 +158,7 @@ jobs:
     name: Parity fixtures frozen
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Post-cut: the Python oracle is deleted, so fixtures cannot regenerate.
       # The corpus is frozen (parity/FROZEN.md, bytes pinned LF by
       # .gitattributes); the Rust parity suites consume these files and fail
