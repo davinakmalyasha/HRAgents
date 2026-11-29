@@ -32,7 +32,13 @@ const child = spawn(executable, [], {
     ...process.env,
     HRAGENTS_DATA_DIR: dataDir,
     HRAGENTS_CDP_URL: `http://127.0.0.1:${port}`,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
+      `--remote-debugging-port=${port}`,
+      "--remote-debugging-address=127.0.0.1",
+      "--remote-allow-origins=*",
+      "--no-sandbox",
+      "--disable-gpu",
+    ].join(" "),
   },
   stdio: ["ignore", appLog, appLog],
 });
