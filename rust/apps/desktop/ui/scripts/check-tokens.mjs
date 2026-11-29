@@ -1,16 +1,16 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("../src", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const root = fileURLToPath(new URL("../src", import.meta.url));
 const failures = [];
 
 function walk(dir) {
-  for (const entry of readdirSync(dir)) {
-    const path = join(dir, entry);
-    const stat = statSync(path);
-    if (stat.isDirectory()) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
       walk(path);
-    } else if (/\.(ts|tsx|css)$/.test(entry)) {
+    } else if (/\.(ts|tsx|css)$/.test(entry.name)) {
       const rel = relative(root, path).replaceAll("\\", "/");
       if (rel === "theme.css") continue;
       const text = readFileSync(path, "utf8");
