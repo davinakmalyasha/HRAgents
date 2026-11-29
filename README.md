@@ -88,8 +88,9 @@ At a glance:
   oracle, encrypted database open/rekey/recovery, document encryption, audit
   chain, import slices, 1,000-line payroll computation, and service-level E2E.
 - **Partial:** the external accountant attestation for demo/operator statutory
-  tables and final-tax treatment, some growth/report polish, and receipt
-  atomicity remain incomplete. Hash-bound review gates and review packets exist.
+  tables and final-tax treatment, native-speaker review, clean-VM proof, and
+  some growth/report polish remain incomplete. Hash-bound review gates, atomic
+  domain receipts, employee archive/anonymize, and two-slot audit anchoring exist.
   Encrypted CV extraction, batch consent/scoring, CSV employee/attendance
   import, offer-letter attestation, per-line payroll inputs, loans, annual
   1721-A1 review, leave calendar, notifications,

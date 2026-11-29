@@ -11,7 +11,9 @@ use hragents_core::audit::{AuditActor, AuditChain, AuditEntry, AuditVerification
 use hragents_core::auth::Operator;
 use hragents_core::calendar::PublicHoliday;
 use hragents_core::compensation::Compensation;
-use hragents_core::compliance::{ConsentPurpose, ConsentRecord, ConsentState, SubjectType};
+use hragents_core::compliance::{
+    ConsentPurpose, ConsentRecord, ConsentState, EmployeeArchiveRecord, SubjectType,
+};
 use hragents_core::documents::{DocumentRequest, DocumentRequestStatus};
 use hragents_core::error::DomainError;
 use hragents_core::growth::{
@@ -45,6 +47,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod archive_crypto;
 pub mod audit_anchor;
 pub mod document_crypto;
 pub mod keyfile;
@@ -642,6 +645,29 @@ impl StoreTx<'_> {
 
     pub fn save_statutory_review(&mut self, review: &StatutoryReview) -> StoreResult<()> {
         save_statutory_review_on(self.conn, review)
+    }
+
+    pub fn save_offboarding_plan(&mut self, plan: &OffboardingPlan) -> StoreResult<()> {
+        save_offboarding_plan_on(self.conn, plan)
+    }
+
+    pub fn save_retention_policy(
+        &mut self,
+        policy: &hragents_core::compliance::RetentionPolicy,
+    ) -> StoreResult<()> {
+        save_retention_policy_on(self.conn, policy)
+    }
+
+    pub fn save_employee_archive(&mut self, archive: &EmployeeArchiveRecord) -> StoreResult<()> {
+        save_employee_archive_on(self.conn, archive)
+    }
+
+    pub fn anonymize_employee(
+        &mut self,
+        employee_id: EmployeeId,
+        now: UtcInstant,
+    ) -> StoreResult<()> {
+        anonymize_employee_on(self.conn, employee_id, now)
     }
 
     pub fn set_setting(
@@ -4527,47 +4553,7 @@ impl Store {
     // ------------------------------------------------------------------
 
     pub fn save_offboarding_plan(&mut self, plan: &OffboardingPlan) -> StoreResult<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO offboarding_plans
-             (id, employee_id, status, last_day, final_pay_run_id, created_at, completed_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)
-             ON CONFLICT(id) DO UPDATE SET status=excluded.status, last_day=excluded.last_day,
-                final_pay_run_id=excluded.final_pay_run_id, completed_at=excluded.completed_at",
-            params![
-                plan.id.to_string(),
-                plan.employee_id.to_string(),
-                offboarding_status(plan.status),
-                plan.last_day.to_string(),
-                plan.final_pay_run_id.map(|id| id.to_string()),
-                plan.created_at.millis(),
-                plan.completed_at.map(|instant| instant.millis()),
-            ],
-        )?;
-        for (position, step) in plan.steps.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO offboarding_steps
-                 (plan_id, step_key, title, owner, status, completed_at, notes, position)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-                 ON CONFLICT(plan_id, step_key) DO UPDATE SET title=excluded.title,
-                    owner=excluded.owner, status=excluded.status, completed_at=excluded.completed_at,
-                    notes=excluded.notes, position=excluded.position",
-                params![
-                    plan.id.to_string(),
-                    step.key,
-                    step.title,
-                    step.owner,
-                    offboarding_step_status(step.status),
-                    step.completed_at.map(|instant| instant.millis()),
-                    step.notes,
-                    position as i64,
-                ],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+        save_offboarding_plan_on(&self.conn, plan)
     }
 
     pub fn offboarding_plan_for(
@@ -5049,28 +5035,41 @@ impl Store {
         &mut self,
         policy: &hragents_core::compliance::RetentionPolicy,
     ) -> StoreResult<()> {
-        use hragents_core::compliance::RetentionAction;
-        let action = match policy.action {
-            RetentionAction::Purge => "purge",
-            RetentionAction::Anonymize => "anonymize",
-            RetentionAction::Archive => "archive",
-        };
-        self.conn.execute(
-            "INSERT INTO retention_policies (id, record_type, retention_months, action, legal_basis, active)
-             VALUES (?1,?2,?3,?4,?5,?6)
-             ON CONFLICT(id) DO UPDATE SET record_type=excluded.record_type,
-                retention_months=excluded.retention_months, action=excluded.action,
-                legal_basis=excluded.legal_basis, active=excluded.active",
-            params![
-                policy.id,
-                policy.record_type,
-                policy.retention_months,
-                action,
-                policy.legal_basis,
-                i64::from(policy.active),
-            ],
+        save_retention_policy_on(&self.conn, policy)
+    }
+
+    pub fn save_employee_archive(&mut self, archive: &EmployeeArchiveRecord) -> StoreResult<()> {
+        save_employee_archive_on(&self.conn, archive)
+    }
+
+    pub fn list_employee_archives(
+        &self,
+        employee_id: &str,
+    ) -> StoreResult<Vec<EmployeeArchiveRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, archive_name, archive_sha256, format_version, created_at, operator_id
+               FROM employee_archives WHERE employee_id = ?1 ORDER BY created_at DESC",
         )?;
-        Ok(())
+        let rows = statement.query_map(params![employee_id], |row| {
+            let operator_id = row.get::<_, String>(6)?;
+            let operator_id = operator_id.parse::<OperatorId>().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(StoreError::Corrupt(error.to_string())),
+                )
+            })?;
+            Ok(EmployeeArchiveRecord {
+                id: row.get(0)?,
+                employee_id: row.get(1)?,
+                archive_name: row.get(2)?,
+                archive_sha256: row.get(3)?,
+                format_version: row.get(4)?,
+                created_at: instant(row.get(5)?)?,
+                operator_id,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn list_retention_policies(
@@ -6498,18 +6497,139 @@ fn execute_erasure_on(
         }
         SubjectType::Employee => {
             // Employees keep their row (payroll history is statutory), but
-            // contact and identity details are cleared.
-            conn.execute(
-                "UPDATE employees SET email = NULL, phone = NULL, preferred_name = NULL,
-                 birth_date = NULL, npwp = NULL, bank_name = NULL, bank_account = NULL,
-                 bpjs_kesehatan_no = NULL, bpjs_ketenagakerjaan_no = NULL,
-                 updated_at = ?1 WHERE id = ?2",
-                params![now.millis(), request.subject_id],
-            )?;
+            // direct identity and contact details are cleared.
+            let employee_id: EmployeeId = request
+                .subject_id
+                .parse()
+                .map_err(|_| StoreError::Corrupt("invalid employee id".into()))?;
+            anonymize_employee_on(conn, employee_id, now)?;
         }
     }
     save_erasure_request_on(conn, request)?;
     Ok(plan)
+}
+
+fn save_employee_archive_on(conn: &Connection, archive: &EmployeeArchiveRecord) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO employee_archives
+         (id, employee_id, archive_name, archive_sha256, format_version, created_at, operator_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            archive.id,
+            archive.employee_id,
+            archive.archive_name,
+            archive.archive_sha256,
+            archive.format_version,
+            archive.created_at.millis(),
+            archive.operator_id.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn save_retention_policy_on(
+    conn: &Connection,
+    policy: &hragents_core::compliance::RetentionPolicy,
+) -> StoreResult<()> {
+    use hragents_core::compliance::RetentionAction;
+    let action = match policy.action {
+        RetentionAction::Purge => "purge",
+        RetentionAction::Anonymize => "anonymize",
+        RetentionAction::Archive => "archive",
+    };
+    conn.execute(
+        "INSERT INTO retention_policies (id, record_type, retention_months, action, legal_basis, active)
+         VALUES (?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(id) DO UPDATE SET record_type=excluded.record_type,
+            retention_months=excluded.retention_months, action=excluded.action,
+            legal_basis=excluded.legal_basis, active=excluded.active",
+        params![
+            policy.id,
+            policy.record_type,
+            policy.retention_months,
+            action,
+            policy.legal_basis,
+            i64::from(policy.active),
+        ],
+    )?;
+    Ok(())
+}
+
+fn save_offboarding_plan_on(conn: &Connection, plan: &OffboardingPlan) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO offboarding_plans
+         (id, employee_id, status, last_day, final_pay_run_id, created_at, completed_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(id) DO UPDATE SET status=excluded.status, last_day=excluded.last_day,
+            final_pay_run_id=excluded.final_pay_run_id, completed_at=excluded.completed_at",
+        params![
+            plan.id.to_string(),
+            plan.employee_id.to_string(),
+            offboarding_status(plan.status),
+            plan.last_day.to_string(),
+            plan.final_pay_run_id.map(|id| id.to_string()),
+            plan.created_at.millis(),
+            plan.completed_at.map(|instant| instant.millis()),
+        ],
+    )?;
+    for (position, step) in plan.steps.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO offboarding_steps
+             (plan_id, step_key, title, owner, status, completed_at, notes, position)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(plan_id, step_key) DO UPDATE SET title=excluded.title,
+                owner=excluded.owner, status=excluded.status, completed_at=excluded.completed_at,
+                notes=excluded.notes, position=excluded.position",
+            params![
+                plan.id.to_string(),
+                step.key,
+                step.title,
+                step.owner,
+                offboarding_step_status(step.status),
+                step.completed_at.map(|instant| instant.millis()),
+                step.notes,
+                position as i64,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn anonymize_employee_on(
+    conn: &Connection,
+    employee_id: EmployeeId,
+    now: UtcInstant,
+) -> StoreResult<()> {
+    let changed = conn.execute(
+        "UPDATE employees
+            SET full_name = 'Anonymized employee ' || substr(id, 1, 8),
+                preferred_name = NULL,
+                email = NULL,
+                phone = NULL,
+                manager_id = NULL,
+                birth_date = NULL,
+                npwp = NULL,
+                bank_name = NULL,
+                bank_account = NULL,
+                bpjs_kesehatan_no = NULL,
+                bpjs_ketenagakerjaan_no = NULL,
+                status = 'exited',
+                updated_at = ?1,
+                version = version + 1
+          WHERE id = ?2",
+        params![now.millis(), employee_id.to_string()],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound {
+            entity: "employee",
+            id: employee_id.to_string(),
+        });
+    }
+    conn.execute(
+        "DELETE FROM documents WHERE owner_type = 'employee' AND owner_id = ?1",
+        params![employee_id.to_string()],
+    )?;
+    Ok(())
 }
 
 fn save_employee_on(conn: &Connection, employee: &Employee) -> StoreResult<()> {

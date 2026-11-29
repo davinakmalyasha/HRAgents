@@ -120,6 +120,17 @@ pub struct RetentionPolicy {
     pub active: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EmployeeArchiveRecord {
+    pub id: String,
+    pub employee_id: String,
+    pub archive_name: String,
+    pub archive_sha256: String,
+    pub format_version: String,
+    pub created_at: UtcInstant,
+    pub operator_id: OperatorId,
+}
+
 impl RetentionPolicy {
     pub fn due_on(&self, record_created: BusinessDate) -> BusinessDate {
         // Month-end-safe: clamp to the last day of the target month.

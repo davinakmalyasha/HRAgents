@@ -789,6 +789,61 @@ export interface RetentionDueItem {
   blocked_by_hold: boolean;
 }
 
+export interface EmployeeArchiveRecord {
+  id: string;
+  employee_id: string;
+  archive_name: string;
+  archive_sha256: string;
+  format_version: string;
+  created_at: string;
+  operator_id: string;
+}
+
+export interface EmployeeRetentionPreview {
+  employee_id: string;
+  employee_no: string;
+  employee_name: string;
+  end_date: string | null;
+  eligible: boolean;
+  block_reasons: string[];
+  documents: number;
+  payroll_runs: number;
+  audit_entries: number;
+  residual_pii: string[];
+}
+
+export interface AnonymizeEmployeeInput {
+  employee_id: string;
+  confirmation: string;
+  reason: string;
+}
+
+export interface ArchiveEmployeeInput {
+  employee_id: string;
+  path: string;
+  passphrase: string;
+  passphrase_confirmation: string;
+  confirmation: string;
+  reason: string;
+}
+
+export interface EmployeeRetentionResult {
+  employee: Employee;
+  archive: EmployeeArchiveRecord | null;
+  documents_queued: number;
+  residual_pii: string[];
+}
+
+export interface EmployeeArchiveVerification {
+  employee_id: string;
+  employee_name: string;
+  created_at: string;
+  documents: number;
+  payroll_runs: number;
+  audit_entries: number;
+  manifest_hash: string;
+}
+
 export type ErasureStatus = "pending" | "approved" | "rejected" | "completed" | "cancelled";
 
 export interface ErasureRequest {

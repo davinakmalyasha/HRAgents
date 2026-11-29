@@ -7,6 +7,9 @@ import type {
   AuditVerification,
   Candidate,
   Employee,
+  EmployeeArchiveRecord,
+  EmployeeRetentionPreview,
+  EmployeeRetentionResult,
   Evaluation,
   EvaluationView,
   Job,
@@ -456,6 +459,7 @@ const state: MockState = {
   feedback: [],
   retentionPolicies: [
     { id: "retention-candidate", record_type: "candidate", retention_months: 24, action: "purge", legal_basis: "consent", active: true },
+    { id: "retention-employee_contact", record_type: "employee_contact", retention_months: 84, action: "anonymize", legal_basis: "statutory", active: true },
     { id: "retention-payroll_run", record_type: "payroll_run", retention_months: 120, action: "archive", legal_basis: "statutory", active: true },
   ],
   retentionHolds: [],
@@ -1859,8 +1863,99 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
             (hold) => hold.subject_id === candidate.id,
           ),
         }));
+      const employee = state.employees[0];
+      const employeePolicy = state.retentionPolicies.find((item) => item.record_type === "employee_contact");
+      if (employee && employeePolicy) {
+        items.push({
+          record_type: "employee_contact",
+          subject_type: "employee",
+          subject_id: employee.id,
+          subject_name: employee.full_name,
+          record_created: employee.hire_date,
+          due_on: today,
+          action: employeePolicy.action,
+          blocked_by_hold: state.retentionHolds.some((hold) => hold.subject_id === employee.id),
+        });
+      }
       return items as T;
     }
+    case "employee_retention_preview": {
+      requireSession();
+      const employee = state.employees.find((item) => item.id === String(args.employee_id));
+      if (!employee) throw { code: "E_NOT_FOUND", message: "Employee not found" };
+      const held = state.retentionHolds.some((hold) => hold.subject_id === employee.id);
+      const eligible = employee.status === "exited" && !held;
+      const blockReasons = [
+        ...(employee.status === "exited" ? [] : ["Employee is not exited"]),
+        ...(held ? ["Retention hold active"] : []),
+      ];
+      return {
+        employee_id: employee.id,
+        employee_no: employee.employee_no,
+        employee_name: employee.full_name,
+        end_date: employee.end_date,
+        eligible,
+        block_reasons: blockReasons,
+        documents: 1,
+        payroll_runs: 1,
+        audit_entries: 3,
+        residual_pii: [
+          "Signed payroll snapshots retain the employee name and amounts.",
+          "The append-only audit chain may retain names in historical payloads.",
+        ],
+      } as EmployeeRetentionPreview as T;
+    }
+    case "anonymize_employee":
+    case "archive_and_anonymize_employee": {
+      requireSession();
+      const input = args.input as { employee_id: string; confirmation: string; reason: string };
+      const employee = state.employees.find((item) => item.id === input.employee_id);
+      if (!employee) throw { code: "E_NOT_FOUND", message: "Employee not found" };
+      if (input.confirmation !== employee.employee_no) throw { code: "E_RETENTION_CONFIRMATION", message: "Employee number mismatch" };
+      employee.full_name = `Anonymized employee ${employee.id.slice(0, 8)}`;
+      employee.preferred_name = null;
+      employee.email = null;
+      employee.phone = null;
+      employee.birth_date = null;
+      employee.npwp = null;
+      employee.bank_name = null;
+      employee.bank_account = null;
+      employee.bpjs_kesehatan_no = null;
+      employee.bpjs_ketenagakerjaan_no = null;
+      employee.status = "exited";
+      const isArchive = typeof (args.input as { path?: unknown }).path === "string";
+      const archive: EmployeeArchiveRecord | null = isArchive
+        ? {
+            id: uuid(),
+            employee_id: employee.id,
+            archive_name: "employee.hrarchive",
+            archive_sha256: "0".repeat(64),
+            format_version: "hragents.employee-archive.v1",
+            created_at: now(),
+            operator_id: "mock-operator",
+          }
+        : null;
+      return {
+        employee,
+        archive,
+        documents_queued: 1,
+        residual_pii: ["Signed payroll and audit history are retained."],
+      } as EmployeeRetentionResult as T;
+    }
+    case "employee_archives":
+      requireSession();
+      return [] as T;
+    case "verify_employee_archive":
+      requireSession();
+      return {
+        employee_id: "E-mock",
+        employee_name: "Archived employee",
+        created_at: now(),
+        documents: 1,
+        payroll_runs: 1,
+        audit_entries: 3,
+        manifest_hash: "0".repeat(64),
+      } as T;
     case "create_erasure_request": {
       requireSession();
       const request: ErasureRequest = {

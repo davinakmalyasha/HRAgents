@@ -40,6 +40,7 @@ mod attendance_reports;
 pub mod backup_set;
 mod batch_stream;
 mod compliance_services;
+mod employee_retention;
 mod growth_services;
 mod hiring_services;
 pub mod import;
@@ -47,6 +48,10 @@ mod offer_letter;
 pub mod scheduler;
 
 pub use compliance_services::RetentionDueItem;
+pub use employee_retention::{
+    AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
+    EmployeeRetentionPreview, EmployeeRetentionResult,
+};
 use rust_xlsxwriter::{Format, Workbook};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -6834,6 +6839,49 @@ mod tests {
         (service, employee)
     }
 
+    fn mark_exited(service: &mut AppService, employee: &Employee, end_date: BusinessDate) {
+        service
+            .update_employee(
+                employee.id,
+                UpdateEmployeeInput {
+                    version: employee.version,
+                    employee_no: employee.employee_no.clone(),
+                    full_name: employee.full_name.clone(),
+                    preferred_name: employee.preferred_name.clone(),
+                    email: employee.email.clone(),
+                    phone: employee.phone.clone(),
+                    job_title: employee.job_title.clone(),
+                    org_unit: employee.org_unit.clone(),
+                    manager_id: employee.manager_id.map(|id| id.to_string()),
+                    status: "exited".into(),
+                    hire_date: employee.hire_date,
+                    end_date: Some(end_date),
+                    birth_date: employee.birth_date,
+                    ptkp_status: employee.ptkp_status.clone(),
+                    dependents: employee.dependents,
+                    jkk_risk_class: employee.jkk_risk_class,
+                    npwp: employee.npwp.clone(),
+                    bank_name: employee.bank_name.clone(),
+                    bank_account: employee.bank_account.clone(),
+                    bpjs_kesehatan_no: employee.bpjs_kesehatan_no.clone(),
+                    bpjs_ketenagakerjaan_no: employee.bpjs_ketenagakerjaan_no.clone(),
+                },
+            )
+            .unwrap();
+    }
+
+    fn due_employee_policy(service: &mut AppService) {
+        service.seed_retention_policies().unwrap();
+        let mut policy = service
+            .list_retention_policies()
+            .unwrap()
+            .into_iter()
+            .find(|policy| policy.record_type == "employee_contact")
+            .unwrap();
+        policy.retention_months = 0;
+        service.store_mut().save_retention_policy(&policy).unwrap();
+    }
+
     fn employee_input() -> CreateEmployeeInput {
         CreateEmployeeInput {
             employee_no: "E-001".into(),
@@ -9280,6 +9328,345 @@ mod tests {
         let closed = service.close_breach(&breach.id).unwrap();
         assert_eq!(format!("{:?}", closed.status), "Closed");
         assert_eq!(service.list_breaches().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn employee_retention_blocks_holds_and_unresolved_payroll() {
+        let (mut service, employee) = payroll_fixture();
+        due_employee_policy(&mut service);
+        let period = BusinessDate::parse("2026-01-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        let run = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        mark_exited(
+            &mut service,
+            &employee,
+            BusinessDate::parse("2026-01-31").unwrap(),
+        );
+        service
+            .create_retention_hold(
+                hragents_core::compliance::SubjectType::Employee,
+                &employee.id.to_string(),
+                "tax audit hold",
+                None,
+            )
+            .unwrap();
+        let preview = service.employee_retention_preview(employee.id).unwrap();
+        assert!(!preview.eligible);
+        assert!(
+            preview
+                .block_reasons
+                .iter()
+                .any(|reason| reason.contains("hold"))
+        );
+        assert!(
+            preview
+                .block_reasons
+                .iter()
+                .any(|reason| reason.contains("payroll"))
+        );
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service
+            .anonymize_employee(AnonymizeEmployeeInput {
+                employee_id: employee.id,
+                confirmation: employee.employee_no.clone(),
+                reason: "retention test".into(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), "E_EMPLOYEE_RETENTION_BLOCKED");
+
+        let mut cancelled = service.store().payroll_run(run.run.id).unwrap();
+        cancelled.status = hragents_core::payroll::RunStatus::Cancelled;
+        service.store_mut().save_payroll_run(&cancelled).unwrap();
+        let hold = service.list_retention_holds().unwrap().remove(0);
+        service.release_retention_hold(&hold.id).unwrap();
+        assert!(
+            service
+                .employee_retention_preview(employee.id)
+                .unwrap()
+                .eligible
+        );
+        service.reauth("correct horse battery staple").unwrap();
+        let result = service
+            .anonymize_employee(AnonymizeEmployeeInput {
+                employee_id: employee.id,
+                confirmation: employee.employee_no.clone(),
+                reason: "retention test".into(),
+            })
+            .unwrap();
+        assert!(
+            result
+                .employee
+                .full_name
+                .starts_with("Anonymized employee ")
+        );
+        assert!(result.employee.email.is_none());
+        assert!(result.employee.bank_account.is_none());
+        assert!(result.archive.is_none());
+    }
+
+    #[test]
+    fn archive_and_anonymize_preserves_payroll_audit_and_encrypted_evidence() {
+        let (mut service, employee) = payroll_fixture();
+        due_employee_policy(&mut service);
+        let period = BusinessDate::parse("2026-01-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        let run = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(run.run.id).unwrap();
+        let document = service
+            .upload_document(
+                DocumentOwnerType::Employee,
+                &employee.id.to_string(),
+                "identity.txt",
+                "text/plain",
+                b"Ayu Lestari identity evidence".to_vec(),
+            )
+            .unwrap();
+        let document_path = service.store().document_path(document.id).unwrap();
+        let audit_before = service.audit_verify().unwrap().entries;
+        mark_exited(
+            &mut service,
+            &employee,
+            BusinessDate::parse("2026-01-31").unwrap(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("ayu.hrarchive");
+        service.reauth("correct horse battery staple").unwrap();
+        let result = service
+            .archive_and_anonymize_employee(ArchiveEmployeeInput {
+                employee_id: employee.id,
+                path: archive_path.display().to_string(),
+                passphrase: "correct horse battery staple".into(),
+                passphrase_confirmation: "correct horse battery staple".into(),
+                confirmation: employee.employee_no.clone(),
+                reason: "statutory retention archive".into(),
+            })
+            .unwrap();
+        assert!(archive_path.is_file());
+        assert!(
+            result
+                .employee
+                .full_name
+                .starts_with("Anonymized employee ")
+        );
+        assert!(result.employee.email.is_none());
+        assert!(result.employee.bank_name.is_none());
+        assert_eq!(result.documents_queued, 1);
+        assert!(!std::path::Path::new(&document_path).exists());
+        assert!(
+            service
+                .store()
+                .list_documents(DocumentOwnerType::Employee, &employee.id.to_string())
+                .unwrap()
+                .is_empty()
+        );
+        let payroll = service.store().payroll_run(run.run.id).unwrap();
+        assert_eq!(payroll.lines[0].employee_name, "Ayu Lestari");
+        assert!(service.audit_verify().unwrap().entries > audit_before);
+        let archives = service.employee_archives(employee.id).unwrap();
+        assert_eq!(archives.len(), 1);
+        assert_eq!(
+            archives[0].archive_sha256,
+            result.archive.as_ref().unwrap().archive_sha256
+        );
+        let verification = service
+            .verify_employee_archive(&archive_path, "correct horse battery staple")
+            .unwrap();
+        assert_eq!(verification.documents, 1);
+        assert_eq!(verification.payroll_runs, 1);
+        assert!(verification.audit_entries > 0);
+        assert!(
+            service
+                .verify_employee_archive(&archive_path, "wrong passphrase")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn retention_sweep_lists_exited_employees_after_the_policy_window() {
+        let mut service = service();
+        service.seed_retention_policies().unwrap();
+        let employee = service.create_employee(employee_input()).unwrap();
+        mark_exited(
+            &mut service,
+            &employee,
+            BusinessDate::parse("2026-01-31").unwrap(),
+        );
+        let due = service
+            .retention_sweep(BusinessDate::parse("2040-01-01").unwrap())
+            .unwrap();
+        assert!(due.iter().any(|item| {
+            item.subject_type == "employee"
+                && item.subject_id == employee.id.to_string()
+                && item.action == "anonymize"
+        }));
+    }
+
+    #[test]
+    fn offboarding_and_policy_seed_roll_back_when_the_receipt_fails() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_retention BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .start_offboarding(employee.id, BusinessDate::parse("2026-12-31").unwrap())
+                .is_err()
+        );
+        assert!(service.offboarding_for(employee.id).unwrap().is_none());
+        assert!(service.seed_retention_policies().is_err());
+        assert!(service.list_retention_policies().unwrap().is_empty());
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_retention;")
+            .unwrap();
+    }
+
+    #[test]
+    fn offer_decline_and_expiry_sweep_are_atomic() {
+        let mut service = service();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let (_, application) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Dimas Pratama".into(),
+                email: Some("dimas@example.com".into()),
+                phone: None,
+                source: "Referral".into(),
+                headline: None,
+                job_id: job.id,
+                consent: ConsentStatus::Granted,
+                document: None,
+            })
+            .unwrap();
+        for stage in ["screening", "review", "interview", "offer"] {
+            service.advance_application(application.id, stage).unwrap();
+        }
+        let offer = service
+            .create_offer(
+                application.id,
+                "Backend Engineer",
+                Some(12_000_000 * 100),
+                Some(BusinessDate::parse("2026-11-01").unwrap()),
+                Some(BusinessDate::parse("2026-12-31").unwrap()),
+            )
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_offer(offer.id).unwrap();
+        service.send_offer(offer.id).unwrap();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_offer BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .decline_offer(offer.id, "declined after audit failure")
+                .is_err()
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                service
+                    .list_offers(Some(application.id))
+                    .unwrap()
+                    .into_iter()
+                    .find(|item| item.id == offer.id)
+                    .unwrap()
+                    .status
+            ),
+            "Sent"
+        );
+        assert!(
+            service
+                .sweep_expired_offers(BusinessDate::parse("2027-01-01").unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                service
+                    .list_offers(Some(application.id))
+                    .unwrap()
+                    .into_iter()
+                    .find(|item| item.id == offer.id)
+                    .unwrap()
+                    .status
+            ),
+            "Sent"
+        );
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_offer;")
+            .unwrap();
+    }
+
+    #[test]
+    fn retention_purge_rolls_back_rows_and_queues_blob_deletion_after_commit() {
+        let mut service = service();
+        service.seed_retention_policies().unwrap();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let (candidate, _) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Eko Saputra".into(),
+                email: None,
+                phone: None,
+                source: "Referral".into(),
+                headline: None,
+                job_id: job.id,
+                consent: ConsentStatus::Granted,
+                document: Some(DocumentInput {
+                    filename: "eko.txt".into(),
+                    mime_type: "text/plain".into(),
+                    bytes: b"candidate evidence".to_vec(),
+                    expires_on: None,
+                    tags: Vec::new(),
+                }),
+            })
+            .unwrap();
+        let document = service
+            .store()
+            .list_documents(DocumentOwnerType::Candidate, &candidate.id.to_string())
+            .unwrap()
+            .remove(0);
+        let document_path = service.store().document_path(document.id).unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .store()
+            .execute_batch(
+                "CREATE TRIGGER audit_abort_purge BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+            )
+            .unwrap();
+        assert!(
+            service
+                .purge_retention_due(BusinessDate::parse("2040-01-01").unwrap())
+                .is_err()
+        );
+        assert!(service.candidate(candidate.id).is_ok());
+        assert!(std::path::Path::new(&document_path).exists());
+        assert!(service.store().pending_effects().unwrap().is_empty());
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_purge;")
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .purge_retention_due(BusinessDate::parse("2040-01-01").unwrap())
+            .unwrap();
+        assert!(service.candidate(candidate.id).is_err());
+        assert!(!std::path::Path::new(&document_path).exists());
+        assert!(service.store().pending_effects().unwrap().is_empty());
     }
 
     #[test]

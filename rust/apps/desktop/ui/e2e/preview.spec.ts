@@ -53,6 +53,16 @@ test("pay review packet and accountant attestation are reachable", async ({ page
   await expect(page.getByLabel("Reference")).toBeVisible();
 });
 
+test("employee retention preview explains residual evidence", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Settings" }).click();
+  await page.getByRole("button", { name: "Review", exact: true }).first().click();
+  await expect(page.getByRole("heading", { name: /Retention review/ })).toBeVisible();
+  await expect(page.getByText(/Signed payroll snapshots retain/)).toBeVisible();
+  await expect(page.getByLabel("Type employee number")).toBeVisible();
+  await expect(page.getByLabel("Archive destination")).toBeVisible();
+});
+
 test("theme and language controls update the shell", async ({ page }) => {
   await page.goto("/");
   await page.locator(".nav-item", { hasText: "Settings" }).click();

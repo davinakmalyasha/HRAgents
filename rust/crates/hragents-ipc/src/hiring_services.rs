@@ -549,15 +549,18 @@ impl AppService {
         self.require_active_pub()?;
         let mut offer = self.offer(id)?;
         offer.decline(reason, now)?;
-        self.store_mut().save_offer(&offer)?;
-        self.append_audit_pub(
+        let subject_id = offer.id.to_string();
+        self.transact_audit(
             "offer.declined",
             "offer",
-            &offer.id.to_string(),
+            &subject_id,
             serde_json::json!({"reason": reason}),
             now,
-        )?;
-        Ok(offer)
+            |tx| {
+                tx.save_offer(&offer)?;
+                Ok(offer.clone())
+            },
+        )
     }
 
     pub fn sweep_expired_offers(&mut self, today: BusinessDate) -> AppResult<usize> {
@@ -566,13 +569,17 @@ impl AppService {
         let mut expired = 0;
         for mut offer in self.store().list_offers(None)? {
             if offer.expire_if_past(today, now) {
-                self.store_mut().save_offer(&offer)?;
-                self.append_audit_pub(
+                let subject_id = offer.id.to_string();
+                self.transact_audit(
                     "offer.expired",
                     "offer",
-                    &offer.id.to_string(),
+                    &subject_id,
                     serde_json::json!({}),
                     now,
+                    |tx| {
+                        tx.save_offer(&offer)?;
+                        Ok(())
+                    },
                 )?;
                 expired += 1;
             }

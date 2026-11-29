@@ -290,15 +290,19 @@ impl AppService {
             Self::default_offboarding_steps(),
             now,
         )?;
-        self.store_mut().save_offboarding_plan(&plan)?;
-        self.append_audit_pub(
+        let subject_id = plan.id.to_string();
+        let employee_label = employee.full_name.clone();
+        self.transact_audit(
             "offboarding.started",
             "offboarding_plan",
-            &plan.id.to_string(),
-            serde_json::json!({"employee": employee.full_name, "last_day": last_day.to_string()}),
+            &subject_id,
+            serde_json::json!({"employee": employee_label, "last_day": last_day.to_string()}),
             now,
-        )?;
-        Ok(plan)
+            |tx| {
+                tx.save_offboarding_plan(&plan)?;
+                Ok(plan.clone())
+            },
+        )
     }
 
     pub fn offboarding_for(&self, employee_id: EmployeeId) -> AppResult<Option<OffboardingPlan>> {
@@ -323,15 +327,18 @@ impl AppService {
                 })
             })?;
         plan.complete_step(step_key, actor_name, now)?;
-        self.store_mut().save_offboarding_plan(&plan)?;
-        self.append_audit_pub(
+        let subject_id = plan.id.to_string();
+        self.transact_audit(
             "offboarding.step_completed",
             "offboarding_plan",
-            &plan.id.to_string(),
+            &subject_id,
             serde_json::json!({"employee_id": employee_id.to_string(), "step": step_key}),
             now,
-        )?;
-        Ok(plan)
+            |tx| {
+                tx.save_offboarding_plan(&plan)?;
+                Ok(plan.clone())
+            },
+        )
     }
 
     pub fn record_offboarding_final_pay(
@@ -370,15 +377,18 @@ impl AppService {
                 })
             })?;
         plan.record_final_pay(run_id);
-        self.store_mut().save_offboarding_plan(&plan)?;
-        self.append_audit_pub(
+        let subject_id = plan.id.to_string();
+        self.transact_audit(
             "offboarding.final_pay_recorded",
             "offboarding_plan",
-            &plan.id.to_string(),
+            &subject_id,
             serde_json::json!({"payroll_run_id": run_id.to_string()}),
             now,
-        )?;
-        Ok(plan)
+            |tx| {
+                tx.save_offboarding_plan(&plan)?;
+                Ok(plan.clone())
+            },
+        )
     }
 
     /// Named-human gate: finishing offboarding requires a fresh re-auth, every
@@ -396,15 +406,18 @@ impl AppService {
                 })
             })?;
         plan.finish(now)?;
-        self.store_mut().save_offboarding_plan(&plan)?;
-        self.append_audit_pub(
+        let subject_id = plan.id.to_string();
+        self.transact_audit(
             "offboarding.completed",
             "offboarding_plan",
-            &plan.id.to_string(),
+            &subject_id,
             serde_json::json!({"employee_id": employee_id.to_string(), "reauth": true}),
             now,
-        )?;
-        Ok(plan)
+            |tx| {
+                tx.save_offboarding_plan(&plan)?;
+                Ok(plan.clone())
+            },
+        )
     }
 
     // ------------------------------------------------------------------

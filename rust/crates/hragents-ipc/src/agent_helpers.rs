@@ -582,7 +582,7 @@ impl AppService {
             ));
         }
         if let Some((body, citations)) = self.answer_from_records(question)? {
-            self.persist_ask_turn(question, &body, &citations, None, None, now)?;
+            self.persist_ask_turn(question, &body, &citations, None, now)?;
             return Ok(AskResponse {
                 body,
                 citations,
@@ -600,7 +600,7 @@ impl AppService {
         }
         let answer = hragents_agents::answer_question(&corpus, question);
         if !answer.matched {
-            self.persist_ask_turn(question, &answer.body, &answer.citations, None, None, now)?;
+            self.persist_ask_turn(question, &answer.body, &answer.citations, None, now)?;
             return Ok(AskResponse {
                 body: answer.body,
                 citations: answer.citations,
@@ -614,23 +614,8 @@ impl AppService {
             None => (answer.body, None, None),
         };
         let provider_used = provider_name.is_some();
-        if let (Some(provider), Some(model)) = (provider_name.as_deref(), model_name.as_deref()) {
-            self.append_audit_pub(
-                "ask.provider_used",
-                "policy_question",
-                &hragents_core::audit::hex_sha256(question.as_bytes()),
-                serde_json::json!({"provider": provider, "model": model}),
-                now,
-            )?;
-        }
-        self.persist_ask_turn(
-            question,
-            &body,
-            &answer.citations,
-            provider_name.as_deref(),
-            model_name.as_deref(),
-            now,
-        )?;
+        let provider_audit = provider_name.as_deref().zip(model_name.as_deref());
+        self.persist_ask_turn(question, &body, &answer.citations, provider_audit, now)?;
         Ok(AskResponse {
             body,
             citations: answer.citations,
@@ -644,11 +629,13 @@ impl AppService {
         question: &str,
         answer: &str,
         citations: &[PolicyHit],
-        provider_used: Option<&str>,
-        model_used: Option<&str>,
+        provider: Option<(&str, &str)>,
         now: hragents_core::time::UtcInstant,
     ) -> AppResult<()> {
+        let provider_used = provider.map(|(name, _)| name);
+        let model_used = provider.map(|(_, model)| model);
         let operator_id = self.require_session_pub()?.operator_id.to_string();
+        let actor = self.actor()?;
         let citations_json = serde_json::to_value(citations).unwrap_or(serde_json::Value::Null);
         // One default conversation per operator; the UI can list and clear it.
         let existing = self
@@ -680,6 +667,16 @@ impl AppService {
                 model_used,
                 now,
             )?;
+            if let Some((provider, model)) = provider {
+                tx.append_audit(
+                    &actor,
+                    "ask.provider_used",
+                    "policy_question",
+                    &hragents_core::audit::hex_sha256(question.as_bytes()),
+                    serde_json::json!({"provider": provider, "model": model}),
+                    now,
+                )?;
+            }
             Ok(())
         })?;
         Ok(())

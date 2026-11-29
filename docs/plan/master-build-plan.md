@@ -66,8 +66,8 @@ only when scope or gates change.
    §6b.
 2. Payroll correctness: record the external accountant's hash-bound review of
    the demo TER/severance/annual tables, THR policy, final-settlement runs, and
-   1721-A1 reports; finish the remaining receipt atomicity work. The software
-   gate and review packet are built.
+   1721-A1 reports. The software gate and review packet are built; domain
+   receipt atomicity and employee archive/anonymize are complete.
 3. Setup/bulk: workweek/holiday seeding and a demo company; employee and
    attendance CSV import are built.
 4. ~~Daily operations: leave calendar, deadline-driven Today, notifications.~~

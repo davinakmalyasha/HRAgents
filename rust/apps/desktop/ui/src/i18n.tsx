@@ -91,6 +91,7 @@ const STRINGS = {
   common_employee_number: { en: "Employee number", id: "Nomor karyawan" },
   common_department: { en: "Org unit", id: "Unit organisasi" },
   common_this_installation: { en: "This installation", id: "Instalasi ini" },
+  common_loading: { en: "Loading…", id: "Memuat…" },
   common_loading_preview: { en: "Loading preview…", id: "Memuat pratinjau…" },
   common_no_results: { en: "No matches", id: "Tidak ada hasil" },
 
@@ -1880,6 +1881,41 @@ const STRINGS = {
     id: "Tempel ID data lengkap dari direktori atau alur.",
   },
   compliance_create_request: { en: "Create request", id: "Buat permintaan" },
+  retention_review: { en: "Review", id: "Tinjau" },
+  retention_title: { en: "Retention review · {name}", id: "Tinjauan retensi · {name}" },
+  retention_subtitle: {
+    en: "Preview the exact records and residual evidence before anonymizing.",
+    id: "Pratinjau data dan bukti yang tersisa sebelum anonimisasi.",
+  },
+  retention_documents: { en: "Documents", id: "Dokumen" },
+  retention_payroll: { en: "Payroll runs", id: "Penggajian" },
+  retention_audit: { en: "Audit entries", id: "Entri audit" },
+  retention_residual: {
+    en: "Anonymization removes direct identity from the live profile, but statutory evidence remains:",
+    id: "Anonimisasi menghapus identitas langsung dari profil aktif, tetapi bukti statutori tetap tersimpan:",
+  },
+  retention_employee_no: { en: "Type employee number", id: "Ketik nomor karyawan" },
+  retention_archive_path: { en: "Archive destination", id: "Tujuan arsip" },
+  retention_archive_path_hint: {
+    en: "The encrypted .hrarchive file must not already exist.",
+    id: "Berkas .hrarchive terenkripsi belum boleh ada.",
+  },
+  retention_passphrase: { en: "Archive passphrase", id: "Frasa sandi arsip" },
+  retention_passphrase_hint: {
+    en: "At least 12 characters. Store it with the archive; HRAgents cannot recover it.",
+    id: "Minimal 12 karakter. Simpan bersama arsip; HRAgents tidak dapat memulihkannya.",
+  },
+  retention_passphrase_confirm: { en: "Confirm passphrase", id: "Konfirmasi frasa sandi" },
+  retention_acknowledge: {
+    en: "I understand payroll/audit history remains and direct anonymization deletes employee documents.",
+    id: "Saya memahami riwayat penggajian/audit tetap tersimpan dan anonimisasi langsung menghapus dokumen karyawan.",
+  },
+  retention_anonymize: { en: "Anonymize without archive", id: "Anonimkan tanpa arsip" },
+  retention_archive: { en: "Archive and anonymize", id: "Arsipkan dan anonimkan" },
+  retention_done: {
+    en: "Live profile anonymized; {count} document deletion(s) queued.",
+    id: "Profil aktif dianonimkan; {count} penghapusan dokumen masuk antrean.",
+  },
   compliance_purge_title: {
     en: "Purge retention-due candidates",
     id: "Hapus kandidat yang jatuh tempo retensi",

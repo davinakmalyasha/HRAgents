@@ -4,6 +4,8 @@ import { AlertTriangle, CheckCircle2, Plus, ShieldCheck } from "lucide-react";
 import { businessToday, command, formatDateTime } from "../api";
 import type {
   BreachIncident,
+  EmployeeRetentionPreview,
+  EmployeeRetentionResult,
   ErasureRequest,
   RetentionDueItem,
   RetentionHold,
@@ -29,6 +31,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
   const [holdOpen, setHoldOpen] = useState(false);
   const [executeOpen, setExecuteOpen] = useState<ErasureRequest | null>(null);
   const [purgeOpen, setPurgeOpen] = useState(false);
+  const [retentionFor, setRetentionFor] = useState<RetentionDueItem | null>(null);
 
   const policies = useQuery({
     queryKey: ["retention-policies"],
@@ -63,6 +66,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
       queryClient.invalidateQueries({ queryKey: ["breaches"] }),
       queryClient.invalidateQueries({ queryKey: ["today"] }),
       queryClient.invalidateQueries({ queryKey: ["candidates"] }),
+      queryClient.invalidateQueries({ queryKey: ["employees"] }),
     ]);
   }
 
@@ -80,7 +84,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
   }
 
   const due = sweep.data ?? [];
-  const unblocked = due.filter((item) => !item.blocked_by_hold);
+  const unblockedCandidates = due.filter((item) => item.subject_type === "candidate" && !item.blocked_by_hold);
 
   return (
     <div className="grid" style={{ gap: 18 }}>
@@ -89,7 +93,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
           <ShieldCheck size={15} />
           <h2>{t("compliance_retention")}</h2>
           <span className="sub">
-            {t("compliance_active_due", { active: (policies.data ?? []).filter((policy) => policy.active).length, due: unblocked.length })}
+            {t("compliance_active_due", { active: (policies.data ?? []).filter((policy) => policy.active).length, due: due.filter((item) => !item.blocked_by_hold).length })}
           </span>
           <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
             {(policies.data ?? []).length === 0 ? (
@@ -101,9 +105,9 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 {t("compliance_seed")}
               </button>
             ) : null}
-            {unblocked.length > 0 ? (
+            {unblockedCandidates.length > 0 ? (
               <button className="btn sm danger" disabled={busy} onClick={() => setPurgeOpen(true)}>
-                {t("compliance_purge_due", { count: unblocked.length })}
+                {t("compliance_purge_due", { count: unblockedCandidates.length })}
               </button>
             ) : null}
             <button className="btn sm" disabled={busy} onClick={() => setHoldOpen(true)}>
@@ -153,11 +157,18 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                       {item.action}
                     </div>
                   </div>
-                  {item.blocked_by_hold ? (
-                    <StatusPill tone="warn" label={t("compliance_on_hold")} />
-                  ) : (
-                    <StatusPill tone="bad" label={t("compliance_due_badge")} />
-                  )}
+                  <div className="row" style={{ gap: 6 }}>
+                    {item.blocked_by_hold ? (
+                      <StatusPill tone="warn" label={t("compliance_on_hold")} />
+                    ) : (
+                      <StatusPill tone="bad" label={t("compliance_due_badge")} />
+                    )}
+                    {item.subject_type === "employee" ? (
+                      <button className="btn sm" disabled={busy} onClick={() => setRetentionFor(item)}>
+                        {t("retention_review")}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               )}
             />
@@ -353,6 +364,17 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         />
       ) : null}
 
+      {retentionFor ? (
+        <EmployeeRetentionModal
+          item={retentionFor}
+          onClose={() => setRetentionFor(null)}
+          onCompleted={async () => {
+            setRetentionFor(null);
+            await refresh();
+          }}
+        />
+      ) : null}
+
       {executeOpen ? (
         <ExecuteDialog
           request={executeOpen}
@@ -433,6 +455,162 @@ function ErasureDialog({
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
+    </Modal>
+  );
+}
+
+function EmployeeRetentionModal({
+  item,
+  onClose,
+  onCompleted,
+}: {
+  item: RetentionDueItem;
+  onClose: () => void;
+  onCompleted: () => Promise<void>;
+}) {
+  const t = useT();
+  const preview = useQuery({
+    queryKey: ["employee-retention-preview", item.subject_id],
+    queryFn: () => command<EmployeeRetentionPreview>("employee_retention_preview", { employee_id: item.subject_id }),
+  });
+  const [path, setPath] = useState(`employee-${item.subject_id.slice(0, 8)}.hrarchive`);
+  const [passphrase, setPassphrase] = useState("");
+  const [passphraseConfirmation, setPassphraseConfirmation] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [reason, setReason] = useState("");
+  const [password, setPassword] = useState("");
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<EmployeeRetentionResult | null>(null);
+  const data = preview.data;
+  const close = () => {
+    if (result) void onCompleted();
+    else onClose();
+  };
+
+  async function run(archive: boolean) {
+    if (!data) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await command("reauth", { password });
+      const next = archive
+        ? await command<EmployeeRetentionResult>("archive_and_anonymize_employee", {
+            input: {
+              employee_id: item.subject_id,
+              path,
+              passphrase,
+              passphrase_confirmation: passphraseConfirmation,
+              confirmation,
+              reason,
+            },
+          })
+        : await command<EmployeeRetentionResult>("anonymize_employee", {
+            input: { employee_id: item.subject_id, confirmation, reason },
+          });
+      setResult(next);
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const ready = Boolean(data?.eligible && acknowledged && confirmation === data.employee_no && reason.trim().length >= 10 && password);
+  const archiveReady = ready && path.trim().length > 0 && passphrase.length >= 12 && passphrase === passphraseConfirmation;
+
+  return (
+    <Modal
+      title={t("retention_title", { name: item.subject_name })}
+      subtitle={t("retention_subtitle")}
+      onClose={close}
+      wide
+      footer={
+        <>
+          <button className="btn" type="button" onClick={close} disabled={busy}>{result ? t("close") : t("cancel")}</button>
+          {!result ? (
+            <>
+              <button className="btn danger" type="button" disabled={busy || !ready} onClick={() => void run(false)}>
+                {t("retention_anonymize")}
+              </button>
+              <button className="btn primary" type="button" disabled={busy || !archiveReady} onClick={() => void run(true)}>
+                {t("retention_archive")}
+              </button>
+            </>
+          ) : null}
+        </>
+      }
+    >
+      <div className="grid" style={{ gap: 12 }}>
+        {preview.isLoading ? <div className="empty">{t("common_loading")}</div> : null}
+        {preview.isError ? <ErrorBox>{message(preview.error)}</ErrorBox> : null}
+        {data ? (
+          <>
+            <div className="grid three-col">
+              <div className="card card-pad"><div className="small muted">{t("retention_documents")}</div><div>{data.documents}</div></div>
+              <div className="card card-pad"><div className="small muted">{t("retention_payroll")}</div><div>{data.payroll_runs}</div></div>
+              <div className="card card-pad"><div className="small muted">{t("retention_audit")}</div><div>{data.audit_entries}</div></div>
+            </div>
+            {data.block_reasons.length > 0 ? (
+              <div className="notice">
+                <AlertTriangle size={15} />
+                <div>{data.block_reasons.join(" · ")}</div>
+              </div>
+            ) : null}
+            <div className="notice">
+              <ShieldCheck size={15} />
+              <div>
+                {t("retention_residual")}
+                <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                  {data.residual_pii.map((line) => <li key={line}>{line}</li>)}
+                </ul>
+              </div>
+            </div>
+          </>
+        ) : null}
+        {result ? (
+          <div className="notice">
+            <CheckCircle2 size={15} />
+            <div>
+              {t("retention_done", { count: result.documents_queued })}
+              {result.archive ? (
+                <div className="mono" style={{ marginTop: 4 }}>
+                  {result.archive.archive_name} · {result.archive.archive_sha256}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <div className="grid" style={{ gap: 10 }}>
+            <Field label={t("retention_employee_no")} hint={data?.employee_no}>
+              <input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="off" />
+            </Field>
+            <Field label={t("common_reason")}>
+              <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} />
+            </Field>
+            <Field label={t("retention_archive_path")} hint={t("retention_archive_path_hint")}>
+              <input value={path} onChange={(event) => setPath(event.target.value)} />
+            </Field>
+            <div className="form-grid">
+              <Field label={t("retention_passphrase")} hint={t("retention_passphrase_hint")}>
+                <input type="password" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="new-password" />
+              </Field>
+              <Field label={t("retention_passphrase_confirm")}>
+                <input type="password" value={passphraseConfirmation} onChange={(event) => setPassphraseConfirmation(event.target.value)} autoComplete="new-password" />
+              </Field>
+            </div>
+            <Field label={t("offboarding_confirm_password")}>
+              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
+            </Field>
+            <label className="row small" style={{ gap: 8 }}>
+              <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
+              {t("retention_acknowledge")}
+            </label>
+          </div>
+        )}
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </div>
     </Modal>
   );
 }

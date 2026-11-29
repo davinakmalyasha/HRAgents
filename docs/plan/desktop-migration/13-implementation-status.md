@@ -88,16 +88,16 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Automatic backup on setup/unlock (24h, keep 7) | **Yes** | `maybe_auto_backup` |
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
-| Frontend bundle | **315.06 kB / 95.88 kB gzip** initial; shared UI chunk 131.19 kB / 42.58 kB gzip; Pay route 58.53 kB, Hire 52.59 kB, People 48.30 kB; preview mock lazy 55.72 kB | `npm run build` |
+| Frontend bundle | **315.06 kB / 95.88 kB gzip** initial; shared UI chunk 133.09 kB / 43.12 kB gzip; Pay route 58.53 kB, Hire 52.59 kB, People 48.30 kB, Compliance 22.01 kB; preview mock lazy 57.90 kB | `npm run build` |
 | Ask with citations | **Yes** — persisted history, atomic clear, 90-day retention default | `agent_helpers.rs`, `Ask.tsx` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — English and Bahasa Indonesia cover the static interface (1,201 keys); record data and server-generated messages stay as entered | `i18n.tsx`, Settings, `index.html` |
+| i18n / dark theme | **Yes** — English and Bahasa Indonesia cover the static interface (1,219 keys); record data and server-generated messages stay as entered | `i18n.tsx`, Settings, `index.html` |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — server-side, reauth, connection test, no renderer endpoint | `Settings.tsx`, `provider.rs` |
-| Retention purge execution | **Yes for candidates**; employee anonymization is still a review list | `purge_retention_due`, Compliance |
-| Audit write + domain write in one transaction | **Mostly** — scheduling, offers, messages, feedback, shifts, check-ins, job/stage, company, leave decisions, evaluations, documents, approvals, payroll, consent, rates, and loan posting use one transaction; some growth/compliance/auth receipts remain standalone | `Store::transact`, `StoreTx` |
+| Retention purge / employee anonymization | **Yes** — candidate purge and employee archive+anonymize use transactions and queued blob deletion; holds, unresolved payroll, typed confirmation, and residual-PII disclosure gate the employee path | `employee_retention.rs`, `archive_crypto.rs`, Compliance |
+| Audit write + domain write in one transaction | **Yes for domain writes** — offboarding, offer decline/expiry, ask-provider history, retention seed/purge, and employee archive/anonymize now join the existing transactional receipts; filesystem export receipts follow the completed export | `Store::transact`, `StoreTx`, `pending_effects` |
 | Velocity: command async/spawn_blocking | **Yes** — long operations run off the UI thread; search uses a read-only SQLCipher connection; payroll export has progress/cancel. Writes stay single-writer by design | `apps/desktop`, `Store::open_read_only` |
 
 ---
@@ -116,7 +116,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 
 Known residual gaps:
 
-- Retention purges due candidates only; employee anonymization/archive policies are still a review list.
+- Retention purges due candidates and supports employee archive+anonymize. The live profile loses direct identity, but signed payroll snapshots and append-only audit payloads retain the recorded name; the UI discloses this before action.
 - Erasure is not one SQL transaction; a crash between statements can leave a
   partial purge (the receipt and status are written after the deletes).
 - Some growth/compliance/auth receipts still save and audit in separate
@@ -138,8 +138,9 @@ Known residual gaps:
 - The packaged WebView2 smoke passes on this host (`npm run test:e2e:app`)
   against the embedded-asset build; a clean Windows profile still needs a
   recorded run.
-- Some growth/compliance receipts still save and audit separately; the known
-  list is the transaction item above.
+- Domain writes and their audit receipts now commit together. File exports and
+  post-commit blob deletion are acknowledged separately; blob deletion is
+  queued in the same transaction and retried on the next unlock.
 - The audit anchor now has two slots on Windows: a protected sidecar and an
   instance-scoped Credential Manager entry. Missing one slot blocks login and
   offers repair; disagreement requires restore or explicit audited re-anchor.
@@ -164,7 +165,7 @@ Known residual gaps:
 | **G1** employee/onboarding | **Pass on the dev slice.** Employee edit/exit and contracts are now present. |
 | **G2** hiring case file | **Partial.** Job create/filter, encrypted extraction, batch consent + scoring, scheduling, offers, feedback, encrypted offer-letter PDF, typed acceptance attestation, offer→employee with compensation/contract, and override sign-off exist; a richer offer terms dialog and message templates remain. |
 | **G3** payroll | **Closer.** Rate entry/verification, anomaly exceptions, company runs, per-line inputs, loans, duplicate-run guard, sign-off, payslip, export, THR cap, severance, annual review, and hash-bound accountant review gates exist. Mid-month hire/exit and unpaid leave prorate; the external accountant attestation for demo/operator tables remains. |
-| **G4** docs/compliance | **Partial.** Consent and rejection gates propagate; erasure removes blobs and records executor; candidate retention purge is built, employee anonymization/archive is review-only. |
+| **G4** docs/compliance | **Closer.** Consent/rejection gates propagate; erasure and retention remove blobs through queued effects; employee archive+anonymize is passphrase-protected, hash-recorded, and audited with residual-PII disclosure. |
 | **G4** import | In-app legacy `hragents-export/1` import exists; employee/attendance CSV import does not. |
 | **G5** no Python | Cut executed 2026-11-04. `parity/` is frozen. |
 | **G6** installable free build + recovery | **Partial.** Installer, auto/manual backup, and in-app restore exist; pilot is open. |
@@ -309,7 +310,12 @@ journey records fixture reviews before sign-off. Phase B evidence:
 `verification_distinguishes_missing_partial_and_mismatch`,
 `partial_slots_are_detected_and_repaired`, the real Credential Manager
 round-trip, and `audit_anchor_partial_and_mismatch_require_explicit_repair`
-pass; restore and key-rotation tests re-establish both slots.
+pass; restore and key-rotation tests re-establish both slots. Phase C evidence:
+`offboarding_and_policy_seed_roll_back_when_the_receipt_fails`,
+`offer_decline_and_expiry_sweep_are_atomic`,
+`retention_purge_rolls_back_rows_and_queues_blob_deletion_after_commit`,
+`employee_retention_blocks_holds_and_unresolved_payroll`, and
+`archive_and_anonymize_preserves_payroll_audit_and_encrypted_evidence` pass.
 
 Remaining high-priority work is listed in §7 and §3.
 
@@ -318,10 +324,8 @@ Remaining high-priority work is listed in §7 and §3.
 1. Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.
-2. Finish the remaining growth/compliance/auth receipt transactions and the
-   employee anonymization/archive retention path.
-3. Native-speaker review of the 1,188-key Bahasa catalog; server-generated
+2. Native-speaker review of the 1,219-key Bahasa catalog; server-generated
    reminder/briefing/validation strings still arrive in English.
-4. Run the packaged WebView2 E2E on a clean Windows profile and add it to the
+3. Run the packaged WebView2 E2E on a clean Windows profile and add it to the
    release gate; the harness now exists.
-5. Message templates and the richer offer-terms dialog.
+4. Message templates and the richer offer-terms dialog.

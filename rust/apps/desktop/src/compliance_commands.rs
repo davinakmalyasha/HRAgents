@@ -4,11 +4,14 @@ use super::{AppState, CmdResult, parse_id, with_service};
 use hragents_core::compliance::{
     BreachIncident, BreachSeverity, ErasureRequest, RetentionHold, RetentionPolicy, SubjectType,
 };
-use hragents_core::ids::ErasureRequestId;
+use hragents_core::ids::{EmployeeId, ErasureRequestId};
 use hragents_core::time::BusinessDate;
 use tauri::State;
 
-use hragents_ipc::RetentionDueItem;
+use hragents_ipc::{
+    AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
+    EmployeeRetentionPreview, EmployeeRetentionResult, RetentionDueItem,
+};
 
 fn parse_subject_type(raw: &str) -> CmdResult<SubjectType> {
     match raw {
@@ -78,6 +81,55 @@ pub fn purge_retention(
         service.reauth(&password)?;
         service.purge_retention_due(today)
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn employee_retention_preview(
+    state: State<'_, AppState>,
+    employee_id: String,
+) -> CmdResult<EmployeeRetentionPreview> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    with_service(&state, |service| {
+        service.employee_retention_preview(employee_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn anonymize_employee(
+    state: State<'_, AppState>,
+    input: AnonymizeEmployeeInput,
+) -> CmdResult<EmployeeRetentionResult> {
+    with_service(&state, |service| service.anonymize_employee(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn archive_and_anonymize_employee(
+    state: State<'_, AppState>,
+    input: ArchiveEmployeeInput,
+) -> CmdResult<EmployeeRetentionResult> {
+    with_service(&state, |service| {
+        service.archive_and_anonymize_employee(input)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn verify_employee_archive(
+    state: State<'_, AppState>,
+    path: String,
+    passphrase: String,
+) -> CmdResult<EmployeeArchiveVerification> {
+    with_service(&state, |service| {
+        service.verify_employee_archive(std::path::Path::new(&path), &passphrase)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn employee_archives(
+    state: State<'_, AppState>,
+    employee_id: String,
+) -> CmdResult<Vec<hragents_core::compliance::EmployeeArchiveRecord>> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    with_service(&state, |service| service.employee_archives(employee_id))
 }
 
 #[tauri::command(rename_all = "snake_case")]

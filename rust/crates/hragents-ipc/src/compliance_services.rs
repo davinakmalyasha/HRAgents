@@ -55,10 +55,20 @@ impl AppService {
                 "tamper-evident evidence, never erased",
             ),
         ];
+        let existing_ids: std::collections::BTreeSet<String> = self
+            .store()
+            .list_retention_policies()?
+            .into_iter()
+            .map(|policy| policy.id)
+            .collect();
         let mut policies = Vec::new();
         for (record_type, months, action, basis) in defaults {
-            let policy = RetentionPolicy {
-                id: format!("retention-{record_type}"),
+            let id = format!("retention-{record_type}");
+            if existing_ids.contains(&id) {
+                continue;
+            }
+            policies.push(RetentionPolicy {
+                id,
                 record_type: record_type.into(),
                 retention_months: months,
                 action: match action {
@@ -68,18 +78,22 @@ impl AppService {
                 },
                 legal_basis: basis.into(),
                 active: true,
-            };
-            self.store_mut().save_retention_policy(&policy)?;
-            policies.push(policy);
+            });
         }
-        self.append_audit_pub(
+        let count = policies.len();
+        self.transact_audit(
             "retention.policies_seeded",
             "system",
             "retention",
-            serde_json::json!({"policies": policies.len()}),
+            serde_json::json!({"policies": count}),
             now,
-        )?;
-        Ok(policies)
+            |tx| {
+                for policy in &policies {
+                    tx.save_retention_policy(policy)?;
+                }
+                Ok(policies.clone())
+            },
+        )
     }
 
     pub fn list_retention_policies(&self) -> AppResult<Vec<RetentionPolicy>> {
@@ -181,6 +195,34 @@ impl AppService {
                         }
                     }
                 }
+                "employee_contact" => {
+                    for employee in self.store().list_employees()? {
+                        if employee.status != hragents_core::people::EmploymentStatus::Exited
+                            || employee.full_name.starts_with("Anonymized employee ")
+                        {
+                            continue;
+                        }
+                        let Some(end_date) = employee.end_date else {
+                            continue;
+                        };
+                        let due_on = policy.due_on(end_date);
+                        if due_on <= today {
+                            let blocked = holds.iter().any(|hold| {
+                                hold.subject_id == employee.id.to_string() && hold.blocks(today)
+                            });
+                            due.push(RetentionDueItem {
+                                record_type: policy.record_type.clone(),
+                                subject_type: "employee".into(),
+                                subject_id: employee.id.to_string(),
+                                subject_name: employee.full_name.clone(),
+                                record_created: end_date.to_string(),
+                                due_on: due_on.to_string(),
+                                action: format!("{:?}", policy.action).to_lowercase(),
+                                blocked_by_hold: blocked,
+                            });
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -194,6 +236,7 @@ impl AppService {
     pub fn purge_retention_due(&mut self, today: BusinessDate) -> AppResult<Vec<String>> {
         let now = UtcInstant::now();
         let operator_id = self.require_reauth_pub()?.operator_id;
+        let actor = self.actor()?;
         let due = self.retention_sweep(today)?;
         let mut seen = std::collections::BTreeSet::new();
         let mut purged = Vec::new();
@@ -221,34 +264,44 @@ impl AppService {
                 .into_iter()
                 .filter_map(|document| self.store().document_path(document.id).ok())
                 .collect();
-            let plan = self
-                .store_mut()
-                .execute_erasure(&mut request, operator_id, None)?;
-            let mut deleted = 0_usize;
-            for path in paths {
-                if std::fs::remove_file(&path).is_ok() {
-                    deleted += 1;
+            let request_id = request.id.to_string();
+            let document_count = paths.len();
+            let plan = self.store_mut().transact(|tx| {
+                let plan = tx.execute_erasure(&mut request, operator_id, None)?;
+                if !paths.is_empty() {
+                    tx.enqueue_effect(
+                        EFFECT_DELETE_DOCUMENTS,
+                        &serde_json::json!({
+                            "paths": paths,
+                            "request_id": request_id,
+                        }),
+                        now,
+                    )?;
                 }
-            }
-            self.append_audit_pub(
-                "retention.purged",
-                "candidate",
-                &item.subject_id,
-                serde_json::json!({
-                    "name": item.subject_name,
-                    "due_on": item.due_on,
-                    "record_type": item.record_type,
-                    "documents_deleted": deleted,
-                    "purged": plan.purge,
-                    "retained": plan.retained,
-                    "reauth": true,
-                }),
-                now,
-            )?;
+                tx.append_audit(
+                    &actor,
+                    "retention.purged",
+                    "candidate",
+                    &item.subject_id,
+                    serde_json::json!({
+                        "name": item.subject_name,
+                        "due_on": item.due_on,
+                        "record_type": item.record_type,
+                        "documents_queued": document_count,
+                        "purged": plan.purge,
+                        "retained": plan.retained,
+                        "reauth": true,
+                    }),
+                    now,
+                )?;
+                Ok(plan)
+            })?;
+            let _ = plan;
             purged.push(item.subject_name);
         }
         if !purged.is_empty() {
             let _ = self.store().vacuum();
+            let _ = self.drain_pending_effects(now);
         }
         Ok(purged)
     }
@@ -376,19 +429,34 @@ impl AppService {
         // Collect document paths before the rows are deleted. The paths are
         // queued in the same transaction as the purge; the drain deletes the
         // encrypted blobs after commit and retries on the next unlock.
-        let document_paths: Vec<String> =
-            if request.subject_type == hragents_core::compliance::SubjectType::Candidate {
-                self.store()
-                    .list_documents(
-                        hragents_core::people::DocumentOwnerType::Candidate,
-                        &request.subject_id,
-                    )?
-                    .into_iter()
-                    .filter_map(|document| self.store().document_path(document.id).ok())
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        if request.subject_type == hragents_core::compliance::SubjectType::Employee {
+            let employee_id: hragents_core::ids::EmployeeId = request
+                .subject_id
+                .parse()
+                .map_err(|_| DomainError::validation("E_EMPLOYEE_ID", "invalid employee id"))?;
+            let employee = self.store().employee(employee_id)?;
+            let blockers = self.employee_retention_blockers(&employee)?;
+            if !blockers.is_empty() {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_EMPLOYEE_RETENTION_BLOCKED",
+                    blockers.join("; "),
+                )));
+            }
+        }
+        let owner_type = match request.subject_type {
+            hragents_core::compliance::SubjectType::Candidate => {
+                hragents_core::people::DocumentOwnerType::Candidate
+            }
+            hragents_core::compliance::SubjectType::Employee => {
+                hragents_core::people::DocumentOwnerType::Employee
+            }
+        };
+        let document_paths: Vec<String> = self
+            .store()
+            .list_documents(owner_type, &request.subject_id)?
+            .into_iter()
+            .filter_map(|document| self.store().document_path(document.id).ok())
+            .collect();
         let document_count = document_paths.len();
         let subject_id = request.subject_id.clone();
         let request_id = request.id.to_string();

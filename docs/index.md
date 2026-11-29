@@ -46,9 +46,9 @@ compliance from a single local application — no server, no account, no telemet
 The [implementation status](plan/desktop-migration/13-implementation-status.md)
 is the honest list. It currently records, among others:
 
-- some growth/compliance/auth receipts still save and audit separately;
+- domain writes and audit receipts are transactional; filesystem exports and post-commit blob deletion are acknowledged separately;
 - batch CV intake, consent, scoring, encrypted offer-letter PDF, and typed acceptance attestation are built; qualified third-party e-sign is not;
-- retention purges candidates but employee anonymization/archive is review-only;
+- retention purges candidates and supports passphrase-protected employee archive+anonymize with residual-PII disclosure;
 - the rate-table editor is now a per-field table with bracket/overlap validation;
 - PPh 21 supports keyed TER, annual 1721-A1 review, and hash-bound accountant
   review gates with XLSX + JSON packets; the external accountant attestation
