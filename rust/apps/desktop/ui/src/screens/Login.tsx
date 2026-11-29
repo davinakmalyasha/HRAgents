@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, CheckCircle2, Copy, Download, KeyRound, ShieldCheck } from "lucide-react";
 import { command, isDesktop } from "../api";
 import type { AuditAnchorStatus, SessionView } from "../types";
-import { ErrorBox, Field } from "../components/ui";
+import { ErrorBox, Field, errorMessage } from "../components/ui";
 import { RepairAnchorModal } from "../components/AuditAnchor";
 import { useT } from "../i18n";
 
@@ -95,18 +95,10 @@ export function Login({
           setAnchorStatus(status);
           setError(t("anchor_login_prompt"));
         } catch (inspectError) {
-          setError(
-            typeof inspectError === "object" && inspectError && "message" in inspectError
-              ? String((inspectError as { message: unknown }).message)
-              : String(inspectError),
-          );
+          setError(errorMessage(inspectError));
         }
       } else {
-        setError(
-          typeof caught === "object" && caught && "message" in caught
-            ? String((caught as { message: unknown }).message)
-            : String(caught),
-        );
+        setError(errorMessage(caught));
       }
     } finally {
       setBusy(false);

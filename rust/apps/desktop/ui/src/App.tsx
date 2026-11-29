@@ -32,7 +32,7 @@ const Today = lazy(() => import("./screens/Today").then((module) => ({ default: 
 const Recovery = lazy(() =>
   import("./screens/Recovery").then((module) => ({ default: module.Recovery })),
 );
-import { Avatar, ErrorBox, Field, Modal } from "./components/ui";
+import { Avatar, ErrorBox, Field, Modal, errorMessage } from "./components/ui";
 import { VirtualList } from "./components/VirtualList";
 
 // Landing screens stay in the main bundle; the rest load on first visit.
@@ -571,7 +571,7 @@ function LockScreen({
       await command("unlock", { password });
       await onUnlocked();
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
