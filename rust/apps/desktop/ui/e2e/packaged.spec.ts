@@ -2,6 +2,19 @@ import { test, expect, chromium, type Page } from "@playwright/test";
 
 const PASSWORD = "correct horse battery staple";
 
+function businessToday(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+const TODAY = businessToday();
+const MONTH_START = `${TODAY.slice(0, 7)}-01`;
+const LAST_YEAR = `${Number(TODAY.slice(0, 4)) - 1}-03-10`;
+
 function step(name: string): void {
   console.log(`HR E2E: ${name}`);
 }
@@ -183,8 +196,8 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   const offerDialog = page.getByRole("dialog", { name: /Draft an offer/ });
   await offerDialog.getByLabel("Position").fill("Finance & Operations Associate");
   await offerDialog.getByLabel("Monthly salary (IDR)").fill("8500000");
-  await offerDialog.getByLabel("Start date").fill("2026-11-01");
-  await offerDialog.getByLabel("Expires on").fill("2026-12-15");
+  await offerDialog.getByLabel("Start date").fill(MONTH_START);
+  await offerDialog.getByLabel("Expires on").fill(TODAY);
   await offerDialog.getByRole("button", { name: "Save draft" }).click();
   await expect(offerDialog).toBeHidden();
   await expect(page.getByText("Rp8.500.000,00")).toBeVisible();
@@ -223,7 +236,7 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
     title: "Senior Barista",
     unit: "Operations",
     email: "budi.santoso@example.co.id",
-    hireDate: "2025-03-10",
+    hireDate: LAST_YEAR,
     ptkp: "K/1",
     dependents: 1,
     jkk: "2",
@@ -236,7 +249,7 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
     title: "HR & Admin Intern",
     unit: "People",
     email: "citra.dewi@example.co.id",
-    hireDate: "2026-11-02",
+    hireDate: MONTH_START,
     ptkp: "TK/0",
     dependents: 0,
     jkk: "1",

@@ -358,7 +358,12 @@ a {
 
 .grid {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+}
+
+.grid > * {
+  min-width: 0;
 }
 
 .kpis {
@@ -832,6 +837,12 @@ a {
   grid-template-columns: 330px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+}
+
+/* Grid items default to min-width:auto, which lets a wide form push the
+   "330px" column into the detail column and cover its buttons. */
+.split > * {
+  min-width: 0;
 }
 
 .scroll-list {
