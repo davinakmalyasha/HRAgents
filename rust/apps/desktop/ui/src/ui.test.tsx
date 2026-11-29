@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { ErrorBox, StatusPill } from "./components/ui";
+import { ErrorBox, StatusPill, errorMessage } from "./components/ui";
 import { VirtualList, VirtualTable } from "./components/VirtualList";
 import { Recovery } from "./screens/Recovery";
 import {
@@ -90,6 +90,32 @@ describe("Recovery", () => {
     expect(container.querySelectorAll("form")).toHaveLength(2);
     expect(container.querySelectorAll("form form")).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Restore backup set" })).toBeTruthy();
+  });
+});
+
+function LocalizedProbe() {
+  const t = useT();
+  return (
+    <div>
+      <StatusPill tone="ok" label="approved" />
+      <ErrorBox>{errorMessage({ code: "E_STATUTORY_REVIEW_REQUIRED", message: "server detail" })}</ErrorBox>
+      <span>{t("reminder_approval_overdue_title", { title: "KTP" })}</span>
+    </div>
+  );
+}
+
+describe("localized status and errors", () => {
+  it("maps known statuses and error codes into Bahasa Indonesia", () => {
+    localStorage.clear();
+    localStorage.setItem("hragents.language", "id");
+    render(
+      <LanguageProvider>
+        <LocalizedProbe />
+      </LanguageProvider>,
+    );
+    expect(screen.getByText("disetujui")).toBeTruthy();
+    expect(screen.getByText(/Tinjauan statutori/)).toBeTruthy();
+    expect(screen.getByText("Terlambat: KTP")).toBeTruthy();
   });
 });
 

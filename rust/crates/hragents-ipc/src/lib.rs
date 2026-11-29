@@ -7164,6 +7164,11 @@ mod tests {
         service.create_approval(approval).unwrap();
         let first = service.notifications(false).unwrap();
         assert_eq!(first.len(), 1);
+        assert_eq!(first[0].code, "approval_overdue");
+        assert_eq!(
+            first[0].params.get("title").map(String::as_str),
+            Some("Verify KTP")
+        );
         let again = service.notifications(false).unwrap();
         assert_eq!(again.len(), 1, "a reminder is persisted once");
         assert!(service.unread_notifications().unwrap() >= 1);

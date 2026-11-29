@@ -29,6 +29,7 @@ import type {
 import { Avatar, EmptyState, ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
 import { useT } from "../i18n";
+import { useStatusLabel } from "../status";
 import { GrowthTab, OffboardingTab } from "./PeopleGrowth";
 import { DocumentRequests, DocumentVault } from "./Documents";
 
@@ -233,6 +234,7 @@ export function People({ focusId }: { focusId?: string }) {
 }
 
 function Overview({ employee }: { employee: Employee }) {
+  const statusLabel = useStatusLabel();
   const t = useT();
   const queryClient = useQueryClient();
   const month = businessToday().slice(0, 7);
@@ -377,7 +379,7 @@ function Overview({ employee }: { employee: Employee }) {
     <div className="grid" style={{ gap: 18 }}>
       <div className="detail-grid">
         <Fact k={t("common_employee_number")} v={employee.employee_no} />
-        <Fact k={t("people_fact_employment")} v={employee.status} />
+        <Fact k={t("people_fact_employment")} v={statusLabel(employee.status)} />
         <Fact k={t("people_fact_hire_date")} v={formatDate(employee.hire_date)} />
         <Fact k={t("common_department")} v={employee.org_unit} />
         <Fact k={t("people_fact_ptkp")} v={employee.ptkp_status ?? t("common_not_set")} />

@@ -35,9 +35,11 @@ import { VirtualList, VirtualTable } from "../components/VirtualList";
 import { RateTablesModal } from "../components/RateTables";
 import { RecordReviewModal, ReviewIssues, StatutoryPacketDialog } from "../components/StatutoryReview";
 import { useT } from "../i18n";
+import { useStatusLabel } from "../status";
 
 export function Pay({ session, focusId }: { session: SessionView; focusId?: string }) {
   const t = useT();
+  const statusLabel = useStatusLabel();
   const queryClient = useQueryClient();
   const [selectedRun, setSelectedRun] = useState<string | null>(focusId ?? null);
   const [employeeId, setEmployeeId] = useState("");
@@ -290,7 +292,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
                   >
                     <span className="icon-box"><Wallet size={15} /></span>
                     <span className="grow">
-                      <span className="title" style={{ display: "block" }}>{t("pay_run_line", { kind: run.kind, period: run.period.slice(0, 7) })}</span>
+                      <span className="title" style={{ display: "block" }}>{t("pay_run_line", { kind: statusLabel(run.kind), period: run.period.slice(0, 7) })}</span>
                       <span className="meta" style={{ display: "block" }}>{t("pay_run_meta", { count: run.totals.employees, net: formatIdr(run.totals.net) })}</span>
                     </span>
                     <StatusPill
@@ -384,6 +386,7 @@ function RunDetail({
   busy: boolean;
 }) {
   const t = useT();
+  const statusLabel = useStatusLabel();
   const blocking = run.anomalies.filter((anomaly) => anomaly.severity === "error").length;
   const [payslipFor, setPayslipFor] = useState<string | null>(null);
   const [resolveCode, setResolveCode] = useState<string | null>(null);
@@ -400,7 +403,7 @@ function RunDetail({
           <div>
             <div className="row" style={{ gap: 8 }}>
               <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.03em" }}>
-                {run.kind} · {run.period.slice(0, 7)}
+                {statusLabel(run.kind)} · {run.period.slice(0, 7)}
               </h2>
               <StatusPill tone={run.status === "approved" ? "ok" : "info"} label={run.status} />
             </div>
@@ -1485,10 +1488,7 @@ function AnnualTaxModal({ onClose }: { onClose: () => void }) {
 }
 
 function message(caught: unknown): string {
-  if (typeof caught === "object" && caught && "message" in caught) {
-    return String((caught as { message: unknown }).message);
-  }
-  return String(caught);
+  return errorMessage(caught);
 }
 
 

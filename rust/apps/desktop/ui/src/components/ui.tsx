@@ -2,13 +2,19 @@ import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Circle, Info, X } from "lucide-react";
 import { useT } from "../i18n";
+import { runtimeTranslate } from "../i18n-runtime";
+import { useStatusLabel } from "../status";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function errorMessage(error: unknown): string {
   if (typeof error === "object" && error && "message" in error) {
-    return String((error as { message: unknown }).message);
+    const message = String((error as { message: unknown }).message);
+    const code = "code" in error ? String((error as { code: unknown }).code) : "";
+    const key = `error_${code}`;
+    const localized = code ? runtimeTranslate(key) : key;
+    return localized !== key ? `${localized} · ${message}` : message;
   }
   return String(error);
 }
@@ -33,12 +39,13 @@ export function StatusPill({
   tone?: "neutral" | "ok" | "warn" | "bad" | "info";
   label: string;
 }) {
+  const statusLabel = useStatusLabel();
   const Icon = tone === "ok" ? CheckCircle2 : tone === "warn" ? AlertTriangle : tone === "bad" ? AlertTriangle : tone === "info" ? Info : Circle;
   const neutral = tone === "neutral" || tone === "info";
   return (
     <span className={`pill ${neutral ? "" : tone}`}>
       <Icon size={11} strokeWidth={2.4} aria-hidden />
-      {label}
+      {statusLabel(label)}
     </span>
   );
 }

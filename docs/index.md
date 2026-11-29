@@ -53,8 +53,10 @@ is the honest list. It currently records, among others:
 - PPh 21 supports keyed TER, annual 1721-A1 review, and hash-bound accountant
   review gates with XLSX + JSON packets; the external accountant attestation
   for the demo/operator tables is still pending;
-- the static UI is fully translated into Bahasa Indonesia; server messages and
-  record data stay as entered, and a native-speaker review is recommended;
+- the static UI is fully translated into Bahasa Indonesia, with centralized
+  status labels, mapped error summaries, structured reminders/briefings, and
+  CSV/hash review tooling; unknown server text and record data stay as entered,
+  and a native-speaker review is pending;
 - CSV employee/attendance import, leave calendar, deadline notifications,
   two-slot audit anchoring (sidecar + Windows Credential Manager), and
   logs/diagnostics are built; the packaged WebView2 E2E harness exists but is

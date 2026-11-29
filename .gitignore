@@ -90,6 +90,7 @@ rust/apps/desktop/ui/node_modules/
 rust/apps/desktop/ui/dist/
 rust/apps/desktop/ui/test-results/
 rust/apps/desktop/ui/playwright-report/
+rust/apps/desktop/ui/review/
 rust/apps/desktop/gen/
 rust/apps/desktop/icons/*.ico.bak
 *.db

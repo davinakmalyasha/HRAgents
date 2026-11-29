@@ -88,11 +88,11 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Automatic backup on setup/unlock (24h, keep 7) | **Yes** | `maybe_auto_backup` |
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
-| Frontend bundle | **315.06 kB / 95.88 kB gzip** initial; shared UI chunk 133.09 kB / 43.12 kB gzip; Pay route 58.53 kB, Hire 52.59 kB, People 48.30 kB, Compliance 22.01 kB; preview mock lazy 57.90 kB | `npm run build` |
+| Frontend bundle | **315.35 kB / 95.98 kB gzip** initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB | `npm run build` |
 | Ask with citations | **Yes** — persisted history, atomic clear, 90-day retention default | `agent_helpers.rs`, `Ask.tsx` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — English and Bahasa Indonesia cover the static interface (1,219 keys); record data and server-generated messages stay as entered | `i18n.tsx`, Settings, `index.html` |
+| i18n / dark theme | **Yes** — 1,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — server-side, reauth, connection test, no renderer endpoint | `Settings.tsx`, `provider.rs` |
@@ -132,9 +132,12 @@ Known residual gaps:
   payment; the operator must decide how an under/over-withholding is settled.
 - Provider scoring is a transparent evidence-count policy, not a semantic
   judgment; it must not be marketed as a model score.
-- The static UI is fully localized in English and Bahasa Indonesia. Record
-  data, server validation text, and provider output remain as entered/English;
-  a native-speaker review is still recommended.
+- The static UI, known status labels, mapped error codes, reminders, and
+  briefings are localized in English and Bahasa Indonesia. Unknown server text,
+  record data, and provider output remain as entered/English. `i18n:export`
+  produces the CSV review packet; `i18n:verify` checks placeholders and
+  untranslated text; `i18n:record-review` records a named reviewer and hash. A
+  native-speaker review is still pending.
 - The packaged WebView2 smoke passes on this host (`npm run test:e2e:app`)
   against the embedded-asset build; a clean Windows profile still needs a
   recorded run.
@@ -316,6 +319,10 @@ pass; restore and key-rotation tests re-establish both slots. Phase C evidence:
 `retention_purge_rolls_back_rows_and_queues_blob_deletion_after_commit`,
 `employee_retention_blocks_holds_and_unresolved_payroll`, and
 `archive_and_anonymize_preserves_payroll_audit_and_encrypted_evidence` pass.
+Phase D evidence: `i18n:verify` passes 1,318 keys with placeholder parity and
+an untranslated allowlist; `i18n:export` writes the review CSV; the UI unit
+test maps statuses and error codes into Bahasa; reminder/briefing DTOs carry
+codes and parameters round-trip tested through notification persistence.
 
 Remaining high-priority work is listed in §7 and §3.
 
@@ -324,8 +331,8 @@ Remaining high-priority work is listed in §7 and §3.
 1. Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.
-2. Native-speaker review of the 1,219-key Bahasa catalog; server-generated
-   reminder/briefing/validation strings still arrive in English.
+2. Native-speaker review of the 1,318-key Bahasa catalog using the exported
+   CSV and hash-bound review record; unknown server text falls back to English.
 3. Run the packaged WebView2 E2E on a clean Windows profile and add it to the
    release gate; the harness now exists.
 4. Message templates and the richer offer-terms dialog.

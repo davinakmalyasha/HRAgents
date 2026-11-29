@@ -248,6 +248,8 @@ export interface Reminder {
   kind: string;
   title: string;
   detail: string;
+  code: string;
+  params: Record<string, string>;
   due_on: string | null;
   severity: ReminderSeverity;
   subject_type: string;
@@ -989,8 +991,15 @@ export interface DocumentHealth {
   overdue_requests: string[];
 }
 
+export interface BriefingItem {
+  code: string;
+  params: Record<string, string>;
+  text: string;
+}
+
 export interface DailyBriefing {
   sentences: string[];
+  items: BriefingItem[];
 }
 
 export interface PolicyHit {
@@ -1073,6 +1082,8 @@ export interface Notification {
   kind: string;
   title: string;
   detail: string;
+  code: string;
+  params: Record<string, string>;
   due_on: string | null;
   severity: "urgent" | "warning" | "info";
   subject_type: string;

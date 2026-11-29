@@ -2480,6 +2480,8 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
             kind: "approval_overdue",
             title: `Overdue: ${approval.title}`,
             detail: approval.summary,
+            code: "approval_overdue",
+            params: { title: approval.title, summary: approval.summary, due_on: approval.due_on },
             due_on: approval.due_on,
             severity: "urgent",
             subject_type: "approval",
@@ -2761,6 +2763,14 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         sentences: [
           `${state.approvals.filter((a) => a.status === "open").length} open approvals.`,
           "Nothing else needs attention.",
+        ],
+        items: [
+          {
+            code: "approvals_open",
+            params: { count: String(state.approvals.filter((a) => a.status === "open").length), urgent: "0" },
+            text: `${state.approvals.filter((a) => a.status === "open").length} open approvals.`,
+          },
+          { code: "nothing_else", params: {}, text: "Nothing else needs attention." },
         ],
       } as T;
     case "ask_assistant": {

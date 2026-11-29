@@ -9,10 +9,11 @@ import {
   Wallet,
 } from "lucide-react";
 import { businessToday, command, formatDate, formatDateTime, formatDays } from "../api";
-import type { CandidateMessage, Employee, LeaveBalance, Reminder, SessionView, TodayView } from "../types";
+import type { CandidateMessage, DailyBriefing, Employee, LeaveBalance, Reminder, SessionView, TodayView } from "../types";
 import type { Surface } from "../nav";
 import { Avatar, EmptyState, ErrorBox, StatusPill, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
+import { briefingText, reminderDetail, reminderTitle } from "../localized-text";
 
 function approvalIcon(kind: string) {
   if (kind === "payroll_sign_off") return Wallet;
@@ -32,12 +33,15 @@ export function Today({
   const today = useQuery({ queryKey: ["today"], queryFn: () => command<TodayView>("today") });
   const reminders = useQuery({ queryKey: ["reminders"], queryFn: () => command<Reminder[]>("reminders") });
   const outbox = useQuery({ queryKey: ["outbox"], queryFn: () => command<CandidateMessage[]>("outbox_pending") });
-  const briefing = useQuery({ queryKey: ["briefing"], queryFn: () => command<{ sentences: string[] }>("daily_briefing") });
+  const briefing = useQuery({ queryKey: ["briefing"], queryFn: () => command<DailyBriefing>("daily_briefing") });
   const data = today.data;
   const approvals = data?.approvals ?? [];
   const payrollApproval = approvals.find((approval) => approval.kind === "payroll_sign_off");
   const reminderList = reminders.data ?? [];
   const outboxList = outbox.data ?? [];
+  const briefingLines = briefing.data?.items.length
+    ? briefing.data.items.map((item) => briefingText(item, t))
+    : briefing.data?.sentences ?? [];
 
   if (today.isPending) {
     return (
@@ -208,7 +212,7 @@ export function Today({
             <section className="card card-pad">
               <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("today_morning_briefing")}</div>
               <ul className="small muted" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
-                {briefing.data.sentences.map((sentence, index) => (
+                {briefingLines.map((sentence, index) => (
                   <li key={index}>{sentence}</li>
                 ))}
               </ul>
@@ -226,8 +230,8 @@ export function Today({
                     <span style={{ fontWeight: 700, fontSize: 12 }}>!</span>
                   </span>
                   <div className="grow">
-                    <div className="title">{item.title}</div>
-                    <div className="meta">{item.detail}</div>
+                    <div className="title">{reminderTitle(item, t)}</div>
+                    <div className="meta">{reminderDetail(item, t)}</div>
                   </div>
                   <StatusPill
                     tone={item.severity === "urgent" ? "bad" : item.severity === "warning" ? "warn" : "neutral"}

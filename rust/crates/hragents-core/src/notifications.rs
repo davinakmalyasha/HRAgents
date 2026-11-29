@@ -1,6 +1,7 @@
 use crate::reminders::Reminder;
 use crate::time::{BusinessDate, UtcInstant};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A persisted, deduplicated reminder. Reminders are recomputed from records,
 /// but a notification remembers that the operator already saw it.
@@ -11,6 +12,10 @@ pub struct Notification {
     pub kind: String,
     pub title: String,
     pub detail: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
     pub due_on: Option<BusinessDate>,
     pub severity: String,
     pub subject_type: String,
@@ -31,6 +36,8 @@ impl Notification {
             kind: reminder.kind.clone(),
             title: reminder.title.clone(),
             detail: reminder.detail.clone(),
+            code: reminder.code.clone(),
+            params: reminder.params.clone(),
             due_on: reminder.due_on,
             severity: match reminder.severity {
                 crate::reminders::ReminderSeverity::Urgent => "urgent",

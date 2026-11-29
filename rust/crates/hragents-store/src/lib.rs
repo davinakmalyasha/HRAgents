@@ -4157,11 +4157,12 @@ impl Store {
             inserted += self.conn.execute(
                 "INSERT INTO notifications
                  (id, dedupe_key, kind, title, detail, due_on, severity, subject_type,
-                  subject_id, created_at, read_at, dismissed_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,NULL)
+                  subject_id, created_at, read_at, dismissed_at, code, params_json)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,NULL,?11,?12)
                  ON CONFLICT(dedupe_key) DO UPDATE SET
                     title=excluded.title, detail=excluded.detail,
-                    due_on=excluded.due_on, severity=excluded.severity",
+                    due_on=excluded.due_on, severity=excluded.severity,
+                    code=excluded.code, params_json=excluded.params_json",
                 params![
                     item.id,
                     item.dedupe_key,
@@ -4173,6 +4174,8 @@ impl Store {
                     item.subject_type,
                     item.subject_id,
                     item.created_at.millis(),
+                    item.code,
+                    serde_json::to_string(&item.params)?,
                 ],
             )?;
         }
@@ -4182,11 +4185,11 @@ impl Store {
     pub fn list_notifications(&self, include_dismissed: bool) -> StoreResult<Vec<Notification>> {
         let sql = if include_dismissed {
             "SELECT id, dedupe_key, kind, title, detail, due_on, severity, subject_type,
-                    subject_id, created_at, read_at, dismissed_at
+                    subject_id, created_at, read_at, dismissed_at, code, params_json
              FROM notifications ORDER BY dismissed_at IS NOT NULL, created_at DESC"
         } else {
             "SELECT id, dedupe_key, kind, title, detail, due_on, severity, subject_type,
-                    subject_id, created_at, read_at, dismissed_at
+                    subject_id, created_at, read_at, dismissed_at, code, params_json
              FROM notifications WHERE dismissed_at IS NULL ORDER BY created_at DESC"
         };
         let mut statement = self.conn.prepare(sql)?;
@@ -6228,6 +6231,17 @@ fn notification_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Notification> {
         created_at: instant(row.get(9)?)?,
         read_at: row.get::<_, Option<i64>>(10)?.map(instant).transpose()?,
         dismissed_at: row.get::<_, Option<i64>>(11)?.map(instant).transpose()?,
+        code: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
+        params: {
+            let raw = row.get::<_, String>(13)?;
+            serde_json::from_str(&raw).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    13,
+                    rusqlite::types::Type::Text,
+                    Box::new(StoreError::Corrupt(error.to_string())),
+                )
+            })?
+        },
     })
 }
 

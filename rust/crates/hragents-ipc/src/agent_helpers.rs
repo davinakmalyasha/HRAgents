@@ -51,8 +51,35 @@ pub struct DocumentHealth {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BriefingItem {
+    pub code: String,
+    pub params: BTreeMap<String, String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DailyBriefing {
     pub sentences: Vec<String>,
+    #[serde(default)]
+    pub items: Vec<BriefingItem>,
+}
+
+fn push_briefing(
+    sentences: &mut Vec<String>,
+    items: &mut Vec<BriefingItem>,
+    code: &str,
+    params: &[(&str, &str)],
+    text: String,
+) {
+    sentences.push(text.clone());
+    items.push(BriefingItem {
+        code: code.to_owned(),
+        params: params
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect(),
+        text,
+    });
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -392,29 +419,43 @@ impl AppService {
     pub fn daily_briefing(&self) -> AppResult<DailyBriefing> {
         self.require_session_pub()?;
         let mut sentences = Vec::new();
+        let mut items = Vec::new();
         let approvals = self.store().list_approvals(true)?;
         let urgent = approvals
             .iter()
             .filter(|approval| approval.priority == hragents_core::approvals::Priority::Urgent)
             .count();
-        sentences.push(format!(
-            "{} open approvals{}.",
-            approvals.len(),
-            if urgent > 0 {
-                format!(", {urgent} urgent")
-            } else {
-                String::new()
-            }
-        ));
+        push_briefing(
+            &mut sentences,
+            &mut items,
+            "approvals_open",
+            &[
+                ("count", &approvals.len().to_string()),
+                ("urgent", &urgent.to_string()),
+            ],
+            format!(
+                "{} open approvals{}.",
+                approvals.len(),
+                if urgent > 0 {
+                    format!(", {urgent} urgent")
+                } else {
+                    String::new()
+                }
+            ),
+        );
         let outbox = self.store().list_messages(None)?;
         let queued = outbox
             .iter()
             .filter(|message| message.status == hragents_core::hiring_comms::MessageStatus::Queued)
             .count();
         if queued > 0 {
-            sentences.push(format!(
-                "{queued} messages are queued and waiting for you to send."
-            ));
+            push_briefing(
+                &mut sentences,
+                &mut items,
+                "messages_queued",
+                &[("count", &queued.to_string())],
+                format!("{queued} messages are queued and waiting for you to send."),
+            );
         }
         let drafts = self
             .store()
@@ -423,27 +464,46 @@ impl AppService {
             .filter(|run| run.status == hragents_core::payroll::RunStatus::Computed)
             .count();
         if drafts > 0 {
-            sentences.push(format!(
-                "{drafts} payroll runs are computed and awaiting sign-off."
-            ));
+            push_briefing(
+                &mut sentences,
+                &mut items,
+                "payroll_awaiting_signoff",
+                &[("count", &drafts.to_string())],
+                format!("{drafts} payroll runs are computed and awaiting sign-off."),
+            );
         }
         let health = self.document_health()?;
         if !health.expiring.is_empty() {
-            sentences.push(format!(
-                "{} documents expire within 30 days.",
-                health.expiring.len()
-            ));
+            push_briefing(
+                &mut sentences,
+                &mut items,
+                "documents_expiring",
+                &[("count", &health.expiring.len().to_string())],
+                format!("{} documents expire within 30 days.", health.expiring.len()),
+            );
         }
         if !health.overdue_requests.is_empty() {
-            sentences.push(format!(
-                "{} document requests are overdue.",
-                health.overdue_requests.len()
-            ));
+            push_briefing(
+                &mut sentences,
+                &mut items,
+                "document_requests_overdue",
+                &[("count", &health.overdue_requests.len().to_string())],
+                format!(
+                    "{} document requests are overdue.",
+                    health.overdue_requests.len()
+                ),
+            );
         }
         if sentences.len() == 1 {
-            sentences.push("Nothing else needs attention.".into());
+            push_briefing(
+                &mut sentences,
+                &mut items,
+                "nothing_else",
+                &[],
+                "Nothing else needs attention.".into(),
+            );
         }
-        Ok(DailyBriefing { sentences })
+        Ok(DailyBriefing { sentences, items })
     }
 
     /// A small read-only records tool for the assistant. It answers only

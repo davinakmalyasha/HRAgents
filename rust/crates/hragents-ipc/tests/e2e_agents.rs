@@ -253,6 +253,9 @@ fn document_checker_and_briefing_are_read_only() {
     assert!(health.overdue_requests.is_empty());
     let briefing = service.daily_briefing().unwrap();
     assert!(!briefing.sentences.is_empty());
+    assert_eq!(briefing.items.len(), briefing.sentences.len());
+    assert_eq!(briefing.items[0].code, "approvals_open");
+    assert!(briefing.items[0].params.contains_key("count"));
 }
 
 #[test]

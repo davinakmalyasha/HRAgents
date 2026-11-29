@@ -19,14 +19,11 @@ import type {
   Offer,
   ScheduleProposal,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
 
 function message(caught: unknown): string {
-  if (typeof caught === "object" && caught && "message" in caught) {
-    return String((caught as { message: unknown }).message);
-  }
-  return String(caught);
+  return errorMessage(caught);
 }
 
 function downloadText(filename: string, text: string, mime: string) {

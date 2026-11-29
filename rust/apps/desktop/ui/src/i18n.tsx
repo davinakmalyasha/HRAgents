@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { command, setFormatLocale } from "./api";
+import { setRuntimeTranslator } from "./i18n-runtime";
 
 export type Language = "en" | "id";
 export type Theme = "light" | "dark" | "system";
@@ -34,6 +35,95 @@ const STRINGS = {
   confirm: { en: "Confirm", id: "Konfirmasi" },
   cancel: { en: "Cancel", id: "Batal" },
   close: { en: "Close", id: "Tutup" },
+
+  status_active: { en: "active", id: "aktif" },
+  status_probation: { en: "probation", id: "masa percobaan" },
+  status_notice: { en: "notice", id: "pemberitahuan" },
+  status_exited: { en: "exited", id: "keluar" },
+  status_pending: { en: "pending", id: "menunggu" },
+  status_approved: { en: "approved", id: "disetujui" },
+  status_rejected: { en: "rejected", id: "ditolak" },
+  status_completed: { en: "completed", id: "selesai" },
+  status_cancelled: { en: "cancelled", id: "dibatalkan" },
+  status_superseded: { en: "superseded", id: "digantikan" },
+  status_draft: { en: "draft", id: "draf" },
+  status_computed: { en: "computed", id: "dihitung" },
+  status_sent: { en: "sent", id: "terkirim" },
+  status_accepted: { en: "accepted", id: "diterima" },
+  status_declined: { en: "declined", id: "ditolak" },
+  status_expired: { en: "expired", id: "kedaluwarsa" },
+  status_verified: { en: "verified", id: "terverifikasi" },
+  status_unverified: { en: "unverified", id: "belum terverifikasi" },
+  status_open: { en: "open", id: "terbuka" },
+  status_closed: { en: "closed", id: "ditutup" },
+  status_contained: { en: "contained", id: "terkendali" },
+  status_notified: { en: "notified", id: "dinotifikasi" },
+  status_done: { en: "done", id: "selesai" },
+  status_skipped: { en: "skipped", id: "dilewati" },
+  status_in_progress: { en: "in progress", id: "sedang berjalan" },
+  status_summarized: { en: "summarized", id: "diringkas" },
+  status_activated: { en: "activated", id: "diaktifkan" },
+  status_queued: { en: "queued", id: "dalam antrean" },
+  status_read: { en: "read", id: "dibaca" },
+  status_dismissed: { en: "dismissed", id: "diabaikan" },
+  status_terminated: { en: "terminated", id: "diakhiri" },
+  status_ok: { en: "ok", id: "baik" },
+  status_missing: { en: "missing", id: "tidak ada" },
+  status_file_only: { en: "file only", id: "hanya berkas" },
+  status_keychain_only: { en: "keychain only", id: "hanya keychain" },
+  status_mismatch: { en: "mismatch", id: "tidak cocok" },
+  status_invalid_mac: { en: "invalid MAC", id: "MAC tidak valid" },
+  status_truncated: { en: "truncated", id: "terpotong" },
+  status_diverged: { en: "diverged", id: "menyimpang" },
+  status_unavailable: { en: "unavailable", id: "tidak tersedia" },
+  status_urgent: { en: "urgent", id: "mendesak" },
+  status_warning: { en: "warning", id: "peringatan" },
+  status_info: { en: "info", id: "info" },
+  status_monthly: { en: "monthly", id: "bulanan" },
+  status_thr: { en: "THR", id: "THR" },
+  status_final: { en: "final settlement", id: "penyelesaian akhir" },
+  status_adjustment: { en: "adjustment", id: "penyesuaian" },
+
+  error_E_LOCKED: { en: "The app is locked.", id: "Aplikasi terkunci." },
+  error_E_STATE: { en: "The app state is unavailable.", id: "Status aplikasi tidak tersedia." },
+  error_E_READ_STORE: { en: "The database could not be opened for reading.", id: "Database tidak dapat dibuka untuk dibaca." },
+  error_E_SETUP: { en: "Installation setup is incomplete.", id: "Pemasangan belum selesai." },
+  error_E_UNAUTHENTICATED: { en: "Authentication is required.", id: "Autentikasi diperlukan." },
+  error_E_FORBIDDEN: { en: "This action is not allowed.", id: "Tindakan ini tidak diizinkan." },
+  error_E_NOT_FOUND: { en: "The record was not found.", id: "Data tidak ditemukan." },
+  error_E_VALIDATION: { en: "Check the highlighted values.", id: "Periksa nilai yang disorot." },
+  error_E_CONFLICT: { en: "The record conflicts with its current state.", id: "Data bertentangan dengan status saat ini." },
+  error_E_STORE: { en: "The database operation failed.", id: "Operasi database gagal." },
+  error_E_EXPORT: { en: "The export failed.", id: "Ekspor gagal." },
+  error_E_MONEY: { en: "The amount is invalid.", id: "Jumlah tidak valid." },
+  error_E_PASSWORD: { en: "The password is invalid.", id: "Kata sandi tidak valid." },
+  error_E_VAULT: { en: "The key vault is unavailable.", id: "Vault kunci tidak tersedia." },
+  error_E_RECOVERY_KEY: { en: "The recovery key is invalid.", id: "Kunci pemulihan tidak valid." },
+  error_E_DATE: { en: "The date is invalid.", id: "Tanggal tidak valid." },
+  error_E_OPERATION: { en: "The operation is invalid or already running.", id: "Operasi tidak valid atau sedang berjalan." },
+  error_E_JOIN: { en: "The background operation failed.", id: "Operasi latar belakang gagal." },
+  error_E_PAYROLL_ALREADY_APPROVED: { en: "A payroll run for this period is already approved.", id: "Penggajian untuk periode ini sudah disetujui." },
+  error_E_PAYROLL_CONFIRMATION_REQUIRED: { en: "Confirm every attendance-derived payroll decision.", id: "Konfirmasi setiap keputusan penggajian dari kehadiran." },
+  error_E_PAYROLL_LEAVE_PAYOUT: { en: "Check the unused-leave payout inputs.", id: "Periksa input pembayaran cuti tidak terpakai." },
+  error_E_PAYROLL_NOTE: { en: "A reason is required for manual payroll inputs.", id: "Alasan diperlukan untuk input penggajian manual." },
+  error_E_COMPENSATION_MISSING: { en: "Set compensation before previewing payroll.", id: "Atur kompensi sebelum pratinjau penggajian." },
+  error_E_STATUTORY_REVIEW_REQUIRED: { en: "A current named statutory review is required.", id: "Tinjauan statutori atas nama yang masih berlaku diperlukan." },
+  error_E_THR_POLICY_REQUIRED: { en: "Confirm the THR absence policy.", id: "Konfirmasi kebijakan ketidakhadiran THR." },
+  error_E_THR_PPH21_POLICY_REQUIRED: { en: "Confirm the THR PPh 21 policy.", id: "Konfirmasi kebijakan PPh 21 THR." },
+  error_E_RATE_TABLE_OVERLAP: { en: "The rate-table effective range overlaps another table.", id: "Rentang berlaku tabel tarif bertumpang tindih." },
+  error_E_RATE_SOURCE: { en: "A source note is required to verify the table.", id: "Catatan sumber diperlukan untuk memverifikasi tabel." },
+  error_E_AUDIT_ANCHOR: { en: "Audit anchor verification blocked sign-in.", id: "Verifikasi jangkar audit memblokir masuk." },
+  error_E_AUDIT_ANCHOR_REPAIR: { en: "Only a partial audit anchor can be repaired.", id: "Hanya jangkar audit parsial yang dapat diperbaiki." },
+  error_E_AUDIT_ANCHOR_REANCHOR: { en: "This anchor state requires restore, not re-anchor.", id: "Status jangkar ini memerlukan pemulihan, bukan jangkar ulang." },
+  error_E_EMPLOYEE_RETENTION_BLOCKED: { en: "Employee retention action is blocked.", id: "Tindakan retensi karyawan diblokir." },
+  error_E_RETENTION_CONFIRMATION: { en: "The employee number confirmation does not match.", id: "Konfirmasi nomor karyawan tidak cocok." },
+  error_E_RETENTION_REASON: { en: "A detailed retention reason is required.", id: "Alasan retensi yang rinci diperlukan." },
+  error_E_ARCHIVE_PASSPHRASE: { en: "The archive passphrase is too short.", id: "Frasa sandi arsip terlalu pendek." },
+  error_E_ARCHIVE_PASSPHRASE_MISMATCH: { en: "The archive passphrase confirmation does not match.", id: "Konfirmasi frasa sandi arsip tidak cocok." },
+  error_E_ARCHIVE_PATH: { en: "Choose an archive destination.", id: "Pilih tujuan arsip." },
+  error_E_OFFER_STATE: { en: "The offer is not in a valid state for this action.", id: "Status penawaran tidak valid untuk tindakan ini." },
+  error_E_CONSENT_WITHDRAWN: { en: "Withdrawn consent cannot be silently restored.", id: "Persetujuan yang ditarik tidak dapat dipulihkan diam-diam." },
+  error_E_CONSENT_NOT_GRANTED: { en: "Consent has not been granted.", id: "Persetujuan belum diberikan." },
 
   common_save: { en: "Save", id: "Simpan" },
   common_save_changes: { en: "Save changes", id: "Simpan perubahan" },
@@ -410,6 +500,24 @@ const STRINGS = {
     id: "Pilih karyawan untuk melihat bulan ini.",
   },
 
+  reminder_approval_overdue_title: { en: "Overdue: {title}", id: "Terlambat: {title}" },
+  reminder_approval_overdue_detail: { en: "{summary} · was due {due_on}", id: "{summary} · jatuh tempo {due_on}" },
+  reminder_onboarding_stalled_title: { en: "{name}'s onboarding is stalled", id: "Orientasi {name} tertahan" },
+  reminder_onboarding_stalled_detail: { en: "{done}/{total} steps done, started {age_days} days ago", id: "{done}/{total} langkah selesai, dimulai {age_days} hari lalu" },
+  reminder_contract_expiring_title: { en: "Contract expires soon", id: "Kontrak segera berakhir" },
+  reminder_contract_expiring_detail: { en: "Employee {employee_id} ends in {days} day(s)", id: "Karyawan {employee_id} berakhir dalam {days} hari" },
+  reminder_document_expiring_title: { en: "{filename} expires soon", id: "{filename} segera kedaluwarsa" },
+  reminder_document_expiring_detail: { en: "{owner} · expires {expires_on}", id: "{owner} · kedaluwarsa {expires_on}" },
+  reminder_offer_expired_title: { en: "Sent offer passed its expiry", id: "Penawaran terkirim melewati batas waktu" },
+  reminder_offer_expired_detail: { en: "Run the expiry sweep for {offer_id}", id: "Jalankan penyapuan kedaluwarsa untuk {offer_id}" },
+  reminder_leave_pending_title: { en: "{name}'s leave waits for a decision", id: "Cuti {name} menunggu keputusan" },
+  reminder_leave_pending_detail: { en: "{reason} · {start_date}", id: "{reason} · {start_date}" },
+  briefing_approvals_open: { en: "{count} open approval(s), {urgent} urgent.", id: "{count} persetujuan terbuka, {urgent} mendesak." },
+  briefing_messages_queued: { en: "{count} message(s) queued to send.", id: "{count} pesan dalam antrean untuk dikirim." },
+  briefing_payroll_awaiting_signoff: { en: "{count} payroll run(s) await sign-off.", id: "{count} penggajian menunggu persetujuan." },
+  briefing_documents_expiring: { en: "{count} document(s) expire within 30 days.", id: "{count} dokumen kedaluwarsa dalam 30 hari." },
+  briefing_document_requests_overdue: { en: "{count} document request(s) are overdue.", id: "{count} permintaan dokumen terlambat." },
+  briefing_nothing_else: { en: "Nothing else needs attention.", id: "Tidak ada hal lain yang perlu diperhatikan." },
   today_loading_aria: { en: "Loading today", id: "Memuat hari ini" },
   today_loading_queue: { en: "Loading your queue…", id: "Memuat antrean Anda…" },
   today_load_error: { en: "Could not load Today: {error}", id: "Tidak dapat memuat Hari ini: {error}" },
@@ -1074,7 +1182,7 @@ const STRINGS = {
     en: "Weights must sum to 100%. Scorer is deterministic; rubric is audited.",
     id: "Bobot harus berjumlah 100%. Penilai bersifat deterministik; rubrik diaudit.",
   },
-  hire_preset: { en: "Preset", id: "Preset" },
+  hire_preset: { en: "Preset", id: "Praset" },
   hire_preset_hint: { en: "Start from a template, then tune weights.", id: "Mulai dari templat, lalu sesuaikan bobot." },
   hire_custom: { en: "Custom", id: "Kustom" },
   hire_dimension_label_aria: { en: "Dimension label", id: "Label dimensi" },
@@ -1634,6 +1742,9 @@ const STRINGS = {
   settings_language: { en: "Language", id: "Bahasa" },
   settings_language_en: { en: "English", id: "Inggris" },
   settings_language_id: { en: "Bahasa Indonesia", id: "Bahasa Indonesia" },
+  settings_i18n_pending: { en: "Bahasa native-speaker review: pending.", id: "Tinjauan penutur bahasa Bahasa: menunggu." },
+  settings_i18n_stale: { en: "Bahasa review is stale; the catalog changed after sign-off.", id: "Tinjauan Bahasa sudah kedaluwarsa; katalog berubah setelah persetujuan." },
+  settings_i18n_reviewed: { en: "Bahasa reviewed by {name} on {date}.", id: "Bahasa ditinjau oleh {name} pada {date}." },
   settings_updates: { en: "Updates", id: "Pembaruan" },
   settings_updates_hint: {
     en: "Everything works offline. No account, no subscription, no update server.",
@@ -1683,7 +1794,7 @@ const STRINGS = {
   },
   settings_provider_offline: { en: "offline (no provider configured)", id: "offline (belum ada penyedia terkonfigurasi)" },
   settings_configured: { en: "configured", id: "terkonfigurasi" },
-  settings_offline: { en: "offline", id: "offline" },
+  settings_offline: { en: "offline", id: "luring" },
   settings_last_check: { en: "last check {code}", id: "pemeriksaan terakhir {code}" },
   settings_checked: {
     en: "Checked {date} · {ms} ms · {message}",
@@ -2099,6 +2210,9 @@ const STRINGS = {
 } satisfies Record<string, { en: string; id: string }>;
 
 export type StringKey = keyof typeof STRINGS;
+export function hasString(key: string): key is StringKey {
+  return key in STRINGS;
+}
 export type TranslateVars = Record<string, string | number>;
 export type Translate = (key: StringKey, vars?: TranslateVars) => string;
 
@@ -2184,10 +2298,14 @@ export function useStrings(language: Language): Record<StringKey, string> {
 export function useT(): Translate {
   const context = useContext(LanguageContext);
   const language = context?.[0] ?? "en";
-  return useMemo<Translate>(
-    () => (key: StringKey, vars?: TranslateVars) => interpolate(STRINGS[key][language], vars),
-    [language],
-  );
+  return useMemo<Translate>(() => {
+    const translate: Translate = (key, vars) => interpolate(STRINGS[key][language], vars);
+    setRuntimeTranslator((runtimeKey, vars) => {
+      const entry = STRINGS[runtimeKey as StringKey];
+      return entry ? interpolate(entry[language], vars) : runtimeKey;
+    });
+    return translate;
+  }, [language]);
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {

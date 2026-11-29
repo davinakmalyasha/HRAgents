@@ -72,9 +72,10 @@ only when scope or gates change.
    attendance CSV import are built.
 4. ~~Daily operations: leave calendar, deadline-driven Today, notifications.~~
    Done 2026-11-27; document chase messages remain.
-5. Quality: filterable audit viewer, local logs/diagnostics, full static
-   English/Bahasa i18n, and the packaged UI smoke are done; a native-speaker
-   review and a clean-VM packaged run remain.
+5. Quality: filterable audit viewer, local logs/diagnostics, static English/
+   Bahasa i18n with status/error/reminder localization and CSV/hash review
+   tooling, and the packaged UI smoke are done; a native-speaker review and a
+   clean-VM packaged run remain.
 
 
 ---

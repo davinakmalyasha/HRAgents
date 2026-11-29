@@ -26,9 +26,11 @@ import type {
   SessionView,
   StatutoryReviewStatus,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
 import { AnchorStatusCard } from "../components/AuditAnchor";
 import { useLanguage, useTheme, useT } from "../i18n";
+import i18nStatus from "../i18n.status.json";
+import i18nReview from "../i18n.review.json";
 import { ComplianceSection } from "./Compliance";
 
 interface PublicHoliday {
@@ -96,6 +98,10 @@ export function Settings({ session }: { session: SessionView }) {
   const verifiedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind)).length;
   const reviewedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind) && tableReviews.data?.find((item) => item.subject_id === table.id)?.reviewed).length;
   const currentUsername = operators.data?.find((operator) => operator.id === session.operator_id)?.username;
+  const bahasaReview = (i18nReview as {
+    review: null | { reviewer_name: string; reviewed_on: string; reference: string; catalog_hash: string };
+  }).review;
+  const bahasaReviewCurrent = bahasaReview?.catalog_hash === i18nStatus.hash;
 
   useEffect(() => {
     if (typeof idle.data === "number") setIdleMinutes(idle.data);
@@ -495,6 +501,13 @@ export function Settings({ session }: { session: SessionView }) {
                   <option value="id">{t("settings_language_id")}</option>
                 </select>
               </Field>
+            </div>
+            <div className="small muted">
+              {bahasaReview
+                ? bahasaReviewCurrent
+                  ? t("settings_i18n_reviewed", { name: bahasaReview.reviewer_name, date: bahasaReview.reviewed_on })
+                  : t("settings_i18n_stale")
+                : t("settings_i18n_pending")}
             </div>
           </section>
 
@@ -1146,10 +1159,7 @@ function EmployeeImportCard() {
 }
 
 function message(caught: unknown): string {
-  if (typeof caught === "object" && caught && "message" in caught) {
-    return String((caught as { message: unknown }).message);
-  }
-  return String(caught);
+  return errorMessage(caught);
 }
 
 

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { command, isDesktop, formatDate } from "./api";
 import { useT } from "./i18n";
+import { reminderDetail, reminderTitle } from "./localized-text";
 import type { StringKey } from "./i18n";
 import type { AppInfo, Notification, SearchHit, SessionView, TodayView } from "./types";
 import type { Surface } from "./nav";
@@ -480,8 +481,8 @@ export function App() {
                     <Bell size={14} />
                   </span>
                   <div className="grow">
-                    <div className="title">{item.title}</div>
-                    <div className="meta">{item.detail}</div>
+                    <div className="title">{reminderTitle(item, t)}</div>
+                    <div className="meta">{reminderDetail(item, t)}</div>
                     <div className="small faint" style={{ marginTop: 2 }}>
                       {item.due_on ? t("app_due", { date: formatDate(item.due_on) }) : item.kind.replaceAll("_", " ")}
                     </div>
@@ -504,7 +505,7 @@ export function App() {
                         await command("dismiss_notification", { id: item.id });
                         await notifications.refetch();
                       }}
-                      aria-label={t("app_dismiss_item", { title: item.title })}
+                      aria-label={t("app_dismiss_item", { title: reminderTitle(item, t) })}
                     >
                       {t("common_dismiss")}
                     </button>

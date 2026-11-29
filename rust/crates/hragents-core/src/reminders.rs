@@ -4,6 +4,7 @@ use crate::leave::LeaveRequest;
 use crate::people::{Contract, OnboardingPlan, OnboardingStatus};
 use crate::time::{BusinessDate, UtcInstant};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -18,6 +19,10 @@ pub struct Reminder {
     pub kind: String,
     pub title: String,
     pub detail: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
     pub due_on: Option<BusinessDate>,
     pub severity: ReminderSeverity,
     pub subject_type: String,
@@ -38,11 +43,18 @@ impl Reminder {
             kind: kind.into(),
             title: title.into(),
             detail: detail.into(),
+            code: kind.into(),
+            params: BTreeMap::new(),
             due_on,
             severity,
             subject_type: subject_type.into(),
             subject_id: subject_id.into(),
         }
+    }
+
+    pub fn param(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.params.insert(key.into(), value.into());
+        self
     }
 }
 
@@ -68,19 +80,24 @@ pub fn collect(
         .filter(|item| item.status == ApprovalStatus::Open)
     {
         if approval.due_on.is_some_and(|due| due < today) {
-            reminders.push(Reminder::new(
-                "approval_overdue",
-                format!("Overdue: {}", approval.title),
-                format!(
-                    "{} · was due {}",
-                    approval.summary,
-                    approval.due_on.unwrap()
-                ),
-                approval.due_on,
-                ReminderSeverity::Urgent,
-                "approval",
-                &approval.id,
-            ));
+            reminders.push(
+                Reminder::new(
+                    "approval_overdue",
+                    format!("Overdue: {}", approval.title),
+                    format!(
+                        "{} · was due {}",
+                        approval.summary,
+                        approval.due_on.unwrap()
+                    ),
+                    approval.due_on,
+                    ReminderSeverity::Urgent,
+                    "approval",
+                    &approval.id,
+                )
+                .param("title", approval.title.clone())
+                .param("summary", approval.summary.clone())
+                .param("due_on", approval.due_on.unwrap().to_string()),
+            );
         }
     }
 
@@ -91,15 +108,21 @@ pub fn collect(
         let (done, total) = plan.progress();
         let age_days = today.days_between(plan.created_at.business_date()).abs();
         if total > 0 && done < total && age_days > 14 {
-            reminders.push(Reminder::new(
-                "onboarding_stalled",
-                format!("{employee_name}'s onboarding is stalled"),
-                format!("{done}/{total} steps done, started {age_days} days ago"),
-                None,
-                ReminderSeverity::Warning,
-                "onboarding_plan",
-                &plan.id.to_string(),
-            ));
+            reminders.push(
+                Reminder::new(
+                    "onboarding_stalled",
+                    format!("{employee_name}'s onboarding is stalled"),
+                    format!("{done}/{total} steps done, started {age_days} days ago"),
+                    None,
+                    ReminderSeverity::Warning,
+                    "onboarding_plan",
+                    &plan.id.to_string(),
+                )
+                .param("name", employee_name.clone())
+                .param("done", done.to_string())
+                .param("total", total.to_string())
+                .param("age_days", age_days.to_string()),
+            );
         }
     }
 
@@ -107,38 +130,48 @@ pub fn collect(
         if let Some(days) = contract.days_to_expiry(today)
             && (0..=30).contains(&days)
         {
-            reminders.push(Reminder::new(
-                "contract_expiring",
-                "Contract expires soon".to_owned(),
-                format!("employee {} ends in {days} day(s)", contract.employee_id),
-                contract.end_date,
-                if days <= 7 {
-                    ReminderSeverity::Urgent
-                } else {
-                    ReminderSeverity::Warning
-                },
-                "contract",
-                &contract.id.to_string(),
-            ));
+            reminders.push(
+                Reminder::new(
+                    "contract_expiring",
+                    "Contract expires soon".to_owned(),
+                    format!("employee {} ends in {days} day(s)", contract.employee_id),
+                    contract.end_date,
+                    if days <= 7 {
+                        ReminderSeverity::Urgent
+                    } else {
+                        ReminderSeverity::Warning
+                    },
+                    "contract",
+                    &contract.id.to_string(),
+                )
+                .param("employee_id", contract.employee_id.to_string())
+                .param("days", days.to_string()),
+            );
         }
     }
 
     for (owner_label, filename, expires_on) in document_expiry {
         let days = today.days_between(*expires_on);
         if (0..=30).contains(&days) {
-            reminders.push(Reminder::new(
-                "document_expiring",
-                format!("{filename} expires soon"),
-                format!("{owner_label} · expires {expires_on}"),
-                Some(*expires_on),
-                if days <= 7 {
-                    ReminderSeverity::Urgent
-                } else {
-                    ReminderSeverity::Warning
-                },
-                "document",
-                filename,
-            ));
+            reminders.push(
+                Reminder::new(
+                    "document_expiring",
+                    format!("{filename} expires soon"),
+                    format!("{owner_label} · expires {expires_on}"),
+                    Some(*expires_on),
+                    if days <= 7 {
+                        ReminderSeverity::Urgent
+                    } else {
+                        ReminderSeverity::Warning
+                    },
+                    "document",
+                    filename,
+                )
+                .param("filename", filename.clone())
+                .param("owner", owner_label.clone())
+                .param("expires_on", expires_on.to_string())
+                .param("days", days.to_string()),
+            );
         }
     }
 
@@ -147,15 +180,18 @@ pub fn collect(
         .filter(|offer| offer.status == OfferStatus::Sent)
     {
         if offer.expires_on.is_some_and(|expires| expires < today) {
-            reminders.push(Reminder::new(
-                "offer_expired",
-                "Sent offer passed its expiry".to_owned(),
-                format!("run the expiry sweep for {}", offer.id),
-                offer.expires_on,
-                ReminderSeverity::Warning,
-                "offer",
-                &offer.id.to_string(),
-            ));
+            reminders.push(
+                Reminder::new(
+                    "offer_expired",
+                    "Sent offer passed its expiry".to_owned(),
+                    format!("run the expiry sweep for {}", offer.id),
+                    offer.expires_on,
+                    ReminderSeverity::Warning,
+                    "offer",
+                    &offer.id.to_string(),
+                )
+                .param("offer_id", offer.id.to_string()),
+            );
         }
     }
 
@@ -163,15 +199,20 @@ pub fn collect(
         if request.status == crate::leave::LeaveStatus::Pending
             && today.days_between(request.created_at.business_date()).abs() > 3
         {
-            reminders.push(Reminder::new(
-                "leave_pending",
-                format!("{employee_name}'s leave waits for a decision"),
-                format!("{} · {}", request.reason, request.start_date),
-                Some(request.start_date),
-                ReminderSeverity::Info,
-                "leave_request",
-                &request.id.to_string(),
-            ));
+            reminders.push(
+                Reminder::new(
+                    "leave_pending",
+                    format!("{employee_name}'s leave waits for a decision"),
+                    format!("{} · {}", request.reason, request.start_date),
+                    Some(request.start_date),
+                    ReminderSeverity::Info,
+                    "leave_request",
+                    &request.id.to_string(),
+                )
+                .param("name", employee_name.clone())
+                .param("reason", request.reason.clone())
+                .param("start_date", request.start_date.to_string()),
+            );
         }
     }
 
@@ -230,6 +271,11 @@ mod tests {
         assert_eq!(reminders.len(), 1);
         assert_eq!(reminders[0].severity, ReminderSeverity::Urgent);
         assert_eq!(reminders[0].kind, "approval_overdue");
+        assert_eq!(reminders[0].code, "approval_overdue");
+        assert_eq!(
+            reminders[0].params.get("title").map(String::as_str),
+            Some("Verify KTP")
+        );
     }
 
     #[test]
