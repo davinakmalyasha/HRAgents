@@ -1560,6 +1560,7 @@ const STRINGS = {
   settings_audit_export_wrote: { en: "Exported {size} KB to {path}", id: "Mengekspor {size} KB ke {path}" },
   settings_tables: { en: "Statutory rate tables", id: "Tabel tarif statutori" },
   settings_tables_verified: { en: "{verified}/7 verified", id: "{verified}/7 terverifikasi" },
+  settings_tables_reviewed: { en: "{reviewed}/7 reviewed", id: "{reviewed}/7 ditinjau" },
   settings_tables_empty: {
     en: "No rate tables yet. Payroll refuses to compute until the seven required tables are entered, effective-dated, and verified against a source.",
     id: "Belum ada tabel tarif. Penggajian menolak menghitung sampai tujuh tabel wajib diisi, diberi tanggal berlaku, dan diverifikasi terhadap sumber.",
@@ -1913,6 +1914,64 @@ const STRINGS = {
   compliance_withdraw: { en: "Withdraw", id: "Tarik" },
   compliance_record_consent: { en: "Record consent", id: "Catat persetujuan" },
 
+  review_title: { en: "Record accountant review", id: "Catat tinjauan akuntan" },
+  review_subtitle: { en: "Review for {subject}", id: "Tinjauan untuk {subject}" },
+  review_attestation: {
+    en: "This records an external accountant's named attestation. HRAgents cannot verify the accountant or replace professional review.",
+    id: "Ini mencatat pengesahan akuntan eksternal. HRAgents tidak dapat memverifikasi akuntan atau menggantikan tinjauan profesional.",
+  },
+  review_reviewer_name: { en: "Reviewer name", id: "Nama peninjau" },
+  review_reviewer_firm: { en: "Firm", id: "Firma" },
+  review_reference: { en: "Reference", id: "Referensi" },
+  review_reference_hint: {
+    en: "Engagement, licence, or correspondence reference.",
+    id: "Referensi pekerjaan, lisensi, atau korespondensi.",
+  },
+  review_reviewed_on: { en: "Reviewed on", id: "Ditinjau pada" },
+  review_note: { en: "Scope / note", id: "Ruang lingkup / catatan" },
+  review_password: { en: "Your password", id: "Kata sandi Anda" },
+  review_password_hint: {
+    en: "Fresh authentication is required to record the attestation.",
+    id: "Autentikasi ulang diperlukan untuk mencatat pengesahan.",
+  },
+  review_submit: { en: "Record review", id: "Catat tinjauan" },
+  review_pending: { en: "review pending", id: "menunggu tinjauan" },
+  review_latest: { en: "Latest: {name} · {date}", id: "Terbaru: {name} · {date}" },
+  review_ready: {
+    en: "All required statutory reviews are current.",
+    id: "Semua tinjauan statutori yang diperlukan sudah berlaku.",
+  },
+  review_blocked: { en: "{count} review(s) required", id: "{count} tinjauan diperlukan" },
+  review_hash: { en: "Hash {hash}", id: "Hash {hash}" },
+  review_record: { en: "Record review", id: "Catat tinjauan" },
+  review_export_packet: { en: "Review packet", id: "Paket tinjauan" },
+  review_thr_policy: { en: "THR PPh 21 policy", id: "Kebijakan PPh 21 THR" },
+  review_final_run: { en: "Final-settlement run", id: "Penggajian penyelesaian akhir" },
+  review_annual_report: { en: "Annual 1721-A1 report", id: "Laporan 1721-A1 tahunan" },
+  review_export: { en: "Export packet", id: "Ekspor paket" },
+  review_export_title: { en: "Statutory review packet", id: "Paket tinjauan statutori" },
+  review_export_subtitle: {
+    en: "XLSX + JSON packet for a named accountant.",
+    id: "Paket XLSX + JSON untuk akuntan yang ditunjuk.",
+  },
+  review_export_hint: {
+    en: "Includes every table, effective date, formula row, content hash, demo warning, and a signature block.",
+    id: "Berisi setiap tabel, tanggal berlaku, baris formula, hash isi, peringatan demo, dan blok tanda tangan.",
+  },
+  review_export_path_hint: {
+    en: "The JSON sibling is written automatically.",
+    id: "Berkas JSON di folder yang sama ditulis otomatis.",
+  },
+  review_export_result: {
+    en: "Wrote {xlsx} and {json}.",
+    id: "Menulis {xlsx} dan {json}.",
+  },
+  review_annual_export: { en: "Export reviewed report", id: "Ekspor laporan yang ditinjau" },
+  review_annual_export_title: { en: "Export annual 1721-A1 review", id: "Ekspor tinjauan 1721-A1 tahunan" },
+  review_annual_export_result: {
+    en: "Wrote {path} · hash {hash}.",
+    id: "Menulis {path} · hash {hash}.",
+  },
   rates_title: { en: "Statutory rate tables", id: "Tabel tarif statutori" },
   rates_subtitle: {
     en: "Enter, effective-date, and verify every figure. Payroll refuses unverified tables.",

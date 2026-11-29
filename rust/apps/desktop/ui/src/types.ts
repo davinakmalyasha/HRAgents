@@ -495,6 +495,8 @@ export interface PayrollPreview {
   thr_policy_confirmed: boolean;
   thr_pph21_withhold: boolean;
   thr_pph21_confirmed: boolean;
+  review_ready: boolean;
+  reviews: StatutoryReviewStatus[];
 }
 
 export interface PayrollOperatorInput {
@@ -856,6 +858,61 @@ export interface RankedApplication {
   has_evaluation: boolean;
 }
 
+export type ReviewSubjectKind = "rate_table" | "policy" | "payroll_run" | "annual_report";
+export type ReviewScope = "rate_table" | "thr_policy" | "final_settlement" | "annual_pph21";
+
+export interface StatutoryReview {
+  id: string;
+  subject_kind: ReviewSubjectKind;
+  subject_id: string;
+  content_hash: string;
+  reviewer_name: string;
+  reviewer_firm: string | null;
+  reviewer_reference: string;
+  reviewed_on: string;
+  scope: ReviewScope;
+  note: string | null;
+  created_at: string;
+  operator_id: string;
+}
+
+export interface StatutoryReviewStatus {
+  subject_kind: ReviewSubjectKind;
+  subject_id: string;
+  label: string;
+  content_hash: string;
+  verified: boolean | null;
+  reviewed: boolean;
+  reviewer_name: string | null;
+  reviewed_on: string | null;
+  detail: string | null;
+}
+
+export interface RecordStatutoryReviewInput {
+  subject_kind: ReviewSubjectKind;
+  subject_id: string;
+  scope: ReviewScope;
+  reviewer_name: string;
+  reviewer_firm: string | null;
+  reviewer_reference: string;
+  reviewed_on: string;
+  note: string | null;
+}
+
+export interface StatutoryPacketExport {
+  xlsx_path: string;
+  json_path: string;
+  packet_hash: string;
+  xlsx_bytes: number;
+  json_bytes: number;
+}
+
+export interface AnnualReportExport {
+  path: string;
+  report_hash: string;
+  bytes: number;
+}
+
 export interface PayrollReadiness {
   run_id: string;
   blocking: number;
@@ -863,6 +920,7 @@ export interface PayrollReadiness {
   lines: number;
   ready: boolean;
   sentences: string[];
+  reviews: StatutoryReviewStatus[];
 }
 
 export interface AttendanceFinding {

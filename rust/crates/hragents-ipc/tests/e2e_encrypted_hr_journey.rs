@@ -8,8 +8,12 @@ use base64::Engine;
 use hragents_core::hiring::{Dimension, Rubric};
 use hragents_core::money::Money;
 use hragents_core::payroll::PayrollKind;
+use hragents_core::statutory::{ReviewScope, ReviewSubjectKind};
 use hragents_core::time::BusinessDate;
-use hragents_ipc::{AppService, BatchFileInput, CompanyProfileView, PayrollDecision, SetupInput};
+use hragents_ipc::{
+    AppService, BatchFileInput, CompanyProfileView, PayrollDecision, RecordStatutoryReviewInput,
+    SetupInput,
+};
 
 const PASSWORD: &str = "correct horse battery staple";
 
@@ -182,6 +186,33 @@ fn encrypted_hr_journey_builds_an_employee_and_pays_them() {
             .verify_rate_table(table.id, "journey fixture: operator source note")
             .unwrap();
     }
+    service.reauth(PASSWORD).unwrap();
+    for table in service.rate_tables().unwrap() {
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::RateTable,
+                subject_id: table.id.to_string(),
+                scope: ReviewScope::RateTable,
+                reviewer_name: "Journey fixture — not a real attestation".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-ENCRYPTED-JOURNEY".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture; never a production approval.".into()),
+            })
+            .unwrap();
+    }
+    service
+        .record_statutory_review(RecordStatutoryReviewInput {
+            subject_kind: ReviewSubjectKind::Policy,
+            subject_id: "thr_pph21".into(),
+            scope: ReviewScope::ThrPolicy,
+            reviewer_name: "Journey fixture — not a real attestation".into(),
+            reviewer_firm: Some("HRAgents test suite".into()),
+            reviewer_reference: "FIXTURE-ENCRYPTED-JOURNEY".into(),
+            reviewed_on: BusinessDate::today(),
+            note: Some("Automated test fixture; never a production approval.".into()),
+        })
+        .unwrap();
     let period = BusinessDate::parse("2026-12-01").unwrap();
     let preview = service.payroll_preview(period).unwrap();
     let decisions: Vec<PayrollDecision> = preview

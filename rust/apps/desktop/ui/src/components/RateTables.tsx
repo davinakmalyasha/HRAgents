@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, KeyRound, Plus, RefreshCw, ShieldCheck } from "lucide-react";
+import { CheckCircle2, FileCheck2, KeyRound, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { command } from "../api";
-import type { RateEntry, RateTable } from "../types";
+import type { RateEntry, RateTable, StatutoryReviewStatus } from "../types";
 import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "./ui";
+import { RecordReviewModal, StatutoryPacketDialog } from "./StatutoryReview";
 import { useT } from "../i18n";
 
 const KINDS = [
@@ -103,8 +104,14 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
   const t = useT();
   const queryClient = useQueryClient();
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
+  const reviewStatus = useQuery({
+    queryKey: ["rate-table-review-status"],
+    queryFn: () => command<StatutoryReviewStatus[]>("rate_table_review_status"),
+  });
   const [draft, setDraft] = useState<Draft | null>(null);
   const [verifyFor, setVerifyFor] = useState<RateTable | null>(null);
+  const [reviewFor, setReviewFor] = useState<RateTable | null>(null);
+  const [packetOpen, setPacketOpen] = useState(false);
   const [source, setSource] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -114,6 +121,8 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
   async function refresh() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["rate-tables"] }),
+      queryClient.invalidateQueries({ queryKey: ["rate-table-review-status"] }),
+      queryClient.invalidateQueries({ queryKey: ["statutory-reviews"] }),
       queryClient.invalidateQueries({ queryKey: ["payroll-readiness"] }),
     ]);
   }
@@ -212,6 +221,7 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
+    <>
     <Modal
       title={t("rates_title")}
       subtitle={t("rates_subtitle")}
@@ -225,7 +235,12 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
           <span className="small muted">
             {t("rates_verified_count", { verified: (tables.data ?? []).filter((table) => table.verified).length, total: (tables.data ?? []).length })}
           </span>
-          <button className="btn sm" type="button" onClick={openNew}><Plus size={13} /> {t("rates_new_table")}</button>
+          <div className="row" style={{ gap: 6 }}>
+            <button className="btn sm" type="button" onClick={() => setPacketOpen(true)}>
+              <FileCheck2 size={13} /> {t("review_export_packet")}
+            </button>
+            <button className="btn sm" type="button" onClick={openNew}><Plus size={13} /> {t("rates_new_table")}</button>
+          </div>
         </div>
         {(tables.data ?? []).length === 0 ? (
           <div className="small muted">{t("rates_empty")}</div>
@@ -236,12 +251,23 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
                 <tr><th scope="col">{t("rates_col_kind")}</th><th scope="col">{t("rates_col_effective")}</th><th scope="col">{t("rates_col_rows")}</th><th scope="col">{t("rates_col_state")}</th><th scope="col">{t("rates_col_source")}</th><th scope="col" /></tr>
               </thead>
               <tbody>
-                {(tables.data ?? []).map((table) => (
+                {(tables.data ?? []).map((table) => {
+                  const review = reviewStatus.data?.find((item) => item.subject_id === table.id);
+                  return (
                   <tr key={table.id}>
                     <td className="small">{table.kind.replaceAll("_", " ")}</td>
                     <td className="small">{table.effective_from}{table.effective_to ? ` → ${table.effective_to}` : ""}</td>
                     <td className="num">{table.entries.length}</td>
-                    <td><StatusPill tone={table.verified ? "ok" : "warn"} label={table.verified ? t("settings_verified") : t("settings_unverified")} /></td>
+                    <td>
+                      <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                        <StatusPill tone={table.verified ? "ok" : "warn"} label={table.verified ? t("settings_verified") : t("settings_unverified")} />
+                        <StatusPill
+                          tone={review?.reviewed ? "ok" : "warn"}
+                          label={review?.reviewed ? t("review_record") : t("review_pending")}
+                        />
+                      </div>
+                      {review?.reviewer_name ? <div className="faint small">{review.reviewer_name} · {review.reviewed_on}</div> : null}
+                    </td>
                     <td className="small">{table.verified_by ?? "—"}<div className="faint">{table.source_note?.slice(0, 60) ?? ""}</div></td>
                     <td className="num">
                       <div className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
@@ -259,11 +285,16 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
                           >
                             <CheckCircle2 size={13} /> {t("common_verify")}
                           </button>
+                        ) : !review?.reviewed ? (
+                          <button className="btn sm" type="button" onClick={() => setReviewFor(table)}>
+                            <ShieldCheck size={13} /> {t("review_record")}
+                          </button>
                         ) : null}
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -367,5 +398,20 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </Modal>
+    {reviewFor ? (
+      <RecordReviewModal
+        subject={{
+          kind: "rate_table",
+          id: reviewFor.id,
+          scope: "rate_table",
+          label: reviewFor.kind.replaceAll("_", " "),
+          contentHash: reviewStatus.data?.find((item) => item.subject_id === reviewFor.id)?.content_hash,
+        }}
+        onClose={() => setReviewFor(null)}
+        onRecorded={() => void refresh()}
+      />
+    ) : null}
+    {packetOpen ? <StatutoryPacketDialog onClose={() => setPacketOpen(false)} /> : null}
+    </>
   );
 }

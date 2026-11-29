@@ -10,6 +10,7 @@ use super::{AppError, AppResult, AppService};
 use hragents_core::ids::{EmployeeId, JobId, PayrollRunId};
 use hragents_core::payroll::Severity;
 use hragents_core::policy::{PolicyCorpus, PolicyDocument, PolicyHit};
+use hragents_core::statutory::StatutoryReviewStatus;
 use hragents_core::time::BusinessDate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,6 +34,7 @@ pub struct PayrollReadiness {
     pub lines: usize,
     pub ready: bool,
     pub sentences: Vec<String>,
+    pub reviews: Vec<StatutoryReviewStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,13 +233,27 @@ impl AppService {
             "{} people, net {}.",
             run.totals.employees, run.totals.net
         ));
+        let reviews = self.review_issues_for_run(&run)?;
+        for issue in &reviews {
+            sentences.push(format!(
+                "Review required: {}{}.",
+                issue.label,
+                issue
+                    .detail
+                    .as_deref()
+                    .map(|detail| format!(" — {detail}"))
+                    .unwrap_or_default()
+            ));
+        }
+        let ready = blocking == 0 && reviews.is_empty();
         Ok(PayrollReadiness {
             run_id: run.id.to_string(),
-            blocking,
+            blocking: blocking + reviews.len(),
             warnings,
             lines: run.lines.len(),
-            ready: blocking == 0,
+            ready,
             sentences,
+            reviews,
         })
     }
 

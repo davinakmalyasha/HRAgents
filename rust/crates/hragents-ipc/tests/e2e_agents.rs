@@ -1,8 +1,10 @@
 use hragents_core::attendance::CheckinSource;
 use hragents_core::hiring::{Dimension, RunScores};
+use hragents_core::statutory::{ReviewScope, ReviewSubjectKind};
 use hragents_core::time::BusinessDate;
 use hragents_ipc::{
-    AppService, CreateEmployeeInput, EvaluateInput, ImportCandidateInput, SetupInput,
+    AppService, CreateEmployeeInput, EvaluateInput, ImportCandidateInput,
+    RecordStatutoryReviewInput, SetupInput,
 };
 use std::collections::BTreeMap;
 
@@ -17,6 +19,36 @@ fn service() -> AppService {
         })
         .unwrap();
     service
+}
+
+fn record_fixture_reviews(service: &mut AppService) {
+    service.reauth("correct horse battery staple").unwrap();
+    for table in service.rate_tables().unwrap() {
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::RateTable,
+                subject_id: table.id.to_string(),
+                scope: ReviewScope::RateTable,
+                reviewer_name: "Test fixture — not a real attestation".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-STATUTORY".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture; never a production approval.".into()),
+            })
+            .unwrap();
+    }
+    service
+        .record_statutory_review(RecordStatutoryReviewInput {
+            subject_kind: ReviewSubjectKind::Policy,
+            subject_id: "thr_pph21".into(),
+            scope: ReviewScope::ThrPolicy,
+            reviewer_name: "Test fixture — not a real attestation".into(),
+            reviewer_firm: Some("HRAgents test suite".into()),
+            reviewer_reference: "FIXTURE-THR-POLICY".into(),
+            reviewed_on: BusinessDate::today(),
+            note: Some("Automated test fixture; never a production approval.".into()),
+        })
+        .unwrap();
 }
 
 fn employee_input(no: &str, name: &str) -> CreateEmployeeInput {
@@ -150,6 +182,7 @@ fn pay_helper_readiness_explains_run() {
             .verify_rate_table(table.id, "test source: statutory regulation fixture")
             .unwrap();
     }
+    record_fixture_reviews(&mut service);
     let mut input = hragents_core::payroll::PayrollInput::new(
         employee.id,
         employee.full_name.clone(),

@@ -16,7 +16,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Item | Value |
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
-| Database schema | **v15** — payroll operator inputs, staff loans, notifications, offer letter/signature fields, plus the v14 terms |
+| Database schema | **v16** — hash-bound statutory reviews, employee archive records, structured notification fields, plus v15 payroll inputs/loans/offer terms |
 | Tauri commands | 209 registered in `apps/desktop/src/` |
 | UI surfaces | 8 — Today, Hire, People, Pay, Attendance, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
@@ -62,7 +62,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Effective-dated compensation | **Yes** | `set_compensation`, People Overview |
 | Leave types + entitlements + decisions | **Yes** | `create_leave_type`, `People` Leave tab |
 | Attendance shifts + check-ins + summary | **Yes**; summary key now includes month/shift | `Attendance.tsx` |
-| Payroll monthly/THR/final arithmetic + parity | **Partial** — core arithmetic and parity fixtures pass; keyed A/B/C TER, automatic THR months/12 cap, table-driven severance, and annual 1721-A1 review exist, but an accountant must still verify the demo/operator tables and the final-tax treatment | `core/payroll.rs`, `parity/` |
+| Payroll monthly/THR/final arithmetic + parity | **Partial** — arithmetic/parity pass; keyed TER, THR cap, severance, annual review, and hash-bound accountant review gates exist. Compute/sign-off blocks until current named reviews are recorded; the external accountant attestation itself is still pending | `core/payroll.rs`, `core/statutory.rs`, `ipc/lib.rs`, `parity/` |
 | Payroll per-line inputs | **Yes** — bonus, additional allowance, loan, other deductions, severance, unused leave, day rate, and a mandatory reason; the signed run retains the operator inputs | `PayrollDecision`, migration `15`, `Pay.tsx` |
 | Annual PPh 21 / 1721-A1 | **Yes as a review report** — approved monthly+THR runs, occupational allowance, PTKP, progressive brackets, withheld/delta; no automatic refund or payment | `reconcile_annual_pph21`, `annual_tax_reconciliation`, `Pay.tsx` |
 | Leave calendar | **Yes** — month grid with holidays, working days, approved/pending requests, and half-day markers | `leave_calendar`, `People.tsx` |
@@ -88,11 +88,11 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Automatic backup on setup/unlock (24h, keep 7) | **Yes** | `maybe_auto_backup` |
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
-| Frontend bundle | **438.13 kB / 135.28 kB gzip** initial; Pay route 47.91 kB, Hire 52.56 kB, People 48.27 kB; preview mock lazy 54.45 kB | `npm run build` |
+| Frontend bundle | **441.04 kB / 136.09 kB gzip** initial; Pay route 58.51 kB, Hire 52.56 kB, People 48.27 kB; preview mock lazy 55.31 kB | `npm run build` |
 | Ask with citations | **Yes** — persisted history, atomic clear, 90-day retention default | `agent_helpers.rs`, `Ask.tsx` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
-| Rate-table editor UX | **Per-field table editor** — every entry field is editable, with server-side bracket/overlap validation | `RateTables.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — English and Bahasa Indonesia cover the static interface (1,147 keys); record data and server-generated messages stay as entered | `i18n.tsx`, Settings, `index.html` |
+| Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
+| i18n / dark theme | **Yes** — English and Bahasa Indonesia cover the static interface (1,188 keys); record data and server-generated messages stay as entered | `i18n.tsx`, Settings, `index.html` |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — server-side, reauth, connection test, no renderer endpoint | `Settings.tsx`, `provider.rs` |
@@ -122,11 +122,12 @@ Known residual gaps:
 - Some growth/compliance/auth receipts still save and audit in separate
   transactions; the scheduling, offer, message, feedback, attendance,
   job/stage, leave, company, evaluation, and payroll paths are atomic.
-- Payroll statutory methods still need an accountant review: the demo tables
-  are illustrative shapes, the keyed TER/severance/annual tables must be
-  verified against the current regulation, and final-settlement tax treatment
-  remains a named human gate. THR PPh 21 is either withheld at TER or deferred
-  by explicit policy, never silently dropped.
+- Payroll now enforces a hash-bound accountant review ledger. Monthly/adjustment
+  compute requires current reviews for all seven monthly tables; THR also
+  requires the current THR PPh 21 policy review; final sign-off requires a
+  review bound to the computed run; annual export requires a report-hash review.
+  Preview remains available. The demo tables are still illustrative and the
+  external accountant attestation has not been supplied.
 - The `Pph21Annual` table drives a review report, not an automatic refund or
   payment; the operator must decide how an under/over-withholding is settled.
 - Provider scoring is a transparent evidence-count policy, not a semantic
@@ -158,7 +159,7 @@ Known residual gaps:
 | **G0** shell + encrypted DB + login | **Pass on the dev slice, stronger model.** Password unwraps the vault; lock closes the DB; reads fail closed. |
 | **G1** employee/onboarding | **Pass on the dev slice.** Employee edit/exit and contracts are now present. |
 | **G2** hiring case file | **Partial.** Job create/filter, encrypted extraction, batch consent + scoring, scheduling, offers, feedback, encrypted offer-letter PDF, typed acceptance attestation, offer→employee with compensation/contract, and override sign-off exist; a richer offer terms dialog and message templates remain. |
-| **G3** payroll | **Closer.** Rate entry/verification, anomaly exceptions, company runs from compensation, per-line inputs, staff loans, duplicate-approved-run guard, sign-off, payslip, export, automatic THR cap, table-driven severance, and annual 1721-A1 review exist. Mid-month hire/exit and unpaid leave prorate; accountant verification of the demo tables and final-tax treatment remains. |
+| **G3** payroll | **Closer.** Rate entry/verification, anomaly exceptions, company runs, per-line inputs, loans, duplicate-run guard, sign-off, payslip, export, THR cap, severance, annual review, and hash-bound accountant review gates exist. Mid-month hire/exit and unpaid leave prorate; the external accountant attestation for demo/operator tables remains. |
 | **G4** docs/compliance | **Partial.** Consent and rejection gates propagate; erasure removes blobs and records executor; candidate retention purge is built, employee anonymization/archive is review-only. |
 | **G4** import | In-app legacy `hragents-export/1` import exists; employee/attendance CSV import does not. |
 | **G5** no Python | Cut executed 2026-11-04. `parity/` is frozen. |
@@ -295,15 +296,23 @@ cd apps/desktop/ui
 npm run typecheck && npm run build && npm run test:e2e
 ```
 
+Phase A evidence: `statutory_review_gate_blocks_compute_but_preview_stays_available`,
+`editing_a_reviewed_rate_table_invalidates_the_review`,
+`final_run_review_is_bound_to_the_computed_run_hash`,
+`annual_report_export_requires_a_current_named_review`, and
+`statutory_packet_exports_hash_and_signature_block` pass; the encrypted HR
+journey records fixture reviews before sign-off.
+
 Remaining high-priority work is listed in §7 and §3.
 
 ## 7. Next, in order
 
-1. Accountant review of the operator/demo TER, annual, severance, THR, and
-   final-settlement tax methods; keep every figure in verified rate tables.
+1. Record the external accountant's named review of the operator/demo TER,
+   annual, severance, THR, final-settlement, and 1721-A1 packet. The software
+   gate and review packet exist; the human attestation is still pending.
 2. Finish the remaining growth/compliance/auth receipt transactions and the
    employee anonymization/archive retention path.
-3. Native-speaker review of the 1,147-key Bahasa catalog; server-generated
+3. Native-speaker review of the 1,188-key Bahasa catalog; server-generated
    reminder/briefing/validation strings still arrive in English.
 4. Run the packaged WebView2 E2E on a clean Windows profile and add it to the
    release gate; the harness now exists.

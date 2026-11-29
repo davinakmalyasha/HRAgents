@@ -37,6 +37,7 @@ use hragents_core::people::{
     EmploymentStatus, OnboardingPlan, OnboardingStatus, OnboardingStep, StepStatus,
 };
 use hragents_core::policy::PolicyDocument;
+use hragents_core::statutory::{ReviewScope, ReviewSubjectKind, StatutoryReview};
 use hragents_core::time::{BusinessDate, UtcInstant};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::HashMap;
@@ -62,7 +63,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -637,6 +638,10 @@ impl StoreTx<'_> {
 
     pub fn save_rate_table(&mut self, table: &RateTable) -> StoreResult<()> {
         save_rate_table_on(self.conn, table)
+    }
+
+    pub fn save_statutory_review(&mut self, review: &StatutoryReview) -> StoreResult<()> {
+        save_statutory_review_on(self.conn, review)
     }
 
     pub fn set_setting(
@@ -1639,6 +1644,78 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 15)?;
+            tx.commit()?;
+        }
+        if version < 16 && target >= 16 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS statutory_reviews (
+                    id                  TEXT PRIMARY KEY,
+                    subject_kind        TEXT NOT NULL CHECK (subject_kind IN ('rate_table','policy','payroll_run','annual_report')),
+                    subject_id          TEXT NOT NULL,
+                    content_hash        TEXT NOT NULL,
+                    reviewer_name       TEXT NOT NULL,
+                    reviewer_firm       TEXT,
+                    reviewer_reference  TEXT NOT NULL,
+                    reviewed_on         TEXT NOT NULL,
+                    scope               TEXT NOT NULL CHECK (scope IN ('rate_table','thr_policy','final_settlement','annual_pph21')),
+                    note                TEXT,
+                    created_at          INTEGER NOT NULL,
+                    operator_id         TEXT NOT NULL
+                 ) STRICT;
+                 CREATE INDEX IF NOT EXISTS statutory_reviews_subject_idx
+                    ON statutory_reviews(subject_kind, subject_id, reviewed_on DESC);
+                 CREATE TABLE IF NOT EXISTS employee_archives (
+                    id              TEXT PRIMARY KEY,
+                    employee_id     TEXT NOT NULL,
+                    archive_name    TEXT NOT NULL,
+                    archive_sha256  TEXT NOT NULL,
+                    format_version  TEXT NOT NULL,
+                    created_at      INTEGER NOT NULL,
+                    operator_id     TEXT NOT NULL
+                 ) STRICT;
+                 CREATE INDEX IF NOT EXISTS employee_archives_employee_idx
+                    ON employee_archives(employee_id, created_at DESC);",
+            )?;
+            for (table, column, declaration) in [
+                ("notifications", "code", "TEXT"),
+                (
+                    "notifications",
+                    "params_json",
+                    "TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(params_json))",
+                ),
+            ] {
+                if !column_exists(&tx, table, column)? {
+                    tx.execute_batch(&format!(
+                        "ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+                    ))?;
+                }
+            }
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "16",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 16,
+                        "statutory_reviews": true,
+                        "employee_archives": true,
+                        "structured_notifications": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (16, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 16)?;
             tx.commit()?;
         }
         Ok(())
@@ -3936,6 +4013,44 @@ impl Store {
         Ok(set)
     }
 
+    pub fn save_statutory_review(&mut self, review: &StatutoryReview) -> StoreResult<()> {
+        save_statutory_review_on(&self.conn, review)
+    }
+
+    pub fn list_statutory_reviews(&self) -> StoreResult<Vec<StatutoryReview>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, subject_kind, subject_id, content_hash, reviewer_name, reviewer_firm,
+                    reviewer_reference, reviewed_on, scope, note, created_at, operator_id
+               FROM statutory_reviews
+              ORDER BY reviewed_on DESC, created_at DESC, id",
+        )?;
+        let rows = statement.query_map([], statutory_review_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn statutory_review_for(
+        &self,
+        subject_kind: ReviewSubjectKind,
+        subject_id: &str,
+        content_hash: &str,
+    ) -> StoreResult<Option<StatutoryReview>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, subject_kind, subject_id, content_hash, reviewer_name, reviewer_firm,
+                    reviewer_reference, reviewed_on, scope, note, created_at, operator_id
+               FROM statutory_reviews
+              WHERE subject_kind = ?1 AND subject_id = ?2 AND content_hash = ?3
+              ORDER BY reviewed_on DESC, created_at DESC, id
+              LIMIT 1",
+        )?;
+        let row = statement
+            .query_row(
+                params![subject_kind.as_str(), subject_id, content_hash],
+                statutory_review_from_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn all_rate_tables(&self) -> StoreResult<Vec<RateTable>> {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, effective_from, effective_to, verified, verified_by, verified_at, source_note
@@ -5956,6 +6071,93 @@ fn set_setting_on(
     Ok(())
 }
 
+fn save_statutory_review_on(conn: &Connection, review: &StatutoryReview) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO statutory_reviews
+         (id, subject_kind, subject_id, content_hash, reviewer_name, reviewer_firm,
+          reviewer_reference, reviewed_on, scope, note, created_at, operator_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        params![
+            review.id,
+            review.subject_kind.as_str(),
+            review.subject_id,
+            review.content_hash,
+            review.reviewer_name,
+            review.reviewer_firm,
+            review.reviewer_reference,
+            review.reviewed_on.to_string(),
+            review.scope.as_str(),
+            review.note,
+            review.created_at.millis(),
+            review.operator_id.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn statutory_review_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatutoryReview> {
+    let subject_kind = match row.get::<_, String>(1)?.as_str() {
+        "rate_table" => ReviewSubjectKind::RateTable,
+        "policy" => ReviewSubjectKind::Policy,
+        "payroll_run" => ReviewSubjectKind::PayrollRun,
+        "annual_report" => ReviewSubjectKind::AnnualReport,
+        other => {
+            return Err(rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Text,
+                Box::new(StoreError::Corrupt(format!(
+                    "unknown review subject kind: {other}"
+                ))),
+            ));
+        }
+    };
+    let scope = match row.get::<_, String>(8)?.as_str() {
+        "rate_table" => ReviewScope::RateTable,
+        "thr_policy" => ReviewScope::ThrPolicy,
+        "final_settlement" => ReviewScope::FinalSettlement,
+        "annual_pph21" => ReviewScope::AnnualPph21,
+        other => {
+            return Err(rusqlite::Error::FromSqlConversionFailure(
+                8,
+                rusqlite::types::Type::Text,
+                Box::new(StoreError::Corrupt(format!(
+                    "unknown review scope: {other}"
+                ))),
+            ));
+        }
+    };
+    let reviewed_on = row.get::<_, String>(7)?;
+    let reviewed_on = BusinessDate::parse(&reviewed_on).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            7,
+            rusqlite::types::Type::Text,
+            Box::new(StoreError::Corrupt(error.to_string())),
+        )
+    })?;
+    let operator_id = row.get::<_, String>(11)?;
+    let operator_id = operator_id.parse::<OperatorId>().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            11,
+            rusqlite::types::Type::Text,
+            Box::new(StoreError::Corrupt(error.to_string())),
+        )
+    })?;
+    Ok(StatutoryReview {
+        id: row.get(0)?,
+        subject_kind,
+        subject_id: row.get(2)?,
+        content_hash: row.get(3)?,
+        reviewer_name: row.get(4)?,
+        reviewer_firm: row.get(5)?,
+        reviewer_reference: row.get(6)?,
+        reviewed_on,
+        scope,
+        note: row.get(9)?,
+        created_at: instant(row.get(10)?)?,
+        operator_id,
+    })
+}
+
 fn save_rate_table_on(conn: &Connection, table: &RateTable) -> StoreResult<()> {
     conn.execute(
         "INSERT INTO rate_tables
@@ -6983,6 +7185,7 @@ mod tests {
     use hragents_core::offboarding::{OffboardingPlan, OffboardingStep};
     use hragents_core::password::hash_password;
     use hragents_core::payroll::Severity;
+    use hragents_core::statutory::{ReviewScope, ReviewSubjectKind, StatutoryReview};
 
     fn now() -> UtcInstant {
         UtcInstant::from_millis(1_760_000_000_000).unwrap()
@@ -7020,9 +7223,57 @@ mod tests {
     #[test]
     fn schema_migrates_and_reports_version() {
         let store = store();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.query_count("employees").unwrap(), 0);
+    }
+
+    #[test]
+    fn statutory_reviews_round_trip_and_match_content_hash() {
+        let mut store = store();
+        let review = StatutoryReview {
+            id: "SR-test".into(),
+            subject_kind: ReviewSubjectKind::RateTable,
+            subject_id: "RT-test".into(),
+            content_hash: "hash-current".into(),
+            reviewer_name: "Fixture reviewer".into(),
+            reviewer_firm: Some("Fixture firm".into()),
+            reviewer_reference: "REF-1".into(),
+            reviewed_on: BusinessDate::parse("2026-11-01").unwrap(),
+            scope: ReviewScope::RateTable,
+            note: Some("test only".into()),
+            created_at: now(),
+            operator_id: OperatorId::new(),
+        };
+        store.save_statutory_review(&review).unwrap();
+        let loaded = store
+            .statutory_review_for(ReviewSubjectKind::RateTable, "RT-test", "hash-current")
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded, review);
+        assert!(
+            store
+                .statutory_review_for(ReviewSubjectKind::RateTable, "RT-test", "hash-old",)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn v15_upgrade_creates_review_and_archive_tables() {
+        let mut store = store_at_version(15);
+        store.migrate().unwrap();
+        assert_eq!(store.schema_version().unwrap(), 16);
+        let table_count: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                  WHERE type = 'table' AND name IN ('statutory_reviews','employee_archives')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_count, 2);
     }
 
     #[test]
@@ -7141,7 +7392,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         let public_holidays: i64 = store
             .conn
             .query_row(
@@ -7203,7 +7454,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 4);
+        assert_eq!(store.verify_audit().unwrap().entries, 5);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -7267,7 +7518,7 @@ mod tests {
         let mut store = store_at_version(14);
         assert_eq!(store.schema_version().unwrap(), 14);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         let columns = |table: &str| {
             store
                 .conn
@@ -7309,9 +7560,9 @@ mod tests {
     #[test]
     fn v14_is_idempotent_on_a_fresh_database() {
         let mut store = store();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         let repairs = store
             .audit_entries()
             .unwrap()
@@ -7387,13 +7638,13 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
         assert_eq!(store.schema_version().unwrap(), 1);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         let evolved: Vec<String> = store
             .conn
             .prepare("PRAGMA table_info(import_runs)")

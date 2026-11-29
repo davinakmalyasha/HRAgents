@@ -35,6 +35,24 @@ test("creates a job from the Hire surface", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Finance Staff" })).toBeVisible();
 });
 
+test("pay review packet and accountant attestation are reachable", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Pay" }).click();
+  await page.getByRole("button", { name: "Review packet" }).click();
+  await expect(page.getByRole("heading", { name: "Statutory review packet" })).toBeVisible();
+  await page.getByRole("button", { name: "Export packet" }).click();
+  await expect(page.getByText(/Wrote statutory-review\.xlsx/)).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  await page.getByRole("button", { name: "Load demo shapes" }).click();
+  await page.getByRole("button", { name: "Rate tables" }).click();
+  await expect(page.getByRole("heading", { name: "Statutory rate tables" })).toBeVisible();
+  await page.getByRole("dialog", { name: "Statutory rate tables" }).getByRole("button", { name: "Record review" }).first().click();
+  await expect(page.getByRole("heading", { name: "Record accountant review" })).toBeVisible();
+  await expect(page.getByLabel("Reviewer name")).toBeVisible();
+  await expect(page.getByLabel("Reference")).toBeVisible();
+});
+
 test("theme and language controls update the shell", async ({ page }) => {
   await page.goto("/");
   await page.locator(".nav-item", { hasText: "Settings" }).click();

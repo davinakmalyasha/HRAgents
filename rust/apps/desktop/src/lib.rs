@@ -13,13 +13,15 @@ use hragents_core::ids::{
 use hragents_core::leave::{LeaveBalance, LeaveType};
 use hragents_core::payroll::{PayrollInput, PayrollKind, PayrollRun, RateTable};
 use hragents_core::people::{Document, DocumentOwnerType, Employee, OnboardingPlan};
+use hragents_core::statutory::StatutoryReview;
 use hragents_core::time::BusinessDate;
 use hragents_ipc::{
-    AppError, AppService, AttendanceCsvOutcome, BatchFileMeta, BatchOutcome, BatchScoreOutcome,
-    BatchStageProgress, CompanyProfileView, CreateContractInput, CreateEmployeeInput,
-    EmployeeCsvOutcome, EvaluationView, ImportBatchView, ImportCandidateInput, LeaveView,
-    PayrollDecision, PayrollPeriodInfo, PayrollView, PayslipView, RecordLeaveInput, SearchHit,
-    SessionView, SetCompensationInput, SetupInput, TodayView, UpdateEmployeeInput,
+    AnnualReportExport, AppError, AppService, AttendanceCsvOutcome, BatchFileMeta, BatchOutcome,
+    BatchScoreOutcome, BatchStageProgress, CompanyProfileView, CreateContractInput,
+    CreateEmployeeInput, EmployeeCsvOutcome, EvaluationView, ImportBatchView, ImportCandidateInput,
+    LeaveView, PayrollDecision, PayrollPeriodInfo, PayrollView, PayslipView, RecordLeaveInput,
+    RecordStatutoryReviewInput, SearchHit, SessionView, SetCompensationInput, SetupInput,
+    StatutoryPacketExport, TodayView, UpdateEmployeeInput,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -2193,6 +2195,54 @@ fn seed_demo_rate_tables(state: State<'_, AppState>, effective_from: String) -> 
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn statutory_reviews(state: State<'_, AppState>) -> CmdResult<Vec<StatutoryReview>> {
+    with_service(&state, |service| service.statutory_reviews())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn rate_table_review_status(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<hragents_core::statutory::StatutoryReviewStatus>> {
+    with_service(&state, |service| service.rate_table_review_status())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn thr_policy_review_status(
+    state: State<'_, AppState>,
+) -> CmdResult<hragents_core::statutory::StatutoryReviewStatus> {
+    with_service(&state, |service| service.thr_policy_review_status())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn record_statutory_review(
+    state: State<'_, AppState>,
+    input: RecordStatutoryReviewInput,
+) -> CmdResult<StatutoryReview> {
+    with_service(&state, |service| service.record_statutory_review(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn export_statutory_packet(
+    state: State<'_, AppState>,
+    path: String,
+) -> CmdResult<StatutoryPacketExport> {
+    with_service(&state, |service| {
+        service.export_statutory_review_packet(path)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn export_annual_reconciliation(
+    state: State<'_, AppState>,
+    year: i32,
+    path: String,
+) -> CmdResult<AnnualReportExport> {
+    with_service(&state, |service| {
+        service.export_annual_reconciliation(year, path)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn set_compensation(
     state: State<'_, AppState>,
     input: SetCompensationInput,
@@ -3282,6 +3332,12 @@ pub fn run() {
             record_leave,
             decide_leave,
             seed_demo_rate_tables,
+            statutory_reviews,
+            rate_table_review_status,
+            thr_policy_review_status,
+            record_statutory_review,
+            export_statutory_packet,
+            export_annual_reconciliation,
             set_compensation,
             list_compensations,
             compensation_for,

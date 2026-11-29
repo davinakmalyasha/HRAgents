@@ -30,6 +30,7 @@ pub mod people;
 pub mod policy;
 pub mod reminders;
 pub mod reports;
+pub mod statutory;
 pub mod time;
 
 pub use error::{DomainError, DomainResult};

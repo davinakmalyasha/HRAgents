@@ -44,7 +44,7 @@ only when scope or gates change.
 | Shell + encrypted DB + login | Pass on the dev slice — per-user install, password-bound vault (ADR 0017), real lock, recovery, audit after restart |
 | Hiring case file | Mostly built — job create/filter, one-step pipeline, batch intake + scoring, encrypted file extraction, evidence, gated rejection, offers, encrypted offer-letter PDF, typed acceptance attestation, and onboarding with compensation/contract; message templates remain |
 | Ask HR | Partial — builtin + imported policy library, citations, refuse-to-guess; no persisted history |
-| People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance / Reports | Partial — employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, offer→employee, and employee/attendance CSV import exist; accountant verification remains; static Bahasa is complete |
+| People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance / Reports | Partial — employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, offer→employee, and employee/attendance CSV import exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa is complete |
 | Agent helpers | Done — rank, readiness, findings, health, briefing; all read-only |
 | E2E | Service-level only (`e2e_hr_journey`, `e2e_agents`, `e2e_session`, replay, parity); no packaged-UI automation |
 | Pilot | Open — needs a real company + named reviewer (`15-pilot.md`) |
@@ -64,9 +64,10 @@ only when scope or gates change.
    company profile, rotation resume.~~ Done 2026-11-27; see
    [`13-implementation-status.md`](desktop-migration/13-implementation-status.md)
    §6b.
-2. Payroll correctness: accountant verification of the demo TER/severance/
-   annual tables, final-settlement tax treatment, and the remaining receipt
-   atomicity work.
+2. Payroll correctness: record the external accountant's hash-bound review of
+   the demo TER/severance/annual tables, THR policy, final-settlement runs, and
+   1721-A1 reports; finish the remaining receipt atomicity work. The software
+   gate and review packet are built.
 3. Setup/bulk: workweek/holiday seeding and a demo company; employee and
    attendance CSV import are built.
 4. ~~Daily operations: leave calendar, deadline-driven Today, notifications.~~

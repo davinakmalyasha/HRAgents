@@ -13,6 +13,7 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { businessMonthStart, command, formatIdr, isDesktop } from "../api";
 import type {
+  AnnualReportExport,
   AnnualTaxReconciliation,
   Employee,
   PayrollDecision,
@@ -26,10 +27,13 @@ import type {
   PayslipView,
   RateTable,
   SessionView,
+  StatutoryReview,
+  StatutoryReviewStatus,
 } from "../types";
 import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
 import { VirtualList, VirtualTable } from "../components/VirtualList";
 import { RateTablesModal } from "../components/RateTables";
+import { RecordReviewModal, ReviewIssues, StatutoryPacketDialog } from "../components/StatutoryReview";
 import { useT } from "../i18n";
 
 export function Pay({ session, focusId }: { session: SessionView; focusId?: string }) {
@@ -45,6 +49,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   const [approveOpen, setApproveOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [ratesOpen, setRatesOpen] = useState(false);
+  const [reviewPacketOpen, setReviewPacketOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [annualOpen, setAnnualOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -53,6 +58,10 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   const employees = useQuery({ queryKey: ["employees"], queryFn: () => command<Employee[]>("list_employees") });
   const runs = useQuery({ queryKey: ["payroll-runs"], queryFn: () => command<PayrollRun[]>("payroll_runs") });
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
+  const tableReviews = useQuery({
+    queryKey: ["rate-table-review-status"],
+    queryFn: () => command<StatutoryReviewStatus[]>("rate_table_review_status"),
+  });
   const periodInfo = useQuery({
     queryKey: ["payroll-period-info", period],
     queryFn: () => command<PayrollPeriodInfo>("payroll_period_info", { period }),
@@ -69,6 +78,10 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
 
   const required = new Set(["bpjs_kesehatan", "bpjs_ketenagakerjaan_jht", "bpjs_ketenagakerjaan_jp", "bpjs_jkk", "bpjs_jkm", "pph21_ter", "pph21_ptkp"]);
   const verifiedTables = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind)).length;
+  const reviewedTables = (tables.data ?? []).filter((table) => {
+    const review = tableReviews.data?.find((item) => item.subject_id === table.id);
+    return table.verified && required.has(table.kind) && review?.reviewed;
+  }).length;
 
   async function seedRates() {
     setBusy(true);
@@ -155,9 +168,12 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
           <button className="btn sm" onClick={() => setRatesOpen(true)}>
             <Database size={13} /> {t("pay_rate_tables")}
           </button>
-          <span className={`pill ${verifiedTables >= 7 ? "ok" : "warn"}`}>
-            {verifiedTables >= 7 ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
-            {verifiedTables >= 7 ? t("pay_tables_verified") : t("pay_tables_verified_count", { verified: verifiedTables })}
+          <button className="btn sm" onClick={() => setReviewPacketOpen(true)}>
+            <ShieldCheck size={13} /> {t("review_export_packet")}
+          </button>
+          <span className={`pill ${reviewedTables >= 7 ? "ok" : "warn"}`}>
+            {reviewedTables >= 7 ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
+            {reviewedTables >= 7 ? t("review_ready") : t("review_blocked", { count: 7 - reviewedTables })}
           </span>
         </div>
       </div>
@@ -177,6 +193,15 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
             <button className="btn ghost sm" onClick={seedRates} disabled={busy}>
               {t("pay_load_demo")}
             </button>
+          </div>
+        </div>
+      ) : reviewedTables < 7 ? (
+        <div className="notice" style={{ marginBottom: 16 }}>
+          <ShieldCheck size={15} />
+          <div style={{ flex: 1 }}>{t("review_attestation")}</div>
+          <div className="row" style={{ gap: 6 }}>
+            <button className="btn sm" onClick={() => setRatesOpen(true)}>{t("review_record")}</button>
+            <button className="btn ghost sm" onClick={() => setReviewPacketOpen(true)}>{t("review_export_packet")}</button>
           </div>
         </div>
       ) : null}
@@ -227,7 +252,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
                   {t("pay_manual_notice")}
                 </div>
               </div>
-              <button className="btn" type="submit" disabled={busy || !baseSalary || verifiedTables < 7 || !periodInfo.data}>
+              <button className="btn" type="submit" disabled={busy || !baseSalary || verifiedTables < 7 || !periodInfo.data || ((kind === "monthly" || kind === "final") && reviewedTables < 7)}>
                 <Play size={15} /> {busy ? t("pay_computing") : t("pay_compute_manual")}
               </button>
               <div className="small faint">
@@ -298,6 +323,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
       </div>
 
       {ratesOpen ? <RateTablesModal onClose={() => setRatesOpen(false)} /> : null}
+      {reviewPacketOpen ? <StatutoryPacketDialog onClose={() => setReviewPacketOpen(false)} /> : null}
       {annualOpen ? <AnnualTaxModal onClose={() => setAnnualOpen(false)} /> : null}
 
       {previewOpen ? (
@@ -361,6 +387,7 @@ function RunDetail({
   const blocking = run.anomalies.filter((anomaly) => anomaly.severity === "error").length;
   const [payslipFor, setPayslipFor] = useState<string | null>(null);
   const [resolveCode, setResolveCode] = useState<string | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const queryClient = useQueryClient();
   const readiness = useQuery({
     queryKey: ["payroll-readiness", run.id],
@@ -392,9 +419,14 @@ function RunDetail({
           <MiniStat label={t("pay_employer_cost")} value={formatIdr(run.totals.employer_cost)} />
         </div>
         <div className="row" style={{ marginTop: 15, gap: 8 }}>
-          <button className="btn primary" onClick={onApprove} disabled={busy || run.status !== "computed" || blocking > 0}>
+          <button className="btn primary" onClick={onApprove} disabled={busy || run.status !== "computed" || blocking > 0 || (readiness.data?.reviews.length ?? 0) > 0}>
             <LockKeyhole size={14} /> {t("pay_sign_off")}
           </button>
+          {run.kind === "final" && (readiness.data?.reviews.length ?? 0) > 0 ? (
+            <button className="btn" onClick={() => setReviewOpen(true)} disabled={busy}>
+              <ShieldCheck size={14} /> {t("review_record")}
+            </button>
+          ) : null}
           <button className="btn" onClick={onExport} disabled={busy}>
             {t("pay_export_packet")}
           </button>
@@ -407,6 +439,12 @@ function RunDetail({
           </span>
         </div>
       </div>
+
+      {readiness.data && readiness.data.reviews.length > 0 ? (
+        <div className="card-pad" style={{ borderBottom: "1px solid var(--line)" }}>
+          <ReviewIssues issues={readiness.data.reviews} />
+        </div>
+      ) : null}
 
       {run.anomalies.length > 0 ? (
         <div className="card-pad" style={{ borderBottom: "1px solid var(--line)" }}>
@@ -498,6 +536,16 @@ function RunDetail({
           runId={run.id}
           employeeId={payslipFor}
           onClose={() => setPayslipFor(null)}
+        />
+      ) : null}
+      {reviewOpen ? (
+        <RecordReviewModal
+          subject={{ kind: "payroll_run", id: run.id, scope: "final_settlement", label: t("review_final_run") }}
+          onClose={() => setReviewOpen(false)}
+          onRecorded={() => {
+            void queryClient.invalidateQueries({ queryKey: ["payroll-readiness", run.id] });
+            void queryClient.invalidateQueries({ queryKey: ["payroll-runs"] });
+          }}
         />
       ) : null}
     </>
@@ -825,6 +873,11 @@ function PreviewDialog({
     queryKey: ["payroll-preview", period],
     queryFn: () => command<PayrollPreview>("payroll_preview", { period }),
   });
+  const thrReview = useQuery({
+    queryKey: ["thr-policy-review"],
+    queryFn: () => command<StatutoryReviewStatus>("thr_policy_review_status"),
+    enabled: kind === "thr",
+  });
   const data = preview.data;
   const [drafts, setDrafts] = useState<Record<string, DecisionDraft>>({});
   const [policy, setPolicy] = useState<"no_absence_proration" | "prorate_by_absence">("no_absence_proration");
@@ -835,6 +888,7 @@ function PreviewDialog({
   const [pphBusy, setPphBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [thrReviewOpen, setThrReviewOpen] = useState(false);
 
   useEffect(() => {
     if (!data) return;
@@ -961,8 +1015,12 @@ function PreviewDialog({
     kind === "thr" &&
     Boolean(data) &&
     (!data?.thr_policy_confirmed || !data?.thr_pph21_confirmed);
+  const reviewBlocking = kind === "thr"
+    ? Boolean(thrReview.data && !thrReview.data.reviewed)
+    : Boolean(data && !data.review_ready);
 
   return (
+    <>
     <Modal
       title={t("pay_preview_title")}
       subtitle={t("pay_preview_subtitle", { period: period.slice(0, 7) })}
@@ -975,7 +1033,7 @@ function PreviewDialog({
             className="btn primary"
             form="payroll-preview-form"
             type="submit"
-            disabled={busy || !data || thrNeedsPolicy}
+            disabled={busy || !data || thrNeedsPolicy || reviewBlocking}
           >
             {busy ? t("pay_computing") : t("pay_compute_confirmed")}
           </button>
@@ -991,6 +1049,15 @@ function PreviewDialog({
             <div className="small muted">
               {t("pay_preview_meta", { count: data.lines.length, blocking: data.blocking })}
             </div>
+            {kind !== "thr" && data.reviews.length > 0 ? <ReviewIssues issues={data.reviews} /> : null}
+            {kind === "thr" && thrReview.data && !thrReview.data.reviewed ? (
+              <div className="grid" style={{ gap: 8 }}>
+                <ReviewIssues issues={[thrReview.data]} />
+                <button className="btn sm" type="button" onClick={() => setThrReviewOpen(true)}>
+                  <ShieldCheck size={13} /> {t("review_record")}
+                </button>
+              </div>
+            ) : null}
             {kind === "thr" ? (
               <div className="notice" style={{ alignItems: "flex-start" }}>
                 <ShieldCheck size={15} />
@@ -1249,18 +1316,66 @@ function PreviewDialog({
         ) : null}
       </form>
     </Modal>
+    {thrReviewOpen ? (
+      <RecordReviewModal
+        subject={{
+          kind: "policy",
+          id: "thr_pph21",
+          scope: "thr_policy",
+          label: t("review_thr_policy"),
+          contentHash: thrReview.data?.content_hash,
+        }}
+        onClose={() => setThrReviewOpen(false)}
+        onRecorded={() => void thrReview.refetch()}
+      />
+    ) : null}
+    </>
   );
 }
 
 function AnnualTaxModal({ onClose }: { onClose: () => void }) {
   const t = useT();
+  const queryClient = useQueryClient();
   const [year, setYear] = useState(Number(businessMonthStart().slice(0, 4)));
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [exportPath, setExportPath] = useState(`1721-a1-${year}.xlsx`);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportResult, setExportResult] = useState<string | null>(null);
+  const reviews = useQuery({
+    queryKey: ["statutory-reviews"],
+    queryFn: () => command<StatutoryReview[]>("statutory_reviews"),
+  });
   const reconciliation = useQuery({
     queryKey: ["annual-tax", year],
     queryFn: () => command<AnnualTaxReconciliation>("annual_tax_reconciliation", { year }),
   });
   const data = reconciliation.data;
+  const latestReview = (reviews.data ?? []).find((review) => review.subject_kind === "annual_report" && review.subject_id === String(year));
+
+  useEffect(() => {
+    setExportPath(`1721-a1-${year}.xlsx`);
+    setExportResult(null);
+    setExportError(null);
+  }, [year]);
+
+  async function exportAnnual(event: React.FormEvent) {
+    event.preventDefault();
+    setExportBusy(true);
+    setExportError(null);
+    setExportResult(null);
+    try {
+      const exported = await command<AnnualReportExport>("export_annual_reconciliation", { year, path: exportPath });
+      setExportResult(t("review_annual_export_result", { path: exported.path, hash: exported.report_hash.slice(0, 16) }));
+    } catch (caught) {
+      setExportError(message(caught));
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
   return (
+    <>
     <Modal
       title={t("pay_annual_title")}
       subtitle={t("pay_annual_subtitle")}
@@ -1326,10 +1441,46 @@ function AnnualTaxModal({ onClose }: { onClose: () => void }) {
                 {t("pay_annual_notice")}
               </div>
             </div>
+            <div className="card card-pad grid" style={{ gap: 10 }}>
+              <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                <div>
+                  <div style={{ fontWeight: 620 }}>{t("review_annual_report")}</div>
+                  <div className="small muted">
+                    {latestReview
+                      ? t("review_latest", { name: latestReview.reviewer_name, date: latestReview.reviewed_on })
+                      : t("review_pending")}
+                  </div>
+                </div>
+                <button className="btn sm" type="button" onClick={() => setReviewOpen(true)}>
+                  <ShieldCheck size={13} /> {t("review_record")}
+                </button>
+              </div>
+              <form className="row" style={{ gap: 8, alignItems: "end", flexWrap: "wrap" }} onSubmit={exportAnnual}>
+                <Field label={t("pay_destination")}>
+                  <input value={exportPath} onChange={(event) => setExportPath(event.target.value)} style={{ minWidth: 260 }} />
+                </Field>
+                <button className="btn primary" type="submit" disabled={exportBusy || !exportPath || !data}>
+                  {exportBusy ? t("common_saving") : t("review_annual_export")}
+                </button>
+              </form>
+              {exportResult ? <div className="small" style={{ color: "var(--success)" }}>{exportResult}</div> : null}
+              {exportError ? <ErrorBox>{exportError}</ErrorBox> : null}
+            </div>
           </>
         ) : null}
       </div>
     </Modal>
+    {reviewOpen ? (
+      <RecordReviewModal
+        subject={{ kind: "annual_report", id: String(year), scope: "annual_pph21", label: t("review_annual_report") }}
+        onClose={() => setReviewOpen(false)}
+        onRecorded={() => {
+          void queryClient.invalidateQueries({ queryKey: ["statutory-reviews"] });
+          void queryClient.invalidateQueries({ queryKey: ["annual-tax", year] });
+        }}
+      />
+    ) : null}
+    </>
   );
 }
 

@@ -50,8 +50,9 @@ is the honest list. It currently records, among others:
 - batch CV intake, consent, scoring, encrypted offer-letter PDF, and typed acceptance attestation are built; qualified third-party e-sign is not;
 - retention purges candidates but employee anonymization/archive is review-only;
 - the rate-table editor is now a per-field table with bracket/overlap validation;
-- PPh 21 supports a keyed A/B/C TER table and annual 1721-A1 review; the demo
-  statutory tables and final-settlement tax treatment still need an accountant;
+- PPh 21 supports keyed TER, annual 1721-A1 review, and hash-bound accountant
+  review gates with XLSX + JSON packets; the external accountant attestation
+  for the demo/operator tables is still pending;
 - the static UI is fully translated into Bahasa Indonesia; server messages and
   record data stay as entered, and a native-speaker review is recommended;
 - CSV employee/attendance import, leave calendar, deadline notifications, audit

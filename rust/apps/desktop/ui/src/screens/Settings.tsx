@@ -24,6 +24,7 @@ import type {
   ProviderConfigView,
   RateTable,
   SessionView,
+  StatutoryReviewStatus,
 } from "../types";
 import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
 import { useLanguage, useTheme, useT } from "../i18n";
@@ -82,12 +83,17 @@ export function Settings({ session }: { session: SessionView }) {
   });
   const operators = useQuery({ queryKey: ["operators"], queryFn: () => command<OperatorView[]>("list_operators") });
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
+  const tableReviews = useQuery({
+    queryKey: ["rate-table-review-status"],
+    queryFn: () => command<StatutoryReviewStatus[]>("rate_table_review_status"),
+  });
   const idle = useQuery({
     queryKey: ["idle-lock"],
     queryFn: () => command<number | null>("setting_get", { key: "security.idle_lock_minutes" }),
   });
   const required = new Set(["bpjs_kesehatan", "bpjs_ketenagakerjaan_jht", "bpjs_ketenagakerjaan_jp", "bpjs_jkk", "bpjs_jkm", "pph21_ter", "pph21_ptkp"]);
   const verifiedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind)).length;
+  const reviewedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind) && tableReviews.data?.find((item) => item.subject_id === table.id)?.reviewed).length;
 
   useEffect(() => {
     if (typeof idle.data === "number") setIdleMinutes(idle.data);
@@ -390,7 +396,7 @@ export function Settings({ session }: { session: SessionView }) {
             <div className="card-head">
               <Database size={15} />
               <h2>{t("settings_tables")}</h2>
-              <span className="sub">{t("settings_tables_verified", { verified: verifiedRequired })}</span>
+              <span className="sub">{t("settings_tables_verified", { verified: verifiedRequired })} · {t("settings_tables_reviewed", { reviewed: reviewedRequired })}</span>
             </div>
             {(tables.data ?? []).length === 0 ? (
               <div className="card-pad small muted">
@@ -402,13 +408,22 @@ export function Settings({ session }: { session: SessionView }) {
                   <tr><th scope="col">{t("settings_table_kind")}</th><th scope="col">{t("common_effective")}</th><th scope="col">{t("common_status")}</th></tr>
                 </thead>
                 <tbody>
-                  {(tables.data ?? []).map((table) => (
-                    <tr key={table.id}>
-                      <td>{table.kind.replaceAll("_", " ")}</td>
-                      <td className="small">{table.effective_from}</td>
-                      <td><StatusPill tone={table.verified ? "ok" : "warn"} label={table.verified ? t("settings_verified") : t("settings_unverified")} /></td>
-                    </tr>
-                  ))}
+                  {(tables.data ?? []).map((table) => {
+                    const review = tableReviews.data?.find((item) => item.subject_id === table.id);
+                    return (
+                      <tr key={table.id}>
+                        <td>{table.kind.replaceAll("_", " ")}</td>
+                        <td className="small">{table.effective_from}</td>
+                        <td>
+                          <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                            <StatusPill tone={table.verified ? "ok" : "warn"} label={table.verified ? t("settings_verified") : t("settings_unverified")} />
+                            <StatusPill tone={review?.reviewed ? "ok" : "warn"} label={review?.reviewed ? t("review_record") : t("review_pending")} />
+                          </div>
+                          {review?.reviewer_name ? <div className="faint small">{review.reviewer_name} · {review.reviewed_on}</div> : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}

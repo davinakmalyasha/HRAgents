@@ -87,8 +87,9 @@ At a glance:
 - **Proven:** deterministic scoring and payroll parity against the frozen Python
   oracle, encrypted database open/rekey/recovery, document encryption, audit
   chain, import slices, 1,000-line payroll computation, and service-level E2E.
-- **Partial:** accountant verification of the demo statutory tables, final-tax
-  treatment, some growth/report polish, and receipt atomicity remain incomplete.
+- **Partial:** the external accountant attestation for demo/operator statutory
+  tables and final-tax treatment, some growth/report polish, and receipt
+  atomicity remain incomplete. Hash-bound review gates and review packets exist.
   Encrypted CV extraction, batch consent/scoring, CSV employee/attendance
   import, offer-letter attestation, per-line payroll inputs, loans, annual
   1721-A1 review, leave calendar, notifications,

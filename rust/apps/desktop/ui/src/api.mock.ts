@@ -1219,6 +1219,64 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
             entries: [],
           }))
         : []) as T;
+    case "statutory_reviews":
+      requireSession();
+      return [] as T;
+    case "rate_table_review_status":
+      requireSession();
+      return [] as T;
+    case "thr_policy_review_status":
+      requireSession();
+      return {
+        subject_kind: "policy",
+        subject_id: "thr_pph21",
+        label: "THR PPh 21 policy",
+        content_hash: "0".repeat(64),
+        verified: true,
+        reviewed: true,
+        reviewer_name: "Demo fixture",
+        reviewed_on: "2026-01-01",
+        detail: "demo fixture",
+      } as T;
+    case "record_statutory_review": {
+      requireSession();
+      const input = args.input as {
+        subject_kind: string;
+        subject_id: string;
+        scope: string;
+        reviewer_name: string;
+        reviewer_firm: string | null;
+        reviewer_reference: string;
+        reviewed_on: string;
+        note: string | null;
+      };
+      return {
+        id: `SR-${crypto.randomUUID()}`,
+        ...input,
+        content_hash: "0".repeat(64),
+        created_at: now(),
+        operator_id: "mock-operator",
+      } as T;
+    }
+    case "export_statutory_packet": {
+      requireSession();
+      const path = String(args.path);
+      return {
+        xlsx_path: path,
+        json_path: path.replace(/\.xlsx$/, "") + ".json",
+        packet_hash: "0".repeat(64),
+        xlsx_bytes: 4096,
+        json_bytes: 2048,
+      } as T;
+    }
+    case "export_annual_reconciliation": {
+      requireSession();
+      return {
+        path: String(args.path),
+        report_hash: "0".repeat(64),
+        bytes: 4096,
+      } as T;
+    }
     case "list_leave_requests":
       requireSession();
       return state.leaveRequests as T;
@@ -2032,6 +2090,10 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         requires_confirmation: true,
         thr_policy: "no_absence_proration",
         thr_policy_confirmed: true,
+        thr_pph21_withhold: true,
+        thr_pph21_confirmed: true,
+        review_ready: true,
+        reviews: [],
       } as T;
     }
     case "payroll_period_info":
@@ -2569,6 +2631,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         lines: 1,
         ready: true,
         sentences: ["1 person, preview data."],
+        reviews: [],
       } as T;
     case "attendance_findings":
       requireSession();

@@ -2,6 +2,7 @@ use crate::error::{DomainError, DomainResult};
 use crate::ids::{EmployeeId, LoanId, OperatorId, PayrollRunId, RateTableId};
 use crate::money::Money;
 use crate::people::Employee;
+use crate::statutory::canonical_json_hash;
 use crate::time::{BusinessDate, UtcInstant};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -136,6 +137,32 @@ pub struct RateTable {
 }
 
 impl RateTable {
+    /// Hash only the semantic table content. IDs and operator verification
+    /// metadata are deliberately excluded so re-verification does not
+    /// invalidate a review, while editing a rate, key, or effective date does.
+    pub fn content_hash(&self) -> String {
+        #[derive(Serialize)]
+        struct TableContent {
+            kind: RateTableKind,
+            effective_from: BusinessDate,
+            effective_to: Option<BusinessDate>,
+            entries: Vec<serde_json::Value>,
+        }
+
+        let mut entries: Vec<serde_json::Value> = self
+            .entries
+            .iter()
+            .map(|entry| serde_json::to_value(entry).expect("rate entry must serialize"))
+            .collect();
+        entries.sort_by_cached_key(|entry| serde_json::to_string(entry).unwrap_or_default());
+        canonical_json_hash(&TableContent {
+            kind: self.kind,
+            effective_from: self.effective_from,
+            effective_to: self.effective_to,
+            entries,
+        })
+    }
+
     pub fn is_effective_on(&self, date: BusinessDate) -> bool {
         self.effective_from <= date && self.effective_to.is_none_or(|end| date <= end)
     }
@@ -600,6 +627,49 @@ impl PayrollRun {
         }
     }
 
+    /// Hash the payable content, excluding mutable workflow metadata. A final
+    /// run review is bound to this value, so recomputing or editing any line,
+    /// input, table reference, or total invalidates the review.
+    pub fn content_hash(&self) -> String {
+        #[derive(Serialize)]
+        struct RunContent {
+            kind: PayrollKind,
+            period: BusinessDate,
+            lines: Vec<PayrollLine>,
+            anomalies: Vec<PayrollAnomaly>,
+            totals: PayrollTotals,
+            rate_table_ids: Vec<RateTableId>,
+            operator_inputs: Vec<PayrollOperatorInput>,
+        }
+
+        let mut lines = self.lines.clone();
+        lines.sort_by_key(|line| line.employee_id.to_string());
+        let mut anomalies = self.anomalies.clone();
+        anomalies.sort_by(|left, right| {
+            (
+                left.code.as_str(),
+                left.employee_id.map(|id| id.to_string()),
+            )
+                .cmp(&(
+                    right.code.as_str(),
+                    right.employee_id.map(|id| id.to_string()),
+                ))
+        });
+        let mut table_ids = self.rate_table_ids.clone();
+        table_ids.sort_by_key(|id| id.to_string());
+        let mut inputs = self.operator_inputs.clone();
+        inputs.sort_by_key(|input| input.employee_id.map(|id| id.to_string()));
+        canonical_json_hash(&RunContent {
+            kind: self.kind,
+            period: self.period,
+            lines,
+            anomalies,
+            totals: self.totals.clone(),
+            rate_table_ids: table_ids,
+            operator_inputs: inputs,
+        })
+    }
+
     pub fn has_blocking_anomalies(&self) -> bool {
         self.anomalies
             .iter()
@@ -680,6 +750,31 @@ pub struct AnnualTaxReconciliation {
     pub withheld: Money,
     pub tax_due: Money,
     pub over_withheld: Money,
+}
+
+impl AnnualTaxReconciliation {
+    pub fn content_hash(&self) -> String {
+        #[derive(Serialize)]
+        struct AnnualContent {
+            year: i32,
+            lines: Vec<AnnualTaxLine>,
+            gross: Money,
+            withheld: Money,
+            tax_due: Money,
+            over_withheld: Money,
+        }
+
+        let mut lines = self.lines.clone();
+        lines.sort_by_key(|line| line.employee_id.to_string());
+        canonical_json_hash(&AnnualContent {
+            year: self.year,
+            lines,
+            gross: self.gross,
+            withheld: self.withheld,
+            tax_due: self.tax_due,
+            over_withheld: self.over_withheld,
+        })
+    }
 }
 
 /// Annual 1721-A1 reconciliation for regular income (monthly + THR runs).
@@ -1581,6 +1676,61 @@ mod tests {
             source_note: Some("operator-verified fixture".into()),
             entries,
         }
+    }
+
+    #[test]
+    fn rate_table_hash_tracks_content_not_verification_metadata() {
+        let mut table = table(
+            RateTableKind::BpjsKesehatan,
+            vec![RateEntry::shares(None, 100, 400)],
+        );
+        let original = table.content_hash();
+        table.verified_by = Some("Another operator".into());
+        table.source_note = Some("new source note".into());
+        assert_eq!(table.content_hash(), original);
+        table.entries[0].employee_share_bp = 101;
+        assert_ne!(table.content_hash(), original);
+    }
+
+    #[test]
+    fn payroll_run_hash_tracks_lines_but_not_workflow_status() {
+        let mut run = PayrollRun::new(PayrollKind::Final, day(), now());
+        run.status = RunStatus::Computed;
+        run.lines.push(PayrollLine {
+            employee_id: EmployeeId::new(),
+            employee_name: "Ayu".into(),
+            base_salary: Money::from_rupiah(1_000_000).unwrap(),
+            allowances: Money::ZERO,
+            overtime_pay: Money::ZERO,
+            bonus: Money::ZERO,
+            additional_allowance: Money::ZERO,
+            gross: Money::from_rupiah(1_000_000).unwrap(),
+            bpjs_kesehatan_employee: Money::ZERO,
+            bpjs_jht_employee: Money::ZERO,
+            bpjs_jp_employee: Money::ZERO,
+            pph21: Money::ZERO,
+            other_deductions: Money::ZERO,
+            loan_deduction: Money::ZERO,
+            total_deductions: Money::ZERO,
+            net: Money::from_rupiah(1_000_000).unwrap(),
+            bpjs_kesehatan_employer: Money::ZERO,
+            bpjs_jht_employer: Money::ZERO,
+            bpjs_jp_employer: Money::ZERO,
+            bpjs_jkk_employer: Money::ZERO,
+            bpjs_jkm_employer: Money::ZERO,
+            employer_cost: Money::from_rupiah(1_000_000).unwrap(),
+            thr_months_bp: None,
+            severance_pay: Money::ZERO,
+            leave_payout: Money::ZERO,
+            notes: Vec::new(),
+        });
+        run.totals = PayrollTotals::from_lines(&run.lines).unwrap();
+        let original = run.content_hash();
+        run.status = RunStatus::Approved;
+        run.approved_at = Some(now());
+        assert_eq!(run.content_hash(), original);
+        run.lines[0].net = Money::from_rupiah(999_000).unwrap();
+        assert_ne!(run.content_hash(), original);
     }
 
     fn entries(kind: RateTableKind) -> Vec<RateEntry> {

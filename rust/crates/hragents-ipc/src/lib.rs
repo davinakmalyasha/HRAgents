@@ -29,6 +29,9 @@ use hragents_core::people::{
     OnboardingPlan, OnboardingStep,
 };
 use hragents_core::policy::{PolicyCorpus, PolicyDocument};
+use hragents_core::statutory::{
+    ReviewScope, ReviewSubjectKind, StatutoryReview, StatutoryReviewStatus,
+};
 use hragents_core::time::{BusinessDate, UtcInstant};
 use hragents_store::{Store, StoreError, StoreTx, document_crypto};
 
@@ -405,6 +408,36 @@ pub struct PayrollPreview {
     pub thr_policy_confirmed: bool,
     pub thr_pph21_withhold: bool,
     pub thr_pph21_confirmed: bool,
+    pub review_ready: bool,
+    pub reviews: Vec<StatutoryReviewStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordStatutoryReviewInput {
+    pub subject_kind: ReviewSubjectKind,
+    pub subject_id: String,
+    pub scope: ReviewScope,
+    pub reviewer_name: String,
+    pub reviewer_firm: Option<String>,
+    pub reviewer_reference: String,
+    pub reviewed_on: BusinessDate,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatutoryPacketExport {
+    pub xlsx_path: String,
+    pub json_path: String,
+    pub packet_hash: String,
+    pub xlsx_bytes: u64,
+    pub json_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnnualReportExport {
+    pub path: String,
+    pub report_hash: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1742,6 +1775,7 @@ impl AppService {
                 "confirm whether THR withholds PPh 21 before running a THR payroll",
             )));
         }
+        self.require_reviews_for_compute(kind, period)?;
         let mut by_employee = BTreeMap::new();
         for decision in decisions {
             if by_employee.insert(decision.employee_id, decision).is_some() {
@@ -4136,6 +4170,8 @@ impl AppService {
             .iter()
             .filter(|line| line.requires_confirmation)
             .count();
+        let reviews = self.review_issues_for_kind(PayrollKind::Monthly, period)?;
+        let review_ready = reviews.is_empty();
         Ok(PayrollPreview {
             period,
             lines,
@@ -4145,6 +4181,8 @@ impl AppService {
             thr_policy_confirmed,
             thr_pph21_withhold,
             thr_pph21_confirmed,
+            review_ready,
+            reviews,
         })
     }
 
@@ -4195,6 +4233,7 @@ impl AppService {
                 ),
             )));
         }
+        self.require_reviews_for_compute(kind, period)?;
         let actor = self.actor()?;
         let tables = self.store.rate_tables(period)?;
         let mut employees = BTreeMap::new();
@@ -4338,6 +4377,20 @@ impl AppService {
                 format!(
                     "a {:?} payroll run for {} is already approved ({}); refuse to approve a second one",
                     run.kind, run.period, existing.id
+                ),
+            )));
+        }
+        let review_issues = self.review_issues_for_run(&run)?;
+        if !review_issues.is_empty() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_STATUTORY_REVIEW_REQUIRED",
+                format!(
+                    "payroll sign-off is blocked by pending statutory reviews: {}",
+                    review_issues
+                        .iter()
+                        .map(|issue| issue.label.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             )));
         }
@@ -4527,9 +4580,728 @@ impl AppService {
         Ok(reconciliation)
     }
 
+    pub fn export_annual_reconciliation(
+        &mut self,
+        year: i32,
+        path: impl AsRef<Path>,
+    ) -> AppResult<AnnualReportExport> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let report = self.annual_tax_reconciliation(year)?;
+        let report_hash = report.content_hash();
+        let review = self.store.statutory_review_for(
+            ReviewSubjectKind::AnnualReport,
+            &year.to_string(),
+            &report_hash,
+        )?;
+        let Some(review) = review else {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_STATUTORY_REVIEW_REQUIRED",
+                "the annual 1721-A1 report needs a current named accountant review before export",
+            )));
+        };
+        let path = path.as_ref();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| AppError::Export(error.to_string()))?;
+        }
+        let title = Format::new().set_bold().set_font_size(14);
+        let bold = Format::new().set_bold();
+        let money = Format::new().set_num_format("#,##0.00");
+        let mut workbook = Workbook::new();
+        let sheet = workbook.add_worksheet();
+        sheet
+            .set_name("1721-A1 review")
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        sheet
+            .write_string_with_format(0, 0, "HRAgents annual PPh 21 / 1721-A1 review", &title)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        let rows = [
+            ("Tax year", year.to_string()),
+            ("Report hash", report_hash.clone()),
+            ("Reviewer", review.reviewer_name.clone()),
+            ("Reference", review.reviewer_reference.clone()),
+            ("Reviewed on", review.reviewed_on.to_string()),
+            ("Gross (IDR)", report.gross.to_decimal_string()),
+            ("Withheld (IDR)", report.withheld.to_decimal_string()),
+            ("Tax due (IDR)", report.tax_due.to_decimal_string()),
+            (
+                "Over withheld (IDR)",
+                report.over_withheld.to_decimal_string(),
+            ),
+            (
+                "Scope",
+                "regular monthly + THR income; final-settlement treatment excluded".into(),
+            ),
+        ];
+        for (index, (label, value)) in rows.iter().enumerate() {
+            let row = (index + 2) as u32;
+            sheet
+                .write_string_with_format(row, 0, *label, &bold)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            sheet
+                .write_string(row, 1, value)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+        }
+        let header_row = rows.len() as u32 + 3;
+        let headers = [
+            "Employee",
+            "Gross",
+            "JHT + JP",
+            "Occupational allowance",
+            "PTKP",
+            "Taxable",
+            "Tax due",
+            "Withheld",
+            "Over withheld",
+        ];
+        for (column, header) in headers.iter().enumerate() {
+            sheet
+                .write_string_with_format(header_row, column as u16, *header, &bold)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+        }
+        for (index, line) in report.lines.iter().enumerate() {
+            let row = header_row + index as u32 + 1;
+            sheet
+                .write_string(row, 0, &line.employee_name)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            let amounts = [
+                line.gross,
+                line.employee_jht.checked_add(line.employee_jp)?,
+                line.occupational_allowance,
+                line.ptkp,
+                line.taxable,
+                line.tax_due,
+                line.withheld,
+                line.over_withheld,
+            ];
+            for (column, amount) in amounts.into_iter().enumerate() {
+                sheet
+                    .write_number_with_format(
+                        row,
+                        column as u16 + 1,
+                        amount.sen() as f64 / 100.0,
+                        &money,
+                    )
+                    .map_err(|error| AppError::Export(error.to_string()))?;
+            }
+        }
+        workbook
+            .save(path)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        let bytes = std::fs::metadata(path)
+            .map(|metadata| metadata.len())
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        self.append_audit_pub(
+            "payroll.annual_reconciliation_exported",
+            "tax_year",
+            &year.to_string(),
+            serde_json::json!({
+                "report_hash": report_hash,
+                "reviewer": review.reviewer_name,
+                "reference": review.reviewer_reference,
+                "path": path.display().to_string(),
+            }),
+            now,
+        )?;
+        Ok(AnnualReportExport {
+            path: path.display().to_string(),
+            report_hash,
+            bytes,
+        })
+    }
+
     pub fn rate_tables(&self) -> AppResult<Vec<RateTable>> {
         self.require_read()?;
         Ok(self.store.all_rate_tables()?)
+    }
+
+    pub fn statutory_reviews(&self) -> AppResult<Vec<StatutoryReview>> {
+        self.require_read()?;
+        Ok(self.store.list_statutory_reviews()?)
+    }
+
+    pub fn thr_policy_review_status(&self) -> AppResult<StatutoryReviewStatus> {
+        self.require_read()?;
+        let content_hash = self.thr_policy_content_hash()?;
+        let review = self.store.statutory_review_for(
+            ReviewSubjectKind::Policy,
+            "thr_pph21",
+            &content_hash,
+        )?;
+        Ok(StatutoryReviewStatus {
+            subject_kind: ReviewSubjectKind::Policy,
+            subject_id: "thr_pph21".into(),
+            label: "THR PPh 21 policy".into(),
+            content_hash,
+            verified: Some(true),
+            reviewed: review.is_some(),
+            reviewer_name: review.as_ref().map(|item| item.reviewer_name.clone()),
+            reviewed_on: review.as_ref().map(|item| item.reviewed_on),
+            detail: Some(if review.is_some() {
+                "accountant review current".into()
+            } else {
+                "accountant review pending".into()
+            }),
+        })
+    }
+
+    pub fn rate_table_review_status(&self) -> AppResult<Vec<StatutoryReviewStatus>> {
+        self.require_read()?;
+        let mut statuses = Vec::new();
+        for table in self.store.all_rate_tables()? {
+            let content_hash = table.content_hash();
+            let review = self.store.statutory_review_for(
+                ReviewSubjectKind::RateTable,
+                &table.id.to_string(),
+                &content_hash,
+            )?;
+            statuses.push(StatutoryReviewStatus {
+                subject_kind: ReviewSubjectKind::RateTable,
+                subject_id: table.id.to_string(),
+                label: table.kind.as_str().to_owned(),
+                content_hash,
+                verified: Some(table.verified),
+                reviewed: review.is_some(),
+                reviewer_name: review.as_ref().map(|item| item.reviewer_name.clone()),
+                reviewed_on: review.as_ref().map(|item| item.reviewed_on),
+                detail: review.as_ref().map(|item| item.reviewer_reference.clone()),
+            });
+        }
+        Ok(statuses)
+    }
+
+    fn thr_policy_content_hash(&self) -> AppResult<String> {
+        let (policy, policy_confirmed) = self.thr_policy_state()?;
+        let (withhold, withhold_confirmed) = self.thr_pph21_state()?;
+        Ok(hragents_core::statutory::canonical_json_hash(
+            &serde_json::json!({
+                "subject": "thr_pph21",
+                "absence_policy": policy,
+                "absence_policy_confirmed": policy_confirmed,
+                "pph21_withhold": withhold,
+                "pph21_policy_confirmed": withhold_confirmed,
+            }),
+        ))
+    }
+
+    fn review_content_hash(
+        &mut self,
+        subject_kind: ReviewSubjectKind,
+        subject_id: &str,
+    ) -> AppResult<String> {
+        match subject_kind {
+            ReviewSubjectKind::RateTable => {
+                let table = self
+                    .store
+                    .all_rate_tables()?
+                    .into_iter()
+                    .find(|table| table.id.to_string() == subject_id)
+                    .ok_or_else(|| {
+                        AppError::Domain(DomainError::NotFound {
+                            entity: "rate_table",
+                            id: subject_id.to_owned(),
+                        })
+                    })?;
+                Ok(table.content_hash())
+            }
+            ReviewSubjectKind::Policy => {
+                if subject_id != "thr_pph21" {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_REVIEW_POLICY",
+                        "the only supported policy review is thr_pph21",
+                    )));
+                }
+                self.thr_policy_content_hash()
+            }
+            ReviewSubjectKind::PayrollRun => {
+                let id: PayrollRunId = subject_id.parse().map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_REVIEW_RUN_ID",
+                        "a payroll-run review needs a valid run id",
+                    ))
+                })?;
+                let run = self.store.payroll_run(id)?;
+                if run.status != hragents_core::payroll::RunStatus::Computed {
+                    return Err(AppError::Domain(DomainError::conflict(
+                        "E_REVIEW_RUN_NOT_COMPUTED",
+                        "only a computed final payroll run can be reviewed",
+                    )));
+                }
+                if run.kind != PayrollKind::Final {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_REVIEW_RUN_KIND",
+                        "run-scoped reviews are only for final-settlement payroll",
+                    )));
+                }
+                Ok(run.content_hash())
+            }
+            ReviewSubjectKind::AnnualReport => {
+                let year: i32 = subject_id.parse().map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_REVIEW_YEAR",
+                        "an annual-report review subject is the tax year",
+                    ))
+                })?;
+                Ok(self.annual_tax_reconciliation(year)?.content_hash())
+            }
+        }
+    }
+
+    pub(crate) fn review_issues_for_kind(
+        &self,
+        kind: PayrollKind,
+        period: BusinessDate,
+    ) -> AppResult<Vec<StatutoryReviewStatus>> {
+        let tables = self.store.rate_tables(period)?;
+        let mut kinds = match kind {
+            PayrollKind::Monthly | PayrollKind::Adjustment => {
+                RateTableKind::REQUIRED_MONTHLY.to_vec()
+            }
+            PayrollKind::Thr => {
+                let mut kinds = vec![RateTableKind::ThrFormula];
+                if self.thr_pph21_state()?.0 {
+                    kinds.push(RateTableKind::Pph21Ter);
+                }
+                kinds
+            }
+            PayrollKind::Final => {
+                let mut kinds = RateTableKind::REQUIRED_MONTHLY.to_vec();
+                if tables.get(RateTableKind::SeveranceFormula).is_some() {
+                    kinds.push(RateTableKind::SeveranceFormula);
+                }
+                kinds
+            }
+        };
+        kinds.sort_by_key(|kind| kind.as_str());
+        kinds.dedup();
+        let mut issues = Vec::new();
+        for table_kind in kinds {
+            let Some(table) = tables.get(table_kind) else {
+                issues.push(StatutoryReviewStatus {
+                    subject_kind: ReviewSubjectKind::RateTable,
+                    subject_id: table_kind.as_str().to_owned(),
+                    label: table_kind.as_str().to_owned(),
+                    content_hash: String::new(),
+                    verified: Some(false),
+                    reviewed: false,
+                    reviewer_name: None,
+                    reviewed_on: None,
+                    detail: Some("table is missing or not effective for this period".into()),
+                });
+                continue;
+            };
+            let content_hash = table.content_hash();
+            let review = self.store.statutory_review_for(
+                ReviewSubjectKind::RateTable,
+                &table.id.to_string(),
+                &content_hash,
+            )?;
+            if !table.verified || review.is_none() {
+                issues.push(StatutoryReviewStatus {
+                    subject_kind: ReviewSubjectKind::RateTable,
+                    subject_id: table.id.to_string(),
+                    label: table.kind.as_str().to_owned(),
+                    content_hash,
+                    verified: Some(table.verified),
+                    reviewed: review.is_some(),
+                    reviewer_name: review.as_ref().map(|item| item.reviewer_name.clone()),
+                    reviewed_on: review.map(|item| item.reviewed_on),
+                    detail: Some(if table.verified {
+                        "accountant review pending".into()
+                    } else {
+                        "operator verification pending".into()
+                    }),
+                });
+            }
+        }
+        if kind == PayrollKind::Thr {
+            let content_hash = self.thr_policy_content_hash()?;
+            let review = self.store.statutory_review_for(
+                ReviewSubjectKind::Policy,
+                "thr_pph21",
+                &content_hash,
+            )?;
+            if review.is_none() {
+                issues.push(StatutoryReviewStatus {
+                    subject_kind: ReviewSubjectKind::Policy,
+                    subject_id: "thr_pph21".into(),
+                    label: "THR PPh 21 policy".into(),
+                    content_hash,
+                    verified: Some(true),
+                    reviewed: false,
+                    reviewer_name: None,
+                    reviewed_on: None,
+                    detail: Some("accountant review pending".into()),
+                });
+            }
+        }
+        Ok(issues)
+    }
+
+    pub(crate) fn review_issues_for_run(
+        &self,
+        run: &PayrollRun,
+    ) -> AppResult<Vec<StatutoryReviewStatus>> {
+        let mut issues = self.review_issues_for_kind(run.kind, run.period)?;
+        if run.kind == PayrollKind::Final {
+            let content_hash = run.content_hash();
+            let review = self.store.statutory_review_for(
+                ReviewSubjectKind::PayrollRun,
+                &run.id.to_string(),
+                &content_hash,
+            )?;
+            if review.is_none() {
+                issues.push(StatutoryReviewStatus {
+                    subject_kind: ReviewSubjectKind::PayrollRun,
+                    subject_id: run.id.to_string(),
+                    label: "Final-settlement run".into(),
+                    content_hash,
+                    verified: Some(true),
+                    reviewed: false,
+                    reviewer_name: None,
+                    reviewed_on: None,
+                    detail: Some("named final-settlement review pending".into()),
+                });
+            }
+        }
+        Ok(issues)
+    }
+
+    fn require_reviews_for_compute(
+        &self,
+        kind: PayrollKind,
+        period: BusinessDate,
+    ) -> AppResult<()> {
+        let issues = self.review_issues_for_kind(kind, period)?;
+        if issues.is_empty() {
+            return Ok(());
+        }
+        Err(AppError::Domain(DomainError::validation(
+            "E_STATUTORY_REVIEW_REQUIRED",
+            format!(
+                "payroll cannot compute until the following statutory reviews are current: {}",
+                issues
+                    .iter()
+                    .map(|issue| issue.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )))
+    }
+
+    pub fn record_statutory_review(
+        &mut self,
+        input: RecordStatutoryReviewInput,
+    ) -> AppResult<StatutoryReview> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth()?.operator_id;
+        let actor = self.actor()?;
+        let reviewer_name = input.reviewer_name.trim().to_owned();
+        let reviewer_reference = input.reviewer_reference.trim().to_owned();
+        if reviewer_name.len() < 2 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_REVIEWER_NAME",
+                "record the accountant's name",
+            )));
+        }
+        if reviewer_reference.len() < 3 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_REVIEWER_REFERENCE",
+                "record the accountant's engagement, licence, or correspondence reference",
+            )));
+        }
+        if input.reviewed_on > BusinessDate::today() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_REVIEW_DATE",
+                "a review date cannot be in the future",
+            )));
+        }
+        let expected_scope = match input.subject_kind {
+            ReviewSubjectKind::RateTable => ReviewScope::RateTable,
+            ReviewSubjectKind::Policy => ReviewScope::ThrPolicy,
+            ReviewSubjectKind::PayrollRun => ReviewScope::FinalSettlement,
+            ReviewSubjectKind::AnnualReport => ReviewScope::AnnualPph21,
+        };
+        if input.scope != expected_scope {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_REVIEW_SCOPE",
+                "the review scope does not match the subject",
+            )));
+        }
+        let content_hash = self.review_content_hash(input.subject_kind, &input.subject_id)?;
+        let review = StatutoryReview {
+            id: format!("SR-{}", uuid::Uuid::new_v4().simple()),
+            subject_kind: input.subject_kind,
+            subject_id: input.subject_id.trim().to_owned(),
+            content_hash,
+            reviewer_name,
+            reviewer_firm: input
+                .reviewer_firm
+                .map(|firm| firm.trim().to_owned())
+                .filter(|firm| !firm.is_empty()),
+            reviewer_reference,
+            reviewed_on: input.reviewed_on,
+            scope: input.scope,
+            note: input
+                .note
+                .map(|note| note.trim().to_owned())
+                .filter(|note| !note.is_empty()),
+            created_at: now,
+            operator_id,
+        };
+        let subject_id = review.subject_id.clone();
+        let hash = review.content_hash.clone();
+        let reviewer = review.reviewer_name.clone();
+        let reference = review.reviewer_reference.clone();
+        self.store.transact(|tx| {
+            tx.save_statutory_review(&review)?;
+            tx.append_audit(
+                &actor,
+                "statutory.review_recorded",
+                review.subject_kind.as_str(),
+                &subject_id,
+                serde_json::json!({
+                    "content_hash": hash,
+                    "reviewer": reviewer,
+                    "reference": reference,
+                    "scope": review.scope.as_str(),
+                    "reviewed_on": review.reviewed_on.to_string(),
+                    "attestation": true,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(review)
+    }
+
+    pub fn export_statutory_review_packet(
+        &mut self,
+        path: impl AsRef<Path>,
+    ) -> AppResult<StatutoryPacketExport> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let path = path.as_ref();
+        let xlsx_path = if path.extension().and_then(|value| value.to_str()) == Some("json") {
+            path.with_extension("xlsx")
+        } else {
+            path.to_path_buf()
+        };
+        let json_path = xlsx_path.with_extension("json");
+        if let Some(parent) = xlsx_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| AppError::Export(error.to_string()))?;
+        }
+        let tables = self.store.all_rate_tables()?;
+        let reviews = self.store.list_statutory_reviews()?;
+        let mut table_payloads = Vec::new();
+        for table in &tables {
+            let hash = table.content_hash();
+            let review = reviews
+                .iter()
+                .find(|review| {
+                    review.subject_kind == ReviewSubjectKind::RateTable
+                        && review.subject_id == table.id.to_string()
+                        && review.content_hash == hash
+                })
+                .cloned();
+            table_payloads.push(serde_json::json!({
+                "table": table,
+                "content_hash": hash,
+                "review": review,
+            }));
+        }
+        let payload = serde_json::json!({
+            "format": "hragents.statutory-review-packet.v1",
+            "company": self.store.company_name()?.unwrap_or_else(|| "Company".to_owned()),
+            "generated_at": now,
+            "demo_warning": "Demo figures are not legal advice. A named accountant must review the current table content, effective dates, formulas, and tax policy before payroll is computed.",
+            "signature_block": {
+                "reviewer_name": "",
+                "firm": "",
+                "reference": "",
+                "reviewed_on": "",
+                "signature": "",
+            },
+            "tables": table_payloads,
+            "reviews": reviews,
+        });
+        let packet_hash = hragents_core::statutory::canonical_json_hash(&payload);
+        let mut packet = payload;
+        packet["packet_hash"] = serde_json::json!(packet_hash);
+        let json_bytes = serde_json::to_vec_pretty(&packet)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        let json_temporary = json_path.with_extension("json.tmp");
+        std::fs::write(&json_temporary, &json_bytes)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        std::fs::rename(&json_temporary, &json_path)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+
+        let title = Format::new().set_bold().set_font_size(14);
+        let bold = Format::new().set_bold();
+        let mut workbook = Workbook::new();
+        {
+            let sheet = workbook.add_worksheet();
+            sheet
+                .set_name("Cover")
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            sheet
+                .write_string_with_format(0, 0, "HRAgents statutory review packet", &title)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            let cover = [
+                (
+                    "Company",
+                    self.store
+                        .company_name()?
+                        .unwrap_or_else(|| "Company".to_owned()),
+                ),
+                ("Generated", now.to_string()),
+                ("Packet hash", packet_hash.clone()),
+                (
+                    "Warning",
+                    "Demo figures are not legal advice. Named accountant review is required."
+                        .to_owned(),
+                ),
+                ("Reviewer name", String::new()),
+                ("Firm", String::new()),
+                ("Reference", String::new()),
+                ("Reviewed on", String::new()),
+                ("Signature", String::new()),
+            ];
+            for (index, (label, value)) in cover.iter().enumerate() {
+                let row = (index + 2) as u32;
+                sheet
+                    .write_string_with_format(row, 0, *label, &bold)
+                    .map_err(|error| AppError::Export(error.to_string()))?;
+                sheet
+                    .write_string(row, 1, value)
+                    .map_err(|error| AppError::Export(error.to_string()))?;
+            }
+        }
+        for (index, table) in tables.iter().enumerate() {
+            let sheet = workbook.add_worksheet();
+            let name = format!("Table {:02} {}", index + 1, table.kind.as_str());
+            sheet
+                .set_name(&name[..name.len().min(31)])
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            let hash = table.content_hash();
+            let review = reviews.iter().find(|review| {
+                review.subject_kind == ReviewSubjectKind::RateTable
+                    && review.subject_id == table.id.to_string()
+                    && review.content_hash == hash
+            });
+            let metadata = [
+                ("Kind", table.kind.as_str().to_owned()),
+                ("Effective from", table.effective_from.to_string()),
+                (
+                    "Effective to",
+                    table
+                        .effective_to
+                        .map_or_else(|| "open".to_owned(), |date| date.to_string()),
+                ),
+                ("Content hash", hash),
+                ("Verified", table.verified.to_string()),
+                ("Verified by", table.verified_by.clone().unwrap_or_default()),
+                ("Source note", table.source_note.clone().unwrap_or_default()),
+                (
+                    "Accountant review",
+                    review.map_or_else(|| "pending".to_owned(), |item| item.reviewer_name.clone()),
+                ),
+                (
+                    "Review reference",
+                    review.map_or_else(String::new, |item| item.reviewer_reference.clone()),
+                ),
+            ];
+            for (row, (label, value)) in metadata.iter().enumerate() {
+                let row = row as u32;
+                sheet
+                    .write_string_with_format(row, 0, *label, &bold)
+                    .map_err(|error| AppError::Export(error.to_string()))?;
+                sheet
+                    .write_string(row, 1, value)
+                    .map_err(|error| AppError::Export(error.to_string()))?;
+            }
+            let header = metadata.len() as u32 + 1;
+            for (column, value) in [
+                "key",
+                "employee_share_bp",
+                "employer_share_bp",
+                "wage_cap",
+                "flat_amount",
+                "multiplier_bp",
+                "lower_bound",
+                "upper_bound",
+                "hours_per_month",
+                "note",
+            ]
+            .iter()
+            .enumerate()
+            {
+                sheet
+                    .write_string_with_format(header, column as u16, *value, &bold)
+                    .map_err(|error| AppError::Export(error.to_string()))?;
+            }
+            for (index, entry) in table.entries.iter().enumerate() {
+                let row = header + index as u32 + 1;
+                let values = [
+                    entry.key.clone().unwrap_or_default(),
+                    entry.employee_share_bp.to_string(),
+                    entry.employer_share_bp.to_string(),
+                    entry
+                        .wage_cap
+                        .map_or_else(String::new, |value| value.to_decimal_string()),
+                    entry
+                        .flat_amount
+                        .map_or_else(String::new, |value| value.to_decimal_string()),
+                    entry
+                        .multiplier_bp
+                        .map_or_else(String::new, |value| value.to_string()),
+                    entry
+                        .lower_bound
+                        .map_or_else(String::new, |value| value.to_decimal_string()),
+                    entry
+                        .upper_bound
+                        .map_or_else(String::new, |value| value.to_decimal_string()),
+                    entry
+                        .hours_per_month
+                        .map_or_else(String::new, |value| value.to_string()),
+                    entry.note.clone().unwrap_or_default(),
+                ];
+                for (column, value) in values.iter().enumerate() {
+                    sheet
+                        .write_string(row, column as u16, value)
+                        .map_err(|error| AppError::Export(error.to_string()))?;
+                }
+            }
+        }
+        workbook
+            .save(&xlsx_path)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        let xlsx_bytes = std::fs::metadata(&xlsx_path)
+            .map(|metadata| metadata.len())
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        self.append_audit_pub(
+            "statutory.packet_exported",
+            "system",
+            "statutory-review",
+            serde_json::json!({
+                "packet_hash": packet_hash,
+                "tables": tables.len(),
+                "xlsx_path": xlsx_path.display().to_string(),
+                "json_path": json_path.display().to_string(),
+            }),
+            now,
+        )?;
+        Ok(StatutoryPacketExport {
+            xlsx_path: xlsx_path.display().to_string(),
+            json_path: json_path.display().to_string(),
+            packet_hash,
+            xlsx_bytes,
+            json_bytes: json_bytes.len() as u64,
+        })
     }
 
     pub fn payroll_runs(&self) -> AppResult<Vec<PayrollRun>> {
@@ -5839,12 +6611,78 @@ mod tests {
             .collect()
     }
 
+    fn record_fixture_reviews(service: &mut AppService) {
+        service.reauth("correct horse battery staple").unwrap();
+        for table in service.rate_tables().unwrap() {
+            service
+                .record_statutory_review(RecordStatutoryReviewInput {
+                    subject_kind: ReviewSubjectKind::RateTable,
+                    subject_id: table.id.to_string(),
+                    scope: ReviewScope::RateTable,
+                    reviewer_name: "Test fixture — not a real attestation".into(),
+                    reviewer_firm: Some("HRAgents test suite".into()),
+                    reviewer_reference: "FIXTURE-STATUTORY".into(),
+                    reviewed_on: BusinessDate::today(),
+                    note: Some("Automated test fixture; never a production approval.".into()),
+                })
+                .unwrap();
+        }
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::Policy,
+                subject_id: "thr_pph21".into(),
+                scope: ReviewScope::ThrPolicy,
+                reviewer_name: "Test fixture — not a real attestation".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-THR-POLICY".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture; never a production approval.".into()),
+            })
+            .unwrap();
+    }
+
     fn verify_all_rates(service: &mut AppService) {
         for table in service.rate_tables().unwrap() {
             service
                 .verify_rate_table(table.id, "test source: statutory regulation fixture")
                 .unwrap();
         }
+        record_fixture_reviews(service);
+    }
+
+    fn review_final_run(service: &mut AppService, run_id: PayrollRunId) {
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::PayrollRun,
+                subject_id: run_id.to_string(),
+                scope: ReviewScope::FinalSettlement,
+                reviewer_name: "Test fixture — not a real attestation".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-FINAL-SETTLEMENT".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture; never a production approval.".into()),
+            })
+            .unwrap();
+    }
+
+    fn payroll_fixture() -> (AppService, Employee) {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: 10_000_000 * 100,
+                fixed_allowances: 2_000_000 * 100,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        (service, employee)
     }
 
     fn employee_input() -> CreateEmployeeInput {
@@ -7851,6 +8689,22 @@ mod tests {
         let preview = service.payroll_preview(period).unwrap();
         assert!(preview.thr_policy_confirmed);
         assert_eq!(preview.thr_policy, "prorate_by_absence");
+        let review_error = service
+            .compute_payroll_from_preview(PayrollKind::Thr, period, decisions.clone())
+            .unwrap_err();
+        assert_eq!(review_error.code(), "E_STATUTORY_REVIEW_REQUIRED");
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::Policy,
+                subject_id: "thr_pph21".into(),
+                scope: ReviewScope::ThrPolicy,
+                reviewer_name: "Test fixture — not a real attestation".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-THR-POLICY-CHANGED".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture; never a production approval.".into()),
+            })
+            .unwrap();
         let view = service
             .compute_payroll_from_preview(PayrollKind::Thr, period, decisions)
             .unwrap();
@@ -7977,6 +8831,157 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), "E_EXPORT");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn statutory_review_gate_blocks_compute_but_preview_stays_available() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: 10_000_000 * 100,
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        for table in service.rate_tables().unwrap() {
+            service
+                .verify_rate_table(table.id, "test source: statutory regulation fixture")
+                .unwrap();
+        }
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        assert!(!preview.review_ready);
+        assert!(preview.reviews.len() >= 7);
+        let error = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap_err();
+        assert_eq!(error.code(), "E_STATUTORY_REVIEW_REQUIRED");
+
+        record_fixture_reviews(&mut service);
+        let preview = service.payroll_preview(period).unwrap();
+        assert!(preview.review_ready);
+        assert!(preview.reviews.is_empty());
+        assert!(
+            service
+                .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn editing_a_reviewed_rate_table_invalidates_the_review() {
+        let (mut service, _) = payroll_fixture();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let mut table = service
+            .rate_tables()
+            .unwrap()
+            .into_iter()
+            .find(|table| table.kind == RateTableKind::BpjsKesehatan)
+            .unwrap();
+        table.entries[0].employee_share_bp += 1;
+        let saved = service.upsert_rate_table(table).unwrap();
+        service
+            .verify_rate_table(saved.id, "test source: edited table")
+            .unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        assert!(!preview.review_ready);
+        assert!(preview.reviews.iter().any(|issue| {
+            issue.subject_id == saved.id.to_string()
+                && issue.verified == Some(true)
+                && !issue.reviewed
+        }));
+    }
+
+    #[test]
+    fn final_run_review_is_bound_to_the_computed_run_hash() {
+        let (mut service, employee) = payroll_fixture();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        let decisions = confirm_zero(&preview);
+        let first = service
+            .compute_payroll_from_preview(PayrollKind::Final, period, decisions.clone())
+            .unwrap();
+        let error = service.approve_payroll(first.run.id).unwrap_err();
+        assert_eq!(error.code(), "E_STATUTORY_REVIEW_REQUIRED");
+        review_final_run(&mut service, first.run.id);
+
+        let mut changed = decisions;
+        changed[0].bonus = 100_000 * 100;
+        changed[0].note = "review-binding fixture".into();
+        let second = service
+            .compute_payroll_from_preview(PayrollKind::Final, period, changed)
+            .unwrap();
+        assert_ne!(first.run.content_hash(), second.run.content_hash());
+        let error = service.approve_payroll(second.run.id).unwrap_err();
+        assert_eq!(error.code(), "E_STATUTORY_REVIEW_REQUIRED");
+        assert_eq!(service.employee(employee.id).unwrap().id, employee.id);
+        service.approve_payroll(first.run.id).unwrap();
+    }
+
+    #[test]
+    fn annual_report_export_requires_a_current_named_review() {
+        let (mut service, _) = payroll_fixture();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        let run = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(run.run.id).unwrap();
+        let annual = service.annual_tax_reconciliation(2026).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1721-a1.xlsx");
+        let error = service
+            .export_annual_reconciliation(2026, &path)
+            .unwrap_err();
+        assert_eq!(error.code(), "E_STATUTORY_REVIEW_REQUIRED");
+        assert!(!path.exists());
+
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::AnnualReport,
+                subject_id: "2026".into(),
+                scope: ReviewScope::AnnualPph21,
+                reviewer_name: "Test fixture — not a real attestation".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-1721-A1".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture; never a production approval.".into()),
+            })
+            .unwrap();
+        let exported = service.export_annual_reconciliation(2026, &path).unwrap();
+        assert_eq!(exported.report_hash, annual.content_hash());
+        assert!(exported.bytes > 1_000);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn statutory_packet_exports_hash_and_signature_block() {
+        let (mut service, _) = payroll_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("statutory-review.xlsx");
+        let exported = service.export_statutory_review_packet(&path).unwrap();
+        assert_eq!(exported.packet_hash.len(), 64);
+        assert!(exported.xlsx_bytes > 1_000);
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&exported.json_path).unwrap()).unwrap();
+        assert_eq!(json["packet_hash"], serde_json::json!(exported.packet_hash));
+        assert_eq!(json["signature_block"]["reviewer_name"], "");
+        assert!(json["tables"].as_array().unwrap().len() >= 7);
+        assert!(path.exists());
+        assert!(
+            service
+                .audit_recent(20)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "statutory.packet_exported")
+        );
     }
 
     #[test]
@@ -8495,6 +9500,7 @@ mod tests {
                 vec![input],
             )
             .unwrap();
+        review_final_run(&mut service, view.run.id);
         service.approve_payroll(view.run.id).unwrap();
         service
             .record_offboarding_final_pay(employee.id, view.run.id)
@@ -8966,7 +9972,7 @@ mod tests {
             assert!(!text.contains(secret), "bundle leaks {secret:?}");
         }
         assert_eq!(bundle["tables"]["employees"], serde_json::Value::from(1));
-        assert_eq!(bundle["schema_version"], serde_json::Value::from(15));
+        assert_eq!(bundle["schema_version"], serde_json::Value::from(16));
         assert_eq!(bundle["integrity"], serde_json::Value::from("ok"));
         assert!(bundle["audit"]["entries"].as_u64().unwrap() >= 2);
     }
