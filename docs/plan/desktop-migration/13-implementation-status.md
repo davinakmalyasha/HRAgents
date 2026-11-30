@@ -340,6 +340,44 @@ named review, Bahasa switch, and lock/unlock. The preview E2E records an
 accountant review through the real modal, and the employee retention modal is
 exercised for blockers and residual-PII disclosure.
 
+## 6c. Audit hardening pass (2026-11-30)
+
+Two read-only audits (payroll gates; session/lock/audit) reported 4 blockers.
+All four were verified against the code and fixed in the same tree:
+
+- **Search bypassed the 12h absolute expiry.** `with_read_store` checked only
+  the mode flag; an expired-but-unpolled session kept serving PII through
+  `search`. It now fails closed through the service session check and drops
+  to the login gate, mirroring `current_session`.
+- **Restore had crash windows that bricked login.** The snapshot/install
+  sequences moved files one rename at a time with rollback only on returned
+  errors. The restore now writes a journal before moving anything; startup
+  flags a leftover journal and blocks login with the snapshot path; a new
+  `repair_interrupted_restore` command (recovery-key gated) rolls the
+  snapshot back via a tested `backup_set::rollback_snapshot` helper, which
+  refuses an incomplete snapshot instead of destroying evidence.
+- **Duplicate guard keyed on exact day.** Monthly/THR runs for different days
+  of one month could both be approved and pay twice. Monthly/THR periods are
+  now normalized to month-start at the single compute choke point; the
+  service guard and the partial unique index agree again.
+- **Direct `compute_payroll` bypassed every per-line gate.** Loan deductions
+  reduced net pay without ever posting a ledger repayment; severance and
+  leave payout were silently dropped on monthly runs; THR ran on unconfirmed
+  policy. The direct path now rejects off-ledger loan deductions, enforces
+  the same kind/input rules and THR confirmations as the preview path, and
+  aligns per-input THR flags with the confirmed policy.
+
+Also fixed in the same pass: per-employee anomaly resolve scoping
+(`E_ANOMALY_AMBIGUOUS` instead of silently clearing other employees, with the
+UI passing the row's employee), database-first password-change ordering (the
+vault-first order deadlocked when the DB update failed), private ACL on the
+audit export, zeroized in-memory DB keys on lock, and an honest duplicate-run
+message (adjustments can never be approved, so it no longer prescribes one).
+
+New regression tests: mid-month duplicate refusal (compute + approve paths),
+direct-path loan/severance/negative/THR rejections, per-employee resolve
+scoping through to sign-off, and snapshot rollback (complete + incomplete).
+
 Remaining high-priority work is listed in §7 and §3.
 
 ## 7. Next, in order
@@ -347,6 +385,9 @@ Remaining high-priority work is listed in §7 and §3.
 1. Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.
-2. Native-speaker review of the 1,318-key Bahasa catalog using the exported
+2. Native-speaker review of the 1,340-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.
-3. Message templates and the richer offer-terms dialog.
+3. Payroll correction flow: cancelling or superseding an approved run. The
+   duplicate guard now refuses a second approval with an honest message, but
+   no void/supersede command exists yet, and Adjustment runs stay blocked.
+4. Message templates and the richer offer-terms dialog.

@@ -103,6 +103,8 @@ const STRINGS = {
   error_E_OPERATION: { en: "The operation is invalid or already running.", id: "Operasi tidak valid atau sedang berjalan." },
   error_E_JOIN: { en: "The background operation failed.", id: "Operasi latar belakang gagal." },
   error_E_PAYROLL_ALREADY_APPROVED: { en: "A payroll run for this period is already approved.", id: "Penggajian untuk periode ini sudah disetujui." },
+  error_E_ANOMALY_AMBIGUOUS: { en: "This issue blocks several employees; resolve it per employee.", id: "Masalah ini memblokir beberapa karyawan; selesaikan per karyawan." },
+  error_E_RESTORE_INTERRUPTED: { en: "A backup restore was interrupted; repair the snapshot first.", id: "Pemulihan cadangan terputus; perbaiki cuplikan terlebih dahulu." },
   error_E_PAYROLL_CONFIRMATION_REQUIRED: { en: "Confirm every attendance-derived payroll decision.", id: "Konfirmasi setiap keputusan penggajian dari kehadiran." },
   error_E_PAYROLL_LEAVE_PAYOUT: { en: "Check the unused-leave payout inputs.", id: "Periksa input pembayaran cuti tidak terpakai." },
   error_E_PAYROLL_NOTE: { en: "A reason is required for manual payroll inputs.", id: "Alasan diperlukan untuk input penggajian manual." },
@@ -411,6 +413,25 @@ const STRINGS = {
   recovery_restore_notice: {
     en: "Restored {entries} audit entries and {documents} document(s). Pre-restore snapshot: {path}. Reload and sign in with the password that protected this backup.",
     id: "Memulihkan {entries} entri audit dan {documents} dokumen. Cuplikan sebelum pemulihan: {path}. Muat ulang dan masuk dengan kata sandi yang melindungi cadangan ini.",
+  },
+  recovery_repair_title: { en: "Interrupted restore found", id: "Pemulihan yang terputus ditemukan" },
+  recovery_repair_body: {
+    en: "A backup restore was interrupted before it finished. The pre-restore snapshot was kept at {path}. Nothing was deleted. Enter your 64-hex recovery key above, then repair to roll the snapshot back.",
+    id: "Pemulihan cadangan terputus sebelum selesai. Cuplikan sebelum pemulihan disimpan di {path}. Tidak ada yang dihapus. Masukkan kunci pemulihan 64-hex di atas, lalu perbaiki untuk mengembalikan cuplikan.",
+  },
+  recovery_repair_hint: {
+    en: "Repair needs the same recovery key used for restores; sign-in stays blocked until the snapshot is repaired.",
+    id: "Perbaikan memerlukan kunci pemulihan yang sama dengan pemulihan; masuk tetap diblokir hingga cuplikan diperbaiki.",
+  },
+  recovery_repair_button: { en: "Repair interrupted restore", id: "Perbaiki pemulihan yang terputus" },
+  recovery_repairing: { en: "Repairing…", id: "Memperbaiki…" },
+  recovery_repair_notice: {
+    en: "Rolled back: {members}. Reload and sign in.",
+    id: "Dikembalikan: {members}. Muat ulang dan masuk.",
+  },
+  recovery_repair_nothing: {
+    en: "Nothing to roll back; the interruption happened before anything moved. Reload and sign in.",
+    id: "Tidak ada yang perlu dikembalikan; gangguan terjadi sebelum ada yang dipindahkan. Muat ulang dan masuk.",
   },
   recovery_foot_before: {
     en: "The recovery key is used once. A new key vault is written for",

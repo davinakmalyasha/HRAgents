@@ -8,6 +8,7 @@ export interface AppInfo {
   setup_required: boolean;
   role: Role;
   recovery_required: boolean;
+  restore_interrupted: string | null;
 }
 
 export interface SessionView {

@@ -225,15 +225,16 @@ export function App() {
     return <div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>{t("app_opening")}</div>;
   }
 
-  if (info.data?.recovery_required || showRecovery) {
+  if (info.data?.recovery_required || info.data?.restore_interrupted || showRecovery) {
     return (
       <Suspense fallback={<div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>{t("app_opening")}</div>}>
         <Recovery
+          interruptedSnapshot={info.data?.restore_interrupted ?? null}
           onRecovered={(recovered) => {
             setShowRecovery(false);
             queryClient.setQueryData(["session"], recovered);
             queryClient.setQueryData<AppInfo>(["app-info"], (current) =>
-              current ? { ...current, recovery_required: false } : current,
+              current ? { ...current, recovery_required: false, restore_interrupted: null } : current,
             );
             void queryClient.invalidateQueries({ queryKey: ["today"] });
           }}

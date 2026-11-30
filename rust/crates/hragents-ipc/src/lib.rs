@@ -4221,6 +4221,89 @@ impl AppService {
         period: BusinessDate,
         inputs: Vec<PayrollInput>,
     ) -> AppResult<PayrollView> {
+        for input in &inputs {
+            // PayrollInput carries no loan_id, so a loan deduction on this
+            // path could never post a repayment to the loan ledger: the
+            // approval loop only posts operator_inputs, which stay empty
+            // here. Refuse it and direct the operator to the preview path,
+            // which selects the loan, caps the deduction, and posts at
+            // sign-off.
+            if !input.loan_deduction.is_zero() {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_LOAN_REQUIRED",
+                    format!(
+                        "{}: record loan deductions through the payroll preview so the repayment posts to the loan ledger",
+                        input.employee_name
+                    ),
+                )));
+            }
+            // Parity with compute_payroll_from_preview: kind-restricted
+            // inputs are rejected here instead of being silently dropped.
+            if kind != PayrollKind::Final
+                && (!input.severance_pay.is_zero()
+                    || input.unused_leave_days_x2 != 0
+                    || !input.leave_payout_per_day.is_zero())
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_KIND_INPUT",
+                    format!(
+                        "{}: severance and leave payout are only allowed on a final settlement",
+                        input.employee_name
+                    ),
+                )));
+            }
+            if kind == PayrollKind::Thr
+                && (!input.bonus.is_zero() || !input.additional_allowance.is_zero())
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_KIND_INPUT",
+                    format!(
+                        "{}: bonus and additional allowance are not part of a THR run",
+                        input.employee_name
+                    ),
+                )));
+            }
+            for (label, amount) in [
+                ("bonus", input.bonus),
+                ("additional allowance", input.additional_allowance),
+                ("other deductions", input.other_deductions),
+                ("severance", input.severance_pay),
+                ("leave payout day rate", input.leave_payout_per_day),
+            ] {
+                if amount < Money::ZERO {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_PAYROLL_NEGATIVE_INPUT",
+                        format!("{}: {label} cannot be negative", input.employee_name),
+                    )));
+                }
+            }
+        }
+        let mut inputs = inputs;
+        if kind == PayrollKind::Thr {
+            // Parity with the preview path: the confirmed THR policy wins.
+            // The review gate binds the confirmed state, so per-input flags
+            // are aligned here instead of letting divergent flags through.
+            // THR is calendar-month scoped; see the normalization below.
+            let (policy, confirmed) = self.thr_policy_state()?;
+            if !confirmed {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_THR_POLICY_REQUIRED",
+                    "confirm whether absence prorates THR before running a THR payroll",
+                )));
+            }
+            let (withhold, withhold_confirmed) = self.thr_pph21_state()?;
+            if !withhold_confirmed {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_THR_PPH21_POLICY_REQUIRED",
+                    "confirm whether THR withholds PPh 21 before running a THR payroll",
+                )));
+            }
+            let prorate = policy == "prorate_by_absence";
+            for input in &mut inputs {
+                input.thr_absence_proration = prorate;
+                input.thr_pph21_withhold = withhold;
+            }
+        }
         self.compute_payroll_with_confirmations(
             kind,
             period,
@@ -4249,6 +4332,14 @@ impl AppService {
         } = request;
         let now = UtcInstant::now();
         self.require_active()?;
+        // Monthly and THR runs are calendar-month scoped. Normalize to the
+        // first of the month so two runs in the same month cannot both be
+        // approved: the duplicate guard and the partial unique index compare
+        // exact days, and a mid-month period would bypass both and pay twice.
+        let period = match kind {
+            PayrollKind::Monthly | PayrollKind::Thr => period.start_of_month(),
+            PayrollKind::Final | PayrollKind::Adjustment => period,
+        };
         if let Some(existing) = self.store.list_payroll_runs()?.into_iter().find(|run| {
             run.kind == kind
                 && run.period == period
@@ -4257,7 +4348,7 @@ impl AppService {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_PAYROLL_ALREADY_APPROVED",
                 format!(
-                    "a {:?} payroll run for {} is already approved ({}); correct it with an adjustment instead of paying twice",
+                    "a {:?} payroll run for {} is already approved ({}); refusing to pay twice — supersede the approved run before recomputing",
                     kind, period, existing.id
                 ),
             )));
@@ -4337,10 +4428,16 @@ impl AppService {
     /// exception. This is not a silent override: the note is mandatory and the
     /// audit row records the code, employee, and reason. The line remains as
     /// computed; the human owns the treatment.
+    /// Resolve blocking payroll anomalies for one code, optionally scoped to a
+    /// single employee. A code that blocks several employees must be resolved
+    /// per employee: clearing it run-wide would sign off employees whose
+    /// treatment was never reviewed. The note is mandatory and the audit row
+    /// records the code, the employee scope, and the reason.
     pub fn resolve_payroll_anomaly(
         &mut self,
         run_id: PayrollRunId,
         code: &str,
+        employee_id: Option<EmployeeId>,
         note: &str,
     ) -> AppResult<PayrollRun> {
         let now = UtcInstant::now();
@@ -4358,9 +4455,43 @@ impl AppService {
                 "an approved run cannot be changed; supersede it instead",
             )));
         }
+        let affected: Vec<Option<EmployeeId>> = run
+            .anomalies
+            .iter()
+            .filter(|anomaly| {
+                anomaly.code == code && anomaly.severity == hragents_core::payroll::Severity::Error
+            })
+            .map(|anomaly| anomaly.employee_id)
+            .collect();
+        if affected.is_empty() {
+            return Err(AppError::Domain(DomainError::NotFound {
+                entity: "payroll_anomaly",
+                id: code.to_owned(),
+            }));
+        }
+        let mut distinct = affected.clone();
+        distinct.sort();
+        distinct.dedup();
+        if distinct.len() > 1 && employee_id.is_none() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ANOMALY_AMBIGUOUS",
+                format!(
+                    "{code} blocks {} employees; resolve it per employee so every treatment is reviewed",
+                    distinct.len()
+                ),
+            )));
+        }
         let before = run.anomalies.len();
         run.anomalies.retain(|anomaly| {
-            anomaly.code != code || anomaly.severity != hragents_core::payroll::Severity::Error
+            if anomaly.code != code || anomaly.severity != hragents_core::payroll::Severity::Error
+            {
+                return true;
+            }
+            match (employee_id, anomaly.employee_id) {
+                (Some(scope), Some(owner)) => owner != scope,
+                (Some(_), None) => true,
+                (None, _) => false,
+            }
         });
         if run.anomalies.len() == before {
             return Err(AppError::Domain(DomainError::NotFound {
@@ -4379,6 +4510,8 @@ impl AppService {
                 &subject_id,
                 serde_json::json!({
                     "code": code,
+                    "employee_id": employee_id.map(|id| id.to_string()),
+                    "affected": affected.len(),
                     "note": note,
                     "operator": operator_id.to_string(),
                     "reauth": true,
@@ -4404,7 +4537,7 @@ impl AppService {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_PAYROLL_ALREADY_APPROVED",
                 format!(
-                    "a {:?} payroll run for {} is already approved ({}); refuse to approve a second one",
+                    "a {:?} payroll run for {} is already approved ({}); refusing to approve a second one — supersede the approved run before recomputing",
                     run.kind, run.period, existing.id
                 ),
             )));
@@ -6234,6 +6367,9 @@ impl AppService {
             .map_err(|error| AppError::Export(error.to_string()))?;
         std::fs::write(path, &bytes)
             .map_err(|error| AppError::Export(format!("write audit export: {error}")))?;
+        // The audit export is the most PII-dense file the app writes. Lock it
+        // down like the backup archives: the diagnostics path already does.
+        hragents_store::security::protect_path(path).map_err(AppError::Export)?;
         let size = bytes.len() as u64;
         self.append_audit(
             "audit.exported",
@@ -7514,6 +7650,279 @@ mod tests {
     }
 
     #[test]
+    fn mid_month_periods_cannot_pay_twice_in_one_month() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let input = || {
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(10_000_000).unwrap(),
+            );
+            input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+            input.service_months = 30;
+            input
+        };
+        // A mid-month period is stored as the first of the month.
+        let computed = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-15").unwrap(),
+                vec![input()],
+            )
+            .unwrap();
+        assert_eq!(
+            computed.run.period,
+            BusinessDate::parse("2026-11-01").unwrap()
+        );
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(computed.run.id).unwrap();
+        // Any other day in the same month now maps to the approved run.
+        for day in ["2026-11-01", "2026-11-20"] {
+            let error = service
+                .compute_payroll(
+                    PayrollKind::Monthly,
+                    BusinessDate::parse(day).unwrap(),
+                    vec![input()],
+                )
+                .unwrap_err();
+            assert_eq!(error.code(), "E_PAYROLL_ALREADY_APPROVED");
+        }
+    }
+
+    #[test]
+    fn a_second_computed_run_cannot_approve_after_the_first() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let input = || {
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(10_000_000).unwrap(),
+            );
+            input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+            input.service_months = 30;
+            input
+        };
+        // Both computed while nothing is approved yet.
+        let first = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-05").unwrap(),
+                vec![input()],
+            )
+            .unwrap();
+        let second = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-25").unwrap(),
+                vec![input()],
+            )
+            .unwrap();
+        assert_eq!(first.run.period, second.run.period);
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(first.run.id).unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service.approve_payroll(second.run.id).unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_ALREADY_APPROVED");
+    }
+
+    #[test]
+    fn direct_compute_rejects_off_ledger_and_misplaced_inputs() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let base = || {
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(10_000_000).unwrap(),
+            );
+            input.service_months = 30;
+            input
+        };
+        // A loan deduction without a loan_id could never post a repayment.
+        let mut loaned = base();
+        loaned.loan_deduction = Money::from_rupiah(500_000).unwrap();
+        let error = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![loaned],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_LOAN_REQUIRED");
+        // Severance does not belong on a monthly run.
+        let mut severed = base();
+        severed.severance_pay = Money::from_rupiah(1_000_000).unwrap();
+        let error = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![severed],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_KIND_INPUT");
+        // A negative bonus is rejected, not subtracted silently.
+        let mut negative = base();
+        negative.bonus = Money::from_sen(-1);
+        let error = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![negative],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_NEGATIVE_INPUT");
+    }
+
+    #[test]
+    fn direct_thr_compute_requires_a_confirmed_policy() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        // No confirmations yet: the direct path refuses before any review check.
+        let input = || {
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(10_000_000).unwrap(),
+            );
+            input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+            input.service_months = 30;
+            input
+        };
+        let error = service
+            .compute_payroll(
+                PayrollKind::Thr,
+                BusinessDate::parse("2026-03-01").unwrap(),
+                vec![input()],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_THR_POLICY_REQUIRED");
+        // Confirming the policy unblocks the direct path; the fixture review
+        // must bind the confirmed state, so confirmation comes first.
+        service.reauth("correct horse battery staple").unwrap();
+        service.set_thr_policy("no_absence_proration").unwrap();
+        service.set_thr_pph21_policy(true).unwrap();
+        verify_all_rates(&mut service);
+        let view = service
+            .compute_payroll(
+                PayrollKind::Thr,
+                BusinessDate::parse("2026-03-01").unwrap(),
+                vec![input()],
+            )
+            .unwrap();
+        assert_eq!(view.blocking, 0);
+        service.reauth("correct horse battery staple").unwrap();
+        assert!(service.approve_payroll(view.run.id).is_ok());
+    }
+
+    #[test]
+    fn resolve_anomaly_is_scoped_per_employee() {
+        let mut service = service();
+        let mut first_input = employee_input();
+        let mut second_input = employee_input();
+        second_input.employee_no = "E-002".into();
+        second_input.email = Some("budi@example.com".into());
+        second_input.full_name = "Budi Santoso".into();
+        // No recorded JKK risk class on either employee: the keyed JKK table
+        // raises the same blocking code for both.
+        first_input.jkk_risk_class = None;
+        second_input.jkk_risk_class = None;
+        let first_employee = service.create_employee(first_input).unwrap();
+        let second_employee = service.create_employee(second_input).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let line_input = |employee: &Employee| {
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(10_000_000).unwrap(),
+            );
+            input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+            input.service_months = 30;
+            input
+        };
+        let view = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![
+                    line_input(&first_employee),
+                    line_input(&second_employee),
+                ],
+            )
+            .unwrap();
+        let code = "jkk_risk_class_unrecorded";
+        assert_eq!(
+            view.run
+                .anomalies
+                .iter()
+                .filter(|anomaly| anomaly.code == code)
+                .count(),
+            2
+        );
+        // Clearing run-wide would sign off an unreviewed employee.
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service
+            .resolve_payroll_anomaly(view.run.id, code, None, "shared code needs per-employee review")
+            .unwrap_err();
+        assert_eq!(error.code(), "E_ANOMALY_AMBIGUOUS");
+        // Scoped resolution clears one employee and keeps blocking on other.
+        service.reauth("correct horse battery staple").unwrap();
+        let scoped = service
+            .resolve_payroll_anomaly(
+                view.run.id,
+                code,
+                Some(first_employee.id),
+                "first employee showed the JKK card; recorded here",
+            )
+            .unwrap();
+        assert_eq!(
+            scoped
+                .anomalies
+                .iter()
+                .filter(|anomaly| anomaly.code == code)
+                .count(),
+            1
+        );
+        assert!(service.approve_payroll(view.run.id).is_err());
+        service.reauth("correct horse battery staple").unwrap();
+        let cleared = service
+            .resolve_payroll_anomaly(
+                view.run.id,
+                code,
+                Some(second_employee.id),
+                "second employee showed the JKK card; recorded here",
+            )
+            .unwrap();
+        assert!(
+            cleared
+                .anomalies
+                .iter()
+                .all(|anomaly| anomaly.code != code)
+        );
+        service.reauth("correct horse battery staple").unwrap();
+        assert!(service.approve_payroll(view.run.id).is_ok());
+    }
+
+    #[test]
     fn demo_rates_are_unverified_and_client_verified_is_rejected() {
         let mut service = service();
         service
@@ -7554,6 +7963,11 @@ mod tests {
         service
             .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
             .unwrap();
+        // The direct path enforces the same confirmation gate as the preview
+        // path; the fixture flags below match these confirmed values.
+        service.reauth("correct horse battery staple").unwrap();
+        service.set_thr_policy("no_absence_proration").unwrap();
+        service.set_thr_pph21_policy(false).unwrap();
         verify_all_rates(&mut service);
         let mut input = PayrollInput::new(
             employee.id,

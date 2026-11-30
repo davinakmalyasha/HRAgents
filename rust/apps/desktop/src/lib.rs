@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use zeroize::Zeroizing;
 
 mod growth_commands;
 use growth_commands::*;
@@ -71,9 +72,15 @@ pub(crate) struct AppStateInner {
     last_activity: Mutex<Instant>,
     idle_limit_minutes: AtomicU64,
     pending_legacy_import: Mutex<Option<PathBuf>>,
-    database_key: Mutex<Option<String>>,
+    // Zeroized on lock: dropping the guard wipes the key material instead of
+    // leaving it in freed heap memory.
+    database_key: Mutex<Option<Zeroizing<String>>>,
     read_store: Mutex<Option<hragents_store::Store>>,
     operations: Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
+    /// Set at startup when a backup-restore journal is left behind by a
+    /// crash. Login stays blocked until the snapshot is repaired or the
+    /// journal is cleared by `repair_interrupted_restore`.
+    restore_interrupted: Mutex<Option<String>>,
 }
 
 impl std::ops::Deref for AppState {
@@ -197,7 +204,7 @@ impl AppStateInner {
 
     fn remember_database_key(&self, key: &str) {
         if let Ok(mut guard) = self.database_key.lock() {
-            *guard = Some(key.to_owned());
+            *guard = Some(Zeroizing::new(key.to_owned()));
         }
     }
 
@@ -236,6 +243,36 @@ impl AppStateInner {
                 code: "E_LOCKED".into(),
                 message: "the app is locked; unlock it first".into(),
             });
+        }
+        // The mode flag alone cannot prove the session is still live: the
+        // 12h absolute expiry is enforced lazily by the service, so an
+        // expired-but-unpolled session would keep serving reads here. Fail
+        // closed on expiry and drop to the login gate like `current_session`.
+        {
+            let mut guard = self.service.lock().map_err(|_| CommandError {
+                code: "E_STATE".into(),
+                message: "state is poisoned".into(),
+            })?;
+            let Some(service) = guard.as_mut() else {
+                self.set_mode(AppMode::Login);
+                return Err(CommandError {
+                    code: "E_UNAUTHENTICATED".into(),
+                    message: "sign in to open the database".into(),
+                });
+            };
+            if let Err(error) = service.current_session() {
+                if error.code() == "E_UNAUTHENTICATED" {
+                    *guard = None;
+                    if let Ok(mut key) = self.database_key.lock() {
+                        *key = None;
+                    }
+                    if let Ok(mut store) = self.read_store.lock() {
+                        *store = None;
+                    }
+                    self.set_mode(AppMode::Login);
+                }
+                return Err(error.into());
+            }
         }
         let mut guard = self.read_store.lock().map_err(|_| CommandError {
             code: "E_STATE".into(),
@@ -297,7 +334,9 @@ impl AppStateInner {
             .map(|key| key.is_none())
             .unwrap_or(false)
         {
-            let key = service.database_key().map(str::to_owned);
+            let key = service
+                .database_key()
+                .map(|key| Zeroizing::new(key.to_owned()));
             if let Ok(mut guard) = self.database_key.lock()
                 && guard.is_none()
             {
@@ -595,6 +634,9 @@ struct AppInfo {
     setup_required: bool,
     role: &'static str,
     recovery_required: bool,
+    /// Snapshot directory of an interrupted backup restore, if one was found
+    /// at startup. The UI routes to recovery/repair while this is set.
+    restore_interrupted: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -604,11 +646,46 @@ struct RestoreOutcome {
     documents: usize,
 }
 
+/// Journal the desktop restore writes beside the data directory before moving
+/// anything. A leftover journal means a crash interrupted a restore; the
+/// snapshot path inside tells repair where the pre-restore set lives.
+fn restore_journal_path(data_dir: &std::path::Path, epoch: u64) -> std::path::PathBuf {
+    let parent = data_dir.parent().unwrap_or(std::path::Path::new("."));
+    let name = data_dir
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("hragents");
+    parent.join(format!("{name}-restore-{epoch}.journal.json"))
+}
+
+fn find_restore_journals(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Some(parent) = data_dir.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("-restore-") && name.ends_with(".journal.json"))
+        })
+        .collect()
+}
+
+fn read_journal_field(journal: &std::path::Path, field: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(journal).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value.get(field)?.as_str().map(str::to_owned)
+}
+
 fn install_restored_data(
     staging: &std::path::Path,
     data_dir: &std::path::Path,
-) -> Result<(), String> {
-    for name in [
+) -> Result<(), String> {    for name in [
         "hragents.db",
         "hragents.db-wal",
         "hragents.db-shm",
@@ -691,6 +768,28 @@ fn restore_backup_set(
             message: format!("clear staging: {error}"),
         })?;
     }
+    // Journal the restore before moving anything: a crash after this point
+    // leaves the journal behind so startup flags the interruption and repair
+    // can roll the snapshot back.
+    let journal = restore_journal_path(&state.data_dir, epoch);
+    std::fs::write(
+        &journal,
+        serde_json::json!({
+            "version": 1,
+            "staging": staging.display().to_string(),
+            "snapshot": snapshot.display().to_string(),
+            "started_secs": epoch,
+        })
+        .to_string(),
+    )
+    .map_err(|error| CommandError {
+        code: "E_RESTORE".into(),
+        message: format!("write restore journal: {error}"),
+    })?;
+    hragents_store::security::protect_path(&journal).map_err(|error| CommandError {
+        code: "E_RESTORE".into(),
+        message: error,
+    })?;
     // Verify the archive and extract it beside the live data first.
     let manifest = hragents_ipc::backup_set::restore(&archive, &staging, Some(&key))?;
     std::fs::create_dir_all(&snapshot).map_err(|error| CommandError {
@@ -807,11 +906,92 @@ fn restore_backup_set(
     if let Ok(mut locked) = state.locked.lock() {
         *locked = None;
     }
+    // The restore completed and re-anchored: the journal has served its
+    // purpose. A later crash leaves no journal, so startup will not flag it.
+    let _ = std::fs::remove_file(&journal);
+    if let Ok(mut flag) = state.restore_interrupted.lock() {
+        *flag = None;
+    }
     Ok(RestoreOutcome {
         snapshot_path: snapshot.display().to_string(),
         audit_entries: manifest.audit_entries,
         documents: manifest.documents,
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn repair_interrupted_restore(
+    state: State<'_, AppState>,
+    recovery_key: String,
+) -> CmdResult<Vec<String>> {
+    if state
+        .service
+        .lock()
+        .map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?
+        .is_some()
+    {
+        return Err(CommandError {
+            code: "E_LOCKED_REQUIRED".into(),
+            message: "lock the app before repairing the interrupted restore".into(),
+        });
+    }
+    if !hragents_store::keyvault::is_valid_recovery_key(&recovery_key) {
+        return Err(CommandError {
+            code: "E_RECOVERY_KEY".into(),
+            message: "the recovery key must be 64 hexadecimal characters".into(),
+        });
+    }
+    let snapshot = state
+        .restore_interrupted
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .map(std::path::PathBuf::from);
+    let Some(snapshot) = snapshot else {
+        return Err(CommandError {
+            code: "E_RESTORE".into(),
+            message: "no interrupted restore was recorded".into(),
+        });
+    };
+    if !snapshot.join("hragents.db").is_file() {
+        if state.db_path.is_file() {
+            // Journal-only leftover: the crash happened before anything moved.
+            // Drop the staging area and the journal, then carry on.
+            for journal in find_restore_journals(&state.data_dir) {
+                if let Some(staging) = read_journal_field(&journal, "staging") {
+                    let _ = std::fs::remove_dir_all(staging);
+                }
+                let _ = std::fs::remove_file(journal);
+            }
+            if let Ok(mut flag) = state.restore_interrupted.lock() {
+                *flag = None;
+            }
+            return Ok(Vec::new());
+        }
+        return Err(CommandError {
+            code: "E_RESTORE_INTERRUPTED".into(),
+            message: format!(
+                "the pre-restore snapshot at {} is incomplete and the live database is missing; recover manually from a backup archive",
+                snapshot.display()
+            ),
+        });
+    }
+    let restored =
+        hragents_ipc::backup_set::rollback_snapshot(&state.data_dir, &snapshot)?;
+    for journal in find_restore_journals(&state.data_dir) {
+        if let Some(staging) = read_journal_field(&journal, "staging") {
+            let _ = std::fs::remove_dir_all(staging);
+        }
+        let _ = std::fs::remove_file(journal);
+    }
+    let _ = std::fs::remove_dir_all(&snapshot);
+    if let Ok(mut flag) = state.restore_interrupted.lock() {
+        *flag = None;
+    }
+    Ok(restored)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -853,6 +1033,11 @@ fn app_info(app: AppHandle, state: State<'_, AppState>) -> CmdResult<AppInfo> {
         setup_required: state.mode() == AppMode::Setup,
         role: "hr_operator",
         recovery_required: state.mode() == AppMode::Recovery,
+        restore_interrupted: state
+            .restore_interrupted
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone()),
     })
 }
 
@@ -1075,6 +1260,16 @@ fn setup_first_run(state: State<'_, AppState>, input: SetupInput) -> CmdResult<S
 
 #[tauri::command(rename_all = "snake_case")]
 fn login(state: State<'_, AppState>, username: String, password: String) -> CmdResult<SessionView> {
+    if let Ok(flag) = state.restore_interrupted.lock()
+        && let Some(snapshot) = flag.as_ref()
+    {
+        return Err(CommandError {
+            code: "E_RESTORE_INTERRUPTED".into(),
+            message: format!(
+                "a backup restore was interrupted; the pre-restore snapshot was kept at {snapshot}; run repair_interrupted_restore with your recovery key, then sign in"
+            ),
+        });
+    }
     if state.mode() == AppMode::Unlocked {
         let still_active = state
             .service
@@ -1315,19 +1510,23 @@ fn change_password(
     let username = with_service(&state, |service| {
         Ok(service.session_username().unwrap_or_default().to_owned())
     })?;
-    // Rewrap the vault first: if the DB hash update then fails, the new
-    // password still opens the vault and the operator is not locked out.
+    // Update the database credential first. If the vault rewrap then fails,
+    // the operator retries with the *current* password and converges: the
+    // vault still accepts it and the database already expects the new one.
+    // The previous order (vault first) deadlocked when the DB update failed,
+    // because each side then expected a different password and only the
+    // recovery key could untangle them.
+    with_service(&state, |service| {
+        service.reauth(&current_password)?;
+        service.update_operator_password(&new_password)?;
+        Ok(())
+    })?;
     let mut vault =
         hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
             code: "E_VAULT".into(),
             message: "the key vault is missing".into(),
         })?;
     vault.change_password(&username, &current_password, &new_password)?;
-    with_service(&state, |service| {
-        service.reauth(&current_password)?;
-        service.update_operator_password(&new_password)?;
-        Ok(())
-    })?;
     Ok(())
 }
 
@@ -2537,11 +2736,15 @@ fn resolve_payroll_anomaly(
     state: State<'_, AppState>,
     run_id: String,
     code: String,
+    employee_id: Option<String>,
     note: String,
 ) -> CmdResult<PayrollRun> {
     let run_id: PayrollRunId = parse_id(&run_id)?;
+    let employee_id: Option<EmployeeId> = employee_id
+        .map(|raw| parse_id(&raw))
+        .transpose()?;
     with_service(&state, |service| {
-        service.resolve_payroll_anomaly(run_id, &code, &note)
+        service.resolve_payroll_anomaly(run_id, &code, employee_id, &note)
     })
 }
 
@@ -3223,6 +3426,18 @@ pub fn run() {
                 }
             };
             let service: ServiceSlot = Arc::new(Mutex::new(None));
+            // A leftover restore journal means a crash interrupted a backup
+            // restore. Flag it so login stays blocked until the snapshot is
+            // repaired; without this the failure surfaces as a cryptic vault
+            // error with the snapshot stranded beside the data directory.
+            let restore_interrupted = find_restore_journals(&data_dir)
+                .into_iter()
+                .next()
+                .map(|journal| {
+                    read_journal_field(&journal, "snapshot").unwrap_or_else(|| {
+                        journal.display().to_string()
+                    })
+                });
             let state = AppState {
                 inner: Arc::new(AppStateInner {
                     service: Arc::clone(&service),
@@ -3238,6 +3453,7 @@ pub fn run() {
                     database_key: Mutex::new(None),
                     read_store: Mutex::new(None),
                     operations: Mutex::new(std::collections::HashMap::new()),
+                    restore_interrupted: Mutex::new(restore_interrupted),
                 }),
             };
             let _ = state.app_handle.set(app.handle().clone());
@@ -3301,6 +3517,7 @@ pub fn run() {
             rotate_database_key,
             change_password,
             restore_backup_set,
+            repair_interrupted_restore,
             rewrap_install_key,
             current_session,
             today,
@@ -3541,6 +3758,7 @@ mod tests {
             database_key: Mutex::new(None),
             read_store: Mutex::new(None),
             operations: Mutex::new(std::collections::HashMap::new()),
+            restore_interrupted: Mutex::new(None),
         }
     }
 

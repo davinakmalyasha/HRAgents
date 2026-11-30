@@ -104,6 +104,13 @@ GitHub release page; every release after that is automatic.
     the installed `0.1.6` checked, downloaded, and auto-installed it on the next
     launch without a click, then reported `app_info.version = 0.1.8` with the
     same company data.
+  - **Repeat drill on demand (2026-11-30):** a comment-only Rust push
+    (`d1df6ef`) passed the desktop gate and published `0.1.9`. The installed
+    `0.1.8` (locked at the sign-in screen) showed "Downloading v0.1.9"
+    31%→98%, "v0.1.9 is downloaded and ready to install", then "Installing
+    v0.1.9" with automatic restart. After restart: installer reports `0.1.9`,
+    `app_info.version = 0.1.9`, login as Rina works, and all 3 employees
+    (Ayu, Budi, Citra) are intact.
 - The release version is stamped into `rust/Cargo.toml` and the Tauri config
   before the build, so the running app, the bundle, and `latest.json` all agree.
 - The first updater-enabled build still needs one manual install; after that the

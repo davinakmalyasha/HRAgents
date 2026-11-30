@@ -777,6 +777,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         setup_required: state.setupRequired,
         role: "hr_operator",
         recovery_required: state.recoveryRequired,
+        restore_interrupted: null,
       } satisfies AppInfo as T;
     case "company_profile":
       requireSession();
@@ -2930,6 +2931,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       } as T;
     }
     default:
+      if (name === "repair_interrupted_restore") return [] as T;
       throw { code: "E_UNKNOWN_COMMAND", message: `Unknown command: ${name}` };
   }
 }

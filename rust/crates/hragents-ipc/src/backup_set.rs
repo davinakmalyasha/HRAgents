@@ -423,6 +423,53 @@ fn remove_dir_if_exists(path: &Path) -> AppResult<()> {
     }
 }
 
+/// Members the desktop restore moves aside before installing a backup.
+pub const RESTORE_FILE_MEMBERS: [&str; 5] = [
+    "hragents.db",
+    "hragents.db-wal",
+    "hragents.db-shm",
+    "hragents.keys.json",
+    "hragents.key",
+];
+
+/// Roll a live data directory back to its pre-restore snapshot after an
+/// interrupted restore. Only runs when the snapshot still holds the database:
+/// a snapshot without `hragents.db` means the crash happened mid-snapshot and
+/// the live tree must be left untouched for manual recovery. Partially
+/// installed files from the failed restore are removed first so they cannot
+/// mix with the snapshot. Returns the restored member names.
+pub fn rollback_snapshot(data_dir: &Path, snapshot: &Path) -> AppResult<Vec<String>> {
+    if !snapshot.join(DB_MEMBER).is_file() {
+        return Err(AppError::Export(format!(
+            "snapshot is incomplete (no {} in {}); leaving the live data untouched for manual recovery",
+            DB_MEMBER,
+            snapshot.display()
+        )));
+    }
+    let mut restored = Vec::new();
+    for name in RESTORE_FILE_MEMBERS {
+        let live = data_dir.join(name);
+        remove_if_exists(&live)?;
+        let from = snapshot.join(name);
+        if from.exists() {
+            fs::rename(&from, &live)
+                .map_err(|error| AppError::Export(format!("restore rollback {name}: {error}")))?;
+            security::protect_path(&live).map_err(AppError::Export)?;
+            restored.push(name.to_owned());
+        }
+    }
+    let live_docs = data_dir.join("documents");
+    remove_dir_if_exists(&live_docs)?;
+    let snapshot_docs = snapshot.join("documents");
+    if snapshot_docs.exists() {
+        fs::rename(&snapshot_docs, &live_docs)
+            .map_err(|error| AppError::Export(format!("restore rollback documents: {error}")))?;
+        security::protect_dir(&live_docs).map_err(AppError::Export)?;
+        restored.push("documents".to_owned());
+    }
+    Ok(restored)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,5 +587,52 @@ mod tests {
             assert!(security::dacl_is_protected(&restored.join(KEYS_MEMBER)).unwrap());
             assert!(security::dacl_is_protected(&restored.join(DOCS_PREFIX)).unwrap());
         }
+    }
+
+    #[test]
+    fn rollback_snapshot_restores_the_pre_restore_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let snapshot = dir.path().join("snapshot");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&snapshot).unwrap();
+        // Snapshot holds the complete pre-restore set.
+        fs::write(snapshot.join(DB_MEMBER), b"old database").unwrap();
+        fs::write(snapshot.join(KEYS_MEMBER), b"old vault").unwrap();
+        let snapshot_docs = snapshot.join("documents");
+        fs::create_dir_all(&snapshot_docs).unwrap();
+        fs::write(snapshot_docs.join("old.txt"), b"old document").unwrap();
+        // Live holds the partial failed install.
+        fs::write(live.join(DB_MEMBER), b"partial new database").unwrap();
+
+        let restored = rollback_snapshot(&live, &snapshot).unwrap();
+        assert!(restored.contains(&DB_MEMBER.to_owned()));
+        assert!(restored.contains(&KEYS_MEMBER.to_owned()));
+        assert!(restored.contains(&"documents".to_owned()));
+        assert_eq!(fs::read(live.join(DB_MEMBER)).unwrap(), b"old database");
+        assert_eq!(fs::read(live.join(KEYS_MEMBER)).unwrap(), b"old vault");
+        assert_eq!(
+            fs::read(live.join("documents").join("old.txt")).unwrap(),
+            b"old document"
+        );
+        assert!(!snapshot.join(DB_MEMBER).exists());
+    }
+
+    #[test]
+    fn rollback_snapshot_refuses_an_incomplete_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let snapshot = dir.path().join("snapshot");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&snapshot).unwrap();
+        // Crash mid-snapshot: the old keys made it, the database did not.
+        fs::write(snapshot.join(KEYS_MEMBER), b"old vault").unwrap();
+        fs::write(live.join(DB_MEMBER), b"live database").unwrap();
+
+        let error = rollback_snapshot(&live, &snapshot).unwrap_err();
+        assert_eq!(error.code(), "E_EXPORT");
+        // The live tree is untouched for manual recovery.
+        assert_eq!(fs::read(live.join(DB_MEMBER)).unwrap(), b"live database");
+        assert!(snapshot.join(KEYS_MEMBER).is_file());
     }
 }

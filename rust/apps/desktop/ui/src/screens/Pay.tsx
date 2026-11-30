@@ -389,7 +389,7 @@ function RunDetail({
   const statusLabel = useStatusLabel();
   const blocking = run.anomalies.filter((anomaly) => anomaly.severity === "error").length;
   const [payslipFor, setPayslipFor] = useState<string | null>(null);
-  const [resolveCode, setResolveCode] = useState<string | null>(null);
+  const [resolveCode, setResolveCode] = useState<{ code: string; employeeId: string | null } | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const queryClient = useQueryClient();
   const readiness = useQuery({
@@ -464,7 +464,7 @@ function RunDetail({
                   <span className="mono">{anomaly.code}</span> · {anomaly.detail}
                 </div>
                 {anomaly.severity === "error" ? (
-                  <button className="btn sm" onClick={() => setResolveCode(anomaly.code)}>
+                  <button className="btn sm" onClick={() => setResolveCode({ code: anomaly.code, employeeId: anomaly.employee_id })}>
                     {t("pay_resolve")}
                   </button>
                 ) : null}
@@ -521,7 +521,11 @@ function RunDetail({
       {resolveCode ? (
         <ResolveAnomalyModal
           runId={run.id}
-          code={resolveCode}
+          code={resolveCode.code}
+          employeeId={resolveCode.employeeId}
+          employeeName={
+            run.lines.find((line) => line.employee_id === resolveCode.employeeId)?.employee_name ?? null
+          }
           onClose={() => setResolveCode(null)}
           onResolved={async () => {
             setResolveCode(null);
@@ -558,11 +562,15 @@ function RunDetail({
 function ResolveAnomalyModal({
   runId,
   code,
+  employeeId,
+  employeeName,
   onClose,
   onResolved,
 }: {
   runId: string;
   code: string;
+  employeeId: string | null;
+  employeeName: string | null;
   onClose: () => void;
   onResolved: () => Promise<void>;
 }) {
@@ -578,7 +586,7 @@ function ResolveAnomalyModal({
     setError(null);
     try {
       await command("reauth", { password });
-      await command("resolve_payroll_anomaly", { run_id: runId, code, note });
+      await command("resolve_payroll_anomaly", { run_id: runId, code, employee_id: employeeId, note });
       await onResolved();
     } catch (caught) {
       setError(message(caught));
@@ -590,7 +598,7 @@ function ResolveAnomalyModal({
   return (
     <Modal
       title={t("pay_resolve_title")}
-      subtitle={t("pay_resolve_subtitle")}
+      subtitle={employeeName ?? t("pay_resolve_subtitle")}
       onClose={onClose}
       footer={
         <>

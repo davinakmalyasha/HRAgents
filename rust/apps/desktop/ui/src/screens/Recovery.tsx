@@ -5,7 +5,13 @@ import type { SessionView } from "../types";
 import { ErrorBox, Field, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
 
-export function Recovery({ onRecovered }: { onRecovered: (session: SessionView) => void }) {
+export function Recovery({
+  onRecovered,
+  interruptedSnapshot = null,
+}: {
+  onRecovered: (session: SessionView) => void;
+  interruptedSnapshot?: string | null;
+}) {
   const t = useT();
   const [key, setKey] = useState("");
   const [username, setUsername] = useState("");
@@ -19,13 +25,15 @@ export function Recovery({ onRecovered }: { onRecovered: (session: SessionView) 
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [repairBusy, setRepairBusy] = useState(false);
+  const [repairNotice, setRepairNotice] = useState<string | null>(null);
+  const [repairError, setRepairError] = useState<string | null>(null);
 
   const normalizedKey = key.replace(/[\s-]/g, "").toLowerCase();
   const validKey = normalizedKey.length === 64;
   const mismatch = confirm.length > 0 && confirm !== password;
 
-  async function restore(event: React.FormEvent) {
-    event.preventDefault();
+  async function restore(event: React.FormEvent) {    event.preventDefault();
     setRestoreBusy(true);
     setRestoreError(null);
     setRestoreNotice(null);
@@ -45,6 +53,27 @@ export function Recovery({ onRecovered }: { onRecovered: (session: SessionView) 
       setRestoreError(errorMessage(caught));
     } finally {
       setRestoreBusy(false);
+    }
+  }
+
+  async function repair(event: React.FormEvent) {
+    event.preventDefault();
+    setRepairBusy(true);
+    setRepairError(null);
+    setRepairNotice(null);
+    try {
+      const restored = await command<string[]>("repair_interrupted_restore", {
+        recovery_key: normalizedKey,
+      });
+      setRepairNotice(
+        restored.length > 0
+          ? t("recovery_repair_notice", { members: restored.join(", ") })
+          : t("recovery_repair_nothing"),
+      );
+    } catch (caught) {
+      setRepairError(errorMessage(caught));
+    } finally {
+      setRepairBusy(false);
     }
   }
 
@@ -115,6 +144,23 @@ export function Recovery({ onRecovered }: { onRecovered: (session: SessionView) 
           </div>
           <h1>{t("recovery_title")}</h1>
           <p className="lede">{t("recovery_lede")}</p>
+
+          {interruptedSnapshot ? (
+            <div className="card card-pad" style={{ marginBottom: 16, borderColor: "var(--warning)" }}>
+              <div style={{ fontWeight: 620 }}>{t("recovery_repair_title")}</div>
+              <div className="small muted" style={{ marginTop: 3 }}>
+                {t("recovery_repair_body", { path: interruptedSnapshot })}
+              </div>
+              <form className="grid" style={{ gap: 8, marginTop: 10 }} onSubmit={repair}>
+                <div className="small faint">{t("recovery_repair_hint")}</div>
+                <button className="btn sm" type="submit" disabled={repairBusy || !validKey}>
+                  {repairBusy ? t("recovery_repairing") : t("recovery_repair_button")}
+                </button>
+                {repairNotice ? <div className="small" style={{ color: "var(--success)" }}>{repairNotice} <button className="btn sm" type="button" onClick={() => window.location.reload()}>{t("common_reload")}</button></div> : null}
+                {repairError ? <ErrorBox>{repairError}</ErrorBox> : null}
+              </form>
+            </div>
+          ) : null}
 
           <form onSubmit={submit} className="grid" style={{ gap: 10 }}>
           <Field label={t("recovery_key")} hint={t("recovery_key_hint")}>
