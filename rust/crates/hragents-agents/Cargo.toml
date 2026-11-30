@@ -14,6 +14,6 @@ thiserror.workspace = true
 pdf-extract = "0.12"
 zip = "9"
 quick-xml = "0.42"
-rig = "0.46"
+rig = "0.47"
 tokio = { version = "1", features = ["rt", "macros"] }
 url = "2"
