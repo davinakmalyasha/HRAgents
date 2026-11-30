@@ -11,6 +11,8 @@ import {
   Lock,
   LogOut,
   MessageSquare,
+  Monitor,
+  Moon,
   RefreshCw,
   Search,
   Settings as SettingsIcon,
@@ -20,7 +22,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { command, isDesktop, formatDate } from "./api";
-import { useT } from "./i18n";
+import { useT, useTheme } from "./i18n";
 import { reminderDetail, reminderTitle } from "./localized-text";
 import type { StringKey } from "./i18n";
 import type { AppInfo, Notification, SearchHit, SessionView, TodayView } from "./types";
@@ -441,6 +443,7 @@ export function App() {
           </div>
           {!isDesktop ? <span className="preview-badge">{t("preview_badge")}</span> : null}
           <div className="topbar-actions">
+            <ThemeButton />
             <UpdateButton />
             <button
               className="btn ghost sm"
@@ -610,6 +613,35 @@ function UpdateButton() {
       ) : null}
       {update.phase === "checking" ? <span className="small faint" style={{ marginLeft: 2 }}>…</span> : null}
       {updateCheckDue() && !ready && !available && update.phase !== "checking" ? null : null}
+    </button>
+  );
+}
+
+/** One-click theme control. Cycles light → dark → system (follows the
+ *  device). The full choice, including language, lives at the top of
+ *  Settings. */
+function ThemeButton() {
+  const t = useT();
+  const { theme, resolved, setTheme } = useTheme();
+  const next = theme === "light" ? ("dark" as const) : theme === "dark" ? ("system" as const) : ("light" as const);
+  const Icon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
+  const modeLabel =
+    theme === "system"
+      ? t("settings_theme_system", { mode: resolved })
+      : theme === "light"
+        ? t("settings_theme_light")
+        : t("settings_theme_dark");
+  return (
+    <button
+      className="btn ghost sm"
+      type="button"
+      onClick={() => setTheme(next)}
+      aria-label={t("app_theme_label", { mode: modeLabel })}
+      title={t("app_theme_title")}
+      style={{ position: "relative" }}
+    >
+      <Icon size={15} />
+      <span className="sr-only">{t("app_theme_label", { mode: modeLabel })}</span>
     </button>
   );
 }

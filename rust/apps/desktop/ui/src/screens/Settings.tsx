@@ -173,6 +173,35 @@ export function Settings({ session }: { session: SessionView }) {
 
       <div className="grid two-col">
         <div className="grid" style={{ alignContent: "start" }}>
+          <section className="card card-pad">
+            <div style={{ fontWeight: 620 }}>{t("settings_appearance")}</div>
+            <div className="small muted" style={{ marginTop: 4 }}>
+              {t("settings_appearance_hint")}
+            </div>
+            <div className="row" style={{ marginTop: 10, gap: 10, flexWrap: "wrap" }}>
+              <Field label={t("settings_theme")}>
+                <select value={theme} onChange={(event) => setTheme(event.target.value as typeof theme)}>
+                  <option value="system">{t("settings_theme_system", { mode: resolved })}</option>
+                  <option value="light">{t("settings_theme_light")}</option>
+                  <option value="dark">{t("settings_theme_dark")}</option>
+                </select>
+              </Field>
+              <Field label={t("settings_language")}>
+                <select value={language} onChange={(event) => setLanguage(event.target.value as typeof language)}>
+                  <option value="en">{t("settings_language_en")}</option>
+                  <option value="id">{t("settings_language_id")}</option>
+                </select>
+              </Field>
+            </div>
+            <div className="small muted">
+              {bahasaReview
+                ? bahasaReviewCurrent
+                  ? t("settings_i18n_reviewed", { name: bahasaReview.reviewer_name, date: bahasaReview.reviewed_on })
+                  : t("settings_i18n_stale")
+                : t("settings_i18n_pending")}
+            </div>
+          </section>
+
           <section className="card">
             <div className="card-head">
               <Building2 size={15} />
@@ -489,35 +518,6 @@ export function Settings({ session }: { session: SessionView }) {
               <button className="btn sm" onClick={() => setPasswordOpen(true)}>
                 <Lock size={13} /> {t("settings_change_password")}
               </button>
-            </div>
-          </section>
-
-          <section className="card card-pad">
-            <div style={{ fontWeight: 620 }}>{t("settings_appearance")}</div>
-            <div className="small muted" style={{ marginTop: 4 }}>
-              {t("settings_appearance_hint")}
-            </div>
-            <div className="row" style={{ marginTop: 10, gap: 10, flexWrap: "wrap" }}>
-              <Field label={t("settings_theme")}>
-                <select value={theme} onChange={(event) => setTheme(event.target.value as typeof theme)}>
-                  <option value="system">{t("settings_theme_system", { mode: resolved })}</option>
-                  <option value="light">{t("settings_theme_light")}</option>
-                  <option value="dark">{t("settings_theme_dark")}</option>
-                </select>
-              </Field>
-              <Field label={t("settings_language")}>
-                <select value={language} onChange={(event) => setLanguage(event.target.value as typeof language)}>
-                  <option value="en">{t("settings_language_en")}</option>
-                  <option value="id">{t("settings_language_id")}</option>
-                </select>
-              </Field>
-            </div>
-            <div className="small muted">
-              {bahasaReview
-                ? bahasaReviewCurrent
-                  ? t("settings_i18n_reviewed", { name: bahasaReview.reviewer_name, date: bahasaReview.reviewed_on })
-                  : t("settings_i18n_stale")
-                : t("settings_i18n_pending")}
             </div>
           </section>
 

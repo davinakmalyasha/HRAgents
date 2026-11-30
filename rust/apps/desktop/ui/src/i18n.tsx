@@ -1762,6 +1762,11 @@ const STRINGS = {
   settings_theme_system: { en: "System ({mode})", id: "Sistem ({mode})" },
   settings_theme_light: { en: "Light", id: "Terang" },
   settings_theme_dark: { en: "Dark", id: "Gelap" },
+  app_theme_label: { en: "Theme: {mode}", id: "Tema: {mode}" },
+  app_theme_title: {
+    en: "Display theme. Click to switch: light, dark, then follow this device.",
+    id: "Tema tampilan. Klik untuk beralih: terang, gelap, lalu ikuti perangkat ini.",
+  },
   settings_language: { en: "Language", id: "Bahasa" },
   settings_language_en: { en: "English", id: "Inggris" },
   settings_language_id: { en: "Bahasa Indonesia", id: "Bahasa Indonesia" },

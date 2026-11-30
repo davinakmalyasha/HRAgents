@@ -89,7 +89,8 @@ test("employee retention preview explains residual evidence", async ({ page }) =
 test("theme and language controls update the shell", async ({ page }) => {
   await page.goto("/");
   await page.locator(".nav-item", { hasText: "Settings" }).click();
-  await page.getByLabel("Theme").selectOption("dark");
+  const appearance = page.locator("section", { hasText: "Appearance" }).first();
+  await appearance.getByLabel("Theme").selectOption("dark");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.getByLabel("Language").selectOption("id");
   await expect(page.locator(".nav-item", { hasText: "Gaji" })).toBeVisible();
