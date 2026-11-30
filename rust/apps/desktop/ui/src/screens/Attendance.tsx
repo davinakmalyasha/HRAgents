@@ -120,12 +120,14 @@ export function Attendance() {
               <span className="pill" key={shift.id}>{shift.name} · {String(Math.floor(shift.start_minute / 60)).padStart(2, "0")}:{String(shift.start_minute % 60).padStart(2, "0")}–{String(Math.floor(shift.end_minute / 60)).padStart(2, "0")}:{String(shift.end_minute % 60).padStart(2, "0")}</span>
             ))}
           </div>
-          <form className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={createShift}>
-            <label className="small">{t("attendance_shift_name")}<input value={shiftName} onChange={(event) => setShiftName(event.target.value)} style={{ width: 130 }} /></label>
+          <form className="form-grid" style={{ marginTop: 2 }} onSubmit={createShift}>
+            <label className="small">{t("attendance_shift_name")}<input value={shiftName} onChange={(event) => setShiftName(event.target.value)} /></label>
+            <label className="small">{t("attendance_grace")}<input type="number" min="0" max="120" value={grace} onChange={(event) => setGrace(event.target.value)} /></label>
             <label className="small">{t("attendance_shift_start")}<input type="time" value={shiftStart} onChange={(event) => setShiftStart(event.target.value)} /></label>
             <label className="small">{t("attendance_shift_end")}<input type="time" value={shiftEnd} onChange={(event) => setShiftEnd(event.target.value)} /></label>
-            <label className="small">{t("attendance_grace")}<input type="number" min="0" max="120" value={grace} onChange={(event) => setGrace(event.target.value)} style={{ width: 80 }} /></label>
-            <button className="btn sm" type="submit" disabled={shiftBusy || !shiftName.trim()}>{shiftBusy ? t("attendance_adding") : t("attendance_add_shift")}</button>
+            <div className="span-2">
+              <button className="btn sm" type="submit" disabled={shiftBusy || !shiftName.trim()}>{shiftBusy ? t("attendance_adding") : t("attendance_add_shift")}</button>
+            </div>
           </form>
         </section>
       </div>
@@ -168,16 +170,16 @@ export function Attendance() {
       <div className="grid two-col" style={{ marginTop: 16 }}>
         <section className="card card-pad">
           <h2><Clock size={15} /> {t("attendance_record_title")}</h2>
-          <label className="small">{t("attendance_employee")}
-            <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
-              <option value="">{t("common_select")}</option>
-              {(employees.data ?? []).map((e) => (
-                <option key={e.id} value={e.id}>{e.full_name} ({e.employee_no})</option>
-              ))}
-            </select>
-          </label>
-          <label className="small">{t("attendance_date")} <input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
-          <div className="row">
+          <div className="form-grid">
+            <label className="small span-2">{t("attendance_employee")}
+              <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
+                <option value="">{t("common_select")}</option>
+                {(employees.data ?? []).map((e) => (
+                  <option key={e.id} value={e.id}>{e.full_name} ({e.employee_no})</option>
+                ))}
+              </select>
+            </label>
+            <label className="small">{t("attendance_date")} <input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
             <label className="small">{t("attendance_in")} <input type="time" value={inTime} onChange={(e) => setInTime(e.target.value)} /></label>
             <label className="small">{t("attendance_out")} <input type="time" value={outTime} onChange={(e) => setOutTime(e.target.value)} /></label>
           </div>

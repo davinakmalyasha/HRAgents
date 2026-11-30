@@ -330,6 +330,41 @@ a {
   padding: 16px 18px;
 }
 
+/* In-card section title. Tailwind's reset strips heading size and margins, so
+   a bare <h2> in a card reads like body text and sections run together. */
+/* Tailwind's reset strips heading size, weight, and margins. Component
+   styles (.card-head h2, .modal-head h2) override this, but every plain
+   in-card section heading would otherwise render as body text and run into
+   the content below it. */
+main h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+main h3 {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.section-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.report-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--ink-soft);
+}
+
 .card-head {
   display: flex;
   flex-wrap: wrap;
@@ -501,6 +536,16 @@ a {
   text-overflow: ellipsis;
 }
 
+/* Reminders and outbox rows explain themselves; truncating "Overdue: Approve
+   November pa…" hides the subject the operator has to act on. */
+.list-row .title.wrap,
+.list-row .meta.wrap {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
 .icon-box {
   width: 32px;
   height: 32px;
@@ -666,6 +711,61 @@ a {
   min-height: 82px;
   padding: 8px 10px;
   resize: vertical;
+}
+
+/* Compact side-panel labels (Attendance, People compensation/contract/loan,
+   Reports filters) carry their own control instead of a Field wrapper. They
+   still need the caption above and the same control shape; a bare browser
+   input here renders ~19px tall with no border. */
+label.small {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+
+label.small > input,
+label.small > select,
+label.small > textarea {
+  height: 35px;
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 0 10px;
+  outline: none;
+}
+
+label.small > input:focus,
+label.small > select:focus,
+label.small > textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* File inputs appear on import, documents, backup, and restore surfaces. The
+   native control is ~20px tall and reads as an unstyled OS artefact. */
+input[type="file"] {
+  height: auto;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+input[type="file"]::file-selector-button {
+  height: 30px;
+  margin-right: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+input[type="file"]::file-selector-button:hover {
+  background: var(--surface-muted);
 }
 
 .field input:focus,

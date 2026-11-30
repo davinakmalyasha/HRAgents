@@ -45,61 +45,73 @@ export function Reports() {
         <div className="empty">{t("loading")}</div>
       ) : (
         <div className="grid two-col">
-          <section className="card card-pad">
-            <h2>{t("reports_headcount", { count: data.total_active })}</h2>
-            <ul className="small">
-              {data.headcount.map((row) => (
-                <li key={row.org_unit}>{row.org_unit}: {row.active}</li>
-              ))}
-            </ul>
-            <h2>{t("reports_org_first", { label: t("reports_first_50") })}</h2>
-            <ul className="small">
-              {(org.data ?? []).slice(0, 50).map(([no, name, unit]) => (
-                <li key={no}>{name} — {unit} ({no})</li>
-              ))}
-            </ul>
-          </section>
-          <section className="card card-pad">
-            <h2>{t("reports_payroll_cost")}</h2>
-            <ul className="small">
-              {data.payroll_cost.map((row, i) => (
-                <li key={i}>{t("reports_payroll_row", { period: `${row.year}-${String(row.month).padStart(2, "0")}`, count: row.employees, amount: formatIdr(row.net_sen) })}</li>
-              ))}
-              {data.payroll_cost.length === 0 ? <li className="faint">{t("reports_no_runs")}</li> : null}
-            </ul>
-            <h2>{t("reports_hiring_funnel")}</h2>
-            <ul className="small">
-              {data.hiring_funnel.map((row) => (
-                <li key={row.job_id}>{t("reports_funnel_row", { title: row.title, applied: row.applied, interviewed: row.interviewed, offered: row.offered, hired: row.hired })}</li>
-              ))}
-            </ul>
-            <h2>{t("reports_ranked_shortlist")}</h2>
-            <label className="small">{t("reports_job")}
-              <select value={jobId} onChange={(e) => setJobId(e.target.value)}>
-                <option value="">{t("common_select")}</option>
-                {(jobs.data ?? []).map((job) => (
-                  <option key={job.id} value={job.id}>{job.title}</option>
+          <div className="grid" style={{ gap: 16, alignContent: "start" }}>
+            <section className="card card-pad">
+              <h2 className="section-title">{t("reports_headcount", { count: data.total_active })}</h2>
+              <ul className="small report-list">
+                {data.headcount.map((row) => (
+                  <li key={row.org_unit}>{row.org_unit}: {row.active}</li>
                 ))}
-              </select>
-            </label>
-            <ul className="small">
-              {(shortlist.data ?? []).map((row, index) => (
-                <li key={row.application_id}>
-                  #{index + 1} {row.candidate_name} · {row.stage.replaceAll("_", " ")}
-                  {row.overall_bp != null ? ` · ${(row.overall_bp / 100).toFixed(1)}%` : ` · ${t("reports_not_scored")}`}
-                  {row.flags.length > 0 ? ` · ${t("reports_flags", { flags: row.flags.join(", ") })}` : null}
-                </li>
-              ))}
-              {jobId && (shortlist.data ?? []).length === 0 ? <li className="faint">{t("reports_no_applications")}</li> : null}
-            </ul>
-            <h2>{t("reports_leave")}</h2>
-            <ul className="small">
-              {data.leave_recap.map((row) => (
-                <li key={row.employee_id}>{t("reports_leave_row", { name: row.full_name, approved: row.approved, pending: row.pending })}</li>
-              ))}
-              {data.leave_recap.length === 0 ? <li className="faint">{t("reports_no_leave")}</li> : null}
-            </ul>
-          </section>
+              </ul>
+            </section>
+            <section className="card card-pad">
+              <h2 className="section-title">{t("reports_org_first", { label: t("reports_first_50") })}</h2>
+              <ul className="small report-list">
+                {(org.data ?? []).slice(0, 50).map(([no, name, unit]) => (
+                  <li key={no}>{name} — {unit} ({no})</li>
+                ))}
+              </ul>
+            </section>
+          </div>
+          <div className="grid" style={{ gap: 16, alignContent: "start" }}>
+            <section className="card card-pad">
+              <h2 className="section-title">{t("reports_payroll_cost")}</h2>
+              <ul className="small report-list">
+                {data.payroll_cost.map((row, i) => (
+                  <li key={i}>{t("reports_payroll_row", { period: `${row.year}-${String(row.month).padStart(2, "0")}`, count: row.employees, amount: formatIdr(row.net_sen) })}</li>
+                ))}
+                {data.payroll_cost.length === 0 ? <li className="faint">{t("reports_no_runs")}</li> : null}
+              </ul>
+            </section>
+            <section className="card card-pad">
+              <h2 className="section-title">{t("reports_hiring_funnel")}</h2>
+              <ul className="small report-list">
+                {data.hiring_funnel.map((row) => (
+                  <li key={row.job_id}>{t("reports_funnel_row", { title: row.title, applied: row.applied, interviewed: row.interviewed, offered: row.offered, hired: row.hired })}</li>
+                ))}
+              </ul>
+            </section>
+            <section className="card card-pad">
+              <h2 className="section-title">{t("reports_ranked_shortlist")}</h2>
+              <label className="small" style={{ marginBottom: 8 }}>{t("reports_job")}
+                <select value={jobId} onChange={(e) => setJobId(e.target.value)}>
+                  <option value="">{t("common_select")}</option>
+                  {(jobs.data ?? []).map((job) => (
+                    <option key={job.id} value={job.id}>{job.title}</option>
+                  ))}
+                </select>
+              </label>
+              <ul className="small report-list">
+                {(shortlist.data ?? []).map((row, index) => (
+                  <li key={row.application_id}>
+                    #{index + 1} {row.candidate_name} · {row.stage.replaceAll("_", " ")}
+                    {row.overall_bp != null ? ` · ${(row.overall_bp / 100).toFixed(1)}%` : ` · ${t("reports_not_scored")}`}
+                    {row.flags.length > 0 ? ` · ${t("reports_flags", { flags: row.flags.join(", ") })}` : null}
+                  </li>
+                ))}
+                {jobId && (shortlist.data ?? []).length === 0 ? <li className="faint">{t("reports_no_applications")}</li> : null}
+              </ul>
+            </section>
+            <section className="card card-pad">
+              <h2 className="section-title">{t("reports_leave")}</h2>
+              <ul className="small report-list">
+                {data.leave_recap.map((row) => (
+                  <li key={row.employee_id}>{t("reports_leave_row", { name: row.full_name, approved: row.approved, pending: row.pending })}</li>
+                ))}
+                {data.leave_recap.length === 0 ? <li className="faint">{t("reports_no_leave")}</li> : null}
+              </ul>
+            </section>
+          </div>
         </div>
       )}
     </>

@@ -230,8 +230,8 @@ export function Today({
                     <span style={{ fontWeight: 700, fontSize: 12 }}>!</span>
                   </span>
                   <div className="grow">
-                    <div className="title">{reminderTitle(item, t)}</div>
-                    <div className="meta">{reminderDetail(item, t)}</div>
+                    <div className="title wrap" title={reminderTitle(item, t)}>{reminderTitle(item, t)}</div>
+                    <div className="meta wrap" title={reminderDetail(item, t)}>{reminderDetail(item, t)}</div>
                   </div>
                   <StatusPill
                     tone={item.severity === "urgent" ? "bad" : item.severity === "warning" ? "warn" : "neutral"}
