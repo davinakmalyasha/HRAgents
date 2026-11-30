@@ -20,6 +20,41 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Slim overlay-style scrollbars, themed in theme.css. The gutter space is
+   reserved even on short pages (scrollbar-gutter), so switching tabs never
+   shifts content width when a scrollbar appears or disappears. */
+html {
+  scrollbar-gutter: stable;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 8px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
 button,
 input,
 select,
