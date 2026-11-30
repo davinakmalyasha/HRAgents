@@ -111,6 +111,12 @@ GitHub release page; every release after that is automatic.
     v0.1.9" with automatic restart. After restart: installer reports `0.1.9`,
     `app_info.version = 0.1.9`, login as Rina works, and all 3 employees
     (Ayu, Budi, Citra) are intact.
+  - **Drill on the hardened build (2026-11-30):** the audit-fix push
+    (`10ea491` + fmt `94eb446`) passed the desktop gate and published
+    `0.1.11`. The installed `0.1.9` updated to `0.1.11` on launch with no
+    click. After restart: `app_info.version = 0.1.11` (including the new
+    `restore_interrupted` field), login works, and the 3-employee company is
+    intact — proving the fixed code delivers itself through the channel.
 - The release version is stamped into `rust/Cargo.toml` and the Tauri config
   before the build, so the running app, the bundle, and `latest.json` all agree.
 - The first updater-enabled build still needs one manual install; after that the
