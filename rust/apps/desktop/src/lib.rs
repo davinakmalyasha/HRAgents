@@ -913,6 +913,11 @@ fn restore_backup_set(
     if let Ok(mut flag) = state.restore_interrupted.lock() {
         *flag = None;
     }
+    // The restored database is a different installation; a remembered key
+    // belongs to the data it was created for.
+    if let Err(error) = hragents_store::remember::clear(&state.data_dir) {
+        hragents_core::logging::warn("session", &format!("clear stay-signed-in: {error}"));
+    }
     Ok(RestoreOutcome {
         snapshot_path: snapshot.display().to_string(),
         audit_entries: manifest.audit_entries,
@@ -1109,6 +1114,10 @@ fn recover_with_key(
     state.remember_database_key(&key);
     // The recovery key is the authority. The password field is the new local
     // password: the operator may have forgotten the old one entirely.
+    // A remembered key from the previous vault must not survive recovery.
+    if let Err(error) = hragents_store::remember::clear(&state.data_dir) {
+        hragents_core::logging::warn("session", &format!("clear stay-signed-in: {error}"));
+    }
     let operator = service
         .store()
         .operator_by_username(username.trim())?
@@ -1378,6 +1387,150 @@ fn login(state: State<'_, AppState>, username: String, password: String) -> CmdR
     Ok(session)
 }
 
+#[derive(Debug, Serialize)]
+struct StaySignedInStatus {
+    enabled: bool,
+    expires_at_ms: Option<i64>,
+    window_days: i64,
+}
+
+fn stay_signed_in_status(data_dir: &std::path::Path) -> StaySignedInStatus {
+    let now = hragents_core::time::UtcInstant::now().millis();
+    match hragents_store::remember::load(data_dir, now) {
+        Ok(Some(record)) => StaySignedInStatus {
+            enabled: true,
+            expires_at_ms: Some(record.expires_at_ms),
+            window_days: hragents_store::remember::WINDOW_DAYS,
+        },
+        _ => StaySignedInStatus {
+            enabled: false,
+            expires_at_ms: None,
+            window_days: hragents_store::remember::WINDOW_DAYS,
+        },
+    }
+}
+
+/// Opt-in 90-day passwordless start on this Windows account. The password is
+/// required to enable it, the record is DPAPI-sealed to this user, and it is
+/// deleted by sign-out, key rotation, restore, recovery, or expiry.
+#[tauri::command(rename_all = "snake_case")]
+fn set_stay_signed_in(
+    state: State<'_, AppState>,
+    enabled: bool,
+    password: String,
+) -> CmdResult<StaySignedInStatus> {
+    let now = hragents_core::time::UtcInstant::now().millis();
+    if enabled {
+        let (username, key) = with_service(&state, |service| {
+            service.reauth(&password)?;
+            let username = service.session_username().unwrap_or_default().to_owned();
+            let key = service
+                .database_key()
+                .ok_or_else(|| {
+                    hragents_ipc::AppError::Domain(hragents_core::error::DomainError::validation(
+                        "E_KEY",
+                        "the database key is unavailable; unlock again before enabling",
+                    ))
+                })?
+                .to_owned();
+            service.record_security_event(
+                "security.stay_signed_in_enabled",
+                serde_json::json!({
+                    "window_days": hragents_store::remember::WINDOW_DAYS,
+                    "expires_at_ms": hragents_store::remember::window_end_ms(now),
+                }),
+            )?;
+            Ok((username, key))
+        })?;
+        hragents_store::remember::save(
+            &state.data_dir,
+            &username,
+            &key,
+            hragents_store::remember::window_end_ms(now),
+        )?;
+    } else {
+        with_service(&state, |service| {
+            service.reauth(&password)?;
+            service.record_security_event("security.stay_signed_in_disabled", serde_json::json!({}))
+        })?;
+        hragents_store::remember::clear(&state.data_dir)?;
+    }
+    Ok(stay_signed_in_status(&state.data_dir))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn stay_signed_in(state: State<'_, AppState>) -> CmdResult<StaySignedInStatus> {
+    Ok(stay_signed_in_status(&state.data_dir))
+}
+
+/// Reopen a remembered installation without a password. Called once at startup
+/// for the normal login mode only; any failure clears the record and leaves the
+/// password gate in place.
+fn try_remembered_sign_in(state: &AppState) {
+    if state.mode() != AppMode::Login
+        || state
+            .restore_interrupted
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.is_some())
+    {
+        return;
+    }
+    let now_ms = hragents_core::time::UtcInstant::now().millis();
+    let record = match hragents_store::remember::load(&state.data_dir, now_ms) {
+        Ok(Some(record)) => record,
+        Ok(None) => return,
+        Err(error) => {
+            hragents_core::logging::warn("session", &format!("stay-signed-in unreadable: {error}"));
+            return;
+        }
+    };
+    let opened = (|| -> Result<AppService, AppError> {
+        let mut service = AppService::open_encrypted(&state.db_path, &record.db_key)?;
+        let remaining = ((record.expires_at_ms - now_ms) / 1000).max(60);
+        service.set_session_absolute_timeout_seconds(remaining);
+        service.login_verified(&record.username)?;
+        Ok(service)
+    })();
+    match opened {
+        Ok(service) => {
+            state.remember_database_key(&record.db_key);
+            if let Ok(company) = service.company_name() {
+                state.set_company(company);
+            }
+            match state.service.lock() {
+                Ok(mut guard) => *guard = Some(service),
+                Err(_) => {
+                    let _ = hragents_store::remember::clear(&state.data_dir);
+                    return;
+                }
+            }
+            state.set_mode(AppMode::Unlocked);
+            let _ = state.with_service_sync(|service| {
+                service.record_security_event(
+                    "security.auto_sign_in",
+                    serde_json::json!({
+                        "method": "remembered_record",
+                        "expires_at_ms": record.expires_at_ms,
+                    }),
+                )
+            });
+            maybe_auto_backup(state);
+            hragents_core::logging::info(
+                "session",
+                "opened the installation from the stay-signed-in record",
+            );
+        }
+        Err(error) => {
+            hragents_core::logging::warn(
+                "session",
+                &format!("remembered sign-in failed, clearing record: {error}"),
+            );
+            let _ = hragents_store::remember::clear(&state.data_dir);
+        }
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn logout(state: State<'_, AppState>) -> CmdResult<()> {
     let mut guard = state.service.lock().map_err(|_| CommandError {
@@ -1399,6 +1552,12 @@ fn logout(state: State<'_, AppState>) -> CmdResult<()> {
     }
     if let Ok(mut operations) = state.operations.lock() {
         operations.clear();
+    }
+    // Signing out is an explicit "do not open this install without me": the
+    // stay-signed-in record goes with it. Locking does not, so a relaunch
+    // stays passwordless while the operator is still on shift.
+    if let Err(error) = hragents_store::remember::clear(&state.data_dir) {
+        hragents_core::logging::warn("session", &format!("clear stay-signed-in: {error}"));
     }
     state.set_mode(
         if hragents_store::keyvault::KeyVault::exists(&state.data_dir) {
@@ -1498,6 +1657,18 @@ fn rotate_database_key(state: State<'_, AppState>, password: String) -> CmdResul
             message: "the key vault is missing".into(),
         })?;
     vault.set_db_key(&new_key, &username, &password)?;
+    // Rotation changes the database key; a remembered record still holding the
+    // old one would fail to open and be cleared on the next launch. Rewrite it
+    // in place so the operator keeps the window they opted into.
+    let now_ms = hragents_core::time::UtcInstant::now().millis();
+    if let Ok(Some(record)) = hragents_store::remember::load(&state.data_dir, now_ms) {
+        hragents_store::remember::save(
+            &state.data_dir,
+            &record.username,
+            &new_key,
+            record.expires_at_ms,
+        )?;
+    }
     Ok(new_key)
 }
 
@@ -3455,6 +3626,9 @@ pub fn run() {
                 }),
             };
             let _ = state.app_handle.set(app.handle().clone());
+            // Opt-in passwordless start. Runs before the window is managed so
+            // the first `app_info` already reports the unlocked company.
+            try_remembered_sign_in(&state);
             let hwnd = app
                 .get_webview_window("main")
                 .and_then(|window| window.hwnd().ok())
@@ -3516,6 +3690,8 @@ pub fn run() {
             change_password,
             restore_backup_set,
             repair_interrupted_restore,
+            set_stay_signed_in,
+            stay_signed_in,
             rewrap_install_key,
             current_session,
             today,

@@ -52,6 +52,7 @@ pub mod audit_anchor;
 pub mod document_crypto;
 pub mod keyfile;
 pub mod keyvault;
+pub mod remember;
 #[cfg(feature = "sqlcipher")]
 pub mod rotation;
 pub mod security;

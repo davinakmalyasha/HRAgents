@@ -7,9 +7,11 @@ import {
   Bell,
   Briefcase,
   CalendarDays,
+  Download,
   Lock,
   LogOut,
   MessageSquare,
+  RefreshCw,
   Search,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -24,6 +26,14 @@ import type { StringKey } from "./i18n";
 import type { AppInfo, Notification, SearchHit, SessionView, TodayView } from "./types";
 import type { Surface } from "./nav";
 import { Login } from "./screens/Login";
+import {
+  checkForUpdate,
+  installUpdate,
+  updateCheckDue,
+  updatePhaseText,
+  updateProgressPercent,
+  useUpdater,
+} from "./updater";
 
 // Today is the landing surface but it is only needed after login, so it loads
 // on demand like the other surfaces. Login stays in the main bundle because a
@@ -431,6 +441,7 @@ export function App() {
           </div>
           {!isDesktop ? <span className="preview-badge">{t("preview_badge")}</span> : null}
           <div className="topbar-actions">
+            <UpdateButton />
             <button
               className="btn ghost sm"
               onClick={() => setNotificationsOpen(true)}
@@ -547,6 +558,59 @@ export function App() {
         </Modal>
       ) : null}
     </div>
+  );
+}
+
+/** One-click update affordance in the top bar. A dot means a signed release is
+ *  downloaded and ready; the tooltip and label carry the exact state. */
+function UpdateButton() {
+  const t = useT();
+  const update = useUpdater();
+  const [busy, setBusy] = useState(false);
+  if (!isDesktop) return null;
+
+  const ready = update.phase === "ready";
+  const available = update.phase === "available" || update.phase === "downloading";
+  const label = updatePhaseText(t, update);
+  const percent = updateProgressPercent();
+
+  async function activate() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (ready) {
+        try {
+          await command("lock");
+        } catch {
+          // The installer exits the process anyway.
+        }
+        await installUpdate();
+      } else {
+        await checkForUpdate({ manual: true, download: true });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <button
+      className="btn ghost sm"
+      type="button"
+      onClick={() => void activate()}
+      aria-label={label}
+      title={label}
+      style={{ position: "relative" }}
+    >
+      {ready ? <Download size={15} /> : <RefreshCw size={15} className={update.phase === "checking" || busy ? "spin" : undefined} />}
+      <span className="sr-only">{label}</span>
+      {ready ? <span className="count" style={{ position: "absolute", top: -6, right: -6 }}>1</span> : null}
+      {available && percent !== null ? (
+        <span className="small faint" style={{ marginLeft: 2 }}>{percent}%</span>
+      ) : null}
+      {update.phase === "checking" ? <span className="small faint" style={{ marginLeft: 2 }}>…</span> : null}
+      {updateCheckDue() && !ready && !available && update.phase !== "checking" ? null : null}
+    </button>
   );
 }
 

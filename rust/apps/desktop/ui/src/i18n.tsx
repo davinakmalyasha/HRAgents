@@ -1830,6 +1830,29 @@ const STRINGS = {
     en: "Inactivity closes the database and clears cached payroll, people, and documents. Ctrl+Shift+L locks immediately.",
     id: "Tidak ada aktivitas menutup basis data dan membersihkan cache penggajian, karyawan, serta dokumen. Ctrl+Shift+L mengunci segera.",
   },
+  settings_stay_signed_in: { en: "Stay signed in", id: "Tetap masuk" },
+  settings_stay_signed_in_enable: { en: "Turn on", id: "Aktifkan" },
+  settings_stay_signed_in_disable: { en: "Turn off", id: "Nonaktifkan" },
+  settings_stay_signed_in_hint: {
+    en: "Off. HRAgents asks for your password each time it starts.",
+    id: "Mati. HRAgents meminta kata sandi setiap kali dimulai.",
+  },
+  settings_stay_signed_in_until: {
+    en: "On until {date}. HRAgents opens without the password on this Windows account.",
+    id: "Aktif hingga {date}. HRAgents terbuka tanpa kata sandi pada akun Windows ini.",
+  },
+  settings_stay_signed_in_note: {
+    en: "Signing out or reaching the expiry removes the stored key; locking does not.",
+    id: "Keluar atau mencapai kedaluwarsa menghapus kunci tersimpan; mengunci tidak.",
+  },
+  settings_stay_signed_in_subtitle: {
+    en: "Passwordless start on this Windows account for {days} days",
+    id: "Mulai tanpa kata sandi pada akun Windows ini selama {days} hari",
+  },
+  settings_stay_signed_in_disclosure: {
+    en: "The encrypted database key is sealed to your Windows user with DPAPI, so another Windows user or a copied file cannot use it. During this window anyone who can already use this Windows account can open HRAgents without the HR password. Keep Windows itself locked and use full-disk encryption.",
+    id: "Kunci basis data terenkripsi disegel ke pengguna Windows Anda dengan DPAPI, sehingga pengguna Windows lain atau berkas salinan tidak dapat memakainya. Selama jendela ini, siapa pun yang sudah dapat memakai akun Windows ini bisa membuka HRAgents tanpa kata sandi HR. Kunci Windows Anda dan gunakan enkripsi disk penuh.",
+  },
   settings_compliance: { en: "Compliance", id: "Kepatuhan" },
   settings_compliance_sub: {
     en: "Retention, erasure, and breach response. Nothing here sends data anywhere.",

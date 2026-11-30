@@ -1463,6 +1463,12 @@ impl AppService {
         Ok(())
     }
 
+    /// Set the absolute session cap for this process. Used by the desktop
+    /// shell only when the operator opted into a 90-day keep-signed-in window.
+    pub fn set_session_absolute_timeout_seconds(&mut self, seconds: i64) {
+        self.auth.set_absolute_timeout_seconds(seconds);
+    }
+
     fn require_reauth(&mut self) -> AppResult<&Session> {
         let now = UtcInstant::now();
         self.require_active()?;

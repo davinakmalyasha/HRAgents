@@ -69,7 +69,8 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Deadline notifications | **Yes** — deterministic reminders persisted and deduplicated, bell/unread count, read/dismiss; scheduler refreshes them | migration `15`, `notifications`, `App.tsx`, `scheduler.rs` |
 | Local logs + diagnostic bundle | **Yes** — rolling protected log, panic hook, JSON bundle with versions/counts/audit head and an operator-reviewable log tail | `core/logging.rs`, `export_diagnostics` |
 | Packaged WebView2 smoke | **Host CDP pass; clean Windows CI smoke pass** — the clean-built MSVC release did setup → recovery key → Hire → review gate → packet export → table verify → named review → Bahasa switch → lock/unlock via Playwright CDP on this host. The clean `packaged-smoke` job passes the encrypted HR journey and a packaged launch/log check on `windows-latest`; WebView2 CDP cannot attach in the hosted session, so the full CDP journey remains host/self-hosted evidence | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs`, `desktop.yml` |
-| Signed automatic updates | **Yes** — `tauri-plugin-updater` reads `latest.json` from the latest GitHub release, verifies the minisign signature, and installs only before sign-in or while locked. The release workflow runs only after the full desktop gate succeeds. Live 0.1.5 → 0.1.6 automatic install at the sign-in screen passed with data intact; the first updater-enabled build still needs one manual install | `updater.ts`, `UpdateHost.tsx`, `release-desktop.yml`, `17-updates.md` |
+| Signed automatic updates | **Yes** — `tauri-plugin-updater` reads `latest.json` from the latest GitHub release, verifies the minisign signature, and installs only before sign-in or while locked. The release workflow runs only after the full desktop gate succeeds. The top bar carries a one-click update control (spinner while checking, percentage while downloading, badge when ready); Settings → Updates adds the version, last check, release notes, and the auto-install preference. Live drills: 0.1.8 → 0.1.9 → 0.1.11 → 0.1.13 all installed themselves with company data intact | `updater.ts`, `UpdateHost.tsx`, `App.tsx`, `release-desktop.yml`, `17-updates.md` |
+| Opt-in 90-day stay signed in | **Yes** — off by default. Turning it on requires the password and writes a DPAPI-sealed record holding the SQLCipher key for this Windows user only (`hragents.remember.json`). The app then opens without the password for 90 days. Sign-out, key rotation (rewritten), restore, recovery, or expiry removes it; locking keeps it. Disclosed in the confirmation dialog and §3 | `remember.rs`, `set_stay_signed_in`, `try_remembered_sign_in`, Settings |
 | HR role-play acceptance | **Host packaged pass** — a fresh install hired, onboarded, paid, backed up, and locked a 3-person company through the real WebView2 app. The pass found and fixed a Pay card-header overlap. Recorded in `18-hr-acceptance.md`; the reviewer/accountant fixtures are explicitly not production | `e2e/packaged.spec.ts`, `18-hr-acceptance.md` |
 | Audit truncation anchor | **Yes** — HMAC-keyed sidecar + Windows Credential Manager, verified at login/scheduler, reset on restore/rotation; repair and explicit re-anchor are audited | `store/audit_anchor.rs`, `audit_anchor_status` |
 | Recovery operator enrollment | **Yes** — a recovery-key holder can enroll a new operator when the old account is lost; audited before login | `enroll_operator_after_recovery`, Recovery |
@@ -165,6 +166,13 @@ Known residual gaps:
 - `keys.json` uses the inherited Windows ACL; an explicit current-user DACL is
   still to add.
 - Retention/backup/scheduler jobs only run while unlocked.
+- **Stay signed in is a deliberate weakening of the password gate.** When it
+  is on, the database key is DPAPI-sealed for the current Windows user, so
+  anyone who can already use that Windows account can open HRAgents without
+  the HR password for up to 90 days. It does not defend a compromised Windows
+  session; OS login, a short Windows lock timeout, and full-disk encryption
+  still matter. Off by default, password-gated, audited, and removed by
+  sign-out, restore, recovery, key rotation, or expiry.
 
 ---
 

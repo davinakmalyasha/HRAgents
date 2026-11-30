@@ -2936,6 +2936,12 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     }
     default:
       if (name === "repair_interrupted_restore") return [] as T;
+      if (name === "stay_signed_in") {
+        return { enabled: false, expires_at_ms: null, window_days: 90 } as T;
+      }
+      if (name === "set_stay_signed_in") {
+        return { enabled: Boolean(args.enabled), expires_at_ms: null, window_days: 90 } as T;
+      }
       throw { code: "E_UNKNOWN_COMMAND", message: `Unknown command: ${name}` };
   }
 }

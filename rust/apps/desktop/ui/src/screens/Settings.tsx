@@ -559,6 +559,7 @@ export function Settings({ session }: { session: SessionView }) {
             <div className="small faint" style={{ marginTop: 6 }}>
               {t("settings_auto_lock_note")}
             </div>
+            <StaySignedIn />
           </section>
         </aside>
       </div>
@@ -979,6 +980,106 @@ function Fact({ k, v }: { k: string; v: string }) {  return (
     <div className="fact">
       <div className="k">{k}</div>
       <div className="v">{v}</div>
+    </div>
+  );
+}
+
+function StaySignedIn() {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const status = useQuery({
+    queryKey: ["stay-signed-in"],
+    queryFn: () =>
+      command<{ enabled: boolean; expires_at_ms: number | null; window_days: number }>(
+        "stay_signed_in",
+      ),
+  });
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const enabled = status.data?.enabled ?? false;
+  const until =
+    status.data?.expires_at_ms != null
+      ? formatDateTime(new Date(status.data.expires_at_ms).toISOString())
+      : null;
+
+  async function apply(next: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await command("set_stay_signed_in", { enabled: next, password });
+      await queryClient.invalidateQueries({ queryKey: ["stay-signed-in"] });
+      setOpen(false);
+      setPassword("");
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
+      <div className="row" style={{ justifyContent: "space-between", gap: 10 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 600, fontSize: 12.5 }}>{t("settings_stay_signed_in")}</div>
+          <div className="small muted" style={{ marginTop: 2 }}>
+            {enabled && until
+              ? t("settings_stay_signed_in_until", { date: until })
+              : t("settings_stay_signed_in_hint", { days: status.data?.window_days ?? 90 })}
+          </div>
+        </div>
+        <button className="btn sm" type="button" onClick={() => setOpen(true)} disabled={status.isLoading}>
+          {enabled ? t("settings_stay_signed_in_disable") : t("settings_stay_signed_in_enable")}
+        </button>
+      </div>
+      {enabled ? (
+        <div className="small faint" style={{ marginTop: 6 }}>
+          {t("settings_stay_signed_in_note")}
+        </div>
+      ) : null}
+      {open ? (
+        <Modal
+          title={enabled ? t("settings_stay_signed_in_disable") : t("settings_stay_signed_in_enable")}
+          subtitle={t("settings_stay_signed_in_subtitle", { days: status.data?.window_days ?? 90 })}
+          onClose={() => {
+            setOpen(false);
+            setPassword("");
+            setError(null);
+          }}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={() => setOpen(false)}>{t("cancel")}</button>
+              <button
+                className="btn primary"
+                type="button"
+                disabled={busy || !password}
+                onClick={() => void apply(!enabled)}
+              >
+                {busy ? t("common_saving") : enabled ? t("settings_stay_signed_in_disable") : t("settings_stay_signed_in_enable")}
+              </button>
+            </>
+          }
+        >
+          <div className="grid" style={{ gap: 12 }}>
+            <div className="notice">
+              <ShieldCheck size={15} />
+              <div>{t("settings_stay_signed_in_disclosure")}</div>
+            </div>
+            <Field label={t("offboarding_confirm_password")}>
+              <input
+                type="password"
+                value={password}
+                autoFocus
+                autoComplete="current-password"
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </Field>
+            {error ? <ErrorBox>{error}</ErrorBox> : null}
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }

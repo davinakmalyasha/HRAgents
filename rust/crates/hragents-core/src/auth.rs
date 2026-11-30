@@ -139,6 +139,13 @@ impl AuthService {
         self.policy
     }
 
+    /// Extend or shorten the absolute session cap for this process. The
+    /// desktop shell uses it only for an opt-in, disclosed "stay signed in"
+    /// window; the password gate and idle lock are unaffected.
+    pub fn set_absolute_timeout_seconds(&mut self, seconds: i64) {
+        self.policy.absolute_timeout_seconds = seconds.max(0);
+    }
+
     pub fn login(
         &mut self,
         operator: &Operator,
