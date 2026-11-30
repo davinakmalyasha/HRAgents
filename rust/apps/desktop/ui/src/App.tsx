@@ -31,7 +31,6 @@ import { Login } from "./screens/Login";
 import {
   checkForUpdate,
   installUpdate,
-  updateCheckDue,
   updatePhaseText,
   updateProgressPercent,
   useUpdater,
@@ -341,6 +340,7 @@ export function App() {
             </div>
           </div>
           <div className="row" style={{ gap: 4, padding: "4px 4px 0" }}>
+            <UpdateButton compact />
             <button
               className="btn ghost sm"
               style={{ flex: 1 }}
@@ -444,7 +444,6 @@ export function App() {
           {!isDesktop ? <span className="preview-badge">{t("preview_badge")}</span> : null}
           <div className="topbar-actions">
             <ThemeButton />
-            <UpdateButton />
             <button
               className="btn ghost sm"
               onClick={() => setNotificationsOpen(true)}
@@ -564,9 +563,10 @@ export function App() {
   );
 }
 
-/** One-click update affordance in the top bar. A dot means a signed release is
- *  downloaded and ready; the tooltip and label carry the exact state. */
-function UpdateButton() {
+/** Update affordance beside the operator profile. A badge means a signed
+ *  release is downloaded and ready; the tooltip and label carry the exact
+ *  state. */
+function UpdateButton({ compact = false }: { compact?: boolean }) {
   const t = useT();
   const update = useUpdater();
   const [busy, setBusy] = useState(false);
@@ -603,16 +603,15 @@ function UpdateButton() {
       onClick={() => void activate()}
       aria-label={label}
       title={label}
-      style={{ position: "relative" }}
+      style={compact ? { flex: 1, position: "relative" } : { position: "relative" }}
     >
       {ready ? <Download size={15} /> : <RefreshCw size={15} className={update.phase === "checking" || busy ? "spin" : undefined} />}
       <span className="sr-only">{label}</span>
       {ready ? <span className="count" style={{ position: "absolute", top: -6, right: -6 }}>1</span> : null}
-      {available && percent !== null ? (
+      {!compact && available && percent !== null ? (
         <span className="small faint" style={{ marginLeft: 2 }}>{percent}%</span>
       ) : null}
-      {update.phase === "checking" ? <span className="small faint" style={{ marginLeft: 2 }}>…</span> : null}
-      {updateCheckDue() && !ready && !available && update.phase !== "checking" ? null : null}
+      {!compact && update.phase === "checking" ? <span className="small faint" style={{ marginLeft: 2 }}>…</span> : null}
     </button>
   );
 }
