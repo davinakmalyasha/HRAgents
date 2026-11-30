@@ -32,6 +32,7 @@ import type { StringKey } from "./i18n";
 import type { AppInfo, Notification, SearchHit, SessionView, TodayView } from "./types";
 import type { Surface } from "./nav";
 import { Login } from "./screens/Login";
+import { AskBubble } from "./components/AskBubble";
 import {
   checkForUpdate,
   installUpdate,
@@ -563,6 +564,7 @@ export function App() {
           </div>
         </Modal>
       ) : null}
+      {session.data ? <AskBubble /> : null}
     </div>
   );
 }

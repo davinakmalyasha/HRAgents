@@ -97,6 +97,17 @@ test("theme and language controls update the shell", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("lang", "id");
 });
 
+test("assistant bubble answers from any surface", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Today" }).click();
+  await page.locator(".ask-fab").click();
+  await expect(page.locator(".ask-dock")).toBeVisible();
+  await page.getByPlaceholder(/Ask about/i).fill("What is our headcount?");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".ask-dock")).toContainText("No matching source", { timeout: 15000 });
+  await expect(page.locator(".ask-dock input").first()).toBeVisible();
+});
+
 test("dark theme loads and has zero serious axe issues @a11y", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("hragents.theme", "dark"));
   await page.goto("/");

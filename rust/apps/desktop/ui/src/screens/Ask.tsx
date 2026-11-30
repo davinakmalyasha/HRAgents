@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, BookOpen, CornerDownLeft, MessageSquare, ShieldCheck, Sparkles } from "lucide-react";
+import { ArrowRight, BookOpen, CornerDownLeft, MessageSquare, Sparkles } from "lucide-react";
 import { command } from "../api";
 import type { AskResponse, AskTurn, PolicyDocument } from "../types";
 import type { Surface as NavSurface } from "../nav";
@@ -91,9 +91,6 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
         <div>
           <h1>{t("nav_ask")}</h1>
           <p>{t("ask_subtitle")}</p>
-        </div>
-        <div className="page-actions">
-          <span className="pill"><ShieldCheck size={11} /> {t("reports_read_only")}</span>
         </div>
       </div>
 
@@ -206,24 +203,6 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
               ))
             )}
           </section>
-
-          <section className="card card-pad">
-            <div style={{ fontWeight: 620 }}>{t("ask_sees_title")}</div>
-            <ul className="small muted" style={{ margin: "8px 0 0", paddingLeft: 18, lineHeight: 1.7 }}>
-              <li>{t("ask_sees_policies")}</li>
-              <li>{t("ask_sees_imported")}</li>
-              <li>{t("ask_sees_excerpts")}</li>
-              <li>{t("ask_sees_amounts")}</li>
-              <li>{t("ask_sees_offline")}</li>
-            </ul>
-          </section>
-
-          <div className="notice">
-            <ShieldCheck size={15} />
-            <div>
-              {t("ask_injection")}
-            </div>
-          </div>
         </aside>
       </div>
     </>

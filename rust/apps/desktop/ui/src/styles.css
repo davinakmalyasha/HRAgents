@@ -1214,11 +1214,15 @@ input[type="file"]::file-selector-button:hover {
 .chat {
   display: flex;
   flex-direction: column;
-  min-height: 520px;
+  min-height: 480px;
+  /* The chat card sits next to a tall side column. Without a cap it stretches
+     with the aside and the input dock lands far below the conversation. */
+  max-height: calc(100vh - 220px);
 }
 
 .chat-scroll {
   flex: 1;
+  min-height: 0;
   display: grid;
   align-content: start;
   gap: 14px;
@@ -1268,13 +1272,71 @@ input[type="file"]::file-selector-button:hover {
   outline: none;
 }
 
+/* Floating assistant bubble: one tap from any surface. The dock mirrors the
+   Ask page conversation without its side panels. */
+.ask-fab {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 58;
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-ink);
+  background: var(--accent);
+  color: var(--on-accent);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.28);
+}
+
+.ask-fab:hover {
+  filter: brightness(1.07);
+}
+
+.ask-dock {
+  position: fixed;
+  right: 22px;
+  bottom: 86px;
+  z-index: 58;
+  width: min(384px, calc(100vw - 44px));
+  height: min(560px, calc(100vh - 180px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.3);
+}
+
+.ask-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 12px 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ask-dock-head .sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ask-dock-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 14px;
+}
+
 .kbd {
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 10.5px;
   border: 1px solid var(--line);
   border-bottom-width: 2px;
-  border-radius: 4px;
-  padding: 0 4px;
+  border-radius: 4px;  padding: 0 4px;
   color: var(--muted);
   background: var(--surface);
 }

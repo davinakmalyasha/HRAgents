@@ -14,6 +14,7 @@
   --accent: #2563eb;
   --accent-soft: #e8efff;
   --accent-ink: #1741a6;
+  --on-accent: #ffffff;
   --success: #18794e;
   --success-soft: #e7f5ec;
   --warning: #8a5a00;
@@ -49,6 +50,7 @@
   --accent: #7aa5ff;
   --accent-soft: #243152;
   --accent-ink: #c9d8ff;
+  --on-accent: #ffffff;
   --success: #4cc38a;
   --success-soft: #123626;
   --warning: #e5a63d;
