@@ -92,7 +92,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
 | Frontend bundle | **315.17 kB / 95.94 kB gzip** initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB | `npm run build` |
-| Ask with citations | **Yes** — persisted history, atomic clear, 90-day retention default | `agent_helpers.rs`, `Ask.tsx` |
+| Ask with citations | **Yes** — persisted history, atomic clear, 90-day retention default; floating bubble on every surface asks the same backend; the page input docks under the conversation | `agent_helpers.rs`, `Ask.tsx`, `AskBubble.tsx` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
 | i18n / dark theme | **Yes** — 1,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
