@@ -846,7 +846,8 @@ fn app_info(app: AppHandle, state: State<'_, AppState>) -> CmdResult<AppInfo> {
     Ok(AppInfo {
         name: "HRAgents",
         // The bundle version can be overridden by the release build, so read
-        // the running package instead of the compiled-in crate version.
+        // the running package instead of the compiled-in crate version. This
+        // keeps Settings → Updates and latest.json in agreement on the channel.
         version: app.package_info().version.to_string(),
         company: state.company(),
         setup_required: state.mode() == AppMode::Setup,
