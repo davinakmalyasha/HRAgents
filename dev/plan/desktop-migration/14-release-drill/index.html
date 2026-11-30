@@ -1911,10 +1911,10 @@ paid-distribution decision.</p>
 <li>[ ] Second launch focuses the running instance and exits 0 (single-instance; no second DB writer).</li>
 <li>[ ] Cold start ≤1.5 s, first paint ≤500 ms on 4-core/8 GB SSD reference.</li>
 <li>[ ] Uninstall keeps data by default and prints the path; destructive mode needs checkbox + typed confirmation + recovery key.</li>
-<li>[x] Host WebView2 smoke passes against the clean-Windows-built MSVC release: setup → recovery key → Today → Hire → statutory review gate → packet export → table verify → named review → Bahasa switch → lock/unlock, with no dev server.</li>
+<li>[x] Host WebView2 CDP journey passes against the clean-Windows-built MSVC release and the installed signed release: setup → recovery key → Today → Hire → statutory review gate → packet export → table verify → named review → Bahasa switch → lock/unlock, with no dev server.</li>
 <li>[x] <code>packaged-smoke</code> job added to <code>.github/workflows/desktop.yml</code>: clean <code>windows-latest</code>, encrypted HR journey, embedded release build, packaged launch/log check, failure artifacts, and a fresh data directory.</li>
 <li>[x] First clean-runner result is green: <a href="https://github.com/davinakmalyasha/HRAgents/actions/runs/46250847982">run 46250847982</a> at <code>67f145a</code>.</li>
-<li>[ ] Full packaged WebView2 CDP E2E on an interactive clean VM. The hosted runner cannot expose CDP from its non-interactive session; the host CDP run remains the current full-journey evidence.</li>
+<li>[-] Full packaged WebView2 CDP E2E on an interactive clean VM — waived 2026-11-30. No VM is available; for single-company use the hosted-runner smoke plus the host installed-release journey are accepted. The hosted runner cannot expose CDP from its non-interactive session.</li>
 </ul>
 <h3 id="2a-recorded-packaged-drill-2026-11-25-host-not-a-clean-vm">2a. Recorded packaged drill — 2026-11-25 (host, not a clean VM)<a class="headerlink" href="#2a-recorded-packaged-drill-2026-11-25-host-not-a-clean-vm" title="Permanent link">&para;</a></h3>
 <p>Run against the NSIS installer on this Windows host; the existing

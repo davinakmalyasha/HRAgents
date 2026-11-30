@@ -2,282 +2,282 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/quickstart/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0001-llm-extracts-deterministic-scores/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0002-hitl-bounds-in-code/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0003-no-shell-tools/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0004-provider-layer/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0005-sync-domain-async-edge/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0006-tenancy-rls/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0007-tauri-2-desktop-shell/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0008-rust-core-in-process-ipc/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0009-sqlite-rusqlite/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0010-one-company-per-install/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0011-single-hr-operator-role/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0012-encryption-at-rest/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0013-money-integer-sen/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0014-rust-llm-layer-rig/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0015-python-parity-oracle/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0016-server-edition-boundary/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/adr/0017-password-bound-key-custody/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/01-python-current-features/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/02-architecture/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/03-rust-backend/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/04-sqlite-data/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/05-tauri-desktop/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/08-feature-parity/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/09-sequence/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/10-quality/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/11-risks/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/desktop-plan/12-impact/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/api/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/data-governance/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/deployment/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/fairness/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/mcp-catalog/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/mcp-server/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/paper/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/regions/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/architecture/benchmarks/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/architecture/board-transitions/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/architecture/data-storage/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/architecture/hitl-bounds/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/architecture/providers/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/architecture/system-architecture/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/plan/polish-backlog/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/plan/release-process/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/plan/remaining-work/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/runbooks/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/runbooks/incident-response/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/runbooks/provider-failure/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/archive/python-server/runbooks/upgrade/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/legal/dpa-template/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/hr-domain-guide/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/massive-polishment/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/master-build-plan/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/problem-statement/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/product-concept/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/00-product-scope/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/06-auth-security/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/07-ui-ux/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/13-implementation-status/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/14-release-drill/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/15-pilot/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/16-restore-drill/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/17-updates/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/plan/desktop-migration/18-hr-acceptance/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
     <url>
          <loc>https://davinakmalyasha.github.io/HRAgents/dev/research/literature-review/</loc>
-         <lastmod>2026-11-29</lastmod>
+         <lastmod>2026-11-30</lastmod>
     </url>
 </urlset>
