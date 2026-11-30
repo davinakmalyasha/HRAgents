@@ -63,7 +63,8 @@ is the honest list. It currently records, among others:
   two-slot audit anchoring (sidecar + Windows Credential Manager), and
   logs/diagnostics are built; the clean `windows-latest` CI job passes the
   encrypted HR journey and packaged launch/log smoke. Full WebView2 CDP E2E
-  still needs an interactive clean VM; it passes on this host.
+  passes on this host, including against the installed signed release; a
+  second interactive clean VM was explicitly waived 2026-11-30.
 
 Do not read the design documents under `plan/desktop-migration/` as shipped
 features. `13` is the only status source.

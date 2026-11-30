@@ -61,7 +61,10 @@ to find; the earlier service-level tests could not see it.
 - No real accountant or native-speaker Bahasa reviewer has signed. The test
   fixture is deliberately labelled and must not be shipped as an attestation.
 - The clean-runner job proves packaging/launch; this host run proves the full
-  CDP journey. A second interactive clean VM is still recommended.
+  CDP journey, including a rerun against the installed signed release.
+  A second interactive clean VM was explicitly waived by the operator
+  (2026-11-30) — no VM is available and the clean-CI + host evidence is
+  accepted for single-company use.
 - The updater checks the real GitHub channel, but a live download-and-install
   cross-version drill is recorded separately in `17-updates.md` when the first
   signed release exists.

@@ -141,10 +141,14 @@ Known residual gaps:
   untranslated text; `i18n:record-review` records a named reviewer and hash. A
   native-speaker review is still pending.
 - The packaged WebView2 CDP smoke passes on this host (`npm run test:e2e:app`)
-  against the embedded-asset build. The clean `windows-latest` `packaged-smoke`
+  against the embedded-asset build, including a rerun against the installed
+  signed release. The clean `windows-latest` `packaged-smoke`
   job passes the encrypted HR journey plus a packaged launch/log check. The
-  hosted runner cannot expose WebView2 CDP from its non-interactive session, so
-  the full packaged CDP journey still needs an interactive clean VM.
+  hosted runner cannot expose WebView2 CDP from its non-interactive session.
+  A second interactive clean VM was considered and explicitly waived by the
+  operator (2026-11-30): no VM is available and, for single-company use, the
+  clean-CI smoke plus the host installed-release journey are accepted as
+  sufficient.
 - Domain writes and their audit receipts now commit together. File exports and
   post-commit blob deletion are acknowledged separately; blob deletion is
   queued in the same transaction and retried on the next unlock.
@@ -345,7 +349,4 @@ Remaining high-priority work is listed in §7 and §3.
    gate and review packet exist; the human attestation is still pending.
 2. Native-speaker review of the 1,318-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.
-3. Run the full packaged CDP E2E on an interactive clean Windows VM. The
-   hosted `packaged-smoke` job proves encrypted-Journey plus packaged-launch on
-   a clean runner; it cannot expose WebView2 CDP.
-4. Message templates and the richer offer-terms dialog.
+3. Message templates and the richer offer-terms dialog.
