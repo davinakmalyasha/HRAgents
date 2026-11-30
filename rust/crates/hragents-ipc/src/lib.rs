@@ -4483,8 +4483,7 @@ impl AppService {
         }
         let before = run.anomalies.len();
         run.anomalies.retain(|anomaly| {
-            if anomaly.code != code || anomaly.severity != hragents_core::payroll::Severity::Error
-            {
+            if anomaly.code != code || anomaly.severity != hragents_core::payroll::Severity::Error {
                 return true;
             }
             match (employee_id, anomaly.employee_id) {
@@ -7863,10 +7862,7 @@ mod tests {
             .compute_payroll(
                 PayrollKind::Monthly,
                 BusinessDate::parse("2026-11-01").unwrap(),
-                vec![
-                    line_input(&first_employee),
-                    line_input(&second_employee),
-                ],
+                vec![line_input(&first_employee), line_input(&second_employee)],
             )
             .unwrap();
         let code = "jkk_risk_class_unrecorded";
@@ -7881,7 +7877,12 @@ mod tests {
         // Clearing run-wide would sign off an unreviewed employee.
         service.reauth("correct horse battery staple").unwrap();
         let error = service
-            .resolve_payroll_anomaly(view.run.id, code, None, "shared code needs per-employee review")
+            .resolve_payroll_anomaly(
+                view.run.id,
+                code,
+                None,
+                "shared code needs per-employee review",
+            )
             .unwrap_err();
         assert_eq!(error.code(), "E_ANOMALY_AMBIGUOUS");
         // Scoped resolution clears one employee and keeps blocking on other.
@@ -7912,12 +7913,7 @@ mod tests {
                 "second employee showed the JKK card; recorded here",
             )
             .unwrap();
-        assert!(
-            cleared
-                .anomalies
-                .iter()
-                .all(|anomaly| anomaly.code != code)
-        );
+        assert!(cleared.anomalies.iter().all(|anomaly| anomaly.code != code));
         service.reauth("correct horse battery staple").unwrap();
         assert!(service.approve_payroll(view.run.id).is_ok());
     }

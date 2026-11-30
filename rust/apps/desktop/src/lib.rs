@@ -685,7 +685,8 @@ fn read_journal_field(journal: &std::path::Path, field: &str) -> Option<String> 
 fn install_restored_data(
     staging: &std::path::Path,
     data_dir: &std::path::Path,
-) -> Result<(), String> {    for name in [
+) -> Result<(), String> {
+    for name in [
         "hragents.db",
         "hragents.db-wal",
         "hragents.db-shm",
@@ -979,8 +980,7 @@ fn repair_interrupted_restore(
             ),
         });
     }
-    let restored =
-        hragents_ipc::backup_set::rollback_snapshot(&state.data_dir, &snapshot)?;
+    let restored = hragents_ipc::backup_set::rollback_snapshot(&state.data_dir, &snapshot)?;
     for journal in find_restore_journals(&state.data_dir) {
         if let Some(staging) = read_journal_field(&journal, "staging") {
             let _ = std::fs::remove_dir_all(staging);
@@ -2740,9 +2740,7 @@ fn resolve_payroll_anomaly(
     note: String,
 ) -> CmdResult<PayrollRun> {
     let run_id: PayrollRunId = parse_id(&run_id)?;
-    let employee_id: Option<EmployeeId> = employee_id
-        .map(|raw| parse_id(&raw))
-        .transpose()?;
+    let employee_id: Option<EmployeeId> = employee_id.map(|raw| parse_id(&raw)).transpose()?;
     with_service(&state, |service| {
         service.resolve_payroll_anomaly(run_id, &code, employee_id, &note)
     })
@@ -3430,14 +3428,14 @@ pub fn run() {
             // restore. Flag it so login stays blocked until the snapshot is
             // repaired; without this the failure surfaces as a cryptic vault
             // error with the snapshot stranded beside the data directory.
-            let restore_interrupted = find_restore_journals(&data_dir)
-                .into_iter()
-                .next()
-                .map(|journal| {
-                    read_journal_field(&journal, "snapshot").unwrap_or_else(|| {
-                        journal.display().to_string()
-                    })
-                });
+            let restore_interrupted =
+                find_restore_journals(&data_dir)
+                    .into_iter()
+                    .next()
+                    .map(|journal| {
+                        read_journal_field(&journal, "snapshot")
+                            .unwrap_or_else(|| journal.display().to_string())
+                    });
             let state = AppState {
                 inner: Arc::new(AppStateInner {
                     service: Arc::clone(&service),
