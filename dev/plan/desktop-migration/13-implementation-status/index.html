@@ -2281,8 +2281,8 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Ask with citations</td>
-<td><strong>Yes</strong> — persisted history, atomic clear, 90-day retention default; floating bubble on every surface asks the same backend; the page input docks under the conversation</td>
-<td><code>agent_helpers.rs</code>, <code>Ask.tsx</code>, <code>AskBubble.tsx</code></td>
+<td><strong>Yes</strong> — full-LLM agent (<code>agent_act</code>): the model drives read tools (max 4 turns), then answers or returns an action proposal; deterministic code only reads, validates, and executes via existing gated commands after operator Confirm. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the <code>useAgent</code> hook with the Ask page; CV scoring stays deterministic</td>
+<td><code>agent_loop.rs</code>, <code>agent_helpers.rs</code>, <code>Ask.tsx</code>, <code>AskBubble.tsx</code>, <code>useAgent.ts</code>, <code>ProposalCard.tsx</code></td>
 </tr>
 <tr>
 <td>Multi-operator add/disable UI</td>
@@ -2311,8 +2311,8 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Provider settings UI</td>
-<td><strong>Yes</strong> — server-side, reauth, connection test, no renderer endpoint</td>
-<td><code>Settings.tsx</code>, <code>provider.rs</code></td>
+<td><strong>Yes</strong> — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + session + audit gate (no password field)</td>
+<td><code>Settings.tsx</code>, <code>provider.rs</code>, <code>agent_helpers.rs</code></td>
 </tr>
 <tr>
 <td>Retention purge / employee anonymization</td>
