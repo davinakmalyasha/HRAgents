@@ -82,6 +82,7 @@ export function VirtualTable<T>({
   renderCells,
   ariaLabel,
   gridTemplateColumns,
+  minWidth = 0,
   height = 360,
   estimateSize = 46,
 }: {
@@ -91,6 +92,9 @@ export function VirtualTable<T>({
   renderCells: (item: T, index: number) => ReactNode[];
   ariaLabel: string;
   gridTemplateColumns: string;
+  /** Below this width the table scrolls horizontally instead of crushing
+   *  columns; money must never be truncated or overlapped. */
+  minWidth?: number;
   height?: number;
   estimateSize?: number;
 }) {
@@ -115,57 +119,61 @@ export function VirtualTable<T>({
 
   return (
     <div className="virtual-table" role="table" aria-label={ariaLabel} aria-rowcount={items.length + 1}>
-      <div role="rowgroup">
-        <div className="virtual-table-head" role="row" aria-rowindex={1} style={{ gridTemplateColumns }}>
-          {headers.map((header, index) => (
-            <div
-              key={`head-${index}`}
-              role="columnheader"
-              className={header.className}
-            >
-              {header.label}
+      <div className="virtual-table-scroll">
+        <div style={{ minWidth }}>
+          <div role="rowgroup">
+            <div className="virtual-table-head" role="row" aria-rowindex={1} style={{ gridTemplateColumns }}>
+              {headers.map((header, index) => (
+                <div
+                  key={`head-${index}`}
+                  role="columnheader"
+                  className={header.className}
+                >
+                  {header.label}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      </div>
-      <div
-        ref={parentRef}
-        role="rowgroup"
-        className="virtual-table-body"
-        style={{ height, overflow: "auto" }}
-      >
-        <div style={{ height: totalSize, position: "relative" }}>
-          {rows.map((virtualRow) => {
-            const item = items[virtualRow.index];
-            return (
-              <div
-                key={getKey(item, virtualRow.index)}
-                role="row"
-                aria-rowindex={virtualRow.index + 2}
-                ref={virtualizer.measureElement}
-                data-index={virtualRow.index}
-                className="virtual-table-row"
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  width: "100%",
-                  transform: `translateY(${virtualRow.start}px)`,
-                  gridTemplateColumns,
-                }}
-              >
-                {renderCells(item, virtualRow.index).map((cell, index) => (
+          </div>
+          <div
+            ref={parentRef}
+            role="rowgroup"
+            className="virtual-table-body"
+            style={{ height, overflowY: "auto", overflowX: "hidden" }}
+          >
+            <div style={{ height: totalSize, position: "relative" }}>
+              {rows.map((virtualRow) => {
+                const item = items[virtualRow.index];
+                return (
                   <div
-                    key={`cell-${index}`}
-                    role="cell"
-                    className={headers[index]?.className}
+                    key={getKey(item, virtualRow.index)}
+                    role="row"
+                    aria-rowindex={virtualRow.index + 2}
+                    ref={virtualizer.measureElement}
+                    data-index={virtualRow.index}
+                    className="virtual-table-row"
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      transform: `translateY(${virtualRow.start}px)`,
+                      gridTemplateColumns,
+                    }}
                   >
-                    {cell}
+                    {renderCells(item, virtualRow.index).map((cell, index) => (
+                      <div
+                        key={`cell-${index}`}
+                        role="cell"
+                        className={headers[index]?.className}
+                      >
+                        {cell}
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
     </div>

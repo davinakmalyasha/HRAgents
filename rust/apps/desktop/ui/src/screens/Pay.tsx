@@ -374,6 +374,19 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   );
 }
 
+function useWideTable(): boolean {
+  const [wide, setWide] = useState(() =>
+    typeof window === "undefined" ? true : window.matchMedia("(min-width: 1401px)").matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 1401px)");
+    const update = () => setWide(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return wide;
+}
+
 function RunDetail({
   run,
   onApprove,
@@ -387,6 +400,7 @@ function RunDetail({
 }) {
   const t = useT();
   const statusLabel = useStatusLabel();
+  const wideTable = useWideTable();
   const blocking = run.anomalies.filter((anomaly) => anomaly.severity === "error").length;
   const [payslipFor, setPayslipFor] = useState<string | null>(null);
   const [resolveCode, setResolveCode] = useState<{ code: string; employeeId: string | null } | null>(null);
@@ -478,13 +492,20 @@ function RunDetail({
         items={run.lines}
         getKey={(line) => line.employee_id}
         ariaLabel={`${run.kind} ${t("pay_runs_aria").toLowerCase()}`}
-        gridTemplateColumns="2fr repeat(5, minmax(88px, 1fr)) 0.7fr"
+        gridTemplateColumns={
+          wideTable
+            ? "minmax(0, 1.1fr) repeat(5, minmax(112px, 1fr)) minmax(56px, 0.5fr)"
+            : "minmax(0, 1.1fr) repeat(4, minmax(110px, 1fr)) minmax(52px, 0.5fr)"
+        }
+        minWidth={wideTable ? 760 : 640}
         height={360}
         estimateSize={58}
         headers={[
           { label: t("pay_employee") },
           { label: t("pay_gross"), className: "num" },
-          { label: t("pay_bpjs"), className: "num" },
+          // Below ~1400px the BPJS column folds into deductions so the net
+          // figure never sits past the card edge; the payslip still itemises it.
+          ...(wideTable ? [{ label: t("pay_bpjs"), className: "num" }] : []),
           { label: t("pay_pph21"), className: "num" },
           { label: t("pay_deductions"), className: "num" },
           { label: t("pay_net"), className: "num" },
@@ -496,9 +517,13 @@ function RunDetail({
             <div className="small muted">{t("pay_base", { amount: formatIdr(line.base_salary) })}</div>
           </div>,
           formatIdr(line.gross),
-          formatIdr(
-            line.bpjs_kesehatan_employee + line.bpjs_jht_employee + line.bpjs_jp_employee,
-          ),
+          ...(wideTable
+            ? [
+                formatIdr(
+                  line.bpjs_kesehatan_employee + line.bpjs_jht_employee + line.bpjs_jp_employee,
+                ),
+              ]
+            : []),
           formatIdr(line.pph21),
           formatIdr(line.total_deductions),
           <span style={{ fontWeight: 650 }}>{formatIdr(line.net)}</span>,

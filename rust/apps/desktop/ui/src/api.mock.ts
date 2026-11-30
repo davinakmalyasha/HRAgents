@@ -169,20 +169,24 @@ function makeAudit(seq: number, action: string, subject: string, title: string):
 
 const forceRecovery =
   new URLSearchParams(window.location.search).has("recover");
+const forceLogin =
+  new URLSearchParams(window.location.search).has("login");
 
 const state: MockState = {
   setupRequired: false,
   recoveryRequired: forceRecovery,
   company: "Nusantara Labs",
-  session: {
-    operator_id: "mock-operator",
-    display_name: "Rina",
-    role: "hr_operator",
-    started_at: now(),
-    last_activity_at: now(),
-    locked: false,
-    reauth_fresh: true,
-  },
+  session: forceLogin
+    ? null
+    : {
+        operator_id: "mock-operator",
+        display_name: "Rina",
+        role: "hr_operator",
+        started_at: now(),
+        last_activity_at: now(),
+        locked: false,
+        reauth_fresh: true,
+      },
   employees: [
     makeEmployee(ayuId, "E-001", "Ayu Lestari", "Backend Engineer", "Product", "ayu@example.com"),
     makeEmployee(budiId, "E-002", "Budi Santoso", "Product Designer", "Design", "budi@example.com"),

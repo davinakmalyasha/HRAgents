@@ -25,6 +25,24 @@ test("every surface has zero serious axe issues @a11y", async ({ page }) => {
   }
 });
 
+test("every surface has zero serious axe issues in dark theme @a11y", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("hragents.theme", "dark"));
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  for (const label of ["Hire", "People", "Pay", "Attendance", "Reports", "Ask", "Settings"]) {
+    await page.locator(".nav-item", { hasText: label }).click();
+    await page.waitForTimeout(400);
+    const results = await new AxeBuilder({ page }).analyze();
+    const serious = results.violations.filter(
+      (violation) => violation.impact === "serious" || violation.impact === "critical",
+    );
+    expect(
+      serious.map((violation) => ({ id: violation.id, nodes: violation.nodes.map((node) => node.target) })),
+      label,
+    ).toEqual([]);
+  }
+});
+
 test("creates a job from the Hire surface", async ({ page }) => {
   await page.goto("/");
   await page.locator(".nav-item", { hasText: "Hire" }).click();
@@ -86,3 +104,29 @@ test("dark theme loads and has zero serious axe issues @a11y", async ({ page }) 
   const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   expect(serious).toEqual([]);
 });
+
+// The signed-out screens get their own pass: they reuse a fixed dark brand
+// panel, and a theme token that flips with the theme once made that panel
+// light while its text stayed light. Contrast is asserted explicitly rather
+// than trusting the general rule.
+for (const theme of ["light", "dark"] as const) {
+  for (const [route, name] of [
+    ["/?login", "sign-in"],
+    ["/?recover", "recovery"],
+  ] as const) {
+    test(`${theme} ${name} screen keeps readable contrast @a11y`, async ({ page }) => {
+      await page.addInitScript((value) => localStorage.setItem("hragents.theme", value), theme);
+      await page.goto(route);
+      await expect(page.locator(".login-brand")).toBeVisible();
+      const results = await new AxeBuilder({ page })
+        .withRules(["color-contrast"])
+        .analyze();
+      expect(
+        results.violations.map((violation) => ({
+          id: violation.id,
+          nodes: violation.nodes.map((node) => node.target),
+        })),
+      ).toEqual([]);
+    });
+  }
+}
