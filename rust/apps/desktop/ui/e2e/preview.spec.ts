@@ -97,15 +97,32 @@ test("theme and language controls update the shell", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("lang", "id");
 });
 
-test("assistant bubble answers from any surface", async ({ page }) => {
+test("provider setup then assistant bubble answers from any surface", async ({ page }) => {
   await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Settings" }).click();
+  // Step 1: pick OpenCode Go.
+  await page.getByRole("button", { name: /OpenCode Go/ }).first().click();
+  // Step 2: paste key, consent, fetch the live model list, save.
+  await page.getByPlaceholder("OpenCode Go key").fill("test-key");
+  await page.getByText("I understand prompts").click();
+  await page.getByRole("button", { name: /Fetch models/ }).click();
+  await expect(page.getByLabel(/Model \(live\)/)).toBeVisible({ timeout: 15000 });
+  await page.getByRole("button", { name: /Save provider/ }).click();
+  await expect(page.getByText(/Current: opencode_go/).first()).toBeVisible({ timeout: 15000 });
+  // The bubble answers from any surface once the provider is saved.
   await page.locator(".nav-item", { hasText: "Today" }).click();
   await page.locator(".ask-fab").click();
   await expect(page.locator(".ask-dock")).toBeVisible();
   await page.getByPlaceholder(/Ask about/i).fill("What is our headcount?");
   await page.keyboard.press("Enter");
-  await expect(page.locator(".ask-dock")).toContainText("No matching source", { timeout: 15000 });
+  await expect(page.locator(".ask-dock")).toContainText("Preview agent reply", { timeout: 15000 });
   await expect(page.locator(".ask-dock input").first()).toBeVisible();
+  // The agent drafts the action, the human confirms, the record is written.
+  await page.getByPlaceholder(/Ask about/i).fill("Record 3 days of annual leave for Ayu starting Dec 7");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".ask-dock")).toContainText("Record leave", { timeout: 15000 });
+  await page.getByRole("button", { name: /Confirm and do it/ }).click();
+  await expect(page.locator(".ask-dock")).toContainText("Leave recorded", { timeout: 15000 });
 });
 
 test("dark theme loads and has zero serious axe issues @a11y", async ({ page }) => {

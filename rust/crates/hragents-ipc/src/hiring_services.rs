@@ -4,7 +4,7 @@
 //! core AppService. Every consequential transition is named and audited.
 
 use super::{AppError, AppResult, AppService, EvaluationView};
-use hragents_agents::provider::{ProviderExtractor, RigLlmClient};
+use hragents_agents::provider::ProviderExtractor;
 use hragents_agents::{ExtractionRequest, Extractor, KeywordExtractor, documents_text};
 use hragents_core::compensation::Compensation;
 use hragents_core::error::DomainError;
@@ -847,8 +847,9 @@ impl AppService {
         })?;
         let provider_name = provider.provider.clone();
         let model_name = provider.model.clone();
-        let client =
-            RigLlmClient::new(provider).map_err(|error| AppError::Agent(error.to_string()))?;
+        let client = self
+            .provider_client(&provider)
+            .map_err(|error| AppError::Agent(error.to_string()))?;
         // The provider may select evidence, but its source must be a stored,
         // encrypted document. Persist pasted text first so every quote is
         // auditable and erasable with the candidate.

@@ -2211,11 +2211,27 @@ fn provider_config(
 #[tauri::command(rename_all = "snake_case")]
 fn set_provider_config(
     state: State<'_, AppState>,
-    config: Option<hragents_agents::provider::ProviderConfig>,
-    password: String,
+    request: Option<hragents_ipc::agent_helpers::SetProviderRequest>,
 ) -> CmdResult<Option<hragents_ipc::agent_helpers::ProviderConfigView>> {
+    with_service(&state, |service| service.set_provider_config(request))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn provider_presets(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<hragents_agents::provider::ProviderPreset>> {
+    with_service(&state, |service| service.provider_presets())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_provider_models(
+    state: State<'_, AppState>,
+    provider: String,
+    api_key: String,
+    base_url: Option<String>,
+) -> CmdResult<Vec<String>> {
     with_service(&state, |service| {
-        service.set_provider_config(config, &password)
+        service.list_provider_models(&provider, &api_key, base_url)
     })
 }
 
@@ -3175,6 +3191,14 @@ fn ask_assistant(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn agent_act(
+    state: State<'_, AppState>,
+    question: String,
+) -> CmdResult<hragents_ipc::agent_loop::AgentResult> {
+    with_service(&state, |service| service.agent_act(&question))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn audit_verify(
     state: State<'_, AppState>,
 ) -> CmdResult<hragents_core::audit::AuditVerification> {
@@ -3730,10 +3754,13 @@ pub fn run() {
             setting_set,
             set_idle_lock_minutes,
             set_provider_config,
+            provider_presets,
+            list_provider_models,
             provider_last_check,
             test_provider_connection,
             ask_history,
             ask_clear,
+            agent_act,
             evaluate_candidate,
             evaluate_from_text,
             extract_and_evaluate,

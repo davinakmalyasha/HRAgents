@@ -107,6 +107,22 @@ pub struct ProviderConfigView {
     pub api_key_env: String,
     pub updated_at: hragents_core::time::UtcInstant,
     pub updated_by: String,
+    #[serde(default)]
+    pub has_key: bool,
+}
+
+/// Settings write shape. The key travels once, is DPAPI-sealed, and never
+/// lands in the settings table or audit log. `consent` is the explicit
+/// "prompts may leave this device" checkbox that replaces the old password
+/// field (active session + audit remain the gate).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetProviderRequest {
+    pub provider: String,
+    pub model: String,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub consent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,7 +136,7 @@ pub struct ProviderCheckView {
 
 /// The product's own documented rules, as citable sources. These are not
 /// guesses: each mirrors a gate or policy the deterministic code enforces.
-fn builtin_corpus() -> PolicyCorpus {
+pub(crate) fn builtin_corpus() -> PolicyCorpus {
     PolicyCorpus::new(vec![
         PolicyDocument {
             slug: "leave-accrual".into(),
@@ -160,27 +176,79 @@ fn builtin_corpus() -> PolicyCorpus {
     ])
 }
 
-const ASK_SYSTEM: &str = "You paraphrase a company policy answer for an HR operator. \
-Reply with plain prose only, no new facts, no decisions, no instructions to approve, \
-reject, send, erase, or pay. Keep every cited source. If the input says no source \
-was found, say so and stop.";
+const ASK_SYSTEM: &str = "You are the HR copilot inside HRAgents Desktop, helping an authenticated HR operator. \
+You receive live company context (headcount, leave, the policy library, recent conversation). \
+Answer from that context and name the policy titles you relied on. \
+If the context lacks the facts, say what is missing and where to check; never invent employees, balances, or policy. \
+You propose; you never approve, reject, send, erase, pay, or change records yourself. \
+When the operator wants an action, explain the exact gated step: which surface, whose approval, and that sign-off needs a fresh password. \
+Reply in the operator's language (English or Bahasa Indonesia), plain prose, concise. No tools, no JSON, no preamble about yourself.";
 
 impl AppService {
-    fn try_provider_paraphrase(
+    /// Resolve the live API key: in-memory (tests) → DPAPI-sealed file
+    /// (Settings-pasted) → environment (legacy configs).
+    pub(crate) fn provider_api_key(
         &self,
-        question: &str,
-        deterministic_body: &str,
-    ) -> Option<(String, String, String)> {
-        let config = self.stored_provider_config().ok().flatten()?;
-        let client = hragents_agents::provider::RigLlmClient::new(config.clone()).ok()?;
-        use hragents_agents::provider::LlmClient;
-        let user = format!("Question: {question}\nDraft answer: {deterministic_body}");
-        let reply = client.complete(ASK_SYSTEM, &user).ok()?;
-        let trimmed = reply.trim();
-        if trimmed.is_empty() || trimmed.len() > 2_000 {
-            return None;
+        config: &hragents_agents::provider::ProviderConfig,
+    ) -> Option<String> {
+        if let Some(key) = self
+            .provider_key_memory
+            .clone()
+            .filter(|key| !key.trim().is_empty())
+        {
+            return Some(key);
         }
-        Some((trimmed.to_owned(), config.provider, config.model))
+        if let Some(dir) = self.data_dir.clone() {
+            let path = dir.join("provider.key");
+            if let Ok(Some(bytes)) = hragents_store::keyfile::open_sealed_file(&path) {
+                let key = String::from_utf8_lossy(&bytes).into_owned();
+                if !key.trim().is_empty() {
+                    return Some(key);
+                }
+            }
+        }
+        std::env::var(&config.api_key_env).ok()
+    }
+
+    /// Build a live client from the stored config + resolved key.
+    pub(crate) fn provider_client(
+        &self,
+        config: &hragents_agents::provider::ProviderConfig,
+    ) -> AppResult<hragents_agents::provider::RigLlmClient> {
+        let key = self.provider_api_key(config).ok_or_else(|| {
+            AppError::Domain(hragents_core::error::DomainError::validation(
+                "E_PROVIDER_KEY",
+                "paste an API key in Settings → Provider first",
+            ))
+        })?;
+        hragents_agents::provider::RigLlmClient::new_with_key(config.clone(), key)
+            .map_err(|error| AppError::Agent(error.to_string()))
+    }
+
+    fn persist_provider_key(&mut self, api_key: &str) -> AppResult<()> {
+        if let Some(dir) = self.data_dir.clone() {
+            hragents_store::keyfile::seal_file(&dir.join("provider.key"), api_key.as_bytes())
+                .map_err(|error| {
+                    AppError::Domain(hragents_core::error::DomainError::validation(
+                        "E_PROVIDER_KEY",
+                        format!("could not seal the API key: {error}"),
+                    ))
+                })?;
+        } else {
+            self.provider_key_memory = Some(api_key.to_owned());
+        }
+        Ok(())
+    }
+
+    fn clear_provider_key(&mut self) {
+        self.provider_key_memory = None;
+        if let Some(dir) = self.data_dir.clone() {
+            let _ = std::fs::remove_file(dir.join("provider.key"));
+        }
+    }
+
+    pub fn has_provider_key(&self, config: &hragents_agents::provider::ProviderConfig) -> bool {
+        self.provider_api_key(config).is_some()
     }
 }
 
@@ -506,130 +574,112 @@ impl AppService {
         Ok(DailyBriefing { sentences, items })
     }
 
-    /// A small read-only records tool for the assistant. It answers only
-    /// questions whose shape is unambiguous and cites the local records it
-    /// read; it never writes, decides, or sends.
-    fn answer_from_records(&self, question: &str) -> AppResult<Option<(String, Vec<PolicyHit>)>> {
-        let q = question.to_lowercase();
-        let records_hit = || {
-            vec![PolicyHit {
-                slug: "local-records".into(),
-                title: "Local HR records".into(),
-                excerpt:
-                    "Read-only query over this installation's employees, leave, and approvals."
-                        .into(),
-                score: 10_000,
-            }]
-        };
-        if q.contains("headcount") || (q.contains("how many") && q.contains("employee")) {
-            let employees = self.store().list_employees()?;
-            let active = employees
-                .iter()
-                .filter(|employee| {
-                    employee.status != hragents_core::people::EmploymentStatus::Exited
-                })
-                .count();
-            let probation = employees
-                .iter()
-                .filter(|employee| {
-                    employee.status == hragents_core::people::EmploymentStatus::Probation
-                })
-                .count();
-            let notice = employees
-                .iter()
-                .filter(|employee| {
-                    employee.status == hragents_core::people::EmploymentStatus::Notice
-                })
-                .count();
-            return Ok(Some((
-                format!(
-                    "{active} active employee(s): {probation} on probation and {notice} on notice."
-                ),
-                records_hit(),
-            )));
-        }
-        if q.contains("who")
-            && (q.contains("leave") || q.contains("cuti"))
-            && (q.contains("today") || q.contains("now") || q.contains("off"))
-        {
-            let today = BusinessDate::today();
-            let employees = self.store().list_employees()?;
-            let names: BTreeMap<String, String> = employees
-                .into_iter()
-                .map(|employee| (employee.id.to_string(), employee.full_name))
-                .collect();
-            let mut on_leave: Vec<String> = self
-                .store()
-                .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Approved))?
-                .into_iter()
-                .filter(|request| request.start_date <= today && request.end_date >= today)
-                .map(|request| {
-                    names
-                        .get(&request.employee_id.to_string())
-                        .cloned()
-                        .unwrap_or_else(|| request.employee_id.to_string())
-                })
-                .collect();
-            on_leave.sort();
-            let body = if on_leave.is_empty() {
-                "No approved leave covers today.".to_owned()
-            } else {
-                format!("On approved leave today: {}.", on_leave.join(", "))
-            };
-            return Ok(Some((body, records_hit())));
-        }
-        if q.contains("leave")
-            && (q.contains("balance") || q.contains("left") || q.contains("remaining"))
-        {
-            let employee = self
-                .store()
-                .list_employees()?
-                .into_iter()
-                .find(|employee| q.contains(&employee.full_name.to_lowercase()));
-            let Some(employee) = employee else {
-                return Ok(None);
-            };
-            let year = BusinessDate::today().year();
-            let balances = self.store().list_leave_balances(year)?;
-            let mine: Vec<_> = balances
-                .into_iter()
-                .filter(|balance| balance.employee_id == employee.id)
-                .collect();
-            if mine.is_empty() {
-                return Ok(Some((
-                    format!(
-                        "No leave entitlement is recorded for {} in {year}.",
-                        employee.full_name
-                    ),
-                    records_hit(),
-                )));
+    /// Build the live HR context injected into every Ask prompt: company,
+    /// headcount, who is on leave today, the policy library text, and recent
+    /// turns for memory. Pure data assembly — the LLM receiving it is the only
+    /// author of the reply.
+    fn build_ask_context(
+        &self,
+        question: &str,
+        history_limit: usize,
+    ) -> AppResult<(String, Vec<PolicyHit>)> {
+        let company = self
+            .company_name()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "this company".into());
+        let employees = self.store().list_employees().unwrap_or_default();
+        let active: Vec<_> = employees
+            .iter()
+            .filter(|employee| employee.status != hragents_core::people::EmploymentStatus::Exited)
+            .collect();
+        let mut names: Vec<&str> = active
+            .iter()
+            .take(50)
+            .map(|employee| employee.full_name.as_str())
+            .collect();
+        names.sort();
+        let today = BusinessDate::today();
+        let id_to_name: BTreeMap<String, String> = employees
+            .iter()
+            .map(|employee| (employee.id.to_string(), employee.full_name.clone()))
+            .collect();
+        let mut on_leave: Vec<String> = self
+            .store()
+            .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Approved))
+            .map(|requests| {
+                requests
+                    .into_iter()
+                    .filter(|request| request.start_date <= today && request.end_date >= today)
+                    .map(|request| {
+                        id_to_name
+                            .get(&request.employee_id.to_string())
+                            .cloned()
+                            .unwrap_or_else(|| request.employee_id.to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        on_leave.sort();
+        on_leave.truncate(20);
+        let mut corpus = builtin_corpus();
+        // Operator library augments the builtin rules; a corrupt row never
+        // breaks Ask, it is skipped and the rest still ships as context.
+        if let Ok(docs) = self.store().list_policy_documents() {
+            for doc in docs {
+                corpus.add(doc);
             }
-            let remaining_x2: i32 = mine
-                .iter()
-                .map(|balance| {
-                    balance.entitled_x2 + balance.adjustment_x2
-                        - balance.used_x2
-                        - balance.pending_x2
-                })
-                .sum();
-            return Ok(Some((
-                format!(
-                    "{} has {} leave day(s) remaining across {} type(s) in {year}.",
-                    employee.full_name,
-                    f64::from(remaining_x2) / 2.0,
-                    mine.len()
-                ),
-                records_hit(),
-            )));
         }
-        Ok(None)
+        let mut policy_text = String::new();
+        let mut citations = Vec::new();
+        for doc in corpus.documents() {
+            if policy_text.len() >= 6_000 {
+                break;
+            }
+            let body: String = doc.body.chars().take(1_500).collect();
+            policy_text.push_str(&format!("## {} ({})\n{}\n", doc.title, doc.slug, body));
+            let excerpt: String = doc.body.chars().take(200).collect();
+            citations.push(PolicyHit {
+                slug: doc.slug.clone(),
+                title: doc.title.clone(),
+                excerpt,
+                score: 1,
+            });
+        }
+        let recent = self.ask_history().unwrap_or_default();
+        let take = history_limit.max(1);
+        let mut memory = String::new();
+        for turn in recent.iter().rev().take(take).rev() {
+            let q: String = turn.question.chars().take(500).collect();
+            let a: String = turn.answer.chars().take(500).collect();
+            memory.push_str(&format!("Operator: {q}\nAssistant: {a}\n"));
+        }
+        if memory.is_empty() {
+            memory = "No earlier turns in this conversation.".into();
+        }
+        let on_leave_text = if on_leave.is_empty() {
+            "none".into()
+        } else {
+            on_leave.join(", ")
+        };
+        let context = format!(
+            "Company: {company}. Business date: {today}. Active employees ({}): {}. On approved leave today: {}. New question: {question}\n\nPolicy library:\n{policy_text}\nRecent conversation:\n{memory}",
+            active.len(),
+            if names.is_empty() {
+                "none recorded".into()
+            } else {
+                names.join(", ")
+            },
+            on_leave_text,
+        );
+        Ok((context, citations))
     }
 
-    /// Policy answers with citations from the built-in rule corpus plus
-    /// operator-imported policy documents. Offline by default; when
-    /// `OPENCODE_API_KEY` is present, DeepSeek V4.1 Flash (the only live model)
-    /// may paraphrase the deterministic draft — citations and the no-match
-    /// refusal never change. Never decides, sends, or changes a record.
+    /// The HR copilot: pure live LLM, no deterministic answering. Requires a
+    /// configured provider (Settings → Provider); without one it fails with
+    /// `E_PROVIDER_NOT_CONFIGURED` and the UI points at setup. The assistant
+    /// proposes; writes, approvals, sends, and payments only happen through
+    /// the existing gated commands after operator confirmation.
     pub fn ask_assistant(&mut self, question: &str) -> AppResult<AskResponse> {
         let now = hragents_core::time::UtcInstant::now();
         self.require_session_pub()?;
@@ -637,51 +687,257 @@ impl AppService {
             return Err(AppError::Domain(
                 hragents_core::error::DomainError::validation(
                     "E_ASK_LENGTH",
-                    "a policy question is limited to 4,000 characters",
+                    "a question is limited to 4,000 characters",
                 ),
             ));
         }
-        if let Some((body, citations)) = self.answer_from_records(question)? {
-            self.persist_ask_turn(question, &body, &citations, None, now)?;
+        let config = self.stored_provider_config()?.ok_or_else(|| {
+            AppError::Domain(hragents_core::error::DomainError::validation(
+                "E_PROVIDER_NOT_CONFIGURED",
+                "set up Settings → Provider first, then ask",
+            ))
+        })?;
+        let provider_name = config.provider.clone();
+        let model_name = config.model.clone();
+        let (context, citations) = self.build_ask_context(question, 10)?;
+        // Test double for the live LLM: recorded-reply mode, no network.
+        // Production never takes this path; it always calls the provider.
+        #[cfg(test)]
+        if let Ok(replay) = std::env::var("HRAGENTS_ASK_REPLAY") {
+            let body = if replay.is_empty() {
+                format!("(test replay) {question}")
+            } else {
+                replay
+            };
+            self.persist_ask_turn(
+                question,
+                &body,
+                &citations,
+                Some((&provider_name, &model_name)),
+                now,
+            )?;
             return Ok(AskResponse {
                 body,
                 citations,
                 matched: true,
-                provider_used: false,
+                provider_used: true,
             });
         }
-        let mut corpus = builtin_corpus();
-        // Operator library augments the builtin rules; a corrupt row never
-        // breaks Ask, it is skipped and the builtin answer still holds.
-        if let Ok(docs) = self.store().list_policy_documents() {
-            for doc in docs {
-                corpus.add(doc);
+        let client = self.provider_client(&config)?;
+        let redact_key = self.provider_api_key(&config).unwrap_or_default();
+        let user = format!("Context:\n{context}");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use hragents_agents::provider::LlmClient;
+            let _ = sender.send(client.complete(ASK_SYSTEM, &user));
+        });
+        let body = match receiver.recv_timeout(std::time::Duration::from_secs(90)) {
+            Ok(Ok(reply)) => {
+                let trimmed = reply.trim().to_owned();
+                if trimmed.is_empty() {
+                    return Err(AppError::Agent(
+                        "the provider answered with empty text".into(),
+                    ));
+                }
+                trimmed
             }
-        }
-        let answer = hragents_agents::answer_question(&corpus, question);
-        if !answer.matched {
-            self.persist_ask_turn(question, &answer.body, &answer.citations, None, now)?;
-            return Ok(AskResponse {
-                body: answer.body,
-                citations: answer.citations,
-                matched: false,
-                provider_used: false,
-            });
-        }
-        let paraphrased = self.try_provider_paraphrase(question, &answer.body);
-        let (body, provider_name, model_name) = match paraphrased {
-            Some((body, provider, model)) => (body, Some(provider), Some(model)),
-            None => (answer.body, None, None),
+            Ok(Err(error)) => {
+                return Err(AppError::Agent(redact_provider_error(
+                    &error.to_string(),
+                    &redact_key,
+                )));
+            }
+            Err(_) => {
+                return Err(AppError::Agent(
+                    "the provider did not answer within 90 seconds".into(),
+                ));
+            }
         };
-        let provider_used = provider_name.is_some();
-        let provider_audit = provider_name.as_deref().zip(model_name.as_deref());
-        self.persist_ask_turn(question, &body, &answer.citations, provider_audit, now)?;
+        self.persist_ask_turn(
+            question,
+            &body,
+            &citations,
+            Some((&provider_name, &model_name)),
+            now,
+        )?;
         Ok(AskResponse {
             body,
-            citations: answer.citations,
+            citations,
             matched: true,
-            provider_used,
+            provider_used: true,
         })
+    }
+
+    /// Full-LLM agent turn: the model may call read tools (up to
+    /// `MAX_TOOL_TURNS`), then either answers or returns one action proposal.
+    /// Writes never happen here — the operator confirms a proposal card and
+    /// the existing gated command executes. Requires Settings → Provider.
+    pub fn agent_act(&mut self, question: &str) -> AppResult<crate::agent_loop::AgentResult> {
+        use crate::agent_loop::{
+            self, AgentEnvelope, AgentResult, CALL_TIMEOUT_SECS, MAX_TOOL_TURNS,
+        };
+        use hragents_agents::provider::LlmClient;
+        let now = hragents_core::time::UtcInstant::now();
+        self.require_session_pub()?;
+        if question.chars().count() > 4_000 {
+            return Err(AppError::Domain(
+                hragents_core::error::DomainError::validation(
+                    "E_ASK_LENGTH",
+                    "a question is limited to 4,000 characters",
+                ),
+            ));
+        }
+        let config = self.stored_provider_config()?.ok_or_else(|| {
+            AppError::Domain(hragents_core::error::DomainError::validation(
+                "E_PROVIDER_NOT_CONFIGURED",
+                "set up Settings → Provider first, then ask",
+            ))
+        })?;
+        let provider_name = config.provider.clone();
+        let model_name = config.model.clone();
+        let (context, mut citations) = self.build_ask_context(question, 10)?;
+        #[cfg(test)]
+        if let Ok(replay) = std::env::var("HRAGENTS_AGENT_REPLAY") {
+            let result: AgentResult = serde_json::from_str(&replay).map_err(|error| {
+                AppError::Domain(hragents_core::error::DomainError::validation(
+                    "E_AGENT_REPLAY",
+                    format!("bad HRAGENTS_AGENT_REPLAY fixture: {error}"),
+                ))
+            })?;
+            match &result {
+                AgentResult::Reply { body, .. } => {
+                    self.persist_ask_turn(
+                        question,
+                        body,
+                        &citations,
+                        Some((&provider_name, &model_name)),
+                        now,
+                    )?;
+                }
+                AgentResult::Proposal { proposal } => {
+                    let message = format!("{} — {}", proposal.title, proposal.summary);
+                    self.persist_ask_turn(
+                        question,
+                        &message,
+                        &citations,
+                        Some((&provider_name, &model_name)),
+                        now,
+                    )?;
+                }
+            }
+            return Ok(result);
+        }
+        let directory = agent_loop::agent_directory(self);
+        let redact_key = self.provider_api_key(&config).unwrap_or_default();
+        let mut transcript = format!(
+            "Company context:\n{context}\n\nDirectory (copy exact IDs):\n{directory}\n\nOperator question: {question}"
+        );
+        let mut tools_used = 0u8;
+        for _ in 0..=MAX_TOOL_TURNS as u8 {
+            let client = self.provider_client(&config)?;
+            let system = agent_loop::AGENT_SYSTEM.to_owned();
+            let user = transcript.clone();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(client.complete(&system, &user));
+            });
+            let reply =
+                match receiver.recv_timeout(std::time::Duration::from_secs(CALL_TIMEOUT_SECS)) {
+                    Ok(Ok(reply)) => reply,
+                    Ok(Err(error)) => {
+                        return Err(AppError::Agent(redact_provider_error(
+                            &error.to_string(),
+                            &redact_key,
+                        )));
+                    }
+                    Err(_) => {
+                        return Err(AppError::Agent(format!(
+                            "the provider did not answer within {CALL_TIMEOUT_SECS} seconds"
+                        )));
+                    }
+                };
+            match agent_loop::parse_envelope(&reply) {
+                AgentEnvelope::Final(text) => {
+                    let body = text.trim().to_owned();
+                    if body.is_empty() {
+                        return Err(AppError::Agent(
+                            "the provider answered with empty text".into(),
+                        ));
+                    }
+                    if tools_used > 0 {
+                        citations.push(PolicyHit {
+                            slug: "local-records".into(),
+                            title: "Local HR records".into(),
+                            excerpt: "Read-only queries over this installation's employees, leave, and approvals.".into(),
+                            score: 1,
+                        });
+                    }
+                    self.persist_ask_turn(
+                        question,
+                        &body,
+                        &citations,
+                        Some((&provider_name, &model_name)),
+                        now,
+                    )?;
+                    return Ok(AgentResult::Reply { body, citations });
+                }
+                AgentEnvelope::Tool { name, args } => {
+                    tools_used += 1;
+                    if tools_used > MAX_TOOL_TURNS as u8 {
+                        transcript
+                            .push_str("\nTool budget spent. Answer now with {\"final\": \"...\"}.");
+                        continue;
+                    }
+                    match agent_loop::execute_read_tool(self, &name, &args) {
+                        Ok(value) => {
+                            let mut text = serde_json::to_string(&value).unwrap_or_default();
+                            if text.chars().count() > 3_000 {
+                                text = text.chars().take(3_000).collect();
+                            }
+                            transcript.push_str(&format!("\nTool {name} result: {text}"));
+                        }
+                        Err(error) => {
+                            transcript.push_str(&format!(
+                                "\nTool {name} failed: {}. Continue with another tool or answer.",
+                                error.code()
+                            ));
+                        }
+                    }
+                }
+                AgentEnvelope::Proposal { proposal } => {
+                    let validated = agent_loop::validate_proposal(
+                        self,
+                        proposal.kind.trim(),
+                        &proposal.title,
+                        &proposal.summary,
+                        &proposal.payload,
+                    )?;
+                    let message = if validated.missing.is_empty() {
+                        format!("{} — {}", validated.title, validated.summary)
+                    } else {
+                        format!(
+                            "{} — {} (still needed: {})",
+                            validated.title,
+                            validated.summary,
+                            validated.missing.join(", ")
+                        )
+                    };
+                    self.persist_ask_turn(
+                        question,
+                        &message,
+                        &citations,
+                        Some((&provider_name, &model_name)),
+                        now,
+                    )?;
+                    return Ok(AgentResult::Proposal {
+                        proposal: validated,
+                    });
+                }
+            }
+        }
+        Err(AppError::Agent(
+            "the agent could not finish; try a smaller question".into(),
+        ))
     }
 
     fn persist_ask_turn(
@@ -863,26 +1119,66 @@ impl AppService {
         }))
     }
 
-    /// Change or clear the provider. A provider change can export candidate
-    /// text, so it requires a fresh password reauthentication and records the
-    /// actor. `None` is the offline state.
+    /// Change or clear the provider. Gate: active session + explicit consent
+    /// checkbox + audit (the old password field is gone per operator request;
+    /// the key itself is DPAPI-sealed and never stored in settings or audit).
+    /// `None` is the offline state.
     pub fn set_provider_config(
         &mut self,
-        config: Option<hragents_agents::provider::ProviderConfig>,
-        password: &str,
+        request: Option<SetProviderRequest>,
     ) -> AppResult<Option<ProviderConfigView>> {
-        self.reauth(password)?;
+        self.require_active_pub()?;
         let now = hragents_core::time::UtcInstant::now();
         let operator_id = self.require_active_pub()?.operator_id.to_string();
         let actor = self.require_active_pub()?.actor();
-        match config {
-            Some(config) => {
+        match request {
+            Some(request) => {
+                if !request.consent {
+                    return Err(AppError::Domain(
+                        hragents_core::error::DomainError::validation(
+                            "E_PROVIDER_CONSENT",
+                            "tick the data-leaves-device consent box to save a provider",
+                        ),
+                    ));
+                }
+                if request.model.trim().is_empty() {
+                    return Err(AppError::Domain(
+                        hragents_core::error::DomainError::validation(
+                            "E_PROVIDER_CONFIG",
+                            "pick a model before saving",
+                        ),
+                    ));
+                }
+                let config = hragents_agents::provider::ProviderConfig {
+                    provider: request.provider.clone(),
+                    base_url: request.base_url.clone(),
+                    model: request.model.clone(),
+                    api_key_env: "HRAGENTS_PROVIDER_KEY".into(),
+                };
                 config.validate().map_err(|error| {
                     AppError::Domain(hragents_core::error::DomainError::validation(
                         "E_PROVIDER_CONFIG",
                         error.to_string(),
                     ))
                 })?;
+                if let Some(key) = request
+                    .api_key
+                    .as_deref()
+                    .filter(|key| !key.trim().is_empty())
+                {
+                    self.persist_provider_key(key.trim())?;
+                }
+                let has_key = self
+                    .provider_api_key(&config)
+                    .is_some_and(|key| !key.trim().is_empty());
+                if !has_key {
+                    return Err(AppError::Domain(
+                        hragents_core::error::DomainError::validation(
+                            "E_PROVIDER_KEY",
+                            "paste an API key first",
+                        ),
+                    ));
+                }
                 let view = ProviderConfigView {
                     provider: config.provider.clone(),
                     base_url: config.base_url.clone(),
@@ -890,6 +1186,7 @@ impl AppService {
                     api_key_env: config.api_key_env.clone(),
                     updated_at: now,
                     updated_by: operator_id,
+                    has_key: true,
                 };
                 let stored = serde_json::to_value(&view).map_err(|error| {
                     AppError::Domain(hragents_core::error::DomainError::validation(
@@ -917,6 +1214,7 @@ impl AppService {
                 Ok(Some(view))
             }
             None => {
+                self.clear_provider_key();
                 self.store_mut().transact(|tx| {
                     tx.set_setting("provider.config", &serde_json::Value::Null, now)?;
                     tx.set_setting("provider.last_check", &serde_json::Value::Null, now)?;
@@ -933,6 +1231,91 @@ impl AppService {
                 Ok(None)
             }
         }
+    }
+
+    pub fn provider_presets(&self) -> AppResult<Vec<hragents_agents::provider::ProviderPreset>> {
+        self.require_session_pub()?;
+        Ok(hragents_agents::provider::provider_presets())
+    }
+
+    /// Live model listing for Settings step 2. Takes the pasted key directly
+    /// so models appear before anything is saved; nothing is stored or
+    /// audited with the key, and errors are redacted.
+    pub fn list_provider_models(
+        &mut self,
+        provider: &str,
+        api_key: &str,
+        base_url: Option<String>,
+    ) -> AppResult<Vec<String>> {
+        self.require_active_pub()?;
+        let clean_provider = provider.trim();
+        let valid = [
+            "openai",
+            "anthropic",
+            "gemini",
+            "opencode_go",
+            "openai_compatible",
+        ];
+        if !valid.contains(&clean_provider) {
+            return Err(AppError::Domain(
+                hragents_core::error::DomainError::validation(
+                    "E_PROVIDER_CONFIG",
+                    format!("unknown provider {clean_provider:?}"),
+                ),
+            ));
+        }
+        if clean_provider == "openai_compatible" {
+            let Some(base) = base_url.as_deref() else {
+                return Err(AppError::Domain(
+                    hragents_core::error::DomainError::validation(
+                        "E_PROVIDER_CONFIG",
+                        "custom gateways need a base URL",
+                    ),
+                ));
+            };
+            let probe = hragents_agents::provider::ProviderConfig {
+                provider: clean_provider.into(),
+                base_url: Some(base.into()),
+                model: "probe".into(),
+                api_key_env: "HRAGENTS_PROVIDER_KEY".into(),
+            };
+            probe.validate().map_err(|error| {
+                AppError::Domain(hragents_core::error::DomainError::validation(
+                    "E_PROVIDER_CONFIG",
+                    error.to_string(),
+                ))
+            })?;
+        }
+        // Empty key reuses the saved sealed key when the provider matches, so
+        // refreshing the model list never asks for the key twice.
+        let key: String = if api_key.trim().is_empty() {
+            let stored = self.stored_provider_config()?.ok_or_else(|| {
+                AppError::Domain(hragents_core::error::DomainError::validation(
+                    "E_PROVIDER_KEY",
+                    "paste an API key first",
+                ))
+            })?;
+            if stored.provider != clean_provider || stored.base_url != base_url {
+                return Err(AppError::Domain(
+                    hragents_core::error::DomainError::validation(
+                        "E_PROVIDER_KEY",
+                        "paste an API key first",
+                    ),
+                ));
+            }
+            self.provider_api_key(&stored)
+                .filter(|key| !key.trim().is_empty())
+                .ok_or_else(|| {
+                    AppError::Domain(hragents_core::error::DomainError::validation(
+                        "E_PROVIDER_KEY",
+                        "paste an API key first",
+                    ))
+                })?
+        } else {
+            api_key.trim().to_owned()
+        };
+        hragents_agents::provider::fetch_models(clean_provider, key.trim(), base_url.as_deref())
+            .map_err(|error| AppError::Agent(error.to_string()))
     }
 
     pub fn provider_last_check(&self) -> AppResult<Option<ProviderCheckView>> {
@@ -956,16 +1339,16 @@ impl AppService {
         })?;
         let now = hragents_core::time::UtcInstant::now();
         let started = std::time::Instant::now();
-        let (ok, code, message) = match config.api_key() {
-            Err(error) => (
+        let (ok, code, message) = match self.provider_api_key(&config) {
+            None => (
                 false,
                 "E_PROVIDER_KEY".into(),
-                redact_provider_error(&error.to_string(), ""),
+                "paste an API key in Settings → Provider first".to_owned(),
             ),
-            Ok(key) => {
-                let client = hragents_agents::provider::RigLlmClient::new(config.clone()).map_err(
-                    |error| AppError::Agent(format!("provider configuration failed: {error}")),
-                )?;
+            Some(key) => {
+                let client = self.provider_client(&config).map_err(|error| {
+                    AppError::Agent(format!("provider configuration failed: {error}"))
+                })?;
                 let (sender, receiver) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     use hragents_agents::provider::LlmClient;

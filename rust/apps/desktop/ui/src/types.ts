@@ -1025,6 +1025,18 @@ export interface AskTurn {
   answered_at: string;
 }
 
+export interface AgentProposalView {
+  kind: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  missing: string[];
+}
+
+export type AgentResult =
+  | { type: "reply"; body: string; citations: PolicyHit[] }
+  | { type: "proposal"; proposal: AgentProposalView };
+
 export interface ProviderConfigView {
   provider: string;
   base_url: string | null;
@@ -1032,6 +1044,26 @@ export interface ProviderConfigView {
   api_key_env: string;
   updated_at: string;
   updated_by: string;
+  has_key?: boolean;
+}
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  description: string;
+  provider: string;
+  base_url: string | null;
+  default_model: string;
+  fallback_models: string[];
+  key_hint: string;
+}
+
+export interface SetProviderRequest {
+  provider: string;
+  model: string;
+  base_url: string | null;
+  api_key: string | null;
+  consent: boolean;
 }
 
 export type LoanStatus = "active" | "closed";

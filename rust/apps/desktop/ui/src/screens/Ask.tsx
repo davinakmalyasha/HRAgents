@@ -1,31 +1,27 @@
 import { useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, BookOpen, CornerDownLeft, MessageSquare, Sparkles } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowRight, BookOpen, CornerDownLeft, MessageSquare } from "lucide-react";
 import { command } from "../api";
-import type { AskResponse, AskTurn, PolicyDocument } from "../types";
+import type { AskTurn, PolicyDocument } from "../types";
 import type { Surface as NavSurface } from "../nav";
 import { ErrorBox, Field } from "../components/ui";
+import { ProposalCard } from "../components/ProposalCard";
+import { useAgent } from "../components/useAgent";
 import { useT } from "../i18n";
 import type { StringKey } from "../i18n";
-
-interface Message {
-  role: "operator" | "assistant";
-  body: string;
-  citation?: string;
-  providerUsed?: boolean;
-}
 
 const SUGGESTIONS: { prompt: string; labelKey: StringKey }[] = [
   { prompt: "What is our headcount?", labelKey: "ask_suggestion_headcount" },
   { prompt: "Who is on leave today?", labelKey: "ask_suggestion_leave" },
-  { prompt: "What is the probation period for a new hire?", labelKey: "ask_suggestion_probation" },
-  { prompt: "Can we reject a candidate above the merit floor?", labelKey: "ask_suggestion_reject" },
+  { prompt: "Record 3 days of annual leave for Ayu Lestari starting next Monday", labelKey: "ask_suggestion_record_leave" },
+  { prompt: "Is payroll ready?", labelKey: "ask_suggestion_payroll" },
   { prompt: "What happens when consent is withdrawn?", labelKey: "ask_suggestion_consent" },
 ];
 
 export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void }) {
   const t = useT();
-  const queryClient = useQueryClient();
+  const agent = useAgent();
+  const scrollRef = useRef<HTMLDivElement>(null);
   const history = useQuery({
     queryKey: ["ask-history"],
     queryFn: () => command<AskTurn[]>("ask_history"),
@@ -34,55 +30,9 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
     queryKey: ["ask-retention"],
     queryFn: () => command<number | null>("setting_get", { key: "ask.retention_days" }),
   });
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: "assistant",
-      body: t("ask_intro"),
-      citation: t("ask_citation_default"),
-    },
-  ]);
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  void onNavigate;
 
-  async function ask(question: string) {
-    const value = question.trim();
-    if (!value || busy) return;
-    setBusy(true);
-    setError(null);
-    setMessages((current) => [...current, { role: "operator", body: value }]);
-    setInput("");
-    try {
-      const answer = await command<AskResponse>("ask_assistant", { question: value });
-      const citation = answer.citations.length > 0
-        ? answer.citations.map((hit) => hit.title).join(" · ")
-        : t("ask_no_source");
-      setMessages((current) => [
-        ...current,
-        { role: "assistant", body: answer.body, citation, providerUsed: answer.provider_used },
-      ]);
-      await queryClient.invalidateQueries({ queryKey: ["ask-history"] });
-    } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
-    } finally {
-      setBusy(false);
-      requestAnimationFrame(() => scrollRef.current?.scrollTo({ top: 99999, behavior: "smooth" }));
-    }
-  }
-
-  async function clearHistory() {
-    setBusy(true);
-    try {
-      await command("ask_clear");
-      setMessages((current) => current.slice(0, 1));
-      await queryClient.invalidateQueries({ queryKey: ["ask-history"] });
-    } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
-    } finally {
-      setBusy(false);
-    }
+  function scrollDown() {
+    requestAnimationFrame(() => scrollRef.current?.scrollTo({ top: 99999, behavior: "smooth" }));
   }
 
   return (
@@ -102,16 +52,30 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
             <span className="sub">{t("ask_assistant_sub")}</span>
           </div>
           <div className="chat-scroll" ref={scrollRef}>
-            {messages.map((message, index) => (
-              <div key={`${message.role}-${index}`}>
-                <div className={`bubble ${message.role}`}>{message.body}</div>
-                {message.citation ? <div className="citation">{message.citation}</div> : null}
-                {message.providerUsed ? (
-                  <div className="citation"><Sparkles size={11} /> {t("ask_provider_note")}</div>
-                ) : null}
-              </div>
-            ))}
-            {messages.length === 1 ? (
+            <div className="bubble assistant">{t("ask_intro")}</div>
+            {agent.items.map((item) =>
+              item.role === "operator" ? (
+                <div key={item.id} className="bubble operator">{item.body}</div>
+              ) : item.proposal ? (
+                <div key={item.id}>
+                  <ProposalCard
+                    item={item}
+                    confirming={agent.confirming}
+                    onConfirm={(entry) => { void agent.confirm(entry).then(scrollDown); }}
+                    onCancel={(entry) => agent.cancel(entry.id)}
+                  />
+                </div>
+              ) : (
+                <div key={item.id}>
+                  <div className="bubble assistant">{item.body}</div>
+                  {(item.citations ?? []).length > 0 ? (
+                    <div className="citation">{item.citations!.join(" · ")}</div>
+                  ) : null}
+                </div>
+              ),
+            )}
+            {agent.busy ? <div className="small faint">{t("agent_working")}</div> : null}
+            {agent.items.length === 0 ? (
               <div className="grid" style={{ gap: 8 }}>
                 <div className="small faint">{t("ask_try_one")}</div>
                 <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
@@ -120,7 +84,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                       key={suggestion.prompt}
                       className="btn sm"
                       style={{ height: "auto", padding: "7px 10px", whiteSpace: "normal", textAlign: "left" }}
-                      onClick={() => ask(suggestion.prompt)}
+                      onClick={() => { void agent.send(suggestion.prompt).then(scrollDown); }}
                     >
                       {t(suggestion.labelKey)}
                     </button>
@@ -129,24 +93,20 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
               </div>
             ) : null}
           </div>
-          <form
-            className="chat-input"
-            onSubmit={(event) => {
-              event.preventDefault();
-              ask(input);
-            }}
-          >
-            <input
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              placeholder={t("ask_placeholder")}
-              aria-label={t("ask_aria")}
-            />
-            <button className="btn primary" type="submit" disabled={!input.trim() || busy}>
-              {busy ? t("ask_asking") : <>{t("ask_submit")} <CornerDownLeft size={13} /></>}
-            </button>
-          </form>
-          {error ? <ErrorBox>{error}</ErrorBox> : null}
+          <AgentInput
+            onSend={(value) => { void agent.send(value).then(scrollDown); }}
+            busy={agent.busy}
+          />
+          {agent.error ? (
+            <div className="grid" style={{ gap: 8 }}>
+              <ErrorBox>{agent.error}</ErrorBox>
+              {agent.error.includes("E_PROVIDER_NOT_CONFIGURED") || agent.error.includes("Settings") ? (
+                <button className="btn sm" type="button" onClick={() => onNavigate("settings")}>
+                  {t("ask_open_settings")}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </section>
 
         <aside className="grid" style={{ alignContent: "start" }}>
@@ -161,7 +121,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                   key={suggestion.prompt}
                   className="list-row"
                   style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer", borderRadius: 8 }}
-                  onClick={() => ask(suggestion.prompt)}
+                  onClick={() => { void agent.send(suggestion.prompt).then(scrollDown); }}
                 >
                   <span className="grow">
                     <span style={{ fontWeight: 520 }}>{t(suggestion.labelKey)}</span>
@@ -181,9 +141,6 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
               <span className="sub">
                 {t("ask_history_meta", { count: (history.data ?? []).length, days: retention.data ?? 90 })}
               </span>
-              <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={clearHistory} disabled={busy || (history.data ?? []).length === 0}>
-                {t("common_clear")}
-              </button>
             </div>
             {(history.data ?? []).length === 0 ? (
               <div className="card-pad small muted">{t("ask_no_history")}</div>
@@ -193,7 +150,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                   key={`${turn.asked_at}-${index}`}
                   className="list-row"
                   style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer" }}
-                  onClick={() => ask(turn.question)}
+                  onClick={() => { void agent.send(turn.question).then(scrollDown); }}
                 >
                   <span className="grow">
                     <span style={{ fontWeight: 520, display: "block" }}>{turn.question}</span>
@@ -209,14 +166,36 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
   );
 }
 
+export function AgentInput({ onSend, busy }: { onSend: (value: string) => void; busy: boolean }) {
+  const t = useT();
+  return (
+    <form
+      className="chat-input"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        const value = String(data.get("q") ?? "");
+        if (!value.trim() || busy) return;
+        event.currentTarget.reset();
+        onSend(value);
+      }}
+    >
+      <input name="q" placeholder={t("ask_placeholder")} aria-label={t("ask_aria")} autoComplete="off" />
+      <button className="btn primary" type="submit" disabled={busy}>
+        {busy ? t("agent_working") : <>{t("ask_submit")} <CornerDownLeft size={13} /></>}
+      </button>
+    </form>
+  );
+}
+
 function PolicyLibrary() {
   const t = useT();
-  const queryClient = useQueryClient();
   const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
   const docs = useQuery({ queryKey: ["policy-docs"], queryFn: () => command<PolicyDocument[]>("list_policy_documents") });
+  void error;
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -224,7 +203,7 @@ function PolicyLibrary() {
     try {
       await command("save_policy_document", { doc: { slug, title, body, effective_from: null, owner: "HR" } });
       setSlug(""); setTitle(""); setBody("");
-      await queryClient.invalidateQueries({ queryKey: ["policy-docs"] });
+      await docs.refetch();
     } catch (caught) {
       setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
     }
@@ -233,7 +212,7 @@ function PolicyLibrary() {
   async function remove(existing: string) {
     try {
       await command("delete_policy_document", { slug: existing });
-      await queryClient.invalidateQueries({ queryKey: ["policy-docs"] });
+      await docs.refetch();
     } catch (caught) {
       setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
     }

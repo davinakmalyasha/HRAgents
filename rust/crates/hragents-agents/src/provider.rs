@@ -31,30 +31,40 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
+    /// Backend provider ids. Friendly preset ids (`chatgpt`, `claude`,
+    /// `gemini`, `opencode_go`, `custom`) map to these in `provider_presets`.
     pub fn validate(&self) -> Result<(), AgentError> {
         if self.provider != "openai"
+            && self.provider != "anthropic"
+            && self.provider != "gemini"
             && self.provider != "openai_compatible"
             && self.provider != "opencode_go"
         {
             return Err(AgentError::Provider(format!(
-                "unknown provider {:?}; use \"openai\", \"openai_compatible\", or \"opencode_go\"",
+                "unknown provider {:?}; use \"openai\", \"anthropic\", \"gemini\", \"openai_compatible\", or \"opencode_go\"",
                 self.provider
             )));
         }
-        if self.provider == "opencode_go" && self.base_url.is_some() {
-            return Err(AgentError::Provider(
-                "opencode_go owns its routing; base_url must be None".into(),
-            ));
+        if (self.provider == "opencode_go"
+            || self.provider == "openai"
+            || self.provider == "anthropic"
+            || self.provider == "gemini")
+            && self.base_url.is_some()
+        {
+            return Err(AgentError::Provider(format!(
+                "{} owns its routing; base_url must be None (use openai_compatible for custom URLs)",
+                self.provider
+            )));
         }
         if self.model.trim().is_empty() {
             return Err(AgentError::Provider("model must not be empty".into()));
         }
         if !matches!(
             self.api_key_env.as_str(),
-            "OPENCODE_API_KEY" | "OPENAI_API_KEY"
+            "OPENCODE_API_KEY" | "OPENAI_API_KEY" | "HRAGENTS_PROVIDER_KEY"
         ) {
             return Err(AgentError::Provider(
-                "api_key_env must be OPENCODE_API_KEY or OPENAI_API_KEY".into(),
+                "api_key_env must be OPENCODE_API_KEY, OPENAI_API_KEY, or HRAGENTS_PROVIDER_KEY (sealed Settings key)".into(),
             ));
         }
         if let Some(base_url) = self.base_url.as_deref() {
@@ -105,6 +115,225 @@ impl ProviderConfig {
             ))
         })
     }
+}
+
+/// One preset per Settings card. The UI renders these directly so the list
+/// stays modular: adding a provider is one entry here plus its wires below.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderPreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub provider: String,
+    pub base_url: Option<String>,
+    pub default_model: String,
+    pub fallback_models: Vec<String>,
+    pub key_hint: String,
+}
+
+pub fn provider_presets() -> Vec<ProviderPreset> {
+    vec![
+        ProviderPreset {
+            id: "chatgpt".into(),
+            label: "ChatGPT (OpenAI)".into(),
+            description: "OpenAI API: gpt-4o-mini and friends. Paste a sk-… key.".into(),
+            provider: "openai".into(),
+            base_url: None,
+            default_model: "gpt-4o-mini".into(),
+            fallback_models: vec!["gpt-4o-mini".into(), "gpt-4o".into()],
+            key_hint: "sk-… from platform.openai.com".into(),
+        },
+        ProviderPreset {
+            id: "claude".into(),
+            label: "Claude (Anthropic)".into(),
+            description: "Anthropic Messages API. Paste a sk-ant-… key.".into(),
+            provider: "anthropic".into(),
+            base_url: None,
+            default_model: "claude-haiku-4-5".into(),
+            fallback_models: vec![
+                "claude-haiku-4-5".into(),
+                "claude-sonnet-4-6".into(),
+                "claude-opus-4-6".into(),
+            ],
+            key_hint: "sk-ant-… from console.anthropic.com".into(),
+        },
+        ProviderPreset {
+            id: "gemini".into(),
+            label: "Gemini (Google)".into(),
+            description: "Google GenerateContent API. Paste an AIza… key.".into(),
+            provider: "gemini".into(),
+            base_url: None,
+            default_model: "gemini-2.5-flash".into(),
+            fallback_models: vec!["gemini-2.5-flash".into(), "gemini-2.5-pro".into()],
+            key_hint: "AIza… from aistudio.google.com".into(),
+        },
+        ProviderPreset {
+            id: "opencode_go".into(),
+            label: "OpenCode Go".into(),
+            description: "Gateway with catalog routing. Paste your OPENCODE key.".into(),
+            provider: "opencode_go".into(),
+            base_url: None,
+            default_model: "deepseek-v4.1-flash".into(),
+            fallback_models: vec![
+                "deepseek-v4.1-flash".into(),
+                "glm-5.3".into(),
+                "opencode/claude-haiku-5-5".into(),
+            ],
+            key_hint: "OpenCode Go key from the console".into(),
+        },
+        ProviderPreset {
+            id: "custom".into(),
+            label: "Custom (OpenAI-compatible)".into(),
+            description: "Ollama, OpenRouter, or any /v1-compatible gateway.".into(),
+            provider: "openai_compatible".into(),
+            base_url: Some("https://api.example.com/v1".into()),
+            default_model: "custom-model".into(),
+            fallback_models: vec![],
+            key_hint: "Key issued by your gateway".into(),
+        },
+    ]
+}
+
+/// Live model listing. Called from Settings after the key is pasted and from
+/// the explicit Test button only — never from background jobs. Ten-second
+/// cap; errors are redacted so a key can never leak into a message.
+pub fn fetch_models(
+    provider: &str,
+    api_key: &str,
+    base_url: Option<&str>,
+) -> Result<Vec<String>, AgentError> {
+    if api_key.trim().is_empty() {
+        return Err(AgentError::Provider("paste an API key first".into()));
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| AgentError::Provider(format!("runtime failed: {error}")))?;
+    runtime.block_on(async move {
+        use std::time::Duration;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|error| AgentError::Provider(format!("http client: {error}")))?;
+        let redact = |text: &str| {
+            let mut out = text.replace(api_key, "[redacted]");
+            if out.chars().count() > 300 {
+                out = out.chars().take(300).collect();
+            }
+            out
+        };
+        async fn ids_from_openai_shape(
+            response: reqwest::Response,
+            key: &str,
+        ) -> Result<Vec<String>, AgentError> {
+            let status = response.status();
+            let text = response
+                .text()
+                .await
+                .map_err(|error| AgentError::Provider(format!("read model list: {error}")))?;
+            if !status.is_success() {
+                let mut msg = text.replace(key, "[redacted]");
+                if msg.chars().count() > 300 {
+                    msg = msg.chars().take(300).collect();
+                }
+                return Err(AgentError::Provider(format!("list models: {status} {msg}")));
+            }
+            let value: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|error| AgentError::Provider(format!("parse model list: {error}")))?;
+            let mut ids = Vec::new();
+            if let Some(items) = value.get("data").and_then(|v| v.as_array()) {
+                for item in items {
+                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                        ids.push(id.to_owned());
+                    }
+                }
+            }
+            ids.sort();
+            ids.dedup();
+            Ok(ids)
+        }
+        match provider {
+            "openai" => {
+                let response = client
+                    .get("https://api.openai.com/v1/models")
+                    .bearer_auth(api_key)
+                    .send()
+                    .await
+                    .map_err(|error| AgentError::Provider(redact(&error.to_string())))?;
+                ids_from_openai_shape(response, api_key).await
+            }
+            "anthropic" => {
+                let response = client
+                    .get("https://api.anthropic.com/v1/models")
+                    .header("x-api-key", api_key)
+                    .header("anthropic-version", "2023-06-01")
+                    .send()
+                    .await
+                    .map_err(|error| AgentError::Provider(redact(&error.to_string())))?;
+                ids_from_openai_shape(response, api_key).await
+            }
+            "gemini" => {
+                let response = client
+                    .get("https://generativelanguage.googleapis.com/v1beta/models")
+                    .header("x-goog-api-key", api_key)
+                    .send()
+                    .await
+                    .map_err(|error| AgentError::Provider(redact(&error.to_string())))?;
+                let status = response.status();
+                let text = response
+                    .text()
+                    .await
+                    .map_err(|error| AgentError::Provider(format!("read model list: {error}")))?;
+                if !status.is_success() {
+                    return Err(AgentError::Provider(format!(
+                        "list models: {status} {}",
+                        redact(&text)
+                    )));
+                }
+                let value: serde_json::Value = serde_json::from_str(&text)
+                    .map_err(|error| AgentError::Provider(format!("parse model list: {error}")))?;
+                let mut ids = Vec::new();
+                if let Some(items) = value.get("models").and_then(|v| v.as_array()) {
+                    for item in items {
+                        if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                            ids.push(name.strip_prefix("models/").unwrap_or(name).to_owned());
+                        }
+                    }
+                }
+                ids.sort();
+                ids.dedup();
+                Ok(ids)
+            }
+            "opencode_go" => {
+                let response = client
+                    .get("https://opencode.ai/inference/go/v1/models")
+                    .bearer_auth(api_key)
+                    .send()
+                    .await
+                    .map_err(|error| AgentError::Provider(redact(&error.to_string())))?;
+                ids_from_openai_shape(response, api_key).await
+            }
+            "openai_compatible" => {
+                let Some(base) = base_url else {
+                    return Err(AgentError::Provider(
+                        "custom gateways need a base URL".into(),
+                    ));
+                };
+                let url = format!("{}/models", base.trim_end_matches('/'));
+                let parsed = url::Url::parse(&url).map_err(|error| {
+                    AgentError::Provider(format!("base_url is not a valid URL: {error}"))
+                })?;
+                let response = client
+                    .get(parsed)
+                    .bearer_auth(api_key)
+                    .send()
+                    .await
+                    .map_err(|error| AgentError::Provider(redact(&error.to_string())))?;
+                ids_from_openai_shape(response, api_key).await
+            }
+            other => Err(AgentError::Provider(format!("unknown provider {other:?}"))),
+        }
+    })
 }
 
 /// One chat round-trip. Sync so the deterministic pipeline stays sync;
@@ -171,18 +400,42 @@ impl LlmClient for ReplayLlmClient {
 /// Chat-vs-Responses routing and low reasoning effort.
 pub struct RigLlmClient {
     config: ProviderConfig,
+    key_override: Option<String>,
 }
 
 impl RigLlmClient {
     pub fn new(config: ProviderConfig) -> Result<Self, AgentError> {
         config.validate()?;
-        Ok(Self { config })
+        Ok(Self {
+            config,
+            key_override: None,
+        })
+    }
+
+    /// Settings-pasted key (DPAPI-sealed at rest). Takes precedence over the
+    /// environment so the operator never has to edit env vars.
+    pub fn new_with_key(config: ProviderConfig, api_key: String) -> Result<Self, AgentError> {
+        config.validate()?;
+        if api_key.trim().is_empty() {
+            return Err(AgentError::Provider("paste an API key first".into()));
+        }
+        Ok(Self {
+            config,
+            key_override: Some(api_key),
+        })
+    }
+
+    fn resolve_key(&self) -> Result<String, AgentError> {
+        if let Some(key) = self.key_override.clone() {
+            return Ok(key);
+        }
+        self.config.api_key()
     }
 }
 
 impl LlmClient for RigLlmClient {
     fn complete(&self, system: &str, user: &str) -> Result<String, AgentError> {
-        let api_key = self.config.api_key()?;
+        let api_key = self.resolve_key()?;
         let provider = self.config.provider.clone();
         let model = self.config.model.clone();
         let base_url = self.config.base_url.clone();
@@ -194,7 +447,6 @@ impl LlmClient for RigLlmClient {
             .map_err(|error| AgentError::Provider(format!("runtime failed: {error}")))?;
         runtime.block_on(async move {
             use rig::prelude::*;
-            use rig::providers::openai::{OpenAI, OpenAIConfig};
 
             if provider == "opencode_go" {
                 // Rig knows no `reasoning` option mapping for the Go gateway, so
@@ -211,6 +463,29 @@ impl LlmClient for RigLlmClient {
                     .map(|response| response.output())
                     .map_err(|error| AgentError::Provider(error.to_string()));
             }
+            if provider == "anthropic" {
+                let client = rig::providers::anthropic::Anthropic::new(api_key);
+                let agent = AgentBuilder::new(client.completion(&model))
+                    .preamble(&system)
+                    .build();
+                return agent
+                    .prompt(user)
+                    .await
+                    .map(|response| response.output())
+                    .map_err(|error| AgentError::Provider(error.to_string()));
+            }
+            if provider == "gemini" {
+                let client = rig::providers::gemini::Gemini::new(api_key);
+                let agent = AgentBuilder::new(client.completion(&model))
+                    .preamble(&system)
+                    .build();
+                return agent
+                    .prompt(user)
+                    .await
+                    .map(|response| response.output())
+                    .map_err(|error| AgentError::Provider(error.to_string()));
+            }
+            use rig::providers::openai::{OpenAI, OpenAIConfig};
             let client: OpenAI = match base_url {
                 Some(base_url) => {
                     let mut config = OpenAIConfig::new(api_key);
@@ -520,6 +795,78 @@ mod tests {
         };
         assert!(overridden.validate().is_err());
         assert!(RigLlmClient::new(overridden).is_err());
+    }
+
+    #[test]
+    fn native_providers_validate_and_reject_base_url_override() {
+        for provider in ["openai", "anthropic", "gemini", "opencode_go"] {
+            let good = ProviderConfig {
+                provider: provider.into(),
+                base_url: None,
+                model: "m".into(),
+                api_key_env: "HRAGENTS_PROVIDER_KEY".into(),
+            };
+            assert!(good.validate().is_ok(), "{provider}");
+            assert!(RigLlmClient::new(good).is_ok());
+            let bad = ProviderConfig {
+                provider: provider.into(),
+                base_url: Some("https://example.invalid/v1".into()),
+                model: "m".into(),
+                api_key_env: "HRAGENTS_PROVIDER_KEY".into(),
+            };
+            assert!(bad.validate().is_err(), "{provider}");
+        }
+    }
+
+    #[test]
+    fn provider_presets_are_modular_and_each_validates() {
+        let presets = provider_presets();
+        assert!(presets.len() >= 4);
+        let mut ids = presets.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), presets.len());
+        for preset in &presets {
+            let config = ProviderConfig {
+                provider: preset.provider.clone(),
+                base_url: preset.base_url.clone(),
+                model: preset.default_model.clone(),
+                api_key_env: "HRAGENTS_PROVIDER_KEY".into(),
+            };
+            assert!(config.validate().is_ok(), "preset {}", preset.id);
+            assert!(!preset.default_model.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn sealed_key_override_beats_environment() {
+        let config = ProviderConfig {
+            provider: "openai".into(),
+            base_url: None,
+            model: "gpt-4o-mini".into(),
+            api_key_env: "OPENAI_API_KEY".into(),
+        };
+        let client = RigLlmClient::new_with_key(config, "sealed-key".into()).unwrap();
+        assert_eq!(client.resolve_key().unwrap(), "sealed-key");
+        assert!(
+            RigLlmClient::new_with_key(
+                ProviderConfig {
+                    provider: "openai".into(),
+                    base_url: None,
+                    model: "gpt-4o-mini".into(),
+                    api_key_env: "OPENAI_API_KEY".into(),
+                },
+                "   ".into()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn fetch_models_rejects_bad_input_without_network() {
+        assert!(fetch_models("telepathy", "k", None).is_err());
+        assert!(fetch_models("openai", "   ", None).is_err());
+        assert!(fetch_models("openai_compatible", "k", None).is_err());
     }
 
     #[test]

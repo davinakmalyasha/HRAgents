@@ -24,6 +24,7 @@ import type {
   OperatorView,
   ProviderCheckView,
   ProviderConfigView,
+  ProviderPreset,
   RateTable,
   SessionView,
   StatutoryReviewStatus,
@@ -728,11 +729,15 @@ function HolidayCard() {
 function ProviderCard() {
   const t = useT();
   const queryClient = useQueryClient();
-  const [provider, setProvider] = useState("openai_compatible");
-  const [baseUrl, setBaseUrl] = useState("");
+  const [presetId, setPresetId] = useState("opencode_go");
+  const [apiKey, setApiKey] = useState("");
+  const [models, setModels] = useState<string[]>([]);
+  const [fallbackModels, setFallbackModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
-  const [apiKeyEnv, setApiKeyEnv] = useState("OPENAI_API_KEY");
-  const [password, setPassword] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [fetching, setFetching] = useState(false);
+  const [fetched, setFetched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -744,15 +749,76 @@ function ProviderCard() {
     queryKey: ["provider-last-check"],
     queryFn: () => command<ProviderCheckView | null>("provider_last_check"),
   });
+  const presets = useQuery({
+    queryKey: ["provider-presets"],
+    queryFn: () => command<ProviderPreset[]>("provider_presets"),
+  });
 
+  const presetList = presets.data ?? [];
+  const preset = presetList.find((item) => item.id === presetId) ?? presetList[0];
+  const backendProvider = preset?.provider ?? "opencode_go";
+  const isCustom = backendProvider === "openai_compatible";
+  const savedKey = config.data?.has_key ?? false;
+
+  // Adopt the saved configuration once it (and the preset list) arrives.
   useEffect(() => {
     const value = config.data;
-    if (!value) return;
-    setProvider(value.provider);
-    setBaseUrl(value.base_url ?? "");
+    if (!value || presetList.length === 0) return;
+    const match =
+      presetList.find(
+        (item) =>
+          item.provider === value.provider &&
+          (item.provider !== "openai_compatible" || (item.base_url ?? null) === (value.base_url ?? null)),
+      ) ??
+      (value.provider === "openai_compatible"
+        ? presetList.find((item) => item.provider === "openai_compatible")
+        : undefined) ??
+      presetList.find((item) => item.provider === value.provider);
+    if (match) setPresetId(match.id);
     setModel(value.model);
-    setApiKeyEnv(value.api_key_env);
-  }, [config.data]);
+    setBaseUrl(value.base_url ?? "");
+    setConsent(true);
+  }, [config.data, presetList]);
+
+  function pickPreset(id: string) {
+    setPresetId(id);
+    setModels([]);
+    setFallbackModels([]);
+    setFetched(false);
+    setError(null);
+    const next = presetList.find((item) => item.id === id);
+    if (next) {
+      setModel(next.default_model);
+      if (next.provider !== "openai_compatible") setBaseUrl("");
+    }
+  }
+
+  async function fetchModels() {
+    if (!preset) return;
+    setFetching(true);
+    setError(null);
+    try {
+      const list = await command<string[]>("list_provider_models", {
+        provider: backendProvider,
+        api_key: apiKey,
+        base_url: isCustom ? baseUrl || null : null,
+      });
+      setModels(list);
+      setFallbackModels([]);
+      setFetched(true);
+      if (list.length > 0 && !list.includes(model)) setModel(list[0]);
+    } catch (caught) {
+      // Fall back to the curated list so setup never dead-ends offline.
+      const fallbacks = preset.fallback_models ?? [];
+      setModels([]);
+      setFallbackModels(fallbacks);
+      setFetched(true);
+      if (fallbacks.length > 0 && !fallbacks.includes(model)) setModel(fallbacks[0]);
+      setError(message(caught));
+    } finally {
+      setFetching(false);
+    }
+  }
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -760,15 +826,15 @@ function ProviderCard() {
     setError(null);
     try {
       await command("set_provider_config", {
-        config: {
-          provider,
-          base_url: provider === "opencode_go" ? null : baseUrl || null,
+        request: {
+          provider: backendProvider,
           model,
-          api_key_env: apiKeyEnv,
+          base_url: isCustom ? baseUrl || null : null,
+          api_key: apiKey || null,
+          consent,
         },
-        password,
       });
-      setPassword("");
+      setApiKey("");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["provider-config"] }),
         queryClient.invalidateQueries({ queryKey: ["provider-last-check"] }),
@@ -781,11 +847,14 @@ function ProviderCard() {
   }
 
   async function clearProvider() {
+    if (!window.confirm(t("settings_disable_provider"))) return;
     setBusy(true);
     setError(null);
     try {
-      await command("set_provider_config", { config: null, password });
-      setPassword("");
+      await command("set_provider_config", { request: null });
+      setApiKey("");
+      setModels([]);
+      setFetched(false);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["provider-config"] }),
         queryClient.invalidateQueries({ queryKey: ["provider-last-check"] }),
@@ -810,6 +879,9 @@ function ProviderCard() {
     }
   }
 
+  const modelOptions = models.length > 0 ? models : fallbackModels;
+  const canSave = Boolean(preset) && Boolean(model) && consent && (apiKey.trim() !== "" || savedKey);
+
   return (
     <section className="card">
       <div className="card-head">
@@ -821,7 +893,7 @@ function ProviderCard() {
         <div className="small muted">
           {t("settings_provider_current", {
             value: config.data
-              ? `${config.data.provider} · ${config.data.model} · ${config.data.api_key_env}`
+              ? `${config.data.provider} · ${config.data.model}`
               : t("settings_provider_offline"),
           })}
         </div>
@@ -836,52 +908,108 @@ function ProviderCard() {
             {t("settings_checked", { date: formatDateTime(lastCheck.data.checked_at), ms: lastCheck.data.latency_ms, message: lastCheck.data.message })}
           </div>
         ) : null}
-        <form onSubmit={save} className="grid" style={{ gap: 10 }}>
-          <Field label={t("settings_provider_label")}>
-            <select value={provider} onChange={(event) => setProvider(event.target.value)}>
-              <option value="openai_compatible">openai_compatible</option>
-              <option value="openai">openai</option>
-              <option value="opencode_go">opencode_go</option>
-            </select>
-          </Field>
-          <Field label={t("settings_base_url")} hint={t("settings_base_url_hint")}>
-            <input
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-              placeholder="https://api.example.com/v1"
-              disabled={provider === "opencode_go"}
-            />
-          </Field>
-          <Field label={t("settings_model")}>
-            <input value={model} onChange={(event) => setModel(event.target.value)} placeholder={t("settings_model_placeholder")} required />
-          </Field>
-          <Field label={t("settings_key_env")}>
-            <select value={apiKeyEnv} onChange={(event) => setApiKeyEnv(event.target.value)}>
-              <option value="OPENAI_API_KEY">OPENAI_API_KEY</option>
-              <option value="OPENCODE_API_KEY">OPENCODE_API_KEY</option>
-            </select>
-          </Field>
-          <Field label={t("settings_current_password")} hint={t("settings_current_password_hint")}>
-            <PasswordField value={password} onChange={setPassword} />
-          </Field>
-          {error ? <ErrorBox>{error}</ErrorBox> : null}
-          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-            <button className="btn sm" type="submit" disabled={busy || !model || !password}>
-              {t("settings_save_provider")}
-            </button>
-            <button className="btn ghost sm" type="button" onClick={testConnection} disabled={testing || !config.data}>
-              {testing ? t("settings_testing") : t("settings_test_connection")}
-            </button>
+
+        <div className="small" style={{ fontWeight: 620 }}>{t("settings_provider_step1")}</div>
+        <div className="grid" style={{ gap: 8 }}>
+          {presetList.map((item) => (
             <button
-              className="btn ghost sm"
+              key={item.id}
               type="button"
-              onClick={clearProvider}
-              disabled={busy || !config.data || !password}
+              className="list-row"
+              style={{
+                width: "100%",
+                textAlign: "left",
+                cursor: "pointer",
+                borderRadius: 8,
+                border: item.id === preset?.id ? "1px solid var(--accent-ink)" : undefined,
+                background: item.id === preset?.id ? "var(--row-hover)" : "transparent",
+              }}
+              onClick={() => pickPreset(item.id)}
+              aria-pressed={item.id === preset?.id}
             >
-              {t("settings_disable_provider")}
+              <span className="grow">
+                <span style={{ fontWeight: 600, display: "block" }}>{item.label}</span>
+                <span className="small faint">{item.description}</span>
+              </span>
             </button>
-          </div>
-        </form>
+          ))}
+        </div>
+
+        {preset ? (
+          <form onSubmit={save} className="grid" style={{ gap: 10 }}>
+            <div className="small" style={{ fontWeight: 620 }}>{t("settings_provider_step2")}</div>
+            {isCustom ? (
+              <Field label={t("settings_base_url")} hint={t("settings_base_url_hint")}>
+                <input
+                  value={baseUrl}
+                  onChange={(event) => { setBaseUrl(event.target.value); setFetched(false); }}
+                  placeholder="https://api.example.com/v1"
+                />
+              </Field>
+            ) : null}
+            <Field label={t("settings_api_key")} hint={savedKey ? t("settings_api_key_saved") : t("settings_api_key_hint")}>
+              <PasswordField
+                value={apiKey}
+                onChange={(value) => { setApiKey(value); setFetched(false); }}
+                placeholder={preset.key_hint}
+              />
+            </Field>
+            <label className="row small" style={{ gap: 8, alignItems: "flex-start", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={consent}
+                onChange={(event) => setConsent(event.target.checked)}
+                style={{ marginTop: 3 }}
+              />
+              <span>{t("settings_consent")}</span>
+            </label>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <button
+                className="btn ghost sm"
+                type="button"
+                onClick={fetchModels}
+                disabled={fetching || (!apiKey.trim() && !savedKey) || (isCustom && !baseUrl.trim())}
+              >
+                {fetching ? t("settings_fetching") : t("settings_fetch_models")}
+              </button>
+              {fetched && modelOptions.length === 0 ? (
+                <span className="small faint">{t("settings_fetch_hint")}</span>
+              ) : null}
+            </div>
+            {modelOptions.length > 0 ? (
+              <Field label={t("settings_model_live")}>
+                <select value={model} onChange={(event) => setModel(event.target.value)}>
+                  {modelOptions.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </Field>
+            ) : (
+              <Field label={t("settings_model")} hint={fetched ? t("settings_fetch_hint") : undefined}>
+                <input
+                  value={model}
+                  onChange={(event) => setModel(event.target.value)}
+                  placeholder={preset.default_model}
+                  required
+                />
+              </Field>
+            )}
+            {error ? <ErrorBox>{error}</ErrorBox> : null}
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <button className="btn sm" type="submit" disabled={busy || !canSave}>
+                {t("settings_save_provider")}
+              </button>
+              <button className="btn ghost sm" type="button" onClick={testConnection} disabled={testing || !config.data}>
+                {testing ? t("settings_testing") : t("settings_test_connection")}
+              </button>
+              {config.data ? (
+                <button className="btn ghost sm" type="button" onClick={clearProvider} disabled={busy}>
+                  {t("settings_disable_provider")}
+                </button>
+              ) : null}
+            </div>
+          </form>
+        ) : null}
       </div>
     </section>
   );

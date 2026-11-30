@@ -2778,40 +2778,105 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
           { code: "nothing_else", params: {}, text: "Nothing else needs attention." },
         ],
       } as T;
-    case "ask_assistant": {
+    case "agent_act": {
       requireSession();
+      if (!state.provider) {
+        throw { code: "E_PROVIDER_NOT_CONFIGURED", message: "set up Settings → Provider first, then ask" };
+      }
       const q = String(args.question ?? "").toLowerCase();
-      const pick = (words: string[], body: string, citation: string) =>
-        words.some((w) => q.includes(w)) ? { body, citation } : null;
-      const answer = pick(
-        ["probation", "contract"],
-        "The standard probation period is three months, with one extension of up to three months only in writing.",
-        "Probation and fixed-term contracts",
-      ) ?? pick(
-        ["leave", "annual", "balance"],
-        "Employees receive 12 days of annual leave per year. Leave is recorded by HR on the person's behalf.",
-        "Annual leave policy",
-      ) ?? pick(
-        ["reject", "merit"],
-        "A rejection at or above the merit floor is a gated decision: an authenticated HR operator, a reason of at least 10 characters, and a fresh password.",
-        "Hiring policy: gated rejection",
-      ) ?? pick(
-        ["payroll", "sign-off", "signoff", "tax"],
-        "Payroll needs seven verified statutory tables, a complete profile for each employee, and no blocking anomalies. Sign-off freezes the run.",
-        "Payroll runbook: pre-flight and sign-off",
-      ) ?? pick(
-        ["consent", "erase", "withdraw"],
-        "Withdrawing consent stops processing immediately. Erasure is a separate gated action; audit rows and statutory payroll records survive.",
-        "Data governance: consent and erasure",
-      );
-      if (!answer) {
-        return { body: "I could not find a policy source for that question. I will not guess.", citations: [], matched: false, provider_used: false } as T;
+      const has = (...words: string[]) => words.some((w) => q.includes(w));
+      const ayu = state.employees[0];
+      if (has("leave", "cuti") && has("record", "catat", "request", "minta", "apply", "ajuan", "days", "hari")) {
+        return {
+          type: "proposal",
+          proposal: {
+            kind: "record_leave",
+            title: "Record leave",
+            summary: `Annual leave for ${ayu.full_name}, Dec 7–9.`,
+            payload: {
+              employee_id: ayu.id,
+              employee_name: ayu.full_name,
+              leave_type_id: leaveTypeId,
+              leave_type_name: "Annual leave",
+              start_date: "2026-12-07",
+              end_date: "2026-12-09",
+              days_x2: 6,
+              reason: "Family matter",
+              half_day_start: false,
+              half_day_end: false,
+            },
+            missing: [],
+          },
+        } as T;
+      }
+      if (has("check", "hadir", "masuk", "checkin", "check-in")) {
+        return {
+          type: "proposal",
+          proposal: {
+            kind: "record_checkin",
+            title: "Record check-in",
+            summary: `Manual check-in for ${ayu.full_name}.`,
+            payload: {
+              employee_id: ayu.id,
+              employee_name: ayu.full_name,
+              date: "2026-12-01",
+              in_minute: 480,
+              out_minute: 1020,
+              note: "",
+            },
+            missing: [],
+          },
+        } as T;
+      }
+      if (has("job", "loker", "role", "lowongan", "position", "open")) {
+        return {
+          type: "proposal",
+          proposal: {
+            kind: "create_job",
+            title: "Create job",
+            summary: "Open a new Backend Engineer role in Product.",
+            payload: { title: "Backend Engineer", org_unit: "Product" },
+            missing: [],
+          },
+        } as T;
+      }
+      if (has("advance", "move", "stage", "tahap", "interview")) {
+        const app = state.applications[0];
+        const candidate = state.candidates.find((c) => c.id === app.candidate_id);
+        return {
+          type: "proposal",
+          proposal: {
+            kind: "advance_application",
+            title: "Move application",
+            summary: `Move ${candidate?.full_name ?? "candidate"} to interview.`,
+            payload: {
+              application_id: app.id,
+              candidate_name: candidate?.full_name ?? "",
+              from_stage: app.stage,
+              to_stage: "interview",
+            },
+            missing: [],
+          },
+        } as T;
       }
       return {
-        body: answer.body,
-        citations: [{ slug: "preview", title: answer.citation, excerpt: answer.body, score: 6 }],
+        type: "reply",
+        body: `Preview agent reply: ${String(args.question ?? "").slice(0, 140)}`,
+        citations: [],
+      } as T;
+    }
+    case "ask_assistant": {
+      requireSession();
+      if (!state.provider) {
+        throw { code: "E_PROVIDER_NOT_CONFIGURED", message: "set up Settings → Provider first, then ask" };
+      }
+      const q = String(args.question ?? "");
+      const body = `Preview reply from ${(state.provider as { model: string }).model}: ${q.slice(0, 120)} — connect a live provider in the desktop app for full answers.`;
+      return {
+        body,
+        citations: [{ slug: "preview", title: "Preview fixture", excerpt: body.slice(0, 80), score: 1 }],
         matched: true,
-        provider_used: false,
+        provider_used: true,
       } as T;
     }
     case "ask_history":
@@ -2837,27 +2902,60 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         checked_at: now(),
       };
       return state.providerCheck as T;
+    case "provider_presets":
+      requireSession();
+      return [
+        { id: "chatgpt", label: "ChatGPT (OpenAI)", description: "OpenAI API.", provider: "openai", base_url: null, default_model: "gpt-4o-mini", fallback_models: ["gpt-4o-mini", "gpt-4o"], key_hint: "sk-…" },
+        { id: "claude", label: "Claude (Anthropic)", description: "Anthropic Messages API.", provider: "anthropic", base_url: null, default_model: "claude-haiku-4-5", fallback_models: ["claude-haiku-4-5", "claude-sonnet-4-6"], key_hint: "sk-ant-…" },
+        { id: "gemini", label: "Gemini (Google)", description: "Google GenerateContent API.", provider: "gemini", base_url: null, default_model: "gemini-2.5-flash", fallback_models: ["gemini-2.5-flash", "gemini-2.5-pro"], key_hint: "AIza…" },
+        { id: "opencode_go", label: "OpenCode Go", description: "Gateway with catalog routing.", provider: "opencode_go", base_url: null, default_model: "deepseek-v4.1-flash", fallback_models: ["deepseek-v4.1-flash", "glm-5.3"], key_hint: "OpenCode Go key" },
+        { id: "custom", label: "Custom (OpenAI-compatible)", description: "Ollama, OpenRouter, or any /v1-compatible gateway.", provider: "openai_compatible", base_url: "https://api.example.com/v1", default_model: "custom-model", fallback_models: [], key_hint: "Key issued by your gateway" },
+      ] as T;
+    case "list_provider_models": {
+      requireSession();
+      const key = String(args.api_key ?? "");
+      if (!key && !(state.provider && (state.provider as { has_key?: boolean }).has_key)) {
+        throw { code: "E_PROVIDER_KEY", message: "paste an API key first" };
+      }
+      const provider = String(args.provider ?? "openai");
+      const curated: Record<string, string[]> = {
+        openai: ["gpt-4o-mini", "gpt-4o"],
+        anthropic: ["claude-haiku-4-5", "claude-sonnet-4-6"],
+        gemini: ["gemini-2.5-flash", "gemini-2.5-pro"],
+        opencode_go: ["deepseek-v4.1-flash", "glm-5.3"],
+        openai_compatible: [],
+      };
+      return (curated[provider] ?? []) as T;
+    }
     case "set_provider_config": {
       requireSession();
-      const config = args.config as {
+      const request = args.request as {
         provider: string;
         base_url: string | null;
         model: string;
-        api_key_env: string;
+        api_key: string | null;
+        consent: boolean;
       } | null;
-      if (config === null) {
+      if (request === null) {
         state.provider = null;
         state.providerCheck = null;
         return null as T;
       }
-      if (!["openai", "openai_compatible", "opencode_go"].includes(String(config.provider))) {
+      if (!request.consent) throw { code: "E_PROVIDER_CONSENT", message: "tick the consent box" };
+      if (!["openai", "anthropic", "gemini", "openai_compatible", "opencode_go"].includes(String(request.provider))) {
         throw { code: "E_PROVIDER_CONFIG", message: "unknown provider" };
       }
+      if (!request.model) throw { code: "E_PROVIDER_CONFIG", message: "pick a model" };
+      const already = state.provider as { has_key?: boolean } | null;
+      if (!request.api_key && !(already && already.has_key)) {
+        throw { code: "E_PROVIDER_KEY", message: "paste an API key first" };
+      }
       state.provider = {
-        provider: config.provider,
-        base_url: config.base_url ?? null,
-        model: config.model,
-        api_key_env: config.api_key_env,
+        provider: request.provider,
+        base_url: request.base_url ?? null,
+        model: request.model,
+        api_key_env: "HRAGENTS_PROVIDER_KEY",
+        has_key: true,
         updated_at: now(),
         updated_by: "mock-operator",
       };

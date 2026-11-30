@@ -15,5 +15,6 @@ pdf-extract = "0.12"
 zip = "9"
 quick-xml = "0.42"
 rig = "0.46"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["rt", "macros"] }
 url = "2"

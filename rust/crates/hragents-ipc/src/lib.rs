@@ -36,6 +36,7 @@ use hragents_core::time::{BusinessDate, UtcInstant};
 use hragents_store::{Store, StoreError, StoreTx, document_crypto};
 
 pub mod agent_helpers;
+pub mod agent_loop;
 mod attendance_reports;
 pub mod backup_set;
 mod batch_stream;
@@ -723,6 +724,7 @@ pub struct AppService {
     auth: AuthService,
     session: Option<Session>,
     operator: Option<Operator>,
+    provider_key_memory: Option<String>,
 }
 
 /// Open the desktop database with SQLCipher, migrating a legacy plaintext
@@ -873,6 +875,7 @@ impl AppService {
             auth: AuthService::default(),
             session: None,
             operator: None,
+            provider_key_memory: None,
         })
     }
 
@@ -892,6 +895,7 @@ impl AppService {
             auth: AuthService::default(),
             session: None,
             operator: None,
+            provider_key_memory: None,
         })
     }
 
@@ -8902,37 +8906,49 @@ mod tests {
 
     #[test]
     fn provider_config_is_validated_and_audited() {
+        use crate::agent_helpers::SetProviderRequest;
         let mut service = service();
-        let password = "correct horse battery staple";
-        let bad = hragents_agents::provider::ProviderConfig {
+        let bad = SetProviderRequest {
             provider: "unknown".into(),
             base_url: None,
             model: "x".into(),
-            api_key_env: "OPENCODE_API_KEY".into(),
+            api_key: Some("k".into()),
+            consent: true,
         };
-        assert!(service.set_provider_config(Some(bad), password).is_err());
-        let spoofed = hragents_agents::provider::ProviderConfig {
+        assert!(service.set_provider_config(Some(bad)).is_err());
+        // Consent is the explicit gate that replaced the password field.
+        let no_consent = SetProviderRequest {
+            provider: "openai".into(),
+            base_url: None,
+            model: "gpt-4o-mini".into(),
+            api_key: Some("k".into()),
+            consent: false,
+        };
+        assert_eq!(
+            service
+                .set_provider_config(Some(no_consent))
+                .unwrap_err()
+                .code(),
+            "E_PROVIDER_CONSENT"
+        );
+        let spoofed = SetProviderRequest {
             provider: "openai_compatible".into(),
             base_url: Some("http://127.0.0.1.evil.example/v1".into()),
             model: "test-model".into(),
-            api_key_env: "OPENAI_API_KEY".into(),
+            api_key: Some("k".into()),
+            consent: true,
         };
-        assert!(
-            service
-                .set_provider_config(Some(spoofed), password)
-                .is_err()
-        );
-        let good = hragents_agents::provider::ProviderConfig {
+        assert!(service.set_provider_config(Some(spoofed)).is_err());
+        let good = SetProviderRequest {
             provider: "openai_compatible".into(),
             base_url: Some("https://api.example.com/v1".into()),
             model: "test-model".into(),
-            api_key_env: "OPENAI_API_KEY".into(),
+            api_key: Some("test-key".into()),
+            consent: true,
         };
-        let view = service
-            .set_provider_config(Some(good), password)
-            .unwrap()
-            .unwrap();
+        let view = service.set_provider_config(Some(good)).unwrap().unwrap();
         assert_eq!(view.provider, "openai_compatible");
+        assert!(view.has_key);
         assert!(service.provider_config().unwrap().is_some());
         assert!(
             service
@@ -8941,12 +8957,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "provider.configured")
         );
-        assert!(
-            service
-                .set_provider_config(None, password)
-                .unwrap()
-                .is_none()
-        );
+        assert!(service.set_provider_config(None).unwrap().is_none());
         assert!(service.provider_config().unwrap().is_none());
         assert!(
             service
@@ -8958,6 +8969,37 @@ mod tests {
         assert_eq!(
             service.test_provider_connection().unwrap_err().code(),
             "E_PROVIDER_NOT_CONFIGURED"
+        );
+    }
+
+    #[test]
+    fn provider_presets_are_modular_and_live_list_validates_offline() {
+        let mut service = service();
+        let presets = service.provider_presets().unwrap();
+        assert!(presets.len() >= 4);
+        for preset in &presets {
+            let probe = hragents_agents::provider::ProviderConfig {
+                provider: preset.provider.clone(),
+                base_url: preset.base_url.clone(),
+                model: preset.default_model.clone(),
+                api_key_env: "HRAGENTS_PROVIDER_KEY".into(),
+            };
+            assert!(probe.validate().is_ok(), "preset {}", preset.id);
+        }
+        // No network in this test: empty key and unknown provider fail before dialing.
+        assert_eq!(
+            service
+                .list_provider_models("openai", "", None)
+                .unwrap_err()
+                .code(),
+            "E_PROVIDER_KEY"
+        );
+        assert_eq!(
+            service
+                .list_provider_models("telepathy", "k", None)
+                .unwrap_err()
+                .code(),
+            "E_PROVIDER_CONFIG"
         );
     }
 
@@ -9009,21 +9051,33 @@ mod tests {
     }
 
     #[test]
-    fn ask_history_persists_and_clears() {
+    fn ask_requires_a_provider_then_persists_and_clears() {
+        use crate::agent_helpers::SetProviderRequest;
         let mut service = service();
+        // Pure live LLM now: without Settings → Provider it fails cleanly.
+        assert_eq!(
+            service
+                .ask_assistant("How many days of annual leave?")
+                .unwrap_err()
+                .code(),
+            "E_PROVIDER_NOT_CONFIGURED"
+        );
         service
-            .save_policy_document(hragents_core::policy::PolicyDocument {
-                slug: "leave-test".into(),
-                title: "Leave".into(),
-                body: "Employees receive 12 days of annual leave per year.".into(),
-                effective_from: None,
-                owner: None,
-            })
+            .set_provider_config(Some(SetProviderRequest {
+                provider: "openai".into(),
+                base_url: None,
+                model: "gpt-4o-mini".into(),
+                api_key: Some("test-key".into()),
+                consent: true,
+            }))
             .unwrap();
+        unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "Twelve days.") };
         let answer = service
             .ask_assistant("How many days of annual leave?")
             .unwrap();
+        unsafe { std::env::remove_var("HRAGENTS_ASK_REPLAY") };
         assert!(answer.matched);
+        assert!(answer.provider_used);
         let history = service.ask_history().unwrap();
         assert_eq!(history.len(), 1);
         assert!(history[0].question.contains("annual leave"));
@@ -9033,10 +9087,22 @@ mod tests {
 
     #[test]
     fn ask_retention_purges_old_turns_and_audits_it() {
+        use crate::agent_helpers::SetProviderRequest;
         let mut service = service();
+        service
+            .set_provider_config(Some(SetProviderRequest {
+                provider: "openai".into(),
+                base_url: None,
+                model: "gpt-4o-mini".into(),
+                api_key: Some("test-key".into()),
+                consent: true,
+            }))
+            .unwrap();
+        unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "Twelve days.") };
         service
             .ask_assistant("How many days of annual leave?")
             .unwrap();
+        unsafe { std::env::remove_var("HRAGENTS_ASK_REPLAY") };
         assert_eq!(service.ask_history().unwrap().len(), 1);
         // Age both the operator question and the assistant answer.
         service
@@ -11503,7 +11569,53 @@ mod tests {
     }
 
     #[test]
+    fn agent_act_requires_provider_then_replays_reply_and_proposal() {
+        use crate::agent_helpers::SetProviderRequest;
+        use crate::agent_loop::AgentResult;
+        let mut service = service();
+        assert_eq!(
+            service.agent_act("hi").unwrap_err().code(),
+            "E_PROVIDER_NOT_CONFIGURED"
+        );
+        service
+            .set_provider_config(Some(SetProviderRequest {
+                provider: "openai".into(),
+                base_url: None,
+                model: "gpt-4o-mini".into(),
+                api_key: Some("test-key".into()),
+                consent: true,
+            }))
+            .unwrap();
+        unsafe {
+            std::env::set_var(
+                "HRAGENTS_AGENT_REPLAY",
+                "{\"type\":\"reply\",\"body\":\"Two active employees.\",\"citations\":[]}",
+            )
+        };
+        match service.agent_act("headcount?").unwrap() {
+            AgentResult::Reply { body, .. } => assert!(body.contains("Two")),
+            _ => panic!("expected reply"),
+        }
+        unsafe {
+            std::env::set_var(
+                "HRAGENTS_AGENT_REPLAY",
+                "{\"type\":\"proposal\",\"proposal\":{\"kind\":\"create_job\",\"title\":\"Backend\",\"summary\":\"Open role.\",\"payload\":{\"title\":\"Backend\",\"org_unit\":\"Product\"},\"missing\":[]}}",
+            )
+        };
+        match service.agent_act("open a backend role").unwrap() {
+            AgentResult::Proposal { proposal } => {
+                assert_eq!(proposal.kind, "create_job");
+                assert!(proposal.missing.is_empty());
+            }
+            _ => panic!("expected proposal"),
+        }
+        unsafe { std::env::remove_var("HRAGENTS_AGENT_REPLAY") };
+        assert_eq!(service.ask_history().unwrap().len(), 2);
+    }
+
+    #[test]
     fn policy_documents_crud_and_ask_uses_them() {
+        use crate::agent_helpers::SetProviderRequest;
         let mut service = service();
         assert!(service.list_policy_documents().unwrap().is_empty());
         let doc = PolicyDocument {
@@ -11515,8 +11627,20 @@ mod tests {
         };
         service.save_policy_document(doc).unwrap();
         assert_eq!(service.list_policy_documents().unwrap().len(), 1);
+        service
+            .set_provider_config(Some(SetProviderRequest {
+                provider: "openai".into(),
+                base_url: None,
+                model: "gpt-4o-mini".into(),
+                api_key: Some("test-key".into()),
+                consent: true,
+            }))
+            .unwrap();
+        unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "12 hari.") };
         let answer = service.ask_assistant("berapa hari cuti tahunan").unwrap();
+        unsafe { std::env::remove_var("HRAGENTS_ASK_REPLAY") };
         assert!(answer.matched);
+        assert!(answer.provider_used);
         assert!(!answer.citations.is_empty());
         service.delete_policy_document("cuti-tahunan").unwrap();
         assert!(service.list_policy_documents().unwrap().is_empty());

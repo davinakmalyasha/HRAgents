@@ -259,8 +259,17 @@ fn document_checker_and_briefing_are_read_only() {
 }
 
 #[test]
-fn ask_answers_read_only_people_and_leave_questions() {
+fn ask_is_pure_live_llm_with_context_and_memory() {
+    use hragents_ipc::agent_helpers::SetProviderRequest;
     let mut service = service();
+    // No provider configured: Ask fails cleanly and points at setup.
+    assert_eq!(
+        service
+            .ask_assistant("What is our headcount?")
+            .unwrap_err()
+            .code(),
+        "E_PROVIDER_NOT_CONFIGURED"
+    );
     let ayu = service
         .create_employee(employee_input("E-001", "Ayu Lestari"))
         .unwrap();
@@ -271,38 +280,37 @@ fn ask_answers_read_only_people_and_leave_questions() {
     service
         .set_leave_entitlement(ayu.id, leave_type.id, BusinessDate::today().year(), 12)
         .unwrap();
+    service
+        .set_provider_config(Some(SetProviderRequest {
+            provider: "openai".into(),
+            base_url: None,
+            model: "gpt-4o-mini".into(),
+            api_key: Some("test-key".into()),
+            consent: true,
+        }))
+        .unwrap();
+    // Recorded-reply mode: the live call is replaced by a fixture, no network.
+    unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "Two active employees.") };
     let headcount = service.ask_assistant("What is our headcount?").unwrap();
     assert!(headcount.matched);
-    assert!(headcount.body.contains("2 active employee"));
-    assert_eq!(headcount.citations[0].slug, "local-records");
+    assert!(headcount.provider_used);
+    assert!(!headcount.citations.is_empty());
+    // Memory: the second turn sees the first through persisted history.
+    unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "Ayu has 12 days.") };
     let balance = service
         .ask_assistant("How many leave days does Ayu Lestari have left?")
         .unwrap();
+    unsafe { std::env::remove_var("HRAGENTS_ASK_REPLAY") };
     assert!(balance.matched);
-    assert!(balance.body.contains("12"));
-    assert_eq!(balance.citations[0].slug, "local-records");
+    assert!(balance.provider_used);
+    assert_eq!(service.ask_history().unwrap().len(), 2);
 }
 
-/// Ask helper: matched questions cite sources offline; unknown questions say
-/// so instead of guessing; gated behind login like everything else.
+/// Ask is gated behind login like everything else; over-long questions are
+/// rejected before any provider call.
 #[test]
-fn ask_helper_cites_and_refuses_to_guess() {
+fn ask_helper_is_gated_and_length_checked() {
     let mut service = service();
-    let matched = service
-        .ask_assistant("What is the probation period?")
-        .unwrap();
-    assert!(matched.matched);
-    assert!(!matched.citations.is_empty());
-    assert!(!matched.body.is_empty());
-    // Offline in tests: no key, no network, deterministic draft.
-    assert!(!matched.provider_used);
-
-    let unknown = service
-        .ask_assistant("quantum entanglement photosynthesis")
-        .unwrap();
-    assert!(!unknown.matched);
-    assert!(unknown.citations.is_empty());
-
     service.logout().unwrap();
     assert!(service.ask_assistant("probation").is_err());
     assert!(
