@@ -11,7 +11,7 @@ import type {
   RetentionHold,
   RetentionPolicy,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
 import { useT } from "../i18n";
 
@@ -591,14 +591,14 @@ function EmployeeRetentionModal({
             </Field>
             <div className="form-grid">
               <Field label={t("retention_passphrase")} hint={t("retention_passphrase_hint")}>
-                <input type="password" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="new-password" />
+                <PasswordField value={passphrase} onChange={setPassphrase} autoComplete="new-password" />
               </Field>
               <Field label={t("retention_passphrase_confirm")}>
-                <input type="password" value={passphraseConfirmation} onChange={(event) => setPassphraseConfirmation(event.target.value)} autoComplete="new-password" />
+                <PasswordField value={passphraseConfirmation} onChange={setPassphraseConfirmation} autoComplete="new-password" />
               </Field>
             </div>
             <Field label={t("offboarding_confirm_password")}>
-              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
+              <PasswordField value={password} onChange={setPassword} autoComplete="current-password" />
             </Field>
             <label className="row small" style={{ gap: 8 }}>
               <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
@@ -664,7 +664,7 @@ function PurgeRetentionModal({
           </div>
         </div>
         <Field label={t("offboarding_confirm_password")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
+          <PasswordField value={password} onChange={setPassword} autoComplete="current-password" />
         </Field>
         <label className="row small" style={{ gap: 8 }}>
           <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
@@ -731,7 +731,7 @@ function ExecuteDialog({
           </div>
         </div>
         <Field label={t("offboarding_confirm_password")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus />
+          <PasswordField value={password} onChange={setPassword} autoFocus />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>

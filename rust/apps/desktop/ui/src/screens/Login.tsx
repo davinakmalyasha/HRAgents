@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, CheckCircle2, Copy, Download, KeyRound, ShieldCheck } from "lucide-react";
 import { command, isDesktop } from "../api";
 import type { AuditAnchorStatus, SessionView } from "../types";
-import { ErrorBox, Field, errorMessage } from "../components/ui";
+import { ErrorBox, Field, errorMessage, PasswordField } from "../components/ui";
 import { RepairAnchorModal } from "../components/AuditAnchor";
 import { useT } from "../i18n";
 
@@ -289,20 +289,18 @@ export function Login({
             label={t("common_password")}
             hint={setupRequired ? t("login_password_hint") : undefined}
           >
-            <input
-              type="password"
+            <PasswordField
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={setPassword}
               autoComplete={setupRequired ? "new-password" : "current-password"}
               required
             />
           </Field>
           {setupRequired ? (
             <Field label={t("login_confirm_password")}>
-              <input
-                type="password"
+              <PasswordField
                 value={confirm}
-                onChange={(event) => setConfirm(event.target.value)}
+                onChange={setConfirm}
                 autoComplete="new-password"
                 required
               />

@@ -10,7 +10,7 @@ import type {
   ReviewAssignment,
   ReviewCycle,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill, PasswordField } from "../components/ui";
 import { useT } from "../i18n";
 
 export function GrowthTab({
@@ -505,12 +505,7 @@ function FinishOffboardingDialog({
     >
       <form id="finish-offboarding" onSubmit={submit} className="grid" style={{ gap: 12 }}>
         <Field label={t("offboarding_confirm_password")}>
-          <input
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            autoFocus
-          />
+          <PasswordField value={password} onChange={setPassword} autoFocus />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>

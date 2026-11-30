@@ -10,7 +10,7 @@ import type {
   StatutoryReview,
   StatutoryReviewStatus,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "./ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "./ui";
 import { useT } from "../i18n";
 
 export interface ReviewSubject {
@@ -157,7 +157,7 @@ export function RecordReviewModal({
           <textarea value={note} onChange={(event) => setNote(event.target.value)} rows={3} />
         </Field>
         <Field label={t("review_password")} hint={t("review_password_hint")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          <PasswordField value={password} onChange={setPassword} />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>

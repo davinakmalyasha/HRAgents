@@ -19,7 +19,7 @@ import type {
   Offer,
   ScheduleProposal,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "../components/ui";
 import { useT } from "../i18n";
 
 function message(caught: unknown): string {
@@ -587,7 +587,7 @@ function ApproveOfferDialog({
           <div>{t("offer_approve_notice")}</div>
         </div>
         <Field label={t("offboarding_confirm_password")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus />
+          <PasswordField value={password} onChange={setPassword} autoFocus />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>

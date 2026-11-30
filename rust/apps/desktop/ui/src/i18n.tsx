@@ -128,6 +128,8 @@ const STRINGS = {
   error_E_CONSENT_NOT_GRANTED: { en: "Consent has not been granted.", id: "Persetujuan belum diberikan." },
 
   common_save: { en: "Save", id: "Simpan" },
+  common_show_password: { en: "Show password", id: "Tampilkan kata sandi" },
+  common_hide_password: { en: "Hide password", id: "Sembunyikan kata sandi" },
   common_save_changes: { en: "Save changes", id: "Simpan perubahan" },
   common_saving: { en: "Saving…", id: "Menyimpan…" },
   common_edit: { en: "Edit", id: "Ubah" },

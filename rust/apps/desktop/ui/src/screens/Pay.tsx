@@ -30,7 +30,7 @@ import type {
   StatutoryReview,
   StatutoryReviewStatus,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "../components/ui";
 import { VirtualList, VirtualTable } from "../components/VirtualList";
 import { RateTablesModal } from "../components/RateTables";
 import { RecordReviewModal, ReviewIssues, StatutoryPacketDialog } from "../components/StatutoryReview";
@@ -645,7 +645,7 @@ function ResolveAnomalyModal({
           <textarea value={note} onChange={(event) => setNote(event.target.value)} autoFocus />
         </Field>
         <Field label={t("offboarding_confirm_password")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
+          <PasswordField value={password} onChange={setPassword} autoComplete="current-password" />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
@@ -853,7 +853,7 @@ function ApproveDialog({
           <div className="fact"><div className="k">{t("pay_net")}</div><div className="v">{formatIdr(run.totals.net)}</div></div>
         </div>
         <Field label={t("offboarding_confirm_password")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus />
+          <PasswordField value={password} onChange={setPassword} autoFocus />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
@@ -1113,11 +1113,10 @@ function PreviewDialog({
                         <option value="no_absence_proration">{t("pay_no_absence_proration")}</option>
                         <option value="prorate_by_absence">{t("pay_prorate_absence")}</option>
                       </select>
-                      <input
-                        type="password"
-                        placeholder={t("pay_password_to_confirm")}
+                      <PasswordField
                         value={policyPassword}
-                        onChange={(event) => setPolicyPassword(event.target.value)}
+                        onChange={setPolicyPassword}
+                        placeholder={t("pay_password_to_confirm")}
                       />
                       <button
                         className="btn sm"
@@ -1151,11 +1150,10 @@ function PreviewDialog({
                         <option value="withhold">{t("pay_withhold_pph")}</option>
                         <option value="defer">{t("pay_defer_pph")}</option>
                       </select>
-                      <input
-                        type="password"
-                        placeholder={t("pay_password_to_confirm")}
+                      <PasswordField
                         value={pphPassword}
-                        onChange={(event) => setPphPassword(event.target.value)}
+                        onChange={setPphPassword}
+                        placeholder={t("pay_password_to_confirm")}
                       />
                       <button
                         className="btn sm"

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { AlertTriangle, KeyRound, ShieldCheck } from "lucide-react";
 import { command } from "../api";
 import type { AuditAnchorStatus } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "./ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "./ui";
 import { useT } from "../i18n";
 
 export function AnchorStatusCard({
@@ -124,7 +124,7 @@ export function RepairAnchorModal({
           <div>{reanchor ? t("anchor_reanchor_warning") : t("anchor_repair_warning")}</div>
         </div>
         <Field label={t("review_password")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus />
+          <PasswordField value={password} onChange={setPassword} autoFocus />
         </Field>
         <Field label={t("anchor_reason")}>
           <input value={reason} onChange={(event) => setReason(event.target.value)} />

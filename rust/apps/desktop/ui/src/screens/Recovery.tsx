@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { command, isDesktop } from "../api";
 import type { SessionView } from "../types";
-import { ErrorBox, Field, errorMessage } from "../components/ui";
+import { ErrorBox, Field, errorMessage, PasswordField } from "../components/ui";
 import { useT } from "../i18n";
 
 export function Recovery({
@@ -194,19 +194,17 @@ export function Recovery({
             </Field>
           ) : null}
           <Field label={t("common_new_password")} hint={t("recovery_new_password_hint")}>
-            <input
-              type="password"
+            <PasswordField
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={setPassword}
               autoComplete="new-password"
               required
             />
           </Field>
           <Field label={t("recovery_confirm_new_password")}>
-            <input
-              type="password"
+            <PasswordField
               value={confirm}
-              onChange={(event) => setConfirm(event.target.value)}
+              onChange={setConfirm}
               autoComplete="new-password"
               required
             />

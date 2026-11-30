@@ -28,7 +28,7 @@ import type {
   SessionView,
   StatutoryReviewStatus,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "../components/ui";
 import { AnchorStatusCard } from "../components/AuditAnchor";
 import { useLanguage, useTheme, useT } from "../i18n";
 import {
@@ -862,7 +862,7 @@ function ProviderCard() {
             </select>
           </Field>
           <Field label={t("settings_current_password")} hint={t("settings_current_password_hint")}>
-            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
+            <PasswordField value={password} onChange={setPassword} />
           </Field>
           {error ? <ErrorBox>{error}</ErrorBox> : null}
           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -954,7 +954,7 @@ function LegacyImportCard() {
               </div>
             ))}
             <Field label={t("settings_current_password")} hint={t("settings_password_write_hint")}>
-              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
+              <PasswordField value={password} onChange={setPassword} />
             </Field>
             <button className="btn primary sm" type="submit" disabled={busy || !password}>
               {busy ? t("settings_importing") : t("settings_import_export")}
@@ -1068,13 +1068,7 @@ function StaySignedIn() {
               <div>{t("settings_stay_signed_in_disclosure")}</div>
             </div>
             <Field label={t("offboarding_confirm_password")}>
-              <input
-                type="password"
-                value={password}
-                autoFocus
-                autoComplete="current-password"
-                onChange={(event) => setPassword(event.target.value)}
-              />
+              <PasswordField value={password} onChange={setPassword} autoFocus autoComplete="current-password" />
             </Field>
             {error ? <ErrorBox>{error}</ErrorBox> : null}
           </div>
@@ -1219,9 +1213,9 @@ function AddOperatorModal({
       <form className="grid" style={{ gap: 12 }} onSubmit={submit}>
         <Field label={t("settings_display_name")}><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required autoFocus /></Field>
         <Field label={t("common_username")}><input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" required /></Field>
-        <Field label={t("settings_their_password")} hint={t("settings_password_hint")}><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" required /></Field>
-        <Field label={t("settings_confirm_their_password")}><input type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} autoComplete="new-password" required /></Field>
-        <Field label={t("settings_your_password")} hint={t("settings_your_password_hint")}><input type="password" value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" required /></Field>
+        <Field label={t("settings_their_password")} hint={t("settings_password_hint")}><PasswordField value={password} onChange={setPassword} autoComplete="new-password" required /></Field>
+        <Field label={t("settings_confirm_their_password")}><PasswordField value={confirm} onChange={setConfirm} autoComplete="new-password" required /></Field>
+        <Field label={t("settings_your_password")} hint={t("settings_your_password_hint")}><PasswordField value={current} onChange={setCurrent} autoComplete="current-password" required /></Field>
         {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>{t("login_passwords_mismatch")}</div> : null}
         {error ? <ErrorBox>{error}</ErrorBox> : null}
         <button className="btn primary" type="submit" disabled={busy || !displayName || !username || password.length < 12 || confirm !== password || !current}>
@@ -1267,13 +1261,13 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
     <Modal title={t("settings_change_password_title")} subtitle={t("settings_change_password_sub")} onClose={onClose}>
       <form className="grid" style={{ gap: 12 }} onSubmit={submit}>
         <Field label={t("settings_current_password")}>
-          <input type="password" value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" required />
+          <PasswordField value={current} onChange={setCurrent} autoComplete="current-password" required />
         </Field>
         <Field label={t("common_new_password")} hint={t("settings_password_hint")}>
-          <input type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" required />
+          <PasswordField value={next} onChange={setNext} autoComplete="new-password" required />
         </Field>
         <Field label={t("common_confirm_password")}>
-          <input type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} autoComplete="new-password" required />
+          <PasswordField value={confirm} onChange={setConfirm} autoComplete="new-password" required />
         </Field>
         {mismatch ? <div className="small" style={{ color: "var(--danger)" }}>{t("login_passwords_mismatch")}</div> : null}
         {error ? <ErrorBox>{error}</ErrorBox> : null}
@@ -1418,10 +1412,9 @@ function RecoveryKeyModal({ onClose }: { onClose: () => void }) {
     >
       <form className="grid" style={{ gap: 12 }} onSubmit={exportKey}>
         <Field label={t("settings_your_password")} hint={t("settings_password_before_key")}>
-          <input
-            type="password"
+          <PasswordField
             value={password}
-            onChange={(event) => setPassword(event.target.value)}
+            onChange={setPassword}
             autoComplete="current-password"
             required
           />

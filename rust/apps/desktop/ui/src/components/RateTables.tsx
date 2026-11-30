@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, FileCheck2, KeyRound, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { command } from "../api";
 import type { RateEntry, RateTable, StatutoryReviewStatus } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage } from "./ui";
+import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "./ui";
 import { RecordReviewModal, StatutoryPacketDialog } from "./StatutoryReview";
 import { useT } from "../i18n";
 
@@ -383,7 +383,7 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
               <input value={source} onChange={(event) => setSource(event.target.value)} required autoFocus />
             </Field>
             <Field label={t("offboarding_confirm_password")}>
-              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required />
+              <PasswordField value={password} onChange={setPassword} autoComplete="current-password" required />
             </Field>
             <div className="row" style={{ gap: 8 }}>
               <button className="btn" type="button" onClick={() => setVerifyFor(null)}>{t("cancel")}</button>

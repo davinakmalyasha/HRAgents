@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, Circle, Info, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Circle, Eye, EyeOff, Info, X } from "lucide-react";
 import { useT } from "../i18n";
 import { runtimeTranslate } from "../i18n-runtime";
 import { useStatusLabel } from "../status";
@@ -17,6 +17,59 @@ export function errorMessage(error: unknown): string {
     return localized !== key ? `${localized} · ${message}` : message;
   }
   return String(error);
+}
+
+/** Password input with a show/hide eye toggle. Every password, recovery-key,
+ *  and passphrase field in the app uses this so the operator can verify what
+ *  they typed instead of failing auth on a typo they cannot see. */
+export function PasswordField({
+  value,
+  onChange,
+  autoComplete,
+  required,
+  autoFocus,
+  ariaLabel,
+  id,
+  placeholder,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  autoComplete?: string;
+  required?: boolean;
+  autoFocus?: boolean;
+  ariaLabel?: string;
+  id?: string;
+  placeholder?: string;
+}) {
+  const t = useT();
+  const [visible, setVisible] = useState(false);
+  return (
+    <div style={{ position: "relative" }}>
+      <input
+        id={id}
+        type={visible ? "text" : "password"}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        autoComplete={autoComplete}
+        required={required}
+        autoFocus={autoFocus}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        style={{ width: "100%", paddingRight: 38 }}
+      />
+      <button
+        className="btn ghost sm"
+        type="button"
+        onClick={() => setVisible((shown) => !shown)}
+        aria-label={visible ? t("common_hide_password") : t("common_show_password")}
+        title={visible ? t("common_hide_password") : t("common_show_password")}
+        aria-pressed={visible}
+        style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", minWidth: 30 }}
+      >
+        {visible ? <EyeOff size={15} /> : <Eye size={15} />}
+      </button>
+    </div>
+  );
 }
 
 export function Avatar({ name, size = 30 }: { name: string; size?: number }) {

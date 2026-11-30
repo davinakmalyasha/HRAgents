@@ -42,7 +42,7 @@ const Today = lazy(() => import("./screens/Today").then((module) => ({ default: 
 const Recovery = lazy(() =>
   import("./screens/Recovery").then((module) => ({ default: module.Recovery })),
 );
-import { Avatar, ErrorBox, Field, Modal, errorMessage } from "./components/ui";
+import { Avatar, ErrorBox, Field, Modal, errorMessage, PasswordField } from "./components/ui";
 import { VirtualList } from "./components/VirtualList";
 
 // Landing screens stay in the main bundle; the rest load on first visit.
@@ -653,7 +653,7 @@ function LockScreen({
           </div>
         </div>
         <Field label={t("common_password")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus />
+          <PasswordField value={password} onChange={setPassword} autoFocus />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
         <button className="btn primary" type="submit" disabled={busy || !password} style={{ width: "100%", marginTop: 12 }}>

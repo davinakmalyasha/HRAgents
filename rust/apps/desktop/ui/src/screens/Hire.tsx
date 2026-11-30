@@ -25,7 +25,7 @@ import type {
   Rubric,
   SessionView,
 } from "../types";
-import { ErrorBox, Field, Modal, ScoreBar, StatusPill } from "../components/ui";
+import { ErrorBox, Field, Modal, ScoreBar, StatusPill, PasswordField } from "../components/ui";
 import { useT } from "../i18n";
 
 const DEFAULT_RUBRIC: Rubric = {
@@ -1003,7 +1003,7 @@ function RejectDialog({
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} autoFocus />
         </Field>
         <Field label={t("offboarding_confirm_password")}>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          <PasswordField value={password} onChange={setPassword} />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
