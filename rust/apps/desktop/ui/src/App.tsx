@@ -7,21 +7,25 @@ import {
   Bell,
   Briefcase,
   CalendarDays,
+  Copy,
   Download,
   Lock,
   LogOut,
   MessageSquare,
+  Minus,
   Monitor,
   Moon,
   RefreshCw,
   Search,
   Settings as SettingsIcon,
   ShieldCheck,
+  Square,
   Sun,
   Users,
   Wallet,
+  X,
 } from "lucide-react";
-import { command, isDesktop, formatDate } from "./api";
+import { command, isDesktop, formatDate, formatDateTime } from "./api";
 import { useT, useTheme } from "./i18n";
 import { reminderDetail, reminderTitle } from "./localized-text";
 import type { StringKey } from "./i18n";
@@ -375,7 +379,7 @@ export function App() {
       </aside>
 
       <main className="main" id="main-content" tabIndex={-1}>
-        <header className="topbar">
+        <header className="topbar" data-tauri-drag-region={isDesktop || undefined}>
           <div className="search">
             <Search size={15} className="search-icon" />
             <input
@@ -453,11 +457,11 @@ export function App() {
               <Bell size={15} />
               {unread > 0 ? <span className="count" style={{ position: "absolute", top: -6, right: -6 }}>{unread}</span> : null}
             </button>
-            <span className="pill ok"><ShieldCheck size={11} /> {t("app_audited")}</span>
+            <AuditButton />
             <button className="btn ghost sm" onClick={() => setShortcutsOpen(true)} aria-label={t("app_keyboard_shortcuts")}>
               <span className="kbd">?</span> {t("app_shortcuts")}
             </button>
-            <span className="small faint">{t("app_lock_shortcut")}</span>
+            <WindowControls />
           </div>
         </header>
 
@@ -601,17 +605,18 @@ function UpdateButton({ compact = false }: { compact?: boolean }) {
       className="btn ghost sm"
       type="button"
       onClick={() => void activate()}
-      aria-label={label}
       title={label}
       style={compact ? { flex: 1, position: "relative" } : { position: "relative" }}
     >
       {ready ? <Download size={15} /> : <RefreshCw size={15} className={update.phase === "checking" || busy ? "spin" : undefined} />}
-      <span className="sr-only">{label}</span>
-      {ready ? <span className="count" style={{ position: "absolute", top: -6, right: -6 }}>1</span> : null}
+      {/* Name comes from content so the visible badge and percentage are
+          always part of it; the badge itself is decorative. */}
+      <span className="sr-only">{label}{available && percent !== null ? ` ${percent}%` : ""}</span>
+      {ready ? <span className="count" aria-hidden="true" style={{ position: "absolute", top: -6, right: -6 }}>1</span> : null}
       {!compact && available && percent !== null ? (
-        <span className="small faint" style={{ marginLeft: 2 }}>{percent}%</span>
+        <span className="small faint" aria-hidden="true" style={{ marginLeft: 2 }}>{percent}%</span>
       ) : null}
-      {!compact && update.phase === "checking" ? <span className="small faint" style={{ marginLeft: 2 }}>…</span> : null}
+      {!compact && update.phase === "checking" ? <span className="small faint" aria-hidden="true" style={{ marginLeft: 2 }}>…</span> : null}
     </button>
   );
 }
@@ -635,13 +640,110 @@ function ThemeButton() {
       className="btn ghost sm"
       type="button"
       onClick={() => setTheme(next)}
-      aria-label={t("app_theme_label", { mode: modeLabel })}
       title={t("app_theme_title")}
       style={{ position: "relative" }}
     >
       <Icon size={15} />
       <span className="sr-only">{t("app_theme_label", { mode: modeLabel })}</span>
     </button>
+  );
+}
+
+/** Audit status with a job: every write is SHA-256 hash-chained, and clicking
+ *  re-verifies the whole chain right now. The tooltip always says what it
+ *  means and when it was last checked. */
+function AuditButton() {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [last, setLast] = useState<{ entries: number; at: string } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  async function verify() {
+    if (busy) return;
+    setBusy(true);
+    setFailed(null);
+    try {
+      const result = await command<{ entries: number; head_hash: string | null }>("audit_verify");
+      setLast({ entries: result.entries, at: new Date().toISOString() });
+    } catch (caught) {
+      setFailed(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const title = failed
+    ?? (last ? t("app_audited_checked", { count: last.entries, date: formatDateTime(last.at) }) : t("app_audited_hint"));
+  return (
+    <button
+      className={`btn ghost sm ${failed ? "danger" : ""}`}
+      type="button"
+      onClick={() => void verify()}
+      title={title}
+      disabled={busy}
+      style={{ position: "relative" }}
+    >
+      <ShieldCheck size={15} className={busy ? "spin" : undefined} />
+      {/* Name comes from content so the visible "audited" is part of it. */}
+      <span className="sr-only">{t("app_audited")}. {title}</span>
+      <span className={`pill ${failed ? "bad" : "ok"}`} aria-hidden="true" style={{ border: 0, background: "transparent", padding: "0 2px" }}>{t("app_audited")}</span>
+    </button>
+  );
+}
+
+/** Native window controls for the frameless window. Rendered only on desktop;
+ *  the browser preview keeps the browser chrome. */
+function WindowControls() {
+  const t = useT();
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    if (!isDesktop) return;
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        const win = getCurrentWindow();
+        setMaximized(await win.isMaximized());
+        stop = await win.onResized(async () => {
+          if (!cancelled) setMaximized(await win.isMaximized());
+        });
+      } catch {
+        // Preview or an older shell: stay with plain buttons.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, []);
+  if (!isDesktop) return null;
+  async function act(kind: "minimize" | "toggle" | "close") {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      if (kind === "minimize") await win.minimize();
+      else if (kind === "toggle") {
+        await win.toggleMaximize();
+        setMaximized(await win.isMaximized());
+      } else await win.close();
+    } catch {
+      // Ignore: the OS chrome is the fallback; it is gone only when the
+      // frameless window actually applied these permissions.
+    }
+  }
+  return (
+    <div className="window-controls" role="group" aria-label={t("app_window_controls")}>
+      <button className="btn ghost sm" type="button" onClick={() => void act("minimize")} aria-label={t("app_window_minimize")} title={t("app_window_minimize")}>
+        <Minus size={15} />
+      </button>
+      <button className="btn ghost sm" type="button" onClick={() => void act("toggle")} aria-label={maximized ? t("app_window_restore") : t("app_window_maximize")} title={maximized ? t("app_window_restore") : t("app_window_maximize")}>
+        {maximized ? <Copy size={14} /> : <Square size={14} />}
+      </button>
+      <button className="btn ghost sm window-close" type="button" onClick={() => void act("close")} aria-label={t("app_window_close")} title={t("app_window_close")}>
+        <X size={15} />
+      </button>
+    </div>
   );
 }
 

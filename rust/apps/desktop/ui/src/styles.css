@@ -240,6 +240,41 @@ a {
   color: var(--faint);
 }
 
+/* Frameless window: the top bar is the drag handle. Interactive children keep
+   working because the drag region applies to the bar itself, not its
+   controls. Text selection stays available inside the search box. */
+.topbar {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Touch and pen dragging follows the same region marker. */
+[data-tauri-drag-region] {
+  app-region: drag;
+}
+
+.topbar input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.window-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+}
+
+.window-controls .btn {
+  border-radius: 6px;
+}
+
+.window-controls .window-close:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .preview-badge {
   font-size: 11px;
   font-weight: 650;
