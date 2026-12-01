@@ -700,9 +700,9 @@ impl AppService {
         let provider_name = config.provider.clone();
         let model_name = config.model.clone();
         let (context, citations) = self.build_ask_context(question, 10)?;
-        // Test double for the live LLM: recorded-reply mode, no network.
-        // Production never takes this path; it always calls the provider.
-        #[cfg(test)]
+        // Recorded-reply fixture: when HRAGENTS_ASK_REPLAY is set (tests, dev),
+        // the live call is replaced by the fixture — no network. Unset in
+        // production, where the provider is always called.
         if let Ok(replay) = std::env::var("HRAGENTS_ASK_REPLAY") {
             let body = if replay.is_empty() {
                 format!("(test replay) {question}")
@@ -796,7 +796,8 @@ impl AppService {
         let provider_name = config.provider.clone();
         let model_name = config.model.clone();
         let (context, mut citations) = self.build_ask_context(question, 10)?;
-        #[cfg(test)]
+        // Recorded-reply fixture (see ask_assistant): HRAGENTS_AGENT_REPLAY
+        // carries a serialized AgentResult; unset in production.
         if let Ok(replay) = std::env::var("HRAGENTS_AGENT_REPLAY") {
             let result: AgentResult = serde_json::from_str(&replay).map_err(|error| {
                 AppError::Domain(hragents_core::error::DomainError::validation(
