@@ -102,10 +102,9 @@ test("provider setup then assistant bubble answers from any surface", async ({ p
   await page.locator(".nav-item", { hasText: "Settings" }).click();
   // Step 1: pick OpenCode Go.
   await page.getByRole("button", { name: /OpenCode Go/ }).first().click();
-  // Step 2: paste key, consent, fetch the live model list, save.
+  // Step 2: paste key, consent — the model list loads itself, then save.
   await page.getByPlaceholder("OpenCode Go key").fill("test-key");
   await page.getByText("I understand prompts").click();
-  await page.getByRole("button", { name: /Fetch models/ }).click();
   await expect(page.getByLabel(/Model \(live\)/)).toBeVisible({ timeout: 15000 });
   await page.getByRole("button", { name: /Save provider/ }).click();
   await expect(page.getByText(/Current: opencode_go/).first()).toBeVisible({ timeout: 15000 });

@@ -754,7 +754,7 @@ function ProviderCard() {
     queryFn: () => command<ProviderPreset[]>("provider_presets"),
   });
 
-  const presetList = presets.data ?? [];
+  const presetList = (presets.data ?? []).filter((item) => item.id !== "custom");
   const preset = presetList.find((item) => item.id === presetId) ?? presetList[0];
   const backendProvider = preset?.provider ?? "opencode_go";
   const isCustom = backendProvider === "openai_compatible";
@@ -793,14 +793,17 @@ function ProviderCard() {
     }
   }
 
-  async function fetchModels() {
+  async function fetchModels(keyOverride?: string) {
     if (!preset) return;
+    const key = (keyOverride ?? apiKey).trim();
+    if (!key && !savedKey) return;
+    if (isCustom && !baseUrl.trim()) return;
     setFetching(true);
     setError(null);
     try {
       const list = await command<string[]>("list_provider_models", {
         provider: backendProvider,
-        api_key: apiKey,
+        api_key: key,
         base_url: isCustom ? baseUrl || null : null,
       });
       setModels(list);
@@ -819,6 +822,26 @@ function ProviderCard() {
       setFetching(false);
     }
   }
+
+  // Models load themselves: debounced after the key is pasted, immediately
+  // when the provider changes and a sealed key is already saved.
+  useEffect(() => {
+    if (!preset) return;
+    const key = apiKey.trim();
+    if (!key && !savedKey) {
+      setModels([]);
+      setFallbackModels([]);
+      setFetched(false);
+      return;
+    }
+    if (isCustom && !baseUrl.trim()) return;
+    const wait = key ? 800 : 0;
+    const timer = setTimeout(() => {
+      void fetchModels(key);
+    }, wait);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset?.id, apiKey, baseUrl, savedKey, Boolean(config.data)]);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -963,34 +986,22 @@ function ProviderCard() {
               />
               <span>{t("settings_consent")}</span>
             </label>
-            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-              <button
-                className="btn ghost sm"
-                type="button"
-                onClick={fetchModels}
-                disabled={fetching || (!apiKey.trim() && !savedKey) || (isCustom && !baseUrl.trim())}
-              >
-                {fetching ? t("settings_fetching") : t("settings_fetch_models")}
-              </button>
-              {fetched && modelOptions.length === 0 ? (
-                <span className="small faint">{t("settings_fetch_hint")}</span>
-              ) : null}
-            </div>
             {modelOptions.length > 0 ? (
-              <Field label={t("settings_model_live")}>
-                <select value={model} onChange={(event) => setModel(event.target.value)}>
+              <Field label={t("settings_model_live")} hint={fetching ? t("settings_fetching") : undefined}>
+                <select value={model} onChange={(event) => setModel(event.target.value)} disabled={fetching}>
                   {modelOptions.map((name) => (
                     <option key={name} value={name}>{name}</option>
                   ))}
                 </select>
               </Field>
             ) : (
-              <Field label={t("settings_model")} hint={fetched ? t("settings_fetch_hint") : undefined}>
+              <Field label={t("settings_model")} hint={fetching ? t("settings_fetching") : fetched ? t("settings_fetch_hint") : undefined}>
                 <input
                   value={model}
                   onChange={(event) => setModel(event.target.value)}
-                  placeholder={preset.default_model}
+                  placeholder={fetching ? t("settings_fetching") : preset.default_model}
                   required
+                  disabled={fetching}
                 />
               </Field>
             )}
