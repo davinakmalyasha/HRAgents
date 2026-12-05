@@ -2704,6 +2704,14 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "list_shifts":
       requireSession();
       return [{ id: "shift-1", name: "Pagi", start_minute: 480, end_minute: 1020, grace_minutes: 10, workdays_mask: 31 }] as T;
+    case "search_employees": {
+      requireSession();
+      const needle = String(args.query ?? "").trim().toLowerCase();
+      const limit = Number(args.limit ?? 10);
+      return state.employees
+        .filter((employee) => !needle || `${employee.full_name} ${employee.employee_no}`.toLowerCase().includes(needle))
+        .slice(0, limit) as T;
+    }
     case "import_attendance_csv":
       requireSession();
       return { imported: 0, errors: ["Browser preview does not import CSV files"] } as T;

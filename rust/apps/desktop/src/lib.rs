@@ -3608,6 +3608,17 @@ async fn search(state: State<'_, AppState>, query: String) -> CmdResult<Vec<Sear
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn search_employees(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> CmdResult<Vec<hragents_core::people::Employee>> {
+    with_service(&state, |service| {
+        service.search_employees(&query, limit.unwrap_or(10))
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn backup(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
     let handle = state.handle();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3815,6 +3826,7 @@ pub fn run() {
             create_employee,
             update_employee,
             list_employees,
+            search_employees,
             start_onboarding,
             onboarding_for,
             complete_onboarding_step,
