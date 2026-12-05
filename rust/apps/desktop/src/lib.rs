@@ -2043,6 +2043,43 @@ fn validate_legacy_import_path(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn pick_save_file(
+    state: State<'_, AppState>,
+    default_name: String,
+    filter_name: String,
+    extension: String,
+) -> CmdResult<Option<String>> {
+    let Some(app) = state.app_handle.get().cloned() else {
+        return Err(CommandError {
+            code: "E_DIALOG".into(),
+            message: "the application window is not ready".into(),
+        });
+    };
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_file_name(&default_name)
+            .add_filter(&filter_name, &[extension.as_str()])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_DIALOG".into(),
+        message: format!("save dialog failed: {error}"),
+    })?;
+    picked
+        .map(|path| {
+            path.into_path()
+                .map(|path| path.to_string_lossy().into_owned())
+                .map_err(|error| CommandError {
+                    code: "E_DIALOG".into(),
+                    message: format!("save dialog path: {error}"),
+                })
+        })
+        .transpose()
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn legacy_import_pick(
     state: State<'_, AppState>,
 ) -> CmdResult<Option<hragents_ipc::import::ImportOutcome>> {
@@ -3804,6 +3841,7 @@ pub fn run() {
             list_import_batches,
             cancel_import_batch,
             legacy_import_pick,
+            pick_save_file,
             legacy_import_commit,
             provider_config,
             setting_get,

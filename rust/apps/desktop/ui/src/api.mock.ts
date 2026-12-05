@@ -1599,6 +1599,9 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         makeAudit(state.audit.length, "audit.exported", "system", `${state.audit.length} entries`),
       );
       return 4096 as T;
+    case "pick_save_file":
+      requireSession();
+      return String(args.default_name ?? "export") as T;
 
     case "propose_schedule": {
       requireSession();

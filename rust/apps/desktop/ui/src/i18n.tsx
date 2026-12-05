@@ -1972,6 +1972,7 @@ const STRINGS = {
   },
   settings_local_only: { en: "local-only install", id: "instalasi lokal saja" },
   settings_jump_nav: { en: "Jump to a settings section", id: "Lompat ke bagian pengaturan" },
+  settings_browse_path: { en: "Choose where to save", id: "Pilih lokasi penyimpanan" },
   settings_company: { en: "Company", id: "Perusahaan" },
   settings_legal_name: { en: "Legal name", id: "Nama legal" },
   settings_npwp: { en: "NPWP", id: "NPWP" },

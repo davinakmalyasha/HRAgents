@@ -120,6 +120,24 @@ export function Settings({ session }: { session: SessionView }) {
     if (typeof idle.data === "number") setIdleMinutes(idle.data);
   }, [idle.data]);
 
+  async function browseForPath(
+    current: string,
+    extension: string,
+    filterName: string,
+    setPath: (path: string) => void,
+  ) {
+    try {
+      const picked = await command<string | null>("pick_save_file", {
+        default_name: current,
+        filter_name: filterName,
+        extension,
+      });
+      if (picked) setPath(picked);
+    } catch (caught) {
+      setComplianceError(message(caught));
+    }
+  }
+
   async function verify() {
     setBusy(true);
     setVerifyError(null);
@@ -364,6 +382,14 @@ export function Settings({ session }: { session: SessionView }) {
                 />
                 <button
                   className="btn sm"
+                  disabled={busy}
+                  onClick={() => void browseForPath(diagnosticPath, "json", "JSON", setDiagnosticPath)}
+                  aria-label={t("settings_browse_path")}
+                >
+                  …
+                </button>
+                <button
+                  className="btn sm"
                   disabled={busy || !diagnosticPath}
                   onClick={async () => {
                     setBusy(true);
@@ -390,6 +416,14 @@ export function Settings({ session }: { session: SessionView }) {
                   aria-label={t("settings_audit_export_aria")}
                   style={{ flex: 1, height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 10px" }}
                 />
+                <button
+                  className="btn sm"
+                  disabled={busy}
+                  onClick={() => void browseForPath(exportPath, "json", "JSON", setExportPath)}
+                  aria-label={t("settings_browse_path")}
+                >
+                  …
+                </button>
                 <button
                   className="btn sm"
                   disabled={busy || !exportPath}
@@ -467,7 +501,18 @@ export function Settings({ session }: { session: SessionView }) {
             </div>
             <div className="card-pad grid" style={{ gap: 10 }}>
               <Field label={t("settings_backup_path")} hint={isDesktop ? t("settings_backup_hint_desktop") : t("settings_backup_hint_browser")}>
-                <input value={backupPath} onChange={(event) => setBackupPath(event.target.value)} />
+                <div className="row" style={{ gap: 8 }}>
+                  <input value={backupPath} onChange={(event) => setBackupPath(event.target.value)} style={{ flex: 1 }} />
+                  <button
+                    className="btn sm"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void browseForPath(backupPath, "hrbackup", "HRAgents backup", setBackupPath)}
+                    aria-label={t("settings_browse_path")}
+                  >
+                    …
+                  </button>
+                </div>
               </Field>
               <button className="btn" onClick={backup} disabled={busy || !backupPath}>
                 {t("settings_create_backup")}
