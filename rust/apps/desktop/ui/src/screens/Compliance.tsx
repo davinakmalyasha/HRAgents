@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Plus, ShieldCheck } from "lucide-react";
 import { businessToday, command, formatDateTime } from "../api";
 import type {
   BreachIncident,
+  Candidate,
+  Employee,
   EmployeeRetentionPreview,
   EmployeeRetentionResult,
   ErasureRequest,
@@ -12,6 +14,7 @@ import type {
   RetentionPolicy,
 } from "../types";
 import { ConfirmDialog, ErrorBox, Field, Modal, ReasonDialog, StatusPill, errorMessage, PasswordField } from "../components/ui";
+import { EmployeePicker } from "../components/EmployeePicker";
 import { VirtualList } from "../components/VirtualList";
 import { useT } from "../i18n";
 
@@ -472,9 +475,32 @@ function ErasureDialog({
   const t = useT();
   const [subjectType, setSubjectType] = useState("candidate");
   const [subjectId, setSubjectId] = useState("");
+  const [pickedEmployee, setPickedEmployee] = useState<Employee | null>(null);
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [candidateQuery, setCandidateQuery] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const candidateList = useQuery({
+    queryKey: ["candidates-erasure"],
+    queryFn: () => command<Candidate[]>("list_candidates"),
+    enabled: subjectType === "candidate",
+  });
+
+  useEffect(() => {
+    setCandidates(candidateList.data ?? []);
+  }, [candidateList.data]);
+
+  const filteredCandidates = candidates
+    .filter((candidate) => {
+      const needle = candidateQuery.trim().toLowerCase();
+      if (!needle) return true;
+      return `${candidate.full_name} ${candidate.email ?? ""}`.toLowerCase().includes(needle);
+    })
+    .slice(0, 30);
+
+  const resolvedId = subjectType === "employee" ? (pickedEmployee?.id ?? "") : subjectId;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -483,7 +509,7 @@ function ErasureDialog({
     try {
       await command("create_erasure_request", {
         subject_type: subjectType,
-        subject_id: subjectId,
+        subject_id: resolvedId,
         reason,
       });
       await onCreated();
@@ -504,7 +530,7 @@ function ErasureDialog({
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn primary" form="erasure-form" type="submit" disabled={busy || !subjectId || reason.trim().length < 10}>
+          <button className="btn primary" form="erasure-form" type="submit" disabled={busy || !resolvedId || reason.trim().length < 10}>
             {busy ? t("common_saving") : t("compliance_create_request")}
           </button>
         </>
@@ -512,14 +538,50 @@ function ErasureDialog({
     >
       <form id="erasure-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
         <Field label={t("compliance_subject_type")}>
-          <select value={subjectType} onChange={(event) => setSubjectType(event.target.value)}>
+          <select
+            value={subjectType}
+            onChange={(event) => {
+              setSubjectType(event.target.value);
+              setSubjectId("");
+              setPickedEmployee(null);
+            }}
+          >
             <option value="candidate">{t("compliance_candidate")}</option>
             <option value="employee">{t("common_employee")}</option>
           </select>
         </Field>
-        <Field label={t("compliance_subject_id")} hint={t("compliance_subject_id_hint")}>
-          <input value={subjectId} onChange={(event) => setSubjectId(event.target.value)} required />
-        </Field>
+        {subjectType === "employee" ? (
+          <Field label={t("common_employee")} hint={t("compliance_pick_employee_hint")}>
+            <EmployeePicker value={pickedEmployee} onChange={setPickedEmployee} />
+          </Field>
+        ) : (
+          <div className="grid" style={{ gap: 6 }}>
+            <Field label={t("compliance_pick_candidate")} hint={t("compliance_pick_candidate_hint")}>
+              <input
+                type="search"
+                value={candidateQuery}
+                onChange={(event) => setCandidateQuery(event.target.value)}
+                placeholder={t("vault_search_placeholder")}
+              />
+            </Field>
+            <select
+              value={subjectId}
+              onChange={(event) => setSubjectId(event.target.value)}
+              aria-label={t("compliance_pick_candidate")}
+              size={Math.min(6, Math.max(2, filteredCandidates.length))}
+            >
+              {filteredCandidates.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {candidate.full_name}{candidate.email ? ` · ${candidate.email}` : ""}
+                </option>
+              ))}
+            </select>
+            {candidateList.isLoading ? <span className="small faint">{t("loading")}</span> : null}
+            {!candidateList.isLoading && filteredCandidates.length === 0 ? (
+              <span className="small faint">{t("common_no_results")}</span>
+            ) : null}
+          </div>
+        )}
         <Field label={t("common_reason")}>
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} style={{ minHeight: 80 }} />
         </Field>

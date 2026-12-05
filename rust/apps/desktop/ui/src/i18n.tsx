@@ -2596,6 +2596,12 @@ const STRINGS = {
   compliance_consent_grant_title: { en: "Record candidate consent", id: "Catat persetujuan kandidat" },
   compliance_consent_withdraw_title: { en: "Withdraw candidate consent", id: "Tarik persetujuan kandidat" },
   compliance_consent_source_label: { en: "How consent was given", id: "Cara persetujuan diberikan" },
+  compliance_pick_employee_hint: { en: "Search by name or employee number — no raw ids.", id: "Cari berdasarkan nama atau nomor karyawan — tanpa ID mentah." },
+  compliance_pick_candidate: { en: "Candidate", id: "Kandidat" },
+  compliance_pick_candidate_hint: {
+    en: "Filter by name or email, then select the person.",
+    id: "Saring berdasarkan nama atau email, lalu pilih orangnya.",
+  },
   compliance_record_consent: { en: "Record consent", id: "Catat persetujuan" },
 
   review_title: { en: "Record accountant review", id: "Catat tinjauan akuntan" },
