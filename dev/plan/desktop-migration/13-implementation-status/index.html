@@ -1406,6 +1406,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6d-big-company-uiux-pass-2026-12-06" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6d. Big-company UI/UX pass (2026-12-06)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1869,6 +1880,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6d-big-company-uiux-pass-2026-12-06" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6d. Big-company UI/UX pass (2026-12-06)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2285,6 +2307,11 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 <td><code>agent_loop.rs</code>, <code>agent_helpers.rs</code>, <code>Ask.tsx</code>, <code>AskBubble.tsx</code>, <code>useAgent.ts</code>, <code>ProposalCard.tsx</code></td>
 </tr>
 <tr>
+<td>Big-company UI pass (2026-12-06)</td>
+<td><strong>Yes</strong> — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; <code>window.prompt</code> eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (<code>E_EXIT_VIA_OFFBOARDING</code>), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (<code>E_SELF_APPROVAL</code>), single-operator self-sign-off is flagged in the audit payload</td>
+<td><code>components/ui.tsx</code>, <code>EmployeePicker.tsx</code>, <code>DocumentsVault.tsx</code>, screens above, <code>crates/hragents-ipc/src/lib.rs</code></td>
+</tr>
+<tr>
 <td>Multi-operator add/disable UI</td>
 <td><strong>Yes</strong> — 1–3 accounts, reauth, last-operator guard</td>
 <td><code>Settings</code>, <code>create_operator</code>, <code>keyvault.rs</code></td>
@@ -2393,8 +2420,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 <li><code>keys.json</code> uses the inherited Windows ACL; an explicit current-user DACL is
   still to add.</li>
 <li>Retention/backup/scheduler jobs only run while unlocked.</li>
-<li><strong>Stay signed in is a deliberate weakening of the password gate.</strong> When it
-  is on, the database key is DPAPI-sealed for the current Windows user, so
+<li><strong>Stay signed in is a deliberate weakening of the password gate.</strong> When it  is on, the database key is DPAPI-sealed for the current Windows user, so
   anyone who can already use that Windows account can open HRAgents without
   the HR password for up to 90 days. It does not defend a compromised Windows
   session; OS login, a short Windows lock timeout, and full-disk encryption
@@ -2618,6 +2644,82 @@ message (adjustments can never be approved, so it no longer prescribes one).</p>
 direct-path loan/severance/negative/THR rejections, per-employee resolve
 scoping through to sign-off, and snapshot rollback (complete + incomplete).</p>
 <p>Remaining high-priority work is listed in §7 and §3.</p>
+<h2 id="6d-big-company-uiux-pass-2026-12-06">6d. Big-company UI/UX pass (2026-12-06)<a class="headerlink" href="#6d-big-company-uiux-pass-2026-12-06" title="Permanent link">&para;</a></h2>
+<p>Three read-only audits (People/Hire, Pay/Attendance/Reports/Documents,
+shell/Today/Settings/Compliance) ranked defects against a busy-HR,
+500–5,000-record scale bar. Findings and fixes:</p>
+<ul>
+<li><strong>Trust and destructive actions.</strong> There was no toast or confirm
+  primitive; erasure approve/reject, hold release, breach contain/close,
+  holiday removal, and policy deletion were single clicks, several with
+  hardcoded reasons ("not eligible for erasure", "Device locked and
+  credentials rotated"), and <code>window.prompt</code> carried passwords
+  (operator disable, message queue, consent) and reject reasons with silent
+  no-ops below the length floor. Now: <code>ToastProvider</code>, <code>ConfirmDialog</code>,
+  <code>ReasonDialog</code> (visible reason, inline validation, optional password),
+  and <code>QueryState</code> (loading/error/empty, never "empty" on failure) live in
+  <code>components/ui.tsx</code>; all listed actions require an explicit dialog and a
+  real operator reason.</li>
+<li><strong>Separaton of duties.</strong> Approvals never recorded their requester, so the
+  rejection-override flow let the same person request and sign off. The
+  requester is now stored; with a second active operator, sign-off by the
+  requester fails with <code>E_SELF_APPROVAL</code>. Single-operator installs still
+  work but the audit payload carries
+  <code>self_sign_off_single_operator: true</code>.</li>
+<li><strong>Offboarding bypass.</strong> The employee edit form could set <code>exited</code> directly,
+  skipping reauth and the approved-final-run gate. <code>update_employee</code> now
+  refuses the transition (<code>E_EXIT_VIA_OFFBOARDING</code>); exits go only through
+  the offboarding tab. Regression test:
+  <code>employee_edit_cannot_mark_exited_bypassing_offboarding</code>.</li>
+<li><strong>Fake data in production paths.</strong> The CV evaluation dialog pre-filled an
+  invented Rust-engineer CV that one click would score as the candidate's;
+  the live-model fallback notice closed before it could be read; job status
+  could never change; demo rate seeding stacked duplicates. The CV box is
+  empty with guidance, the fallback keeps the dialog open, job status is a
+  real control, and demo seeding is confirmed, deduplicated, and audited.</li>
+<li><strong>Scale.</strong> Payroll runs listed by hydrating every line of every run
+  (N+1); a <code>payroll_run_summaries</code> projection now returns picker fields and
+  detail loads for the selected run only. The preview editor rendered every
+  employee with ~12 inputs each and stopped at the first invalid row; it now
+  searches, pages 25 rows, bulk-fills, validates every row inline, names
+  offenders, and jumps to the first one. Payslips had no print/download/bulk
+  path; they now print, download HTML, and export the whole run as one
+  bundle. Attendance was a single-employee form with no register, no
+  correction path, and first-shift-only math; it is now a month register
+  with shift selection, weekday-accurate shift creation, findings, audited
+  check-in edits/deletes (reauth), and CSV preview + template. Reports
+  silently truncated at 50/200 rows and had no export; caps are gone and
+  every section exports CSV and drills through. Documents had no global
+  vault; <code>search_documents</code> (FTS) is wired to a new surface with filters,
+  full hashes, modal preview, and owner deep links. People gained directory
+  search/status filter/CSV export and compensation resolved as of today.</li>
+<li><strong>Navigation and feedback.</strong> Today's approvals dropped their subject ids
+  for every kind except payroll/rejection and reminders had no action at
+  all; rows now deep-link by subject type, reminders/outbox are clickable,
+  and the leave snapshot has an employee picker. Global search is a real
+  combobox (arrows/Enter, ARIA active option); notifications deep-link,
+  mark-all-read, and no longer swallow failures. Hire header buttons open
+  their dialogs instead of scrolling. Settings has a sticky section
+  jump-nav.</li>
+<li><strong>Ask.</strong> The hook claimed to share state but kept per-instance chat, and
+  clicking history re-sent the question to the LLM (double billing). The
+  thread is now module-shared across page and bubble, hydrates from
+  persisted history, restores turns locally, clears with confirmation, and
+  the working indicator is an <code>aria-live</code> region.</li>
+<li><strong>Review/growth forms.</strong> The review response flow was two
+  <code>window.prompt</code>s that hardcoded answer keys; it now renders the
+  assignment's actual questions (rating/text/yes-no) with required
+  validation. Goal progress uses a slider plus exact percent dialog, cycle
+  dates validate, and the offboarding final-pay select no longer calls the
+  command with an empty run id.</li>
+</ul>
+<p>Evidence: UI typecheck, token check, 1,619-string i18n verify, 11 unit
+tests, and the 13-test preview suite (9 surfaces, light/dark a11y, zero
+serious axe issues) pass. Rust: <code>hragents-store</code> 53 tests, <code>hragents-ipc</code>
+96 tests (including the new self-approval, exit-bypass, and check-in
+correction regressions), clippy <code>-D warnings</code>, fmt clean. Preview
+screenshots for the new Pay/Attendance/Documents/Reports surfaces were
+produced during the pass.</p>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
@@ -2629,6 +2731,11 @@ scoping through to sign-off, and snapshot rollback (complete + incomplete).</p>
    duplicate guard now refuses a second approval with an honest message, but
    no void/supersede command exists yet, and Adjustment runs stay blocked.</li>
 <li>Message templates and the richer offer-terms dialog.</li>
+<li>UI follow-ups from the 2026-12-06 pass: document delete/replace (needs a
+   backend command and an audit design), archived-employee list/verify and
+   import-batch history surfaces for the commands that already exist,
+   Settings split into tabs with lazy queries (the jump-nav is a stopgap),
+   and a report date-range parameter on <code>company_report</code>.</li>
 </ol>
 
 
