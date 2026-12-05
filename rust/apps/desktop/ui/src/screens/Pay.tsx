@@ -48,6 +48,9 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   const [approveOpen, setApproveOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [seedOpen, setSeedOpen] = useState(false);
+  const [runQuery, setRunQuery] = useState("");
+  const [runKind, setRunKind] = useState("");
+  const [runStatus, setRunStatus] = useState("");
   const [ratesOpen, setRatesOpen] = useState(false);
   const [reviewPacketOpen, setReviewPacketOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -79,6 +82,14 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
     queryKey: ["payroll-run-detail", activeRun?.id],
     queryFn: () => command<PayrollRun>("payroll_run", { run_id: activeRun!.id }),
     enabled: Boolean(activeRun),
+  });
+
+  const filteredRuns = (runs.data ?? []).filter((run) => {
+    if (runKind && run.kind !== runKind) return false;
+    if (runStatus && run.status !== runStatus) return false;
+    const needle = runQuery.trim().toLowerCase();
+    if (!needle) return true;
+    return `${run.period.slice(0, 7)} ${run.kind} ${run.status}`.toLowerCase().includes(needle);
   });
 
   const required = new Set(["bpjs_kesehatan", "bpjs_ketenagakerjaan_jht", "bpjs_ketenagakerjaan_jp", "bpjs_jkk", "bpjs_jkm", "pph21_ter", "pph21_ptkp"]);
@@ -207,13 +218,39 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
           <section className="card" style={{ overflow: "hidden" }}>
             <div className="card-head">
               <h2>{t("pay_runs")}</h2>
-              <span className="sub">{(runs.data ?? []).length}</span>
+              <span className="sub">{t("hire_showing_count", { shown: filteredRuns.length, total: (runs.data ?? []).length })}</span>
+            </div>
+            <div className="row" style={{ gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
+              <input
+                type="search"
+                value={runQuery}
+                onChange={(event) => setRunQuery(event.target.value)}
+                placeholder={t("pay_run_search_placeholder")}
+                aria-label={t("pay_run_search_placeholder")}
+                style={{ flex: "1 1 130px", minWidth: 110 }}
+              />
+              <select value={runKind} onChange={(event) => setRunKind(event.target.value)} aria-label={t("pay_kind")}>
+                <option value="">{t("pay_run_all_kinds")}</option>
+                <option value="monthly">{t("pay_kind_monthly")}</option>
+                <option value="thr">{t("pay_kind_thr")}</option>
+                <option value="final">{t("pay_kind_final")}</option>
+                <option value="adjustment">{t("pay_kind_adjustment")}</option>
+              </select>
+              <select value={runStatus} onChange={(event) => setRunStatus(event.target.value)} aria-label={t("status_active")}>
+                <option value="">{t("pay_run_all_statuses")}</option>
+                <option value="computed">computed</option>
+                <option value="approved">approved</option>
+                <option value="cancelled">cancelled</option>
+                <option value="superseded">superseded</option>
+              </select>
             </div>
             {(runs.data ?? []).length === 0 ? (
               <div className="empty"><div className="small">{t("pay_no_runs")}</div></div>
+            ) : filteredRuns.length === 0 ? (
+              <div className="empty"><div className="small">{t("hire_filter_nomatch")}</div></div>
             ) : (
               <VirtualList
-                items={runs.data ?? []}
+                items={filteredRuns}
                 getKey={(run) => run.id}
                 ariaLabel={t("pay_runs_aria")}
                 height={300}

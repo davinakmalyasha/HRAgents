@@ -1921,6 +1921,9 @@ const STRINGS = {
   pay_payslip_print: { en: "Print", id: "Cetak" },
   pay_payslips_all: { en: "Export all payslips", id: "Ekspor semua slip gaji" },
   pay_payslips_working: { en: "Building {done}/{total}…", id: "Menyusun {done}/{total}…" },
+  pay_run_search_placeholder: { en: "Search period, kind, status…", id: "Cari periode, jenis, status…" },
+  pay_run_all_kinds: { en: "All kinds", id: "Semua jenis" },
+  pay_run_all_statuses: { en: "All statuses", id: "Semua status" },
   pay_annual_title: { en: "Annual PPh 21 · 1721-A1 reconciliation", id: "PPh 21 tahunan · rekonsiliasi 1721-A1" },
   pay_annual_subtitle: {
     en: "Approved monthly and THR runs only. Final-settlement severance follows a separate tax treatment. This is a review report, not a payment instruction.",

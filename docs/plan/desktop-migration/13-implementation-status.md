@@ -93,6 +93,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
 | Frontend bundle | **315.17 kB / 95.94 kB gzip** initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB | `npm run build` |
 | Ask with citations | **Yes** — full-LLM agent (`agent_act`): the model drives read tools (max 4 turns), then answers or returns an action proposal; deterministic code only reads, validates, and executes via existing gated commands after operator Confirm. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the `useAgent` hook with the Ask page; CV scoring stays deterministic | `agent_loop.rs`, `agent_helpers.rs`, `Ask.tsx`, `AskBubble.tsx`, `useAgent.ts`, `ProposalCard.tsx` |
+| Big-company UI pass (2026-12-06) | **Yes** — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; `window.prompt` eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (`E_EXIT_VIA_OFFBOARDING`), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (`E_SELF_APPROVAL`), single-operator self-sign-off is flagged in the audit payload | `components/ui.tsx`, `EmployeePicker.tsx`, `DocumentsVault.tsx`, screens above, `crates/hragents-ipc/src/lib.rs` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
 | i18n / dark theme | **Yes** — 1,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
@@ -166,8 +167,7 @@ Known residual gaps:
 - `keys.json` uses the inherited Windows ACL; an explicit current-user DACL is
   still to add.
 - Retention/backup/scheduler jobs only run while unlocked.
-- **Stay signed in is a deliberate weakening of the password gate.** When it
-  is on, the database key is DPAPI-sealed for the current Windows user, so
+- **Stay signed in is a deliberate weakening of the password gate.** When it  is on, the database key is DPAPI-sealed for the current Windows user, so
   anyone who can already use that Windows account can open HRAgents without
   the HR password for up to 90 days. It does not defend a compromised Windows
   session; OS login, a short Windows lock timeout, and full-disk encryption
@@ -388,6 +388,84 @@ scoping through to sign-off, and snapshot rollback (complete + incomplete).
 
 Remaining high-priority work is listed in §7 and §3.
 
+## 6d. Big-company UI/UX pass (2026-12-06)
+
+Three read-only audits (People/Hire, Pay/Attendance/Reports/Documents,
+shell/Today/Settings/Compliance) ranked defects against a busy-HR,
+500–5,000-record scale bar. Findings and fixes:
+
+- **Trust and destructive actions.** There was no toast or confirm
+  primitive; erasure approve/reject, hold release, breach contain/close,
+  holiday removal, and policy deletion were single clicks, several with
+  hardcoded reasons ("not eligible for erasure", "Device locked and
+  credentials rotated"), and `window.prompt` carried passwords
+  (operator disable, message queue, consent) and reject reasons with silent
+  no-ops below the length floor. Now: `ToastProvider`, `ConfirmDialog`,
+  `ReasonDialog` (visible reason, inline validation, optional password),
+  and `QueryState` (loading/error/empty, never "empty" on failure) live in
+  `components/ui.tsx`; all listed actions require an explicit dialog and a
+  real operator reason.
+- **Separaton of duties.** Approvals never recorded their requester, so the
+  rejection-override flow let the same person request and sign off. The
+  requester is now stored; with a second active operator, sign-off by the
+  requester fails with `E_SELF_APPROVAL`. Single-operator installs still
+  work but the audit payload carries
+  `self_sign_off_single_operator: true`.
+- **Offboarding bypass.** The employee edit form could set `exited` directly,
+  skipping reauth and the approved-final-run gate. `update_employee` now
+  refuses the transition (`E_EXIT_VIA_OFFBOARDING`); exits go only through
+  the offboarding tab. Regression test:
+  `employee_edit_cannot_mark_exited_bypassing_offboarding`.
+- **Fake data in production paths.** The CV evaluation dialog pre-filled an
+  invented Rust-engineer CV that one click would score as the candidate's;
+  the live-model fallback notice closed before it could be read; job status
+  could never change; demo rate seeding stacked duplicates. The CV box is
+  empty with guidance, the fallback keeps the dialog open, job status is a
+  real control, and demo seeding is confirmed, deduplicated, and audited.
+- **Scale.** Payroll runs listed by hydrating every line of every run
+  (N+1); a `payroll_run_summaries` projection now returns picker fields and
+  detail loads for the selected run only. The preview editor rendered every
+  employee with ~12 inputs each and stopped at the first invalid row; it now
+  searches, pages 25 rows, bulk-fills, validates every row inline, names
+  offenders, and jumps to the first one. Payslips had no print/download/bulk
+  path; they now print, download HTML, and export the whole run as one
+  bundle. Attendance was a single-employee form with no register, no
+  correction path, and first-shift-only math; it is now a month register
+  with shift selection, weekday-accurate shift creation, findings, audited
+  check-in edits/deletes (reauth), and CSV preview + template. Reports
+  silently truncated at 50/200 rows and had no export; caps are gone and
+  every section exports CSV and drills through. Documents had no global
+  vault; `search_documents` (FTS) is wired to a new surface with filters,
+  full hashes, modal preview, and owner deep links. People gained directory
+  search/status filter/CSV export and compensation resolved as of today.
+- **Navigation and feedback.** Today's approvals dropped their subject ids
+  for every kind except payroll/rejection and reminders had no action at
+  all; rows now deep-link by subject type, reminders/outbox are clickable,
+  and the leave snapshot has an employee picker. Global search is a real
+  combobox (arrows/Enter, ARIA active option); notifications deep-link,
+  mark-all-read, and no longer swallow failures. Hire header buttons open
+  their dialogs instead of scrolling. Settings has a sticky section
+  jump-nav.
+- **Ask.** The hook claimed to share state but kept per-instance chat, and
+  clicking history re-sent the question to the LLM (double billing). The
+  thread is now module-shared across page and bubble, hydrates from
+  persisted history, restores turns locally, clears with confirmation, and
+  the working indicator is an `aria-live` region.
+- **Review/growth forms.** The review response flow was two
+  `window.prompt`s that hardcoded answer keys; it now renders the
+  assignment's actual questions (rating/text/yes-no) with required
+  validation. Goal progress uses a slider plus exact percent dialog, cycle
+  dates validate, and the offboarding final-pay select no longer calls the
+  command with an empty run id.
+
+Evidence: UI typecheck, token check, 1,619-string i18n verify, 11 unit
+tests, and the 13-test preview suite (9 surfaces, light/dark a11y, zero
+serious axe issues) pass. Rust: `hragents-store` 53 tests, `hragents-ipc`
+96 tests (including the new self-approval, exit-bypass, and check-in
+correction regressions), clippy `-D warnings`, fmt clean. Preview
+screenshots for the new Pay/Attendance/Documents/Reports surfaces were
+produced during the pass.
+
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
@@ -399,3 +477,8 @@ Remaining high-priority work is listed in §7 and §3.
    duplicate guard now refuses a second approval with an honest message, but
    no void/supersede command exists yet, and Adjustment runs stay blocked.
 4. Message templates and the richer offer-terms dialog.
+5. UI follow-ups from the 2026-12-06 pass: document delete/replace (needs a
+   backend command and an audit design), archived-employee list/verify and
+   import-batch history surfaces for the commands that already exist,
+   Settings split into tabs with lazy queries (the jump-nav is a stopgap),
+   and a report date-range parameter on `company_report`.
