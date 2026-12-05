@@ -18,7 +18,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Rust workspace | 5 crates + Tauri shell |
 | Database schema | **v16** — hash-bound statutory reviews, employee archive records, structured notification fields, plus v15 payroll inputs/loans/offer terms |
 | Tauri commands | 209 registered in `apps/desktop/src/` |
-| UI surfaces | 8 — Today, Hire, People, Pay, Attendance, Reports, Ask, Settings |
+| UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
 
 ---
