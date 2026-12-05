@@ -90,6 +90,14 @@ const STRINGS = {
   error_E_SETUP: { en: "Installation setup is incomplete.", id: "Pemasangan belum selesai." },
   error_E_UNAUTHENTICATED: { en: "Authentication is required.", id: "Autentikasi diperlukan." },
   error_E_FORBIDDEN: { en: "This action is not allowed.", id: "Tindakan ini tidak diizinkan." },
+  error_E_SELF_APPROVAL: {
+    en: "You cannot sign off your own request while another operator account exists. Sign in as a second operator to approve it.",
+    id: "Anda tidak dapat menyetujui permintaan sendiri selama ada akun operator lain. Masuk sebagai operator kedua untuk menyetujuinya.",
+  },
+  error_E_EXIT_VIA_OFFBOARDING: {
+    en: "Employees exit only through the offboarding flow, which requires re-authentication and an approved final payroll run.",
+    id: "Karyawan hanya dapat keluar melalui alur offboarding, yang memerlukan autentikasi ulang dan penggajian akhir yang disetujui.",
+  },
   error_E_NOT_FOUND: { en: "The record was not found.", id: "Data tidak ditemukan." },
   error_E_VALIDATION: { en: "Check the highlighted values.", id: "Periksa nilai yang disorot." },
   error_E_CONFLICT: { en: "The record conflicts with its current state.", id: "Data bertentangan dengan status saat ini." },
@@ -616,6 +624,16 @@ const STRINGS = {
   ui_close_dialog: { en: "Close dialog", id: "Tutup dialog" },
   ui_score: { en: "Score", id: "Skor" },
   ui_percent: { en: "{value} percent", id: "{value} persen" },
+  ui_reason_min: {
+    en: "A reason of at least {min} characters is recorded in the audit log.",
+    id: "Alasan minimal {min} karakter dicatat dalam log audit.",
+  },
+  ui_query_error: { en: "This data could not be loaded.", id: "Data ini tidak dapat dimuat." },
+  ui_saved: { en: "Saved.", id: "Tersimpan." },
+  ui_deleted: { en: "Deleted.", id: "Terhapus." },
+  ui_created: { en: "Created.", id: "Berhasil dibuat." },
+  ui_copied: { en: "Copied to clipboard.", id: "Tersalin ke papan klip." },
+  ui_action_done: { en: "Done.", id: "Selesai." },
 
   ask_subtitle: {
     en: "Policy answers with citations, scoped to this company's local documents.",
@@ -813,6 +831,11 @@ const STRINGS = {
   },
   people_directory: { en: "Directory", id: "Direktori" },
   people_count: { en: "{count} people", id: "{count} orang" },
+  people_export_csv: { en: "Export CSV", id: "Ekspor CSV" },
+  people_search_placeholder: { en: "Search name, ID, role, unit, email…", id: "Cari nama, ID, jabatan, unit, email…" },
+  people_search_aria: { en: "Search employees", id: "Cari karyawan" },
+  people_filter_status: { en: "Status", id: "Status" },
+  people_filter_all_status: { en: "All statuses", id: "Semua status" },
   people_empty_title: { en: "No employees yet", id: "Belum ada karyawan" },
   people_empty_body: {
     en: "Add the first person to open a record and start onboarding.",
@@ -860,6 +883,16 @@ const STRINGS = {
   people_terminate_confirm: {
     en: "Terminate this contract from {date}?",
     id: "Akhiri kontrak ini mulai {date}?",
+  },
+  people_terminate_title: { en: "Terminate contract", id: "Akhiri kontrak" },
+  people_close_loan_title: { en: "Close loan", id: "Tutup pinjaman" },
+  people_close_loan_body: {
+    en: "Close the loan for {name} with {outstanding} outstanding. The reason is recorded in the audit log.",
+    id: "Tutup pinjaman untuk {name} dengan sisa {outstanding}. Alasan dicatat dalam log audit.",
+  },
+  people_comp_next: {
+    en: "Next scheduled change: {amount} from {date}.",
+    id: "Perubahan terjadwal berikutnya: {amount} mulai {date}.",
   },
   people_contract_kind: { en: "Kind", id: "Jenis" },
   people_contract_permanent: { en: "permanent", id: "tetap" },
@@ -970,6 +1003,20 @@ const STRINGS = {
     en: "Why is this leave being rejected? (min 5 characters)",
     id: "Mengapa cuti ini ditolak? (minimal 5 karakter)",
   },
+  people_leave_approve_title: { en: "Approve leave", id: "Setujui cuti" },
+  people_leave_reject_title: { en: "Reject leave", id: "Tolak cuti" },
+  people_leave_decide_body: {
+    en: "{name} · {range} · {days}",
+    id: "{name} — {range} — {days}",
+  },
+  people_team_leave_showing: {
+    en: "Showing the {shown} most recent of {total} team leave records. Open the leave calendar for the full picture.",
+    id: "Menampilkan {shown} catatan cuti tim terbaru dari {total}. Buka kalender cuti untuk gambaran lengkap.",
+  },
+  people_entitlement_positive: {
+    en: "Entitlement days must be greater than zero.",
+    id: "Jumlah hari hak cuti harus lebih dari nol.",
+  },
   people_leave_notice: {
     en: "Approved leave reduces the balance, appears in the team list, and lands on the audit chain.",
     id: "Cuti yang disetujui mengurangi saldo, muncul di daftar tim, dan tercatat di rantai audit.",
@@ -1029,6 +1076,10 @@ const STRINGS = {
   people_status_probation: { en: "probation", id: "masa percobaan" },
   people_status_notice: { en: "notice", id: "pemberitahuan" },
   people_status_exited: { en: "exited", id: "keluar" },
+  people_status_exited_note: {
+    en: "Exited records keep their status. Exiting happens only through the Offboarding tab.",
+    id: "Catatan yang sudah keluar mempertahankan statusnya. Keluar hanya melalui tab Offboarding.",
+  },
 
   growth_review_cycles: { en: "Review cycles", id: "Siklus penilaian" },
   growth_cycles_count: { en: "{count} cycle(s)", id: "{count} siklus" },
@@ -1097,6 +1148,22 @@ const STRINGS = {
   hire_batch_intake: { en: "Batch intake", id: "Penerimaan massal" },
   hire_pipeline: { en: "Pipeline", id: "Alur" },
   hire_candidates_count: { en: "{count} candidate(s)", id: "{count} kandidat" },
+  hire_showing_count: { en: "{shown} of {total}", id: "{shown} dari {total}" },
+  hire_job_status_label: { en: "Job status", id: "Status lowongan" },
+  hire_search_aria: { en: "Search candidates", id: "Cari kandidat" },
+  hire_search_placeholder: { en: "Search name, email, headline…", id: "Cari nama, email, headline…" },
+  hire_filter_stage: { en: "Stage", id: "Tahap" },
+  hire_filter_all_stages: { en: "All stages", id: "Semua tahap" },
+  hire_sort_label: { en: "Sort", id: "Urutkan" },
+  hire_sort_newest: { en: "Newest first", id: "Terbaru dulu" },
+  hire_sort_oldest: { en: "Oldest first", id: "Terlama dulu" },
+  hire_sort_name: { en: "Name A–Z", id: "Nama A–Z" },
+  hire_filter_nomatch: { en: "No candidates match these filters.", id: "Tidak ada kandidat yang cocok dengan filter ini." },
+  hire_filter_clear: { en: "Clear filters", id: "Hapus filter" },
+  hire_extract_placeholder: {
+    en: "Paste this candidate's CV text here, or choose the CV file above. Nothing is prefilled — scoring runs only on the text you provide.",
+    id: "Tempel teks CV kandidat ini di sini, atau pilih berkas CV di atas. Tidak ada teks yang terisi otomatis — penilaian hanya berjalan pada teks yang Anda berikan.",
+  },
   hire_no_candidates: { en: "No candidates yet", id: "Belum ada kandidat" },
   hire_no_candidates_body: {
     en: "Import a CV to open the first case file.",
@@ -1154,6 +1221,10 @@ const STRINGS = {
   hire_reject_notice: {
     en: "If the score is at or above the rubric's merit floor, this creates and signs a rejection-override receipt before the record moves. The audit chain records {name}'s name, reason, and payload hash. Candidate consent must still be granted.",
     id: "Jika skor berada pada atau di atas ambang mutu rubrik, ini membuat dan menandatangani bukti pengesampingan penolakan sebelum data berubah. Rantai audit mencatat nama {name}, alasan, dan hash muatan. Persetujuan kandidat tetap harus diberikan.",
+  },
+  hire_reject_signoff_rule: {
+    en: "Sign-off rule: when a second operator account exists, that second operator must approve — you cannot sign off your own override. With a single operator account, your sign-off proceeds and is flagged in the audit log as a single-operator self-sign-off.",
+    id: "Aturan persetujuan: bila ada akun operator kedua, operator kedua tersebutlah yang harus menyetujui — Anda tidak dapat menandatangani pengesampingan Anda sendiri. Dengan satu akun operator, persetujuan Anda tetap berjalan dan ditandai di log audit sebagai persetujuan satu operator.",
   },
   hire_reason_hint: {
     en: "At least 10 characters. This goes to the audit chain, not to the candidate.",
@@ -1311,6 +1382,12 @@ const STRINGS = {
   schedule_propose: { en: "Propose slots", id: "Usulkan slot" },
   schedule_none: { en: "No interview proposed yet.", id: "Belum ada wawancara diusulkan." },
   schedule_confirm_slot: { en: "Confirm this slot", id: "Konfirmasi slot ini" },
+  schedule_decline: { en: "Decline proposal", id: "Tolak usulan" },
+  schedule_decline_title: { en: "Decline this schedule proposal", id: "Tolak usulan jadwal ini" },
+  schedule_option: { en: "Option {n}", id: "Opsi {n}" },
+  schedule_add_option: { en: "Add another option", id: "Tambah opsi lain" },
+  schedule_remove_option: { en: "Remove option", id: "Hapus opsi" },
+  schedule_at_least_one: { en: "Propose at least one time slot.", id: "Usulkan minimal satu slot waktu." },
   schedule_confirmed: { en: "confirmed", id: "terkonfirmasi" },
   schedule_calendar: { en: "Calendar file", id: "Berkas kalender" },
   schedule_dialog_title: { en: "Propose an interview", id: "Usulkan wawancara" },
@@ -1349,6 +1426,21 @@ const STRINGS = {
   offer_letter_ready: { en: "letter ready", id: "surat siap" },
   offer_sign: { en: "Sign & accept", id: "Tanda tangan & terima" },
   offer_decline: { en: "Record decline", id: "Catat penolakan" },
+  offer_decline_title: { en: "Record offer decline", id: "Catat penolakan tawaran" },
+  offer_decline_body: {
+    en: "Record that the candidate declined the {name} offer. The reason you give is stored on the offer record — earlier the app falsely recorded every withdrawal as a candidate decline.",
+    id: "Catat bahwa kandidat menolak tawaran {name}. Alasan yang Anda berikan tersimpan pada catatan tawaran — sebelumnya aplikasi keliru mencatat setiap penarikan sebagai penolakan kandidat.",
+  },
+  offer_send_title: { en: "Mark offer as sent", id: "Tandai tawaran terkirim" },
+  offer_send_body: {
+    en: "Confirm you have sent the {name} offer through your own channel. HRAgents records the act; it never sends mail itself.",
+    id: "Konfirmasikan Anda telah mengirim tawaran {name} melalui saluran Anda sendiri. HRAgents mencatat tindakannya; aplikasi tidak pernah mengirim email sendiri.",
+  },
+  offer_onboard_title: { en: "Create employee record", id: "Buat catatan karyawan" },
+  offer_onboard_body: {
+    en: "Create the employee record (with contract and compensation from the {name} offer terms) and advance the application to hired. This cannot be undone from here.",
+    id: "Buat catatan karyawan (dengan kontrak dan kompensasi dari syarat tawaran {name}) dan maju ke tahap hired. Tindakan ini tidak dapat dibatalkan dari sini.",
+  },
   offer_create_employee: { en: "Create employee record", id: "Buat data karyawan" },
   offer_hired: {
     en: "{name} is now in People with an onboarding plan.",
@@ -1389,6 +1481,34 @@ const STRINGS = {
   },
   message_reply: { en: "← Reply", id: "← Balasan" },
   message_queue: { en: "Queue (needs password)", id: "Antrekan (perlu kata sandi)" },
+  message_queue_title: { en: "Queue message for sending", id: "Antrekan pesan untuk pengiriman" },
+  message_queue_hint: {
+    en: "Queueing is recorded under your name. You still send it yourself via your own app.",
+    id: "Pengantrean dicatat atas nama Anda. Anda tetap mengirimnya sendiri melalui aplikasi Anda.",
+  },
+  message_cancel: { en: "Cancel message", id: "Batalkan pesan" },
+  message_cancel_title: { en: "Cancel this message", id: "Batalkan pesan ini" },
+  message_record_reply: { en: "Record reply", id: "Catat balasan" },
+  message_record_reply_title: { en: "Record candidate reply", id: "Catat balasan kandidat" },
+  message_record_reply_sub: {
+    en: "Log what {name} replied, in your own words. It joins the candidate case file.",
+    id: "Catat isi balasan {name} dengan kata-kata Anda. Balasan masuk ke berkas kasus kandidat.",
+  },
+  message_reply_body: { en: "Reply received", id: "Balasan yang diterima" },
+  message_reply_hint: {
+    en: "Paste or summarise the candidate's reply. Stored as an inbound message on this application.",
+    id: "Tempel atau ringkas balasan kandidat. Tersimpan sebagai pesan masuk pada lamaran ini.",
+  },
+  message_kind: { en: "Kind", id: "Jenis" },
+  message_kind_interview: { en: "Interview invitation", id: "Undangan wawancara" },
+  message_kind_offer: { en: "Offer", id: "Tawaran" },
+  message_kind_rejection: { en: "Rejection", id: "Penolakan" },
+  message_kind_update: { en: "Update", id: "Pembaruan" },
+  message_template_subject: { en: "Next steps for your application", id: "Langkah berikutnya untuk lamaran Anda" },
+  message_template_body: {
+    en: "Hi {name},\n\nThank you for your time so far. We would like to invite you to the next step.\n\nBest regards,\nHR",
+    id: "Halo {name},\n\nTerima kasih atas waktu Anda sejauh ini. Kami ingin mengundang Anda ke langkah berikutnya.\n\nSalam hormat,\nHR",
+  },
   message_open_mail: { en: "Open mail app", id: "Buka aplikasi email" },
   message_copy: { en: "Copy message", id: "Salin pesan" },
   message_mark_sent: { en: "Mark sent", id: "Tandai terkirim" },

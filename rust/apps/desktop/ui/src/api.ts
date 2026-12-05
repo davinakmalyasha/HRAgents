@@ -37,6 +37,25 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** Download text content as a file (CSV exports, ICS invites, payslip HTML). */
+export function downloadText(filename: string, text: string, mime = "text/plain;charset=utf-8"): void {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Escape one CSV cell (quotes, commas, newlines) for generated exports. */
+export function csvCell(value: string | number | null | undefined): string {
+  const text = value === null || value === undefined ? "" : String(value);
+  return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
 export function formatIdr(sen: number): string {
   const negative = sen < 0;
   const absolute = Math.abs(sen);

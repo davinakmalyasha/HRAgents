@@ -647,6 +647,7 @@ fn open_approval_in(
         now,
     );
     approval.priority = priority;
+    approval.requested_by = actor.actor_id.parse().ok();
     // Every queue item needs a deadline so Today can sort and reminders can
     // escalate it. Seven days is the default; a caller can set a tighter one
     // later without changing the approval row shape.
@@ -2284,6 +2285,17 @@ impl AppService {
                 )));
             }
         };
+        // Exiting is a gated lifecycle event (reauth + approved final run),
+        // never a plain field edit. Already-exited records pass through so
+        // unrelated corrections stay possible.
+        if status == hragents_core::people::EmploymentStatus::Exited
+            && employee.status != hragents_core::people::EmploymentStatus::Exited
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_EXIT_VIA_OFFBOARDING",
+                "employees exit only through the offboarding flow (People → Offboarding), which requires re-authentication and an approved final payroll run",
+            )));
+        }
         employee.employee_no = input.employee_no;
         employee.full_name = input.full_name;
         employee.preferred_name = input.preferred_name;
@@ -3127,6 +3139,10 @@ impl AppService {
         );
         approval.priority = hragents_core::approvals::Priority::High;
         let actor = self.actor()?;
+        // Record who requested the override so decide_approval can enforce
+        // separation of duties (the requester cannot also sign off when a
+        // second operator account exists).
+        approval.requested_by = actor.actor_id.parse().ok();
         self.store.transact(|tx| {
             tx.save_approval(&approval)?;
             tx.append_audit(
@@ -5986,6 +6002,25 @@ impl AppService {
                     id: approval_id.to_owned(),
                 })
             })?;
+        // Separation of duties: when a second active operator exists, the
+        // requester may not sign off their own request. Single-operator
+        // installs remain usable, but the self-sign-off is flagged in the
+        // audit payload instead of passing silently.
+        let mut self_sign_off = false;
+        if approve && approval.requested_by == Some(operator_id) {
+            let another_active = self
+                .store
+                .list_operators()?
+                .iter()
+                .any(|operator| operator.active && operator.id != operator_id);
+            if another_active {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_SELF_APPROVAL",
+                    "the requester cannot sign off their own request while another operator account exists; sign in as a second operator to approve",
+                )));
+            }
+            self_sign_off = true;
+        }
         if approve {
             approval.approve(operator_id, note, now)?;
         } else {
@@ -6003,7 +6038,7 @@ impl AppService {
                 },
                 "approval",
                 &approval.id,
-                serde_json::json!({"note": note, "reauth": true}),
+                serde_json::json!({"note": note, "reauth": true, "self_sign_off_single_operator": self_sign_off}),
                 now,
             )?;
             Ok(())
@@ -6985,34 +7020,12 @@ mod tests {
     }
 
     fn mark_exited(service: &mut AppService, employee: &Employee, end_date: BusinessDate) {
-        service
-            .update_employee(
-                employee.id,
-                UpdateEmployeeInput {
-                    version: employee.version,
-                    employee_no: employee.employee_no.clone(),
-                    full_name: employee.full_name.clone(),
-                    preferred_name: employee.preferred_name.clone(),
-                    email: employee.email.clone(),
-                    phone: employee.phone.clone(),
-                    job_title: employee.job_title.clone(),
-                    org_unit: employee.org_unit.clone(),
-                    manager_id: employee.manager_id.map(|id| id.to_string()),
-                    status: "exited".into(),
-                    hire_date: employee.hire_date,
-                    end_date: Some(end_date),
-                    birth_date: employee.birth_date,
-                    ptkp_status: employee.ptkp_status.clone(),
-                    dependents: employee.dependents,
-                    jkk_risk_class: employee.jkk_risk_class,
-                    npwp: employee.npwp.clone(),
-                    bank_name: employee.bank_name.clone(),
-                    bank_account: employee.bank_account.clone(),
-                    bpjs_kesehatan_no: employee.bpjs_kesehatan_no.clone(),
-                    bpjs_ketenagakerjaan_no: employee.bpjs_ketenagakerjaan_no.clone(),
-                },
-            )
-            .unwrap();
+        // Test-only shortcut through the store: production exits go through
+        // the gated offboarding flow, and update_employee refuses them.
+        let mut stored = service.store.employee(employee.id).unwrap();
+        stored.status = hragents_core::people::EmploymentStatus::Exited;
+        stored.end_date = Some(end_date);
+        service.store.save_employee(&stored).unwrap();
     }
 
     fn due_employee_policy(service: &mut AppService) {
@@ -7157,6 +7170,85 @@ mod tests {
                 .any(|entry| entry.action == "candidate.rejected")
         );
         let _ = candidate;
+    }
+
+    #[test]
+    fn requester_cannot_self_approve_when_second_operator_exists() {
+        let mut service = service();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let (_candidate, application) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Budi Santoso".into(),
+                email: Some("budi@example.com".into()),
+                phone: None,
+                source: "LinkedIn".into(),
+                headline: Some("Backend engineer".into()),
+                job_id: job.id,
+                consent: ConsentStatus::Granted,
+                document: None,
+            })
+            .unwrap();
+        let rubric = Rubric {
+            id: "backend-v1".into(),
+            name: "Backend".into(),
+            dimensions: vec![
+                Dimension {
+                    key: "skills".into(),
+                    label: "Skills".into(),
+                    weight_bp: 6_000,
+                },
+                Dimension {
+                    key: "impact".into(),
+                    label: "Impact".into(),
+                    weight_bp: 4_000,
+                },
+            ],
+            merit_floor_bp: 6_000,
+            sigma_limit_bp: 500,
+        };
+        let run = RunScores {
+            dimension_scores: BTreeMap::from([("skills".into(), 8_500), ("impact".into(), 7_500)]),
+        };
+        service
+            .evaluate_candidate(EvaluateInput {
+                application_id: application.id,
+                rubric,
+                runs: vec![run],
+                evidence: vec![],
+            })
+            .unwrap();
+        let approval = service
+            .request_rejection_override(application.id, "lacks the required on-call experience")
+            .unwrap()
+            .expect("above-floor rejection needs an approval");
+        // With a second active operator, the requester cannot self-approve.
+        let second = service
+            .create_operator("Second Operator", "second", "another correct horse")
+            .unwrap();
+        let refused = service.decide_approval(&approval.id, true, "self approval attempt");
+        assert!(
+            matches!(
+                refused,
+                Err(AppError::Domain(DomainError::Conflict { code, .. })) if code == "E_SELF_APPROVAL"
+            ),
+            "expected E_SELF_APPROVAL, got {refused:?}"
+        );
+        // Back to a single active operator: flagged self-sign-off proceeds.
+        service
+            .set_operator_active(second.id.parse().unwrap(), false)
+            .unwrap();
+        service
+            .decide_approval(&approval.id, true, "single operator sign-off")
+            .unwrap();
+        assert!(
+            service
+                .audit_recent(20)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "approval.approved"
+                    && entry.payload["self_sign_off_single_operator"] == true),
+            "single-operator self-sign-off must be flagged in the audit payload"
+        );
     }
 
     #[test]
@@ -7492,6 +7584,48 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn employee_edit_cannot_mark_exited_bypassing_offboarding() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        let refused = service.update_employee(
+            employee.id,
+            UpdateEmployeeInput {
+                version: employee.version,
+                employee_no: employee.employee_no.clone(),
+                full_name: employee.full_name.clone(),
+                preferred_name: employee.preferred_name.clone(),
+                email: employee.email.clone(),
+                phone: employee.phone.clone(),
+                job_title: employee.job_title.clone(),
+                org_unit: employee.org_unit.clone(),
+                manager_id: None,
+                status: "exited".into(),
+                hire_date: employee.hire_date,
+                end_date: Some(BusinessDate::parse("2026-12-01").unwrap()),
+                birth_date: employee.birth_date,
+                ptkp_status: employee.ptkp_status.clone(),
+                dependents: employee.dependents,
+                jkk_risk_class: employee.jkk_risk_class,
+                npwp: employee.npwp.clone(),
+                bank_name: employee.bank_name.clone(),
+                bank_account: employee.bank_account.clone(),
+                bpjs_kesehatan_no: employee.bpjs_kesehatan_no.clone(),
+                bpjs_ketenagakerjaan_no: employee.bpjs_ketenagakerjaan_no.clone(),
+            },
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(AppError::Domain(DomainError::Conflict { code, .. })) if code == "E_EXIT_VIA_OFFBOARDING"
+            ),
+            "expected E_EXIT_VIA_OFFBOARDING, got {refused:?}"
+        );
+        // The record is untouched.
+        let stored = service.store.employee(employee.id).unwrap();
+        assert_ne!(stored.status, hragents_core::people::EmploymentStatus::Exited);
     }
 
     #[test]

@@ -5,13 +5,14 @@ import {
   CalendarDays,
   Check,
   ChevronRight,
+  Download,
   FileText,
   Mail,
   Plus,
   UserPlus,
   Users,
 } from "lucide-react";
-import { businessToday, command, formatDate, formatDays, formatIdr, formatMonthYear } from "../api";
+import { businessToday, command, csvCell, downloadText, formatDate, formatDays, formatIdr, formatMonthYear } from "../api";
 import type {
   AttendanceFinding,
   Compensation,
@@ -26,7 +27,7 @@ import type {
   LeaveView,
   OnboardingPlan,
 } from "../types";
-import { Avatar, EmptyState, ErrorBox, Field, Modal, StatusPill, errorMessage } from "../components/ui";
+import { Avatar, ConfirmDialog, ErrorBox, Field, Modal, QueryState, ReasonDialog, StatusPill, errorMessage, useToast } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
 import { useT } from "../i18n";
 import { useStatusLabel } from "../status";
@@ -37,14 +38,26 @@ type Tab = "overview" | "onboarding" | "leave" | "growth" | "offboarding" | "doc
 
 export function People({ focusId }: { focusId?: string }) {
   const t = useT();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
   const [error, setError] = useState<string | null>(null);
+  const [dirQuery, setDirQuery] = useState("");
+  const [dirStatus, setDirStatus] = useState("");
 
   const employees = useQuery({ queryKey: ["employees"], queryFn: () => command<Employee[]>("list_employees") });
+  const filteredEmployees = useMemo(() => {
+    const needle = dirQuery.trim().toLowerCase();
+    return (employees.data ?? []).filter((employee) => {
+      if (dirStatus && employee.status !== dirStatus) return false;
+      if (!needle) return true;
+      const haystack = `${employee.full_name} ${employee.employee_no} ${employee.job_title ?? ""} ${employee.org_unit ?? ""} ${employee.email ?? ""}`.toLowerCase();
+      return haystack.includes(needle);
+    });
+  }, [employees.data, dirQuery, dirStatus]);
   const active = useMemo(() => {
     const list = employees.data ?? [];
     return list.find((employee) => employee.id === selectedId) ?? list[0] ?? null;
@@ -71,6 +84,33 @@ export function People({ focusId }: { focusId?: string }) {
           <p>{t("people_subtitle")}</p>
         </div>
         <div className="page-actions">
+          <button
+            className="btn"
+            disabled={(employees.data ?? []).length === 0}
+            onClick={() => {
+              const rows = (employees.data ?? []).map((employee) =>
+                [
+                  employee.employee_no,
+                  employee.full_name,
+                  employee.email ?? "",
+                  employee.job_title ?? "",
+                  employee.org_unit ?? "",
+                  employee.status,
+                  employee.hire_date ?? "",
+                  employee.ptkp_status ?? "",
+                  employee.dependents,
+                ].map(csvCell).join(","),
+              );
+              downloadText(
+                `employees-${businessToday()}.csv`,
+                ["employee_no,full_name,email,job_title,org_unit,status,hire_date,ptkp_status,dependents", ...rows].join("\n"),
+                "text/csv;charset=utf-8",
+              );
+              toast.ok(t("ui_action_done"));
+            }}
+          >
+            <Download size={15} /> {t("people_export_csv")}
+          </button>
           <button className="btn primary" onClick={() => setCreateOpen(true)}>
             <UserPlus size={15} /> {t("today_add_employee")}
           </button>
@@ -83,13 +123,36 @@ export function People({ focusId }: { focusId?: string }) {
         <section className="card" style={{ overflow: "hidden" }}>
           <div className="card-head">
             <h2>{t("people_directory")}</h2>
-            <span className="sub">{t("people_count", { count: (employees.data ?? []).length })}</span>
+            <span className="sub">{t("hire_showing_count", { shown: filteredEmployees.length, total: (employees.data ?? []).length })}</span>
           </div>
-          {(employees.data ?? []).length === 0 ? (
-            <EmptyState title={t("people_empty_title")} body={t("people_empty_body")} />
-          ) : (
+          <div className="row" style={{ gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)" }}>
+            <input
+              type="search"
+              value={dirQuery}
+              onChange={(event) => setDirQuery(event.target.value)}
+              placeholder={t("people_search_placeholder")}
+              aria-label={t("people_search_aria")}
+              style={{ flex: 1, minWidth: 120 }}
+            />
+            <select value={dirStatus} onChange={(event) => setDirStatus(event.target.value)} aria-label={t("people_filter_status")}>
+              <option value="">{t("people_filter_all_status")}</option>
+              <option value="active">active</option>
+              <option value="probation">probation</option>
+              <option value="notice">notice</option>
+              <option value="exited">exited</option>
+            </select>
+          </div>
+          <QueryState
+            isLoading={employees.isLoading}
+            isError={employees.isError}
+            error={employees.error}
+            onRetry={() => void employees.refetch()}
+            empty={filteredEmployees.length === 0}
+            emptyTitle={(employees.data ?? []).length === 0 ? t("people_empty_title") : t("hire_filter_nomatch")}
+            emptyBody={(employees.data ?? []).length === 0 ? t("people_empty_body") : undefined}
+          >
             <VirtualList
-              items={employees.data ?? []}
+              items={filteredEmployees}
               getKey={(employee) => employee.id}
               ariaLabel={t("people_directory_aria")}
               height={520}
@@ -119,7 +182,7 @@ export function People({ focusId }: { focusId?: string }) {
                 </button>
               )}
             />
-          )}
+          </QueryState>
         </section>
 
         <section className="card">
@@ -169,9 +232,10 @@ export function People({ focusId }: { focusId?: string }) {
               </div>
 
               <div className="card-pad">
-                {tab === "overview" ? <Overview employee={active} /> : null}
+                {tab === "overview" ? <Overview key={active.id} employee={active} /> : null}
                 {tab === "onboarding" ? (
                   <OnboardingTab
+                    key={active.id}
                     employee={active}
                     plan={onboarding.data ?? null}
                     onChange={async () => {
@@ -182,12 +246,12 @@ export function People({ focusId }: { focusId?: string }) {
                   />
                 ) : null}
                 {tab === "leave" ? (
-                  <LeaveTab employee={active} employees={employees.data ?? []} onError={setError} />
+                  <LeaveTab key={active.id} employee={active} employees={employees.data ?? []} onError={setError} />
                 ) : null}
-                {tab === "growth" ? <GrowthTab employee={active} onError={setError} /> : null}
-                {tab === "offboarding" ? <OffboardingTab employee={active} onError={setError} /> : null}
+                {tab === "growth" ? <GrowthTab key={active.id} employee={active} onError={setError} /> : null}
+                {tab === "offboarding" ? <OffboardingTab key={active.id} employee={active} onError={setError} /> : null}
                 {tab === "documents" ? (
-                  <div className="grid" style={{ gap: 18 }}>
+                  <div className="grid" style={{ gap: 18 }} key={active.id}>
                     <DocumentVault ownerType="employee" ownerId={active.id} ownerLabel={active.full_name} onError={setError} />
                     <DocumentRequests employeeId={active.id} employeeName={active.full_name} onError={setError} />
                   </div>
@@ -251,11 +315,19 @@ function Overview({ employee }: { employee: Employee }) {
     queryKey: ["compensation", employee.id],
     queryFn: () => command<Compensation[]>("list_compensations", { employee_id: employee.id }),
   });
+  const currentComp = useQuery({
+    queryKey: ["compensation-current", employee.id],
+    queryFn: () => command<Compensation | null>("compensation_for", { employee_id: employee.id, on: businessToday() }),
+  });
   const [base, setBase] = useState("");
   const [fixed, setFixed] = useState("0");
   const [variable, setVariable] = useState("0");
   const [effective, setEffective] = useState(businessToday());
-  const latestComp = compensation.data?.[0] ?? null;
+  // The amount in force today — never a future-dated row shown as current.
+  const latestComp = currentComp.data ?? null;
+  const nextComp = (compensation.data ?? [])
+    .filter((item) => item.effective_from > businessToday())
+    .sort((a, b) => a.effective_from.localeCompare(b.effective_from))[0] ?? null;
   const findings = useQuery({
     queryKey: ["attendance-findings", employee.id, month],
     queryFn: () => command<AttendanceFinding[]>("attendance_findings", {
@@ -276,6 +348,8 @@ function Overview({ employee }: { employee: Employee }) {
   const [loanInstallment, setLoanInstallment] = useState("");
   const [loanStart, setLoanStart] = useState(businessToday());
   const [loanNote, setLoanNote] = useState("");
+  const [closeLoanFor, setCloseLoanFor] = useState<EmployeeLoan | null>(null);
+  const [terminateFor, setTerminateFor] = useState<Contract | null>(null);
 
   async function createLoan(event: React.FormEvent) {
     event.preventDefault();
@@ -301,19 +375,9 @@ function Overview({ employee }: { employee: Employee }) {
     }
   }
 
-  async function closeLoan(loan: EmployeeLoan) {
-    const reason = window.prompt(t("people_close_loan_prompt")) ?? "";
-    if (reason.trim().length < 10) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await command("close_loan", { loan_id: loan.id, reason });
-      await queryClient.invalidateQueries({ queryKey: ["loans", employee.id] });
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      setBusy(false);
-    }
+  async function closeLoan(loan: EmployeeLoan, reason: string) {
+    await command("close_loan", { loan_id: loan.id, reason });
+    await queryClient.invalidateQueries({ queryKey: ["loans", employee.id] });
   }
   async function saveCompensation(event: React.FormEvent) {
     event.preventDefault();
@@ -332,6 +396,7 @@ function Overview({ employee }: { employee: Employee }) {
       });
       setBase("");
       await queryClient.invalidateQueries({ queryKey: ["compensation", employee.id] });
+      await queryClient.invalidateQueries({ queryKey: ["compensation-current", employee.id] });
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -362,7 +427,6 @@ function Overview({ employee }: { employee: Employee }) {
   }
 
   async function terminateContract(contract: Contract) {
-    if (!window.confirm(t("people_terminate_confirm", { date: businessToday() }))) return;
     setBusy(true);
     setError(null);
     try {
@@ -401,6 +465,11 @@ function Overview({ employee }: { employee: Employee }) {
         ) : (
           <div className="small muted">{t("people_no_compensation")}</div>
         )}
+        {nextComp ? (
+          <div className="small muted" style={{ marginTop: 6 }}>
+            {t("people_comp_next", { amount: formatIdr(nextComp.base_salary), date: formatDate(nextComp.effective_from) })}
+          </div>
+        ) : null}
         <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={saveCompensation}>
           <label className="small">{t("people_base_rp")}<input type="number" min="0" value={base} onChange={(event) => setBase(event.target.value)} placeholder="10000000" style={{ width: 130 }} required /></label>
           <label className="small">{t("people_fixed_rp")}<input type="number" min="0" value={fixed} onChange={(event) => setFixed(event.target.value)} style={{ width: 110 }} /></label>
@@ -422,7 +491,7 @@ function Overview({ employee }: { employee: Employee }) {
                 <span className="small">{formatDate(contract.start_date)} → {contract.end_date ? formatDate(contract.end_date) : t("people_open_ended")}</span>
                 <StatusPill tone={contract.status === "active" ? "ok" : contract.status === "terminated" ? "bad" : "neutral"} label={contract.status} />
                 {contract.status === "active" ? (
-                  <button className="btn ghost sm" disabled={busy} onClick={() => terminateContract(contract)}>{t("people_terminate")}</button>
+                  <button className="btn ghost sm" disabled={busy} onClick={() => setTerminateFor(contract)}>{t("people_terminate")}</button>
                 ) : null}
               </div>
             ))}
@@ -479,7 +548,7 @@ function Overview({ employee }: { employee: Employee }) {
                 <span className="small">{t("people_loan_outstanding", { outstanding: formatIdr(loan.outstanding), principal: formatIdr(loan.principal) })}</span>
                 <span className="small muted">{t("people_loan_installment", { amount: formatIdr(loan.monthly_installment), date: formatDate(loan.start_date) })}</span>
                 {loan.status === "active" ? (
-                  <button className="btn ghost sm" disabled={busy} onClick={() => closeLoan(loan)}>{t("people_close_loan")}</button>
+                  <button className="btn ghost sm" disabled={busy} onClick={() => setCloseLoanFor(loan)}>{t("people_close_loan")}</button>
                 ) : null}
               </div>
             ))}
@@ -500,6 +569,34 @@ function Overview({ employee }: { employee: Employee }) {
           {t("people_overview_notice")}
         </div>
       </div>
+
+      {closeLoanFor ? (
+        <ReasonDialog
+          title={t("people_close_loan_title")}
+          body={t("people_close_loan_body", { name: employee.full_name, outstanding: formatIdr(closeLoanFor.outstanding) })}
+          confirmLabel={t("people_close_loan")}
+          danger
+          onClose={() => setCloseLoanFor(null)}
+          onSubmit={async (reason) => {
+            await closeLoan(closeLoanFor, reason);
+          }}
+        />
+      ) : null}
+      {terminateFor ? (
+        <ConfirmDialog
+          title={t("people_terminate_title")}
+          body={t("people_terminate_confirm", { date: formatDate(businessToday()) })}
+          confirmLabel={t("people_terminate")}
+          danger
+          busy={busy}
+          onClose={() => setTerminateFor(null)}
+          onConfirm={() => {
+            const contract = terminateFor;
+            setTerminateFor(null);
+            void terminateContract(contract);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -627,6 +724,8 @@ function LeaveTab({
   const [newTypePaid, setNewTypePaid] = useState(true);
   const [busy, setBusy] = useState(false);
   const [entitlementDays, setEntitlementDays] = useState("12");
+  const [approveFor, setApproveFor] = useState<LeaveRequest | null>(null);
+  const [rejectFor, setRejectFor] = useState<LeaveRequest | null>(null);
 
   const year = Number(businessToday().slice(0, 4));
   const types = useQuery({ queryKey: ["leave-types"], queryFn: () => command<LeaveType[]>("list_leave_types") });
@@ -658,13 +757,26 @@ function LeaveTab({
 
   async function ensureEntitlement() {
     if (!effectiveType) return;
-    await command("set_leave_entitlement", {
-      employee_id: employee.id,
-      leave_type_id: effectiveType,
-      year,
-      days: Number(entitlementDays) || 0,
-    });
-    await refresh();
+    const entitlement = Number(entitlementDays);
+    if (!Number.isFinite(entitlement) || entitlement <= 0) {
+      onError(t("people_entitlement_positive"));
+      return;
+    }
+    setBusy(true);
+    onError(null);
+    try {
+      await command("set_leave_entitlement", {
+        employee_id: employee.id,
+        leave_type_id: effectiveType,
+        year,
+        days: entitlement,
+      });
+      await refresh();
+    } catch (caught) {
+      onError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function calculateWorkdays() {
@@ -727,11 +839,7 @@ function LeaveTab({
     }
   }
 
-  async function decide(request: LeaveRequest, approve: boolean) {
-    const note = approve
-      ? "approved by HR"
-      : window.prompt(t("people_leave_reject_prompt")) ?? "";
-    if (!approve && note.trim().length < 5) return;
+  async function decide(request: LeaveRequest, approve: boolean, note: string) {
     setBusy(true);
     onError(null);
     try {
@@ -742,7 +850,7 @@ function LeaveTab({
       });
       await refresh();
     } catch (caught) {
-      onError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      onError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -875,8 +983,8 @@ function LeaveTab({
                 />
                 {request.status === "pending" ? (
                   <span className="row" style={{ gap: 6 }}>
-                    <button className="btn sm primary" onClick={() => decide(request, true)} disabled={busy}>{t("common_approve")}</button>
-                    <button className="btn sm" onClick={() => decide(request, false)} disabled={busy}>{t("common_reject")}</button>
+                    <button className="btn sm primary" onClick={() => setApproveFor(request)} disabled={busy}>{t("common_approve")}</button>
+                    <button className="btn sm" onClick={() => setRejectFor(request)} disabled={busy}>{t("common_reject")}</button>
                   </span>
                 ) : null}
               </div>
@@ -887,8 +995,9 @@ function LeaveTab({
       <div>
         <div style={{ fontWeight: 620, marginBottom: 8 }}>{t("people_team_leave")}</div>
         <div className="card">
-          {(requests.data ?? [])
+          {[...(requests.data ?? [])]
             .filter((request) => request.employee_id !== employee.id)
+            .sort((a, b) => b.start_date.localeCompare(a.start_date))
             .slice(0, 25)
             .map((request) => (
               <div className="list-row" key={`team-${request.id}`}>
@@ -909,6 +1018,10 @@ function LeaveTab({
             ))}
           {(requests.data ?? []).filter((request) => request.employee_id !== employee.id).length === 0 ? (
             <div className="card-pad small muted">{t("people_no_team_leave")}</div>
+          ) : (requests.data ?? []).filter((request) => request.employee_id !== employee.id).length > 25 ? (
+            <div className="card-pad small faint">
+              {t("people_team_leave_showing", { shown: 25, total: (requests.data ?? []).filter((request) => request.employee_id !== employee.id).length })}
+            </div>
           ) : null}
         </div>
       </div>
@@ -916,6 +1029,40 @@ function LeaveTab({
         <ArrowRight size={15} />
         <div>{t("people_leave_notice")}</div>
       </div>
+      {approveFor ? (
+        <ConfirmDialog
+          title={t("people_leave_approve_title")}
+          body={t("people_leave_decide_body", {
+            name: employee.full_name,
+            range: `${formatDate(approveFor.start_date)} → ${formatDate(approveFor.end_date)}`,
+            days: formatDays(approveFor.days_x2),
+          })}
+          confirmLabel={t("common_approve")}
+          busy={busy}
+          onClose={() => setApproveFor(null)}
+          onConfirm={() => {
+            const request = approveFor;
+            setApproveFor(null);
+            void decide(request, true, "approved by HR");
+          }}
+        />
+      ) : null}
+      {rejectFor ? (
+        <ReasonDialog
+          title={t("people_leave_reject_title")}
+          body={t("people_leave_decide_body", {
+            name: employee.full_name,
+            range: `${formatDate(rejectFor.start_date)} → ${formatDate(rejectFor.end_date)}`,
+            days: formatDays(rejectFor.days_x2),
+          })}
+          confirmLabel={t("common_reject")}
+          danger
+          onClose={() => setRejectFor(null)}
+          onSubmit={async (reason) => {
+            await decide(rejectFor, false, reason);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1096,7 +1243,7 @@ function EditEmployeeDialog({
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn primary" form="edit-employee-form" type="submit" disabled={busy || !fullName || !title || (status === "exited" && !endDate)}>
+          <button className="btn primary" form="edit-employee-form" type="submit" disabled={busy || !fullName || !title}>
             {busy ? t("common_saving") : t("common_save_changes")}
           </button>
         </>
@@ -1109,12 +1256,12 @@ function EditEmployeeDialog({
         <Field label={t("common_department")}><input value={unit} onChange={(event) => setUnit(event.target.value)} required /></Field>
         <Field label={t("people_email")}><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></Field>
         <Field label={t("people_phone")}><input value={phone} onChange={(event) => setPhone(event.target.value)} /></Field>
-        <Field label={t("people_status")}>
-          <select value={status} onChange={(event) => setStatus(event.target.value as Employee["status"])}>
+        <Field label={t("people_status")} hint={employee.status === "exited" ? t("people_status_exited_note") : undefined}>
+          <select value={status} disabled={employee.status === "exited"} onChange={(event) => setStatus(event.target.value as Employee["status"])}>
             <option value="active">{t("people_status_active")}</option>
             <option value="probation">{t("people_status_probation")}</option>
             <option value="notice">{t("people_status_notice")}</option>
-            <option value="exited">{t("people_status_exited")}</option>
+            {employee.status === "exited" ? <option value="exited">{t("people_status_exited")}</option> : null}
           </select>
         </Field>
         <Field label={t("people_fact_hire_date")}><input type="date" value={hireDate} onChange={(event) => setHireDate(event.target.value)} required /></Field>

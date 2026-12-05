@@ -8,7 +8,7 @@ import {
   Send,
   Wallet as WalletIcon,
 } from "lucide-react";
-import { command, formatDate, formatDateTime, formatIdr } from "../api";
+import { command, downloadText, formatDate, formatDateTime, formatIdr } from "../api";
 import type {
   Application,
   Candidate,
@@ -19,20 +19,11 @@ import type {
   Offer,
   ScheduleProposal,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field, Modal, ReasonDialog, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
 import { useT } from "../i18n";
 
 function message(caught: unknown): string {
   return errorMessage(caught);
-}
-
-function downloadText(filename: string, text: string, mime: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: mime }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 function toLocalInput(instant: string): string {
@@ -57,6 +48,7 @@ export function ScheduleSection({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [declineFor, setDeclineFor] = useState<ScheduleProposal | null>(null);
 
   const proposals = useQuery({
     queryKey: ["schedules", application.id],
@@ -155,10 +147,30 @@ export function ScheduleSection({
                   </div>
                 ))}
               </div>
+              {proposal.status === "proposed" ? (
+                <div className="row" style={{ marginTop: 8 }}>
+                  <button className="btn sm" disabled={busy} onClick={() => setDeclineFor(proposal)}>
+                    {t("schedule_decline")}
+                  </button>
+                </div>
+              ) : null}
             </div>
           ))}
         </div>
       )}
+      {declineFor ? (
+        <ReasonDialog
+          title={t("schedule_decline_title")}
+          confirmLabel={t("schedule_decline")}
+          danger
+          minLength={5}
+          onClose={() => setDeclineFor(null)}
+          onSubmit={async (reason) => {
+            await command("decline_schedule", { proposal_id: declineFor.id, reason });
+            await refresh();
+          }}
+        />
+      ) : null}
       {open ? (
         <ScheduleDialog
           application={application}
@@ -186,31 +198,38 @@ function ScheduleDialog({
   onError: (error: string | null) => void;
 }) {
   const t = useT();
-  const now = new Date();
-  now.setDate(now.getDate() + 2);
-  now.setHours(10, 0, 0, 0);
-  const [startsAt, setStartsAt] = useState(toLocalInput(now.toISOString()));
-  const [duration, setDuration] = useState("60");
-  const [mode, setMode] = useState<InterviewSlot["mode"]>("remote");
-  const [location, setLocation] = useState("");
+  const defaultStart = (offsetDays: number) => {
+    const date = new Date();
+    date.setDate(date.getDate() + offsetDays);
+    date.setHours(10, 0, 0, 0);
+    return toLocalInput(date.toISOString());
+  };
+  type SlotDraft = { startsAt: string; duration: string; mode: InterviewSlot["mode"]; location: string };
+  const [slots, setSlots] = useState<SlotDraft[]>([
+    { startsAt: defaultStart(2), duration: "60", mode: "remote", location: "" },
+  ]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function updateSlot(index: number, patch: Partial<SlotDraft>) {
+    setSlots((current) => current.map((slot, i) => (i === index ? { ...slot, ...patch } : slot)));
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     try {
+      const valid = slots.filter((slot) => slot.startsAt);
+      if (valid.length === 0) throw new Error(t("schedule_at_least_one"));
       await command("propose_schedule", {
         application_id: application.id,
-        slots: [
-          {
-            starts_at: new Date(startsAt).toISOString(),
-            duration_minutes: Number(duration),
-            mode,
-            location: location || null,
-          },
-        ],
+        slots: valid.map((slot) => ({
+          starts_at: new Date(slot.startsAt).toISOString(),
+          duration_minutes: Number(slot.duration),
+          mode: slot.mode,
+          location: slot.mode === "onsite" ? slot.location || null : null,
+        })),
       });
       await onProposed();
     } catch (caught) {
@@ -227,46 +246,80 @@ function ScheduleDialog({
       title={t("schedule_dialog_title")}
       subtitle={t("schedule_dialog_subtitle")}
       onClose={onClose}
+      wide
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn primary" form="schedule-form" type="submit" disabled={busy || !startsAt}>
+          <button className="btn primary" form="schedule-form" type="submit" disabled={busy || slots.some((slot) => !slot.startsAt)}>
             {busy ? t("schedule_proposing") : t("schedule_propose_slot")}
           </button>
         </>
       }
     >
-      <form id="schedule-form" onSubmit={submit} className="form-grid">
-        <Field label={t("schedule_starts_at")} span>
-          <input
-            type="datetime-local"
-            value={startsAt}
-            onChange={(event) => setStartsAt(event.target.value)}
-            required
-          />
-        </Field>
-        <Field label={t("schedule_duration")}>
-          <input
-            type="number"
-            min="15"
-            max="480"
-            value={duration}
-            onChange={(event) => setDuration(event.target.value)}
-          />
-        </Field>
-        <Field label={t("schedule_mode")}>
-          <select value={mode} onChange={(event) => setMode(event.target.value as InterviewSlot["mode"])}>
-            <option value="remote">{t("schedule_remote")}</option>
-            <option value="onsite">{t("schedule_onsite")}</option>
-            <option value="phone">{t("schedule_phone")}</option>
-          </select>
-        </Field>
-        {mode === "onsite" ? (
-          <Field label={t("schedule_location")} span hint={t("schedule_location_hint")}>
-            <input value={location} onChange={(event) => setLocation(event.target.value)} placeholder={t("schedule_location_placeholder")} />
-          </Field>
-        ) : null}
-        {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}
+      <form id="schedule-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        {slots.map((slot, index) => (
+          <div key={index} className="card card-pad" style={{ display: "grid", gap: 10 }}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <span className="small faint">{t("schedule_option", { n: index + 1 })}</span>
+              {slots.length > 1 ? (
+                <button
+                  className="btn ghost sm"
+                  type="button"
+                  onClick={() => setSlots((current) => current.filter((_, i) => i !== index))}
+                >
+                  {t("schedule_remove_option")}
+                </button>
+              ) : null}
+            </div>
+            <div className="form-grid">
+              <Field label={t("schedule_starts_at")} span>
+                <input
+                  type="datetime-local"
+                  value={slot.startsAt}
+                  onChange={(event) => updateSlot(index, { startsAt: event.target.value })}
+                  required
+                />
+              </Field>
+              <Field label={t("schedule_duration")}>
+                <input
+                  type="number"
+                  min="15"
+                  max="480"
+                  value={slot.duration}
+                  onChange={(event) => updateSlot(index, { duration: event.target.value })}
+                />
+              </Field>
+              <Field label={t("schedule_mode")}>
+                <select value={slot.mode} onChange={(event) => updateSlot(index, { mode: event.target.value as InterviewSlot["mode"] })}>
+                  <option value="remote">{t("schedule_remote")}</option>
+                  <option value="onsite">{t("schedule_onsite")}</option>
+                  <option value="phone">{t("schedule_phone")}</option>
+                </select>
+              </Field>
+              {slot.mode === "onsite" ? (
+                <Field label={t("schedule_location")} span hint={t("schedule_location_hint")}>
+                  <input value={slot.location} onChange={(event) => updateSlot(index, { location: event.target.value })} placeholder={t("schedule_location_placeholder")} />
+                </Field>
+              ) : null}
+            </div>
+          </div>
+        ))}
+        <div>
+          <button
+            className="btn sm"
+            type="button"
+            disabled={slots.length >= 5}
+            onClick={() =>
+              setSlots((current) => [
+                ...current,
+                { startsAt: defaultStart(2 + current.length), duration: "60", mode: "remote", location: "" },
+              ])
+            }
+          >
+            {t("schedule_add_option")}
+          </button>
+        </div>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
     </Modal>
   );
@@ -286,12 +339,16 @@ export function OfferSection({
   onError: (error: string | null) => void;
 }) {
   const t = useT();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [approveOpen, setApproveOpen] = useState(false);
+  const [approveFor, setApproveFor] = useState<Offer | null>(null);
   const [signFor, setSignFor] = useState<Offer | null>(null);
+  const [declineFor, setDeclineFor] = useState<Offer | null>(null);
+  const [onboardFor, setOnboardFor] = useState<Offer | null>(null);
+  const [sendFor, setSendFor] = useState<Offer | null>(null);
   const [busy, setBusy] = useState(false);
-  const [hired, setHired] = useState<string | null>(null);
+  const [hired, setHired] = useState<{ offerId: string; name: string } | null>(null);
 
   const offers = useQuery({
     queryKey: ["offers", application.id],
@@ -366,12 +423,12 @@ export function OfferSection({
               </div>
               <div className="row" style={{ gap: 6, marginTop: 8 }}>
                 {offer.status === "draft" ? (
-                  <button className="btn sm primary" disabled={busy} onClick={() => setApproveOpen(true)}>
+                  <button className="btn sm primary" disabled={busy} onClick={() => setApproveFor(offer)}>
                     {t("common_approve")}
                   </button>
                 ) : null}
                 {offer.status === "approved" ? (
-                  <button className="btn sm" disabled={busy} onClick={() => act(() => command("send_offer", { offer_id: offer.id }))}>
+                  <button className="btn sm" disabled={busy} onClick={() => setSendFor(offer)}>
                     {t("offer_mark_sent")}
                   </button>
                 ) : null}
@@ -394,7 +451,7 @@ export function OfferSection({
                     >
                       {t("offer_sign")}
                     </button>
-                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("decline_offer", { offer_id: offer.id, reason: "candidate declined the offer" }))}>
+                    <button className="btn sm" disabled={busy} onClick={() => setDeclineFor(offer)}>
                       {t("offer_decline")}
                     </button>
                   </>
@@ -403,46 +460,89 @@ export function OfferSection({
                   <button
                     className="btn sm primary"
                     disabled={busy}
-                    onClick={() =>
-                      act(async () => {
-                        const employee = await command<Employee>("onboard_accepted_offer", { offer_id: offer.id });
-                        setHired(employee.full_name);
-                        await queryClient.invalidateQueries({ queryKey: ["employees"] });
-                        await queryClient.invalidateQueries({ queryKey: ["onboarding"] });
-                      })
-                    }
+                    onClick={() => setOnboardFor(offer)}
                   >
                     {t("offer_create_employee")}
                   </button>
                 ) : null}
               </div>
-              {hired ? <div className="small" style={{ color: "var(--success)", marginTop: 6 }}>{t("offer_hired", { name: hired })}</div> : null}
-              {signFor ? (
-                <SignOfferDialog
-                  offer={signFor}
-                  onClose={() => setSignFor(null)}
-                  onSigned={async () => {
-                    setSignFor(null);
-                    await refresh();
-                  }}
-                  onError={onError}
-                />
-              ) : null}
-              {approveOpen ? (
-                <ApproveOfferDialog
-                  offer={offer}
-                  onClose={() => setApproveOpen(false)}
-                  onApproved={async () => {
-                    setApproveOpen(false);
-                    await refresh();
-                  }}
-                  onError={onError}
-                />
-              ) : null}
+              {hired?.offerId === offer.id ? <div className="small" style={{ color: "var(--accent)", marginTop: 6 }}>{t("offer_hired", { name: hired.name })}</div> : null}
             </div>
           ))}
         </div>
       )}
+      {signFor ? (
+        <SignOfferDialog
+          offer={signFor}
+          onClose={() => setSignFor(null)}
+          onSigned={async () => {
+            setSignFor(null);
+            await refresh();
+          }}
+          onError={onError}
+        />
+      ) : null}
+      {approveFor ? (
+        <ApproveOfferDialog
+          offer={approveFor}
+          onClose={() => setApproveFor(null)}
+          onApproved={async () => {
+            setApproveFor(null);
+            await refresh();
+          }}
+          onError={onError}
+        />
+      ) : null}
+      {declineFor ? (
+        <ReasonDialog
+          title={t("offer_decline_title")}
+          body={t("offer_decline_body", { name: declineFor.position_title || jobTitle })}
+          confirmLabel={t("offer_decline")}
+          danger
+          minLength={5}
+          onClose={() => setDeclineFor(null)}
+          onSubmit={async (reason) => {
+            await command("decline_offer", { offer_id: declineFor.id, reason });
+            await refresh();
+          }}
+        />
+      ) : null}
+      {sendFor ? (
+        <ConfirmDialog
+          title={t("offer_send_title")}
+          body={t("offer_send_body", { name: sendFor.position_title || jobTitle })}
+          confirmLabel={t("offer_mark_sent")}
+          busy={busy}
+          onClose={() => setSendFor(null)}
+          onConfirm={() => {
+            const offer = sendFor;
+            setSendFor(null);
+            void act(async () => {
+              await command("send_offer", { offer_id: offer.id });
+              toast.ok(t("ui_action_done"));
+            });
+          }}
+        />
+      ) : null}
+      {onboardFor ? (
+        <ConfirmDialog
+          title={t("offer_onboard_title")}
+          body={t("offer_onboard_body", { name: onboardFor.position_title || jobTitle })}
+          confirmLabel={t("offer_create_employee")}
+          busy={busy}
+          onClose={() => setOnboardFor(null)}
+          onConfirm={() => {
+            const offer = onboardFor;
+            setOnboardFor(null);
+            void act(async () => {
+              const employee = await command<Employee>("onboard_accepted_offer", { offer_id: offer.id });
+              setHired({ offerId: offer.id, name: employee.full_name });
+              await queryClient.invalidateQueries({ queryKey: ["employees"] });
+              await queryClient.invalidateQueries({ queryKey: ["onboarding"] });
+            });
+          }}
+        />
+      ) : null}
       {open ? (
         <OfferDialog
           application={application}
@@ -473,7 +573,7 @@ function OfferDialog({
 }) {
   const t = useT();
   const [title, setTitle] = useState(jobTitle);
-  const [salary, setSalary] = useState("12000000");
+  const [salary, setSalary] = useState("");
   const [startDate, setStartDate] = useState("");
   const [expiresOn, setExpiresOn] = useState("");
   const [busy, setBusy] = useState(false);
@@ -520,7 +620,7 @@ function OfferDialog({
           <input value={title} onChange={(event) => setTitle(event.target.value)} required />
         </Field>
         <Field label={t("offer_salary")}>
-          <input type="number" min="0" value={salary} onChange={(event) => setSalary(event.target.value)} />
+          <input type="number" min="0" value={salary} onChange={(event) => setSalary(event.target.value)} placeholder="12000000" />
         </Field>
         <Field label={t("offer_start_date")}>
           <input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
@@ -680,8 +780,12 @@ export function MessageSection({
   onError: (error: string | null) => void;
 }) {
   const t = useT();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [queueFor, setQueueFor] = useState<CandidateMessage | null>(null);
+  const [cancelFor, setCancelFor] = useState<CandidateMessage | null>(null);
   const [busy, setBusy] = useState(false);
 
   const messages = useQuery({
@@ -720,6 +824,9 @@ export function MessageSection({
         <button className="btn sm" disabled={busy} onClick={() => setOpen(true)}>
           <Mail size={13} /> {t("message_draft")}
         </button>
+        <button className="btn sm" disabled={busy} onClick={() => setReplyOpen(true)}>
+          {t("message_record_reply")}
+        </button>
       </div>
       {list.length === 0 ? (
         <div className="small muted">
@@ -743,9 +850,14 @@ export function MessageSection({
               <div className="small" style={{ marginTop: 4, whiteSpace: "pre-wrap" }}>{item.body}</div>
               <div className="small faint" style={{ marginTop: 4 }}>{formatDateTime(item.created_at)}</div>
               {item.status === "draft" ? (
-                <button className="btn sm" style={{ marginTop: 8 }} disabled={busy} onClick={() => act(() => queueWithReauth(item.id, t))}>
-                  {t("message_queue")}
-                </button>
+                <>
+                  <button className="btn sm" style={{ marginTop: 8 }} disabled={busy} onClick={() => setQueueFor(item)}>
+                    {t("message_queue")}
+                  </button>
+                  <button className="btn ghost sm" style={{ marginTop: 8, marginLeft: 6 }} disabled={busy} onClick={() => setCancelFor(item)}>
+                    {t("message_cancel")}
+                  </button>
+                </>
               ) : null}
               {item.status === "queued" ? (
                 <>
@@ -768,13 +880,26 @@ export function MessageSection({
                       className="btn sm"
                       style={{ marginTop: 8 }}
                       disabled={busy}
-                      onClick={() => void navigator.clipboard.writeText(item.body)}
+                      onClick={() => {
+                        navigator.clipboard
+                          .writeText(item.body)
+                          .then(() => toast.ok(t("ui_copied")))
+                          .catch((caught) => toast.error(errorMessage(caught)));
+                      }}
                     >
                       {t("message_copy")}
                     </button>
                   )}
-                  <button className="btn sm" style={{ marginTop: 8, marginLeft: 6 }} disabled={busy} onClick={() => act(() => command("mark_message_sent", { message_id: item.id }))}>
+                  <button className="btn sm" style={{ marginTop: 8, marginLeft: 6 }} disabled={busy} onClick={() =>
+                    act(async () => {
+                      await command("mark_message_sent", { message_id: item.id });
+                      toast.ok(t("ui_action_done"));
+                    })
+                  }>
                     <Send size={13} /> {t("message_mark_sent")}
+                  </button>
+                  <button className="btn ghost sm" style={{ marginTop: 8, marginLeft: 6 }} disabled={busy} onClick={() => setCancelFor(item)}>
+                    {t("message_cancel")}
                   </button>
                 </>
               ) : null}
@@ -794,15 +919,164 @@ export function MessageSection({
           onError={onError}
         />
       ) : null}
+      {replyOpen ? (
+        <RecordReplyDialog
+          candidate={candidate}
+          application={application}
+          onClose={() => setReplyOpen(false)}
+          onRecorded={async () => {
+            setReplyOpen(false);
+            await refresh();
+          }}
+          onError={onError}
+        />
+      ) : null}
+      {queueFor ? (
+        <QueueMessageDialog
+          message={queueFor}
+          onClose={() => setQueueFor(null)}
+          onQueued={async () => {
+            setQueueFor(null);
+            await refresh();
+          }}
+          onError={onError}
+        />
+      ) : null}
+      {cancelFor ? (
+        <ReasonDialog
+          title={t("message_cancel_title")}
+          confirmLabel={t("message_cancel")}
+          danger
+          minLength={5}
+          onClose={() => setCancelFor(null)}
+          onSubmit={async (reason) => {
+            await command("cancel_message", { message_id: cancelFor.id, reason });
+            await refresh();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
 
-async function queueWithReauth(messageId: string, t: ReturnType<typeof useT>): Promise<unknown> {
-  const password = window.prompt(t("message_queue_prompt"));
-  if (!password) throw new Error(t("message_queue_required"));
-  await command("reauth", { password });
-  return command("queue_message", { message_id: messageId });
+function QueueMessageDialog({
+  message,
+  onClose,
+  onQueued,
+  onError,
+}: {
+  message: CandidateMessage;
+  onClose: () => void;
+  onQueued: () => Promise<void>;
+  onError: (error: string | null) => void;
+}) {
+  const t = useT();
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command("reauth", { password });
+      await command("queue_message", { message_id: message.id });
+      await onQueued();
+    } catch (caught) {
+      const text = errorMessage(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={t("message_queue_title")}
+      subtitle={message.subject ?? t("message_title")}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
+          <button className="btn primary" form="queue-message-form" type="submit" disabled={busy || !password}>
+            {busy ? t("common_saving") : t("message_queue")}
+          </button>
+        </>
+      }
+    >
+      <form id="queue-message-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <div className="small muted" style={{ whiteSpace: "pre-wrap" }}>{message.body}</div>
+        <Field label={t("offboarding_confirm_password")} hint={t("message_queue_hint")}>
+          <PasswordField value={password} onChange={setPassword} autoFocus autoComplete="current-password" />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function RecordReplyDialog({
+  candidate,
+  application,
+  onClose,
+  onRecorded,
+  onError,
+}: {
+  candidate: Candidate;
+  application: Application;
+  onClose: () => void;
+  onRecorded: () => Promise<void>;
+  onError: (error: string | null) => void;
+}) {
+  const t = useT();
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command("record_inbound_reply", {
+        candidate_id: candidate.id,
+        application_id: application.id,
+        body: body.trim(),
+      });
+      await onRecorded();
+    } catch (caught) {
+      const text = errorMessage(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={t("message_record_reply_title")}
+      subtitle={t("message_record_reply_sub", { name: candidate.full_name })}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
+          <button className="btn primary" form="record-reply-form" type="submit" disabled={busy || body.trim().length < 2}>
+            {busy ? t("common_saving") : t("message_record_reply")}
+          </button>
+        </>
+      }
+    >
+      <form id="record-reply-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <Field label={t("message_reply_body")} hint={t("message_reply_hint")}>
+          <textarea value={body} onChange={(event) => setBody(event.target.value)} rows={5} autoFocus />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
 }
 
 function MessageDialog({
@@ -820,10 +1094,9 @@ function MessageDialog({
 }) {
   const t = useT();
   const [channel, setChannel] = useState<CandidateMessage["channel"]>("email");
-  const [subject, setSubject] = useState(`Next steps for your application`);
-  const [body, setBody] = useState(
-    `Hi ${candidate.full_name},\n\nThank you for your time so far. We would like to invite you to the next step.\n\nBest regards,\nHR`,
-  );
+  const [kind, setKind] = useState<CandidateMessage["kind"]>("interview");
+  const [subject, setSubject] = useState(() => t("message_template_subject"));
+  const [body, setBody] = useState(() => t("message_template_body", { name: candidate.full_name }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -835,7 +1108,7 @@ function MessageDialog({
       await command("draft_message", {
         candidate_id: candidate.id,
         application_id: application.id,
-        kind: "interview",
+        kind,
         channel,
         subject: channel === "email" ? subject : null,
         body,
@@ -865,6 +1138,14 @@ function MessageDialog({
       }
     >
       <form id="message-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <Field label={t("message_kind")}>
+          <select value={kind} onChange={(event) => setKind(event.target.value as CandidateMessage["kind"])}>
+            <option value="interview">{t("message_kind_interview")}</option>
+            <option value="offer">{t("message_kind_offer")}</option>
+            <option value="rejection">{t("message_kind_rejection")}</option>
+            <option value="update">{t("message_kind_update")}</option>
+          </select>
+        </Field>
         <Field label={t("message_channel")}>
           <select value={channel} onChange={(event) => setChannel(event.target.value as CandidateMessage["channel"])}>
             <option value="email">{t("message_email")}</option>

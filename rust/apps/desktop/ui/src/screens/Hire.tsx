@@ -25,7 +25,7 @@ import type {
   Rubric,
   SessionView,
 } from "../types";
-import { ErrorBox, Field, Modal, ScoreBar, StatusPill, PasswordField } from "../components/ui";
+import { ErrorBox, Field, Modal, QueryState, ScoreBar, StatusPill, PasswordField, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
 
 const DEFAULT_RUBRIC: Rubric = {
@@ -91,6 +91,9 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [extractOpen, setExtractOpen] = useState(false);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [jobFilter, setJobFilter] = useState("");
+  const [textFilter, setTextFilter] = useState("");
+  const [stageFilter, setStageFilter] = useState("");
+  const [sortMode, setSortMode] = useState("newest");
   const [jobOpen, setJobOpen] = useState(false);
   const [jobTitle, setJobTitle] = useState("");
   const [jobUnit, setJobUnit] = useState("Company");
@@ -106,9 +109,43 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   });
 
   const listRef = useRef<HTMLDivElement>(null);
-  const pipeline = (applications.data ?? []).filter(
-    (application) => !jobFilter || application.job_id === jobFilter,
+  const candidateById = useMemo(
+    () => new Map((candidates.data ?? []).map((item) => [item.id, item])),
+    [candidates.data],
   );
+  const jobById = useMemo(
+    () => new Map((jobs.data ?? []).map((item) => [item.id, item])),
+    [jobs.data],
+  );
+  const pipeline = useMemo(() => {
+    const needle = textFilter.trim().toLowerCase();
+    const filtered = (applications.data ?? []).filter((application) => {
+      if (jobFilter && application.job_id !== jobFilter) return false;
+      if (stageFilter && application.stage !== stageFilter) return false;
+      if (needle) {
+        const person = candidateById.get(application.candidate_id);
+        const haystack = `${person?.full_name ?? ""} ${person?.email ?? ""} ${person?.headline ?? ""}`.toLowerCase();
+        if (!haystack.includes(needle)) return false;
+      }
+      return true;
+    });
+    const sorted = [...filtered];
+    if (sortMode === "oldest") {
+      sorted.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    } else if (sortMode === "name") {
+      sorted.sort((a, b) =>
+        (candidateById.get(a.candidate_id)?.full_name ?? "").localeCompare(
+          candidateById.get(b.candidate_id)?.full_name ?? "",
+        ),
+      );
+    } else if (sortMode === "stage") {
+      const order = ["imported", "screening", "review", "interview", "offer", "hired", "rejected", "withdrawn"];
+      sorted.sort((a, b) => order.indexOf(a.stage) - order.indexOf(b.stage) || b.created_at.localeCompare(a.created_at));
+    } else {
+      sorted.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    }
+    return sorted;
+  }, [applications.data, jobFilter, stageFilter, textFilter, sortMode, candidateById]);
   const rowVirtualizer = useVirtualizer({
     count: pipeline.length,
     getScrollElement: () => listRef.current,
@@ -221,22 +258,64 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
         <section className="card" style={{ overflow: "hidden" }}>
           <div className="card-head">
             <h2>{t("hire_pipeline")}</h2>
-            <span className="sub">{t("hire_candidates_count", { count: (applications.data ?? []).length })}</span>
+            <span className="sub">{t("hire_showing_count", { shown: pipeline.length, total: (applications.data ?? []).length })}</span>
+          </div>
+          <div className="row" style={{ gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
+            <input
+              type="search"
+              value={textFilter}
+              onChange={(event) => setTextFilter(event.target.value)}
+              placeholder={t("hire_search_placeholder")}
+              aria-label={t("hire_search_aria")}
+              style={{ flex: "1 1 160px", minWidth: 140 }}
+            />
+            <select
+              value={stageFilter}
+              onChange={(event) => setStageFilter(event.target.value)}
+              aria-label={t("hire_filter_stage")}
+            >
+              <option value="">{t("hire_filter_all_stages")}</option>
+              {["imported", "screening", "review", "interview", "offer", "hired", "rejected", "withdrawn"].map((stage) => (
+                <option key={stage} value={stage}>{stage}</option>
+              ))}
+            </select>
+            <select
+              value={sortMode}
+              onChange={(event) => setSortMode(event.target.value)}
+              aria-label={t("hire_sort_label")}
+            >
+              <option value="newest">{t("hire_sort_newest")}</option>
+              <option value="oldest">{t("hire_sort_oldest")}</option>
+              <option value="name">{t("hire_sort_name")}</option>
+              <option value="stage">{t("hire_filter_stage")}</option>
+            </select>
+            {textFilter || stageFilter || jobFilter ? (
+              <button
+                className="btn ghost sm"
+                type="button"
+                onClick={() => { setTextFilter(""); setStageFilter(""); setJobFilter(""); }}
+              >
+                {t("hire_filter_clear")}
+              </button>
+            ) : null}
           </div>
           <div className="scroll-list" ref={listRef} style={{ maxHeight: 520, overflow: "auto" }}>
-            {pipeline.length === 0 ? (
-              <div className="empty">
-                <div className="icon"><FileSearch size={18} /></div>
-                <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("hire_no_candidates")}</div>
-                <div className="small" style={{ marginTop: 4 }}>{t("hire_no_candidates_body")}</div>
-              </div>
-            ) : (
+            <QueryState
+              isLoading={applications.isLoading || candidates.isLoading}
+              isError={applications.isError || candidates.isError}
+              error={applications.error ?? candidates.error}
+              onRetry={() => { void applications.refetch(); void candidates.refetch(); }}
+              empty={pipeline.length === 0}
+              emptyTitle={(applications.data ?? []).length === 0 ? t("hire_no_candidates") : t("hire_filter_nomatch")}
+              emptyBody={(applications.data ?? []).length === 0 ? t("hire_no_candidates_body") : undefined}
+            >
+            {pipeline.length === 0 ? null : (
               <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: "relative" }}>
                 {rowVirtualizer.getVirtualItems().map((virtual) => {
                   const application = pipeline[virtual.index];
                   if (!application) return null;
-                  const person = (candidates.data ?? []).find((item) => item.id === application.candidate_id);
-                  const job = (jobs.data ?? []).find((item) => item.id === application.job_id);
+                  const person = candidateById.get(application.candidate_id);
+                  const job = jobById.get(application.job_id);
                   const checked = compareIds.includes(application.id);
                   return (
                     <div
@@ -278,6 +357,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 })}
               </div>
             )}
+            </QueryState>
           </div>
           <div style={{ padding: 12, borderTop: "1px solid var(--line)" }}>
             <div className="small faint">{t("hire_open_jobs")}</div>
@@ -301,9 +381,34 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
               ))}
             </div>
             {activeJob ? (
-              <div className="row" style={{ marginTop: 8, gap: 6, alignItems: "center" }}>
+              <div className="row" style={{ marginTop: 8, gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <span className="small faint">{t("hire_rubric_summary", { name: activeRubric.name, floor: (activeRubric.merit_floor_bp / 100).toFixed(0) })}</span>
                 <RubricEditor job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
+                <label className="row small" style={{ gap: 6, marginLeft: "auto" }}>
+                  {t("hire_job_status_label")}
+                  <select
+                    value={activeJob.status}
+                    aria-label={t("hire_job_status_label")}
+                    disabled={busy}
+                    onChange={async (event) => {
+                      const status = event.target.value;
+                      setBusy(true);
+                      setError(null);
+                      try {
+                        await command("set_job_status", { job_id: activeJob.id, status });
+                        await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+                      } catch (caught) {
+                        setError(errorMessage(caught));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    {(["draft", "open", "paused", "closed"] as const).map((status) => (
+                      <option key={status} value={status}>{status}</option>
+                    ))}
+                  </select>
+                </label>
               </div>
             ) : null}
             {compareIds.length >= 2 ? <ComparePanel applicationIds={compareIds} onClear={() => setCompareIds([])} /> : null}
@@ -663,6 +768,7 @@ function BatchDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<BatchOutcome | null>(null);
+  const [batchIds, setBatchIds] = useState<string[]>([]);
   const [scoreOutcome, setScoreOutcome] = useState<BatchScoreOutcome | null>(null);
   const [scoring, setScoring] = useState(false);
   const [progress, setProgress] = useState<{
@@ -678,51 +784,68 @@ function BatchDialog({
     setBusy(true);
     setError(null);
     setOutcome(null);
+    setBatchIds([]);
     setScoreOutcome(null);
-    const selected = files.slice(0, 100);
-    const totalBytes = selected.reduce((sum, file) => sum + file.size, 0);
-    let batchId: string | null = null;
+    // The backend caps one import batch at 100 files; larger selections are
+    // processed as sequential batches so nothing is silently discarded.
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    const aggregate: BatchOutcome = { batch_id: "", imported: 0, duplicates: 0, failed: 0, items: [] };
+    const committed: string[] = [];
+    let currentBatch: string | null = null;
     try {
-      batchId = await command<string>("begin_import_batch", {
-        job_id: jobId,
-        files: selected.map((file) => ({
-          filename: file.name,
-          mime_type: file.type || "application/octet-stream",
-          size_bytes: file.size,
-        })),
-      });
       let completedBytes = 0;
-      for (let index = 0; index < selected.length; index += 1) {
-        const file = selected[index];
-        const buffer = new Uint8Array(await file.arrayBuffer());
-        const chunkSize = 1024 * 1024;
-        for (let offset = 0; offset < buffer.length; offset += chunkSize) {
-          const end = Math.min(offset + chunkSize, buffer.length);
-          const chunk = buffer.subarray(offset, end);
-          await command("stage_import_batch_chunk", {
-            batch_id: batchId,
-            position: index,
-            offset,
-            chunk_base64: bytesToBase64(chunk),
-            last: end >= buffer.length,
-          });
-          setProgress({
-            file: index + 1,
-            files: selected.length,
-            bytes: completedBytes + end,
-            totalBytes,
-          });
+      let completedFiles = 0;
+      for (let start = 0; start < files.length; start += 100) {
+        const group = files.slice(start, start + 100);
+        currentBatch = await command<string>("begin_import_batch", {
+          job_id: jobId,
+          files: group.map((file) => ({
+            filename: file.name,
+            mime_type: file.type || "application/octet-stream",
+            size_bytes: file.size,
+          })),
+        });
+        for (let index = 0; index < group.length; index += 1) {
+          const file = group[index];
+          const buffer = new Uint8Array(await file.arrayBuffer());
+          const chunkSize = 1024 * 1024;
+          for (let offset = 0; offset < buffer.length; offset += chunkSize) {
+            const end = Math.min(offset + chunkSize, buffer.length);
+            const chunk = buffer.subarray(offset, end);
+            await command("stage_import_batch_chunk", {
+              batch_id: currentBatch,
+              position: index,
+              offset,
+              chunk_base64: bytesToBase64(chunk),
+              last: end >= buffer.length,
+            });
+            setProgress({
+              file: completedFiles + index + 1,
+              files: files.length,
+              bytes: completedBytes + end,
+              totalBytes,
+            });
+          }
+          completedBytes += buffer.length;
         }
-        completedBytes += buffer.length;
+        const result = await command<BatchOutcome>("commit_import_batch", {
+          batch_id: currentBatch,
+        });
+        committed.push(currentBatch);
+        if (!aggregate.batch_id) aggregate.batch_id = currentBatch;
+        aggregate.imported += result.imported;
+        aggregate.duplicates += result.duplicates;
+        aggregate.failed += result.failed;
+        aggregate.items.push(...result.items);
+        completedFiles += group.length;
+        currentBatch = null;
       }
-      const result = await command<BatchOutcome>("commit_import_batch", {
-        batch_id: batchId,
-      });
-      setOutcome(result);
+      setBatchIds(committed);
+      setOutcome({ ...aggregate });
       await onDone();
     } catch (caught) {
-      if (batchId) {
-        await command("cancel_import_batch", { batch_id: batchId }).catch(() => undefined);
+      if (currentBatch) {
+        await command("cancel_import_batch", { batch_id: currentBatch }).catch(() => undefined);
       }
       setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
     } finally {
@@ -732,15 +855,21 @@ function BatchDialog({
   }
 
   async function scoreBatch() {
-    if (!outcome) return;
+    if (batchIds.length === 0) return;
     setScoring(true);
     setError(null);
     try {
-      await command<number>("grant_batch_consent", { batch_id: outcome.batch_id });
-      const scored = await command<BatchScoreOutcome>("score_import_batch", {
-        batch_id: outcome.batch_id,
-      });
-      setScoreOutcome(scored);
+      const totals: BatchScoreOutcome = { scored: 0, skipped_no_consent: 0, failed: 0 };
+      for (const batchId of batchIds) {
+        await command<number>("grant_batch_consent", { batch_id: batchId });
+        const scored = await command<BatchScoreOutcome>("score_import_batch", {
+          batch_id: batchId,
+        });
+        totals.scored += scored.scored;
+        totals.skipped_no_consent += scored.skipped_no_consent;
+        totals.failed += scored.failed;
+      }
+      setScoreOutcome(totals);
       await onDone();
     } catch (caught) {
       setError(
@@ -997,6 +1126,7 @@ function RejectDialog({
           <ShieldAlert size={15} />
           <div>
             {t("hire_reject_notice", { name: session.display_name })}
+            <div style={{ marginTop: 4 }}>{t("hire_reject_signoff_rule")}</div>
           </div>
         </div>
         <Field label={t("common_reason")} hint={t("hire_reason_hint")}>
@@ -1027,9 +1157,7 @@ function ExtractDialog({
   onScored: () => Promise<void>;
 }) {
   const t = useT();
-  const [text, setText] = useState(
-    "Built a Rust ingestion pipeline handling 2M events per day. Reduced p99 latency from 900ms to 180ms across checkout. Led a three-engineer migration to Postgres and introduced SQL query budgets.",
-  );
+  const [text, setText] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileBase64, setFileBase64] = useState<string | null>(null);
   const [fileMime, setFileMime] = useState("text/plain");
@@ -1068,6 +1196,7 @@ function ExtractDialog({
     setBusy(true);
     setError(null);
     setNotice(null);
+    let fellBack = false;
     try {
       const activeRubric = rubric;
       if (isFile) {
@@ -1095,6 +1224,7 @@ function ExtractDialog({
           const msg = typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught);
           // Fall back to offline so a missing key or quota never blocks hiring.
           if (msg.includes("OPENCODE_API_KEY") || msg.includes("provider") || msg.includes("key")) {
+            fellBack = true;
             setNotice(t("hire_live_fallback", { error: msg.slice(0, 120) }));
             await command("evaluate_from_text", {
               application_id: applicationId,
@@ -1113,6 +1243,9 @@ function ExtractDialog({
         });
       }
       await onScored();
+      // When the live model was unavailable and we scored offline instead,
+      // keep the dialog open so the operator actually sees that notice.
+      if (!fellBack) onClose();
     } catch (caught) {
       setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
     } finally {
@@ -1167,7 +1300,7 @@ function ExtractDialog({
         </div>
         {!isFile ? (
           <Field label={t("hire_cv_text")} hint={t("hire_cv_text_hint")}>
-            <textarea value={text} onChange={(event) => setText(event.target.value)} style={{ minHeight: 160 }} />
+            <textarea value={text} onChange={(event) => setText(event.target.value)} style={{ minHeight: 160 }} placeholder={t("hire_extract_placeholder")} />
           </Field>
         ) : (
           <div className="notice">

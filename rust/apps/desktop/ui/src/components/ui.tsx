@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, Circle, Eye, EyeOff, Info, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Circle, Eye, EyeOff, Info, RotateCcw, X } from "lucide-react";
 import { useT } from "../i18n";
 import { runtimeTranslate } from "../i18n-runtime";
 import { useStatusLabel } from "../status";
@@ -278,4 +278,240 @@ export function Notice({ children }: { children: ReactNode }) {
       <div>{children}</div>
     </div>
   );
+}
+
+// ---------------------------------------------------------------------------
+// Toasts: every completed action tells the operator what happened, in the
+// corner, without stealing focus. Screens call useToast().push(...).
+// ---------------------------------------------------------------------------
+
+type ToastTone = "ok" | "warn" | "bad" | "info";
+type ToastItem = { id: number; message: string; tone: ToastTone };
+
+const ToastContext = createContext<(message: string, tone?: ToastTone) => void>(() => {});
+
+export function useToast() {
+  const push = useContext(ToastContext);
+  return {
+    push,
+    ok: (message: string) => push(message, "ok"),
+    error: (message: string) => push(message, "bad"),
+  };
+}
+
+let toastSeq = 0;
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const t = useT();
+  const push = useCallback((message: string, tone: ToastTone = "info") => {
+    const id = ++toastSeq;
+    setToasts((items) => [...items.slice(-4), { id, message, tone }]);
+    window.setTimeout(() => {
+      setToasts((items) => items.filter((item) => item.id !== id));
+    }, 5000);
+  }, []);
+  return (
+    <ToastContext.Provider value={push}>
+      {children}
+      <div className="toast-stack" aria-live="polite">
+        {toasts.map((toast) => {
+          const Icon = toast.tone === "ok" ? CheckCircle2 : toast.tone === "bad" || toast.tone === "warn" ? AlertTriangle : Info;
+          return (
+            <div key={toast.id} className={`toast ${toast.tone}`} role="status">
+              <Icon size={15} style={{ flex: "0 0 auto", marginTop: 1 }} aria-hidden />
+              <span style={{ flex: 1 }}>{toast.message}</span>
+              <button
+                className="btn ghost sm"
+                onClick={() => setToasts((items) => items.filter((item) => item.id !== toast.id))}
+                aria-label={t("close")}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// ConfirmDialog / ReasonDialog: the one pattern for consequential actions.
+// ReasonDialog replaces window.prompt (plaintext passwords, silent <10-char
+// no-ops) with a visible reason field, optional reauth password, inline
+// validation, and an honest error line.
+// ---------------------------------------------------------------------------
+
+export function ConfirmDialog({
+  title,
+  body,
+  confirmLabel,
+  danger = false,
+  busy = false,
+  onConfirm,
+  onClose,
+}: {
+  title: string;
+  body: ReactNode;
+  confirmLabel: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  return (
+    <Modal
+      title={title}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} disabled={busy}>{t("cancel")}</button>
+          <button
+            className={`btn ${danger ? "danger" : "primary"}`}
+            onClick={onConfirm}
+            disabled={busy}
+            data-autofocus
+          >
+            {confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <div className="small" style={{ color: "var(--ink-soft)" }}>{body}</div>
+    </Modal>
+  );
+}
+
+export function ReasonDialog({
+  title,
+  body,
+  confirmLabel,
+  danger = false,
+  minLength = 10,
+  requirePassword = false,
+  onSubmit,
+  onClose,
+}: {
+  title: string;
+  body?: ReactNode;
+  confirmLabel: string;
+  danger?: boolean;
+  minLength?: number;
+  requirePassword?: boolean;
+  onSubmit: (reason: string, password: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const [reason, setReason] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const valid = reason.trim().length >= minLength && (!requirePassword || password.length > 0);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!valid || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit(reason.trim(), password);
+      onClose();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={title}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
+          <button
+            className={`btn ${danger ? "danger" : "primary"}`}
+            form="reason-dialog-form"
+            type="submit"
+            disabled={busy || !valid}
+          >
+            {confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <form id="reason-dialog-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        {body ? <div className="small" style={{ color: "var(--ink-soft)" }}>{body}</div> : null}
+        <Field
+          label={t("common_reason")}
+          hint={t("ui_reason_min", { min: minLength })}
+        >
+          <textarea value={reason} onChange={(event) => setReason(event.target.value)} autoFocus rows={3} />
+        </Field>
+        {requirePassword ? (
+          <Field label={t("offboarding_confirm_password")}>
+            <PasswordField value={password} onChange={setPassword} autoComplete="current-password" />
+          </Field>
+        ) : null}
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// QueryState: loading / error / empty handled in one place so a failed query
+// can never masquerade as "nothing here yet".
+// ---------------------------------------------------------------------------
+
+export function QueryState({
+  isLoading,
+  isError,
+  error,
+  onRetry,
+  empty = false,
+  emptyTitle,
+  emptyBody,
+  children,
+}: {
+  isLoading: boolean;
+  isError?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
+  empty?: boolean;
+  emptyTitle?: string;
+  emptyBody?: string;
+  children: ReactNode;
+}) {
+  const t = useT();
+  if (isLoading) {
+    return (
+      <div className="grid" style={{ gap: 8, padding: 16 }} aria-busy="true">
+        <div className="skeleton" style={{ height: 18, width: "55%" }} />
+        <div className="skeleton" style={{ height: 14, width: "85%" }} />
+        <div className="skeleton" style={{ height: 14, width: "70%" }} />
+      </div>
+    );
+  }
+  if (isError) {
+    return (
+      <div className="empty" role="alert">
+        <div className="icon"><AlertTriangle size={18} /></div>
+        <div style={{ fontWeight: 600, color: "var(--ink)" }}>{t("ui_query_error")}</div>
+        {error ? <div className="small" style={{ marginTop: 4 }}>{errorMessage(error)}</div> : null}
+        {onRetry ? (
+          <button className="btn sm" style={{ marginTop: 10 }} onClick={onRetry}>
+            <RotateCcw size={13} /> {t("retry")}
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+  if (empty) {
+    return <EmptyState title={emptyTitle ?? t("empty")} body={emptyBody ?? ""} />;
+  }
+  return <>{children}</>;
 }

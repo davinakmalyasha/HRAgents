@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
 import { UpdateHost } from "./components/UpdateHost";
+import { ToastProvider } from "./components/ui";
 import { LanguageProvider, ThemeProvider } from "./i18n";
 import "./styles.css";
 
@@ -23,8 +24,10 @@ createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <LanguageProvider>
-          <App />
-          <UpdateHost />
+          <ToastProvider>
+            <App />
+            <UpdateHost />
+          </ToastProvider>
         </LanguageProvider>
       </ThemeProvider>
     </QueryClientProvider>
