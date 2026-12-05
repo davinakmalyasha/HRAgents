@@ -391,6 +391,7 @@ export function ReasonDialog({
   danger = false,
   minLength = 10,
   requirePassword = false,
+  reasonLabel,
   onSubmit,
   onClose,
 }: {
@@ -400,6 +401,7 @@ export function ReasonDialog({
   danger?: boolean;
   minLength?: number;
   requirePassword?: boolean;
+  reasonLabel?: string;
   onSubmit: (reason: string, password: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -446,7 +448,7 @@ export function ReasonDialog({
       <form id="reason-dialog-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
         {body ? <div className="small" style={{ color: "var(--ink-soft)" }}>{body}</div> : null}
         <Field
-          label={t("common_reason")}
+          label={reasonLabel ?? t("common_reason")}
           hint={t("ui_reason_min", { min: minLength })}
         >
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} autoFocus rows={3} />

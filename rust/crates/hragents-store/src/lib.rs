@@ -412,6 +412,14 @@ impl StoreTx<'_> {
         Ok(())
     }
 
+    pub fn delete_checkin(&mut self, id: hragents_core::ids::CheckinId) -> StoreResult<()> {
+        self.conn.execute(
+            "DELETE FROM attendance_checkins WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn save_message(
         &mut self,
         message: &hragents_core::hiring_comms::CandidateMessage,
@@ -3029,28 +3037,7 @@ impl Store {
                     expires_on, uploaded_at, verified_at, verified_by, rejection_reason, tags_json
              FROM documents WHERE owner_type = ?1 AND owner_id = ?2 ORDER BY uploaded_at DESC",
         )?;
-        let rows = statement.query_map(params![owner_type(kind), owner_id], |row| {
-            Ok(Document {
-                id: parse_id(&row.get::<_, String>(0)?, "document")?,
-                owner_type: parse_owner_type(&row.get::<_, String>(1)?)?,
-                owner_id: row.get(2)?,
-                filename: row.get(3)?,
-                mime_type: row.get(4)?,
-                sha256: row.get(5)?,
-                size_bytes: row.get(6)?,
-                status: parse_document_status(&row.get::<_, String>(7)?)?,
-                expires_on: row
-                    .get::<_, Option<String>>(8)?
-                    .as_deref()
-                    .map(parse_date)
-                    .transpose()?,
-                uploaded_at: instant(row.get(9)?)?,
-                verified_at: row.get::<_, Option<i64>>(10)?.map(instant).transpose()?,
-                verified_by: row.get(11)?,
-                rejection_reason: row.get(12)?,
-                tags: serde_json::from_str(&row.get::<_, String>(13)?).map_err(json_err)?,
-            })
-        })?;
+        let rows = statement.query_map(params![owner_type(kind), owner_id], document_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -5459,6 +5446,79 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// One check-in by id, for correction/deletion flows that must show what
+    /// they are changing.
+    pub fn checkin(
+        &self,
+        id: hragents_core::ids::CheckinId,
+    ) -> StoreResult<hragents_core::attendance::Checkin> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, employee_id, date, in_minute, out_minute, source, note, created_at
+             FROM attendance_checkins WHERE id = ?1",
+        )?;
+        let row = stmt
+            .query_row(params![id.to_string()], |row| {
+                let source = match row.get::<_, String>(5)?.as_str() {
+                    "import" => hragents_core::attendance::CheckinSource::Import,
+                    _ => hragents_core::attendance::CheckinSource::Manual,
+                };
+                Ok(hragents_core::attendance::Checkin {
+                    id: parse_id(&row.get::<_, String>(0)?, "checkin")?,
+                    employee_id: parse_id(&row.get::<_, String>(1)?, "employee")?,
+                    date: parse_date(&row.get::<_, String>(2)?)?,
+                    in_minute: row.get(3)?,
+                    out_minute: row.get(4)?,
+                    source,
+                    note: row.get(6)?,
+                    created_at: instant(row.get(7)?)?,
+                })
+            })
+            .optional()?;
+        row.ok_or_else(|| StoreError::NotFound {
+            entity: "checkin",
+            id: id.to_string(),
+        })
+    }
+
+    pub fn delete_checkin(&self, id: hragents_core::ids::CheckinId) -> StoreResult<()> {
+        self.conn.execute(
+            "DELETE FROM attendance_checkins WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Most recent documents across every owner, newest first. Backs the
+    /// global vault when the search box is empty.
+    pub fn recent_documents(&self, limit: usize) -> StoreResult<Vec<Document>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, owner_type, owner_id, filename, mime_type, sha256, size_bytes, status,
+                    expires_on, uploaded_at, verified_at, verified_by, rejection_reason, tags_json
+             FROM documents ORDER BY uploaded_at DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit as i64], document_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Full-text search across every document (filename and extracted text),
+    /// newest first among matches. An empty query degrades to the recent list.
+    pub fn search_all_documents(&self, query: &str, limit: usize) -> StoreResult<Vec<Document>> {
+        let fts = fts_query(query);
+        if fts.is_empty() {
+            return self.recent_documents(limit);
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT d.id, d.owner_type, d.owner_id, d.filename, d.mime_type, d.sha256,
+                    d.size_bytes, d.status, d.expires_on, d.uploaded_at, d.verified_at,
+                    d.verified_by, d.rejection_reason, d.tags_json
+             FROM documents_fts f JOIN documents d ON d.rowid = f.rowid
+             WHERE documents_fts MATCH ?1
+             ORDER BY d.uploaded_at DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![fts, limit as i64], document_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn org_tree(&self) -> StoreResult<Vec<(String, String, String)>> {
         let mut stmt = self.conn.prepare(
             "SELECT e.employee_no, e.full_name, COALESCE(e.org_unit, '') FROM employees e
@@ -5742,6 +5802,29 @@ struct PayrollRunHeader {
     approved_by: Option<OperatorId>,
     supersede_reason: Option<String>,
     operator_inputs: Vec<hragents_core::payroll::PayrollOperatorInput>,
+}
+
+fn document_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
+    Ok(Document {
+        id: parse_id(&row.get::<_, String>(0)?, "document")?,
+        owner_type: parse_owner_type(&row.get::<_, String>(1)?)?,
+        owner_id: row.get(2)?,
+        filename: row.get(3)?,
+        mime_type: row.get(4)?,
+        sha256: row.get(5)?,
+        size_bytes: row.get(6)?,
+        status: parse_document_status(&row.get::<_, String>(7)?)?,
+        expires_on: row
+            .get::<_, Option<String>>(8)?
+            .as_deref()
+            .map(parse_date)
+            .transpose()?,
+        uploaded_at: instant(row.get(9)?)?,
+        verified_at: row.get::<_, Option<i64>>(10)?.map(instant).transpose()?,
+        verified_by: row.get(11)?,
+        rejection_reason: row.get(12)?,
+        tags: serde_json::from_str(&row.get::<_, String>(13)?).map_err(json_err)?,
+    })
 }
 
 fn payroll_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunHeader> {

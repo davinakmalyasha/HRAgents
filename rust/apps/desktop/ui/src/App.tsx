@@ -9,6 +9,7 @@ import {
   CalendarDays,
   Copy,
   Download,
+  FolderOpen,
   Lock,
   LogOut,
   MessageSquare,
@@ -57,6 +58,7 @@ const People = lazy(() => import("./screens/People").then((module) => ({ default
 const Pay = lazy(() => import("./screens/Pay").then((module) => ({ default: module.Pay })));
 const Attendance = lazy(() => import("./screens/Attendance").then((module) => ({ default: module.Attendance })));
 const Reports = lazy(() => import("./screens/Reports").then((module) => ({ default: module.Reports })));
+const DocumentsVault = lazy(() => import("./screens/DocumentsVault").then((module) => ({ default: module.DocumentsVault })));
 const Ask = lazy(() => import("./screens/Ask").then((module) => ({ default: module.Ask })));
 const Settings = lazy(() => import("./screens/Settings").then((module) => ({ default: module.Settings })));
 
@@ -67,6 +69,7 @@ const PRELOAD: Partial<Record<Surface, () => void>> = {
   pay: () => void import("./screens/Pay"),
   attendance: () => void import("./screens/Attendance"),
   reports: () => void import("./screens/Reports"),
+  documents: () => void import("./screens/DocumentsVault"),
   ask: () => void import("./screens/Ask"),
   settings: () => void import("./screens/Settings"),
 };
@@ -78,6 +81,7 @@ const NAV: { id: Surface; labelKey: StringKey; icon: typeof Sun }[] = [
   { id: "pay", labelKey: "nav_pay", icon: Wallet },
   { id: "attendance", labelKey: "nav_attendance", icon: CalendarDays },
   { id: "reports", labelKey: "nav_reports", icon: BarChart3 },
+  { id: "documents", labelKey: "nav_documents", icon: FolderOpen },
   { id: "ask", labelKey: "nav_ask", icon: MessageSquare },
   { id: "settings", labelKey: "nav_settings", icon: SettingsIcon },
 ];
@@ -190,6 +194,9 @@ export function App() {
         gPrefix.current = Date.now();
         return;
       }
+      if (gPrefix.current !== null && Date.now() - gPrefix.current >= 1200) {
+        gPrefix.current = null;
+      }
       if (gPrefix.current !== null && Date.now() - gPrefix.current < 1200) {
         gPrefix.current = null;
         const destination: Record<string, Surface> = {
@@ -199,6 +206,7 @@ export function App() {
           y: "pay",
           e: "attendance",
           r: "reports",
+          d: "documents",
           a: "ask",
           s: "settings",
         };
@@ -473,7 +481,8 @@ export function App() {
             {surface === "people" ? <People focusId={focus?.surface === "people" ? focus.id : undefined} /> : null}
             {surface === "pay" ? <Pay session={session.data} focusId={focus?.surface === "pay" ? focus.id : undefined} /> : null}
             {surface === "attendance" ? <Attendance /> : null}
-            {surface === "reports" ? <Reports /> : null}
+            {surface === "reports" ? <Reports onNavigate={navigate} /> : null}
+            {surface === "documents" ? <DocumentsVault onNavigate={navigate} /> : null}
             {surface === "ask" ? <Ask onNavigate={navigate} /> : null}
             {surface === "settings" ? <Settings session={session.data} /> : null}
           </Suspense>

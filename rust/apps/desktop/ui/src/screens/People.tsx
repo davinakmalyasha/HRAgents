@@ -70,6 +70,23 @@ export function People({ focusId }: { focusId?: string }) {
     }
   }, [focusId, employees.data]);
 
+  // Deep links from Today may carry a leave-request id instead of an
+  // employee id; resolve it to the employee and land on the Leave tab.
+  const focusIsEmployee = Boolean(focusId && (employees.data ?? []).some((employee) => employee.id === focusId));
+  const focusRequests = useQuery({
+    queryKey: ["leave-requests-focus", focusId],
+    queryFn: () => command<LeaveRequest[]>("list_leave_requests", { status: null }),
+    enabled: Boolean(focusId && employees.data && !focusIsEmployee),
+  });
+  useEffect(() => {
+    if (!focusId || focusIsEmployee) return;
+    const hit = (focusRequests.data ?? []).find((request) => request.id === focusId);
+    if (hit) {
+      setSelectedId(hit.employee_id);
+      setTab("leave");
+    }
+  }, [focusId, focusIsEmployee, focusRequests.data]);
+
   const onboarding = useQuery({
     queryKey: ["onboarding", active?.id],
     queryFn: () => command<OnboardingPlan | null>("onboarding_for", { employee_id: active?.id }),

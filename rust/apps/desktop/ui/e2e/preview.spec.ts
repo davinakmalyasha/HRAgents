@@ -63,6 +63,9 @@ test("pay review packet and accountant attestation are reachable", async ({ page
   await page.getByRole("button", { name: "Close", exact: true }).click();
 
   await page.getByRole("button", { name: "Load demo shapes" }).click();
+  // Seeding demo tables is fenced behind a confirmation warning.
+  await expect(page.getByRole("dialog", { name: "Load demo rate tables?" })).toBeVisible();
+  await page.getByRole("dialog", { name: "Load demo rate tables?" }).getByRole("button", { name: "Load demo shapes" }).click();
   await page.getByRole("button", { name: "Rate tables" }).click();
   await expect(page.getByRole("heading", { name: "Statutory rate tables" })).toBeVisible();
   await page.getByRole("dialog", { name: "Statutory rate tables" }).getByRole("button", { name: "Record review" }).first().click();

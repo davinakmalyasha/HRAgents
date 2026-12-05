@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { command } from "../api";
-import type { AgentProposalView, AgentResult } from "../types";
+import type { AgentProposalView, AgentResult, AskTurn } from "../types";
 
 export interface AgentChatItem {
   id: number;
@@ -27,27 +27,85 @@ function bool(value: unknown): boolean {
   return value === true;
 }
 
+// Module-level store shared by the Ask page and the floating bubble: one
+// thread, one in-flight send, everywhere. Hydrates once from persisted ask
+// history so a reopened app (or a locked/unlocked session) shows the last
+// exchanges instead of a blank slate.
+const shared = {
+  items: [] as AgentChatItem[],
+  busy: false,
+  confirming: false,
+  error: null as string | null,
+};
+const listeners = new Set<() => void>();
+let idCounter = 1;
+let hydrated = false;
+
+function nextId(): number {
+  return idCounter++;
+}
+
+function emit() {
+  listeners.forEach((listener) => listener());
+}
+
+function errorText(caught: unknown): string {
+  return typeof caught === "object" && caught && "message" in caught
+    ? String((caught as { message: unknown }).message)
+    : String(caught);
+}
+
 /** Shared agent conversation for the Ask page and the floating bubble, so
- *  memory (persisted history) is identical on every surface. */
+ *  memory (persisted history) is identical on every surface. Restoring a
+ *  history turn replays the stored exchange locally — it never re-bills a
+ *  live LLM call. */
 export function useAgent() {
   const queryClient = useQueryClient();
-  const [items, setItems] = useState<AgentChatItem[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const idRef = useRef(1);
+  const [, force] = useState(0);
+
+  useEffect(() => {
+    const listener = () => force((value) => value + 1);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }, []);
+
+  if (!hydrated) {
+    hydrated = true;
+    void command<AskTurn[]>("ask_history")
+      .then((turns) => {
+        if (shared.items.length === 0 && turns.length > 0) {
+          const restored: AgentChatItem[] = [];
+          for (const turn of turns.slice(-10)) {
+            restored.push({ role: "operator", body: turn.question, id: nextId() });
+            restored.push({
+              role: "assistant",
+              body: turn.answer,
+              citations: turn.citations?.map((hit) => hit.title),
+              id: nextId(),
+            });
+          }
+          shared.items = restored;
+          emit();
+        }
+      })
+      .catch(() => undefined);
+  }
 
   function push(item: Omit<AgentChatItem, "id">) {
-    const id = idRef.current++;
-    setItems((current) => [...current, { ...item, id }]);
+    const id = nextId();
+    shared.items = [...shared.items, { ...item, id }];
+    emit();
     return id;
   }
 
   async function send(question: string) {
     const value = question.trim();
-    if (!value || busy) return;
-    setBusy(true);
-    setError(null);
+    if (!value || shared.busy) return;
+    shared.busy = true;
+    shared.error = null;
+    emit();
     push({ role: "operator", body: value });
     try {
       const result = await command<AgentResult>("agent_act", { question: value });
@@ -58,45 +116,70 @@ export function useAgent() {
       }
       await queryClient.invalidateQueries({ queryKey: ["ask-history"] });
     } catch (caught) {
-      setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
-      );
+      shared.error = errorText(caught);
+      emit();
     } finally {
-      setBusy(false);
+      shared.busy = false;
+      emit();
     }
   }
 
+  function restore(question: string, answer: string, citations?: string[]) {
+    push({ role: "operator", body: question });
+    push({ role: "assistant", body: answer, citations });
+  }
+
+  async function clear() {
+    await command("ask_clear");
+    shared.items = [];
+    shared.error = null;
+    emit();
+    await queryClient.invalidateQueries({ queryKey: ["ask-history"] });
+  }
+
   function cancel(id: number) {
-    setItems((current) => current.map((item) => (item.id === id ? { ...item, cancelled: true } : item)));
+    shared.items = shared.items.map((item) => (item.id === id ? { ...item, cancelled: true } : item));
+    emit();
   }
 
   async function confirm(item: AgentChatItem) {
     const proposal = item.proposal;
-    if (!proposal || confirming) return;
-    setConfirming(true);
-    setError(null);
+    if (!proposal || shared.confirming) return;
+    shared.confirming = true;
+    shared.error = null;
+    emit();
     try {
       const payload = proposal.payload as Record<string, unknown>;
       const done = await runConfirm(proposal.kind, payload);
-      setItems((current) =>
-        current.map((entry) => (entry.id === item.id ? { ...entry, done } : entry)),
-      );
+      shared.items = shared.items.map((entry) => (entry.id === item.id ? { ...entry, done } : entry));
+      emit();
       await queryClient.invalidateQueries({ queryKey: ["ask-history"] });
       await queryClient.invalidateQueries();
     } catch (caught) {
-      setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
-      );
+      shared.error = errorText(caught);
+      emit();
     } finally {
-      setConfirming(false);
+      shared.confirming = false;
+      emit();
     }
   }
 
-  return { items, busy, confirming, error, setError, send, confirm, cancel, push };
+  return {
+    items: shared.items,
+    busy: shared.busy,
+    confirming: shared.confirming,
+    error: shared.error,
+    setError: (error: string | null) => {
+      shared.error = error;
+      emit();
+    },
+    send,
+    confirm,
+    cancel,
+    push,
+    restore,
+    clear,
+  };
 }
 
 async function runConfirm(kind: string, payload: Record<string, unknown>): Promise<string> {

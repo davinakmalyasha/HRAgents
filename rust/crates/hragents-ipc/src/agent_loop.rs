@@ -372,7 +372,7 @@ pub fn execute_read_tool(
             let month = arg_i64(args, "month")
                 .map(|m| m as u32)
                 .unwrap_or_else(|| hragents_core::time::BusinessDate::today().month());
-            let findings = service.attendance_findings(employee_id, year, month)?;
+            let findings = service.attendance_findings(employee_id, None, year, month)?;
             let summary = service.attendance_summary(employee_id, None, year, month)?;
             Ok(serde_json::json!({
                 "findings": findings,

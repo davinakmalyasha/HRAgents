@@ -11,7 +11,7 @@ import type {
   RetentionHold,
   RetentionPolicy,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field, Modal, ReasonDialog, StatusPill, errorMessage, PasswordField } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
 import { useT } from "../i18n";
 
@@ -29,6 +29,11 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
   const [executeOpen, setExecuteOpen] = useState<ErasureRequest | null>(null);
   const [purgeOpen, setPurgeOpen] = useState(false);
   const [retentionFor, setRetentionFor] = useState<RetentionDueItem | null>(null);
+  const [releaseHoldFor, setReleaseHoldFor] = useState<RetentionHold | null>(null);
+  const [approveErasureFor, setApproveErasureFor] = useState<ErasureRequest | null>(null);
+  const [rejectErasureFor, setRejectErasureFor] = useState<ErasureRequest | null>(null);
+  const [containBreachFor, setContainBreachFor] = useState<BreachIncident | null>(null);
+  const [closeBreachFor, setCloseBreachFor] = useState<BreachIncident | null>(null);
 
   const policies = useQuery({
     queryKey: ["retention-policies"],
@@ -192,7 +197,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                   <button
                     className="btn sm"
                     disabled={busy}
-                    onClick={() => act(() => command("release_retention_hold", { hold_id: hold.id }))}
+                    onClick={() => setReleaseHoldFor(hold)}
                   >
                     {t("common_release")}
                   </button>
@@ -247,10 +252,10 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 />
                 {request.status === "pending" ? (
                   <span className="row" style={{ gap: 6 }}>
-                    <button className="btn sm primary" disabled={busy} onClick={() => act(() => command("approve_erasure", { request_id: request.id }))}>
+                    <button className="btn sm primary" disabled={busy} onClick={() => setApproveErasureFor(request)}>
                       {t("common_approve")}
                     </button>
-                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("reject_erasure", { request_id: request.id, reason: "not eligible for erasure" }))}>
+                    <button className="btn sm" disabled={busy} onClick={() => setRejectErasureFor(request)}>
                       {t("common_reject")}
                     </button>
                   </span>
@@ -300,7 +305,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 />
                 <span className="row" style={{ gap: 6 }}>
                   {breach.status === "open" ? (
-                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("contain_breach", { breach_id: breach.id, step: "Device locked and credentials rotated" }))}>
+                    <button className="btn sm" disabled={busy} onClick={() => setContainBreachFor(breach)}>
                       {t("common_contain")}
                     </button>
                   ) : null}
@@ -310,7 +315,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                     </button>
                   ) : null}
                   {(breach.status === "contained" || breach.status === "notified") && (
-                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("close_breach", { breach_id: breach.id }))}>
+                    <button className="btn sm" disabled={busy} onClick={() => setCloseBreachFor(breach)}>
                       {t("close")}
                     </button>
                   )}
@@ -381,6 +386,74 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
             await refresh();
           }}
           onError={onError}
+        />
+      ) : null}
+
+      {releaseHoldFor ? (
+        <ConfirmDialog
+          title={t("compliance_release_hold_title")}
+          body={t("compliance_release_hold_body", { reason: releaseHoldFor.reason })}
+          confirmLabel={t("common_release")}
+          busy={busy}
+          onClose={() => setReleaseHoldFor(null)}
+          onConfirm={() => {
+            const hold = releaseHoldFor;
+            setReleaseHoldFor(null);
+            void act(() => command("release_retention_hold", { hold_id: hold.id }));
+          }}
+        />
+      ) : null}
+      {approveErasureFor ? (
+        <ConfirmDialog
+          title={t("compliance_erasure_approve_title")}
+          body={t("compliance_erasure_approve_body", { reason: approveErasureFor.reason })}
+          confirmLabel={t("common_approve")}
+          busy={busy}
+          onClose={() => setApproveErasureFor(null)}
+          onConfirm={() => {
+            const request = approveErasureFor;
+            setApproveErasureFor(null);
+            void act(() => command("approve_erasure", { request_id: request.id }));
+          }}
+        />
+      ) : null}
+      {rejectErasureFor ? (
+        <ReasonDialog
+          title={t("compliance_erasure_reject_title")}
+          body={t("compliance_erasure_reject_body", { reason: rejectErasureFor.reason })}
+          confirmLabel={t("common_reject")}
+          danger
+          onClose={() => setRejectErasureFor(null)}
+          onSubmit={async (reason) => {
+            await command("reject_erasure", { request_id: rejectErasureFor.id, reason });
+            await refresh();
+          }}
+        />
+      ) : null}
+      {containBreachFor ? (
+        <ReasonDialog
+          title={t("compliance_breach_contain_title")}
+          body={t("compliance_breach_contain_body", { title: containBreachFor.title })}
+          confirmLabel={t("common_contain")}
+          onClose={() => setContainBreachFor(null)}
+          onSubmit={async (step) => {
+            await command("contain_breach", { breach_id: containBreachFor.id, step });
+            await refresh();
+          }}
+        />
+      ) : null}
+      {closeBreachFor ? (
+        <ConfirmDialog
+          title={t("compliance_breach_close_title")}
+          body={t("compliance_breach_close_body", { title: closeBreachFor.title })}
+          confirmLabel={t("close")}
+          busy={busy}
+          onClose={() => setCloseBreachFor(null)}
+          onConfirm={() => {
+            const breach = closeBreachFor;
+            setCloseBreachFor(null);
+            void act(() => command("close_breach", { breach_id: breach.id }));
+          }}
         />
       ) : null}
     </div>
@@ -892,10 +965,10 @@ export function ConsentLine({
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [grantOpen, setGrantOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
 
-  async function grant() {
-    const source = window.prompt(t("compliance_consent_grant_prompt"));
-    if (!source || source.trim().length < 3) return;
+  async function grant(source: string) {
     setBusy(true);
     setError(null);
     try {
@@ -906,17 +979,15 @@ export function ConsentLine({
         source,
       });
       if (onChanged) await onChanged();
-      else window.location.reload();
     } catch (caught) {
       setError(message(caught));
+      throw caught;
     } finally {
       setBusy(false);
     }
   }
 
-  async function withdraw() {
-    const reason = window.prompt(t("compliance_consent_withdraw_prompt"));
-    if (!reason || reason.trim().length < 5) return;
+  async function withdraw(reason: string) {
     setBusy(true);
     setError(null);
     try {
@@ -926,9 +997,9 @@ export function ConsentLine({
         reason,
       });
       if (onChanged) await onChanged();
-      else window.location.reload();
     } catch (caught) {
       setError(message(caught));
+      throw caught;
     } finally {
       setBusy(false);
     }
@@ -941,15 +1012,39 @@ export function ConsentLine({
         label={t("hire_consent_status", { status: consent })}
       />
       {consent === "granted" ? (
-        <button className="btn sm ghost" disabled={busy} onClick={withdraw}>
+        <button className="btn sm ghost" disabled={busy} onClick={() => setWithdrawOpen(true)}>
           {t("compliance_withdraw")}
         </button>
       ) : (
-        <button className="btn sm" disabled={busy} onClick={grant}>
+        <button className="btn sm" disabled={busy} onClick={() => setGrantOpen(true)}>
           {t("compliance_record_consent")}
         </button>
       )}
       {error ? <span className="small" style={{ color: "var(--danger)" }}>{error}</span> : null}
+      {grantOpen ? (
+        <ReasonDialog
+          title={t("compliance_consent_grant_title")}
+          confirmLabel={t("compliance_record_consent")}
+          reasonLabel={t("compliance_consent_source_label")}
+          minLength={3}
+          onClose={() => setGrantOpen(false)}
+          onSubmit={async (source) => {
+            await grant(source);
+          }}
+        />
+      ) : null}
+      {withdrawOpen ? (
+        <ReasonDialog
+          title={t("compliance_consent_withdraw_title")}
+          confirmLabel={t("compliance_withdraw")}
+          danger
+          minLength={5}
+          onClose={() => setWithdrawOpen(false)}
+          onSubmit={async (reason) => {
+            await withdraw(reason);
+          }}
+        />
+      ) : null}
     </span>
   );
 }

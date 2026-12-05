@@ -29,7 +29,7 @@ import type {
   SessionView,
   StatutoryReviewStatus,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
 import { AnchorStatusCard } from "../components/AuditAnchor";
 import { useLanguage, useTheme, useT } from "../i18n";
 import {
@@ -51,6 +51,7 @@ interface PublicHoliday {
 
 export function Settings({ session }: { session: SessionView }) {
   const t = useT();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const { theme, resolved, setTheme } = useTheme();
   const [language, setLanguage] = useLanguage();
@@ -81,6 +82,7 @@ export function Settings({ session }: { session: SessionView }) {
   const [idleMinutes, setIdleMinutes] = useState(15);
   const [idleError, setIdleError] = useState<string | null>(null);
   const [idleBusy, setIdleBusy] = useState(false);
+  const [disableFor, setDisableFor] = useState<OperatorView | null>(null);
 
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
   const company = useQuery({
@@ -137,6 +139,7 @@ export function Settings({ session }: { session: SessionView }) {
     try {
       await command("set_idle_lock_minutes", { minutes: idleMinutes });
       await queryClient.invalidateQueries({ queryKey: ["idle-lock"] });
+      toast.ok(t("ui_saved"));
     } catch (caught) {
       setIdleError(message(caught));
     } finally {
@@ -258,16 +261,7 @@ export function Settings({ session }: { session: SessionView }) {
                 {operator.active ? (
                   <button
                     className="btn ghost sm"
-                    onClick={async () => {
-                      const password = window.prompt(t("settings_disable_operator_prompt", { name: session.display_name, username: operator.username }));
-                      if (!password) return;
-                      try {
-                        await command("disable_operator", { operator_id: operator.id, current_password: password });
-                        await queryClient.invalidateQueries({ queryKey: ["operators"] });
-                      } catch (caught) {
-                        setComplianceError(message(caught));
-                      }
-                    }}
+                    onClick={() => setDisableFor(operator)}
                   >
                     {t("settings_disable")}
                   </button>
@@ -277,6 +271,18 @@ export function Settings({ session }: { session: SessionView }) {
             <div className="card-pad small muted">
               {t("settings_operators_note")}
             </div>
+            {disableFor ? (
+              <DisableOperatorDialog
+                operator={disableFor}
+                sessionName={session.display_name}
+                onClose={() => setDisableFor(null)}
+                onDone={async () => {
+                  setDisableFor(null);
+                  await queryClient.invalidateQueries({ queryKey: ["operators"] });
+                  toast.ok(t("ui_action_done"));
+                }}
+              />
+            ) : null}
           </section>
 
           <section className="card">
@@ -602,6 +608,7 @@ export function Settings({ session }: { session: SessionView }) {
                   address: companyAddress.trim() || null,
                 });
                 setCompanyOpen(false);
+                toast.ok(t("ui_saved"));
                 await Promise.all([
                   queryClient.invalidateQueries({ queryKey: ["company-profile"] }),
                   queryClient.invalidateQueries({ queryKey: ["app-info"] }),
@@ -641,13 +648,69 @@ export function Settings({ session }: { session: SessionView }) {
   );
 }
 
+function DisableOperatorDialog({
+  operator,
+  sessionName,
+  onClose,
+  onDone,
+}: {
+  operator: OperatorView;
+  sessionName: string;
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const t = useT();
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command("disable_operator", { operator_id: operator.id, current_password: password });
+      await onDone();
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={t("settings_disable_operator_title")}
+      subtitle={t("settings_disable_operator_prompt", { name: sessionName, username: operator.username })}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
+          <button className="btn danger" form="disable-operator-form" type="submit" disabled={busy || !password}>
+            {busy ? t("common_saving") : t("settings_disable")}
+          </button>
+        </>
+      }
+    >
+      <form id="disable-operator-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <Field label={t("offboarding_confirm_password")}>
+          <PasswordField value={password} onChange={setPassword} autoFocus autoComplete="current-password" />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
 function HolidayCard() {
   const t = useT();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const [date, setDate] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [removeFor, setRemoveFor] = useState<PublicHoliday | null>(null);
   const holidays = useQuery({
     queryKey: ["public-holidays"],
     queryFn: () => command<PublicHoliday[]>("public_holidays"),
@@ -662,6 +725,7 @@ function HolidayCard() {
       await command("add_public_holiday", { date, name });
       setDate("");
       setName("");
+      toast.ok(t("ui_created"));
       await queryClient.invalidateQueries({ queryKey: ["public-holidays"] });
     } catch (caught) {
       setError(message(caught));
@@ -675,6 +739,7 @@ function HolidayCard() {
     setError(null);
     try {
       await command("remove_public_holiday", { date: holiday.date });
+      toast.ok(t("ui_deleted"));
       await queryClient.invalidateQueries({ queryKey: ["public-holidays"] });
     } catch (caught) {
       setError(message(caught));
@@ -700,7 +765,7 @@ function HolidayCard() {
                 <div className="title">{holiday.name}</div>
                 <div className="meta">{holiday.date}</div>
               </div>
-              <button className="btn ghost sm" onClick={() => remove(holiday)} disabled={busy}>
+              <button className="btn ghost sm" onClick={() => setRemoveFor(holiday)} disabled={busy}>
                 {t("common_remove")}
               </button>
             </div>
@@ -722,6 +787,21 @@ function HolidayCard() {
         </form>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </div>
+      {removeFor ? (
+        <ConfirmDialog
+          title={t("settings_holiday_remove_title")}
+          body={t("settings_holiday_remove_body", { name: removeFor.name, date: removeFor.date })}
+          confirmLabel={t("common_remove")}
+          danger
+          busy={busy}
+          onClose={() => setRemoveFor(null)}
+          onConfirm={() => {
+            const holiday = removeFor;
+            setRemoveFor(null);
+            void remove(holiday);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

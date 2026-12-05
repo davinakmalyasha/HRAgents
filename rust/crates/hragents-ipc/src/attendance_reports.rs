@@ -151,6 +151,90 @@ impl AppService {
         )
     }
 
+    /// Correct an existing check-in's times or note. Audited with the
+    /// operator's name; the date is immutable (delete and re-record to move
+    /// a day).
+    pub fn update_checkin(
+        &mut self,
+        checkin_id: hragents_core::ids::CheckinId,
+        in_minute: i64,
+        out_minute: i64,
+        note: Option<String>,
+    ) -> AppResult<hragents_core::attendance::Checkin> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let mut checkin = self.store().checkin(checkin_id)?;
+        let updated = hragents_core::attendance::Checkin::record(
+            checkin.employee_id,
+            checkin.date,
+            in_minute,
+            out_minute,
+            checkin.source,
+            note,
+            now,
+        )?;
+        checkin.in_minute = updated.in_minute;
+        checkin.out_minute = updated.out_minute;
+        checkin.note = updated.note;
+        let subject_id = checkin.id.to_string();
+        self.transact_audit(
+            "attendance.checkin_corrected",
+            "checkin",
+            &subject_id,
+            serde_json::json!({
+                "employee": checkin.employee_id.to_string(),
+                "date": checkin.date.to_string(),
+                "in_minute": checkin.in_minute,
+                "out_minute": checkin.out_minute,
+            }),
+            now,
+            |tx| {
+                tx.save_checkin(&checkin)?;
+                Ok(checkin.clone())
+            },
+        )
+    }
+
+    pub fn delete_checkin(&mut self, checkin_id: hragents_core::ids::CheckinId) -> AppResult<()> {
+        let now = UtcInstant::now();
+        // Deleting attendance evidence needs a fresh sign-in.
+        self.require_reauth_pub()?;
+        let checkin = self.store().checkin(checkin_id)?;
+        let subject_id = checkin.id.to_string();
+        self.transact_audit(
+            "attendance.checkin_deleted",
+            "checkin",
+            &subject_id,
+            serde_json::json!({
+                "employee": checkin.employee_id.to_string(),
+                "date": checkin.date.to_string(),
+                "in_minute": checkin.in_minute,
+                "out_minute": checkin.out_minute,
+            }),
+            now,
+            |tx| {
+                tx.delete_checkin(checkin_id)?;
+                Ok(())
+            },
+        )
+    }
+
+    pub fn list_checkins(
+        &self,
+        employee_id: hragents_core::ids::EmployeeId,
+        year: i32,
+        month: u32,
+    ) -> AppResult<Vec<hragents_core::attendance::Checkin>> {
+        self.require_session_pub()?;
+        let start = hragents_core::time::BusinessDate::parse(&format!("{year:04}-{month:02}-01"))
+            .map_err(|_| {
+            AppError::Domain(DomainError::validation("E_MONTH", "month must be 1..=12"))
+        })?;
+        Ok(self
+            .store()
+            .list_checkins(&employee_id, start, start.add_days(31))?)
+    }
+
     /// Import a month of check-ins from `employee_no,date,in,out`. Times are
     /// HH:MM in the company business day. All rows validate before one
     /// transaction writes the batch; a bad row writes nothing.

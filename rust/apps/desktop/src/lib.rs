@@ -3159,13 +3159,51 @@ fn payroll_readiness(
 fn attendance_findings(
     state: State<'_, AppState>,
     employee_id: String,
+    shift_id: Option<String>,
     year: i32,
     month: u32,
 ) -> CmdResult<Vec<hragents_ipc::agent_helpers::AttendanceFinding>> {
     let employee_id: hragents_core::ids::EmployeeId = parse_id(&employee_id)?;
+    let shift_id = shift_id
+        .as_deref()
+        .map(parse_id::<hragents_core::ids::ShiftId>)
+        .transpose()?;
     with_service(&state, |service| {
-        service.attendance_findings(employee_id, year, month)
+        service.attendance_findings(employee_id, shift_id, year, month)
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_checkins(
+    state: State<'_, AppState>,
+    employee_id: String,
+    year: i32,
+    month: u32,
+) -> CmdResult<Vec<hragents_core::attendance::Checkin>> {
+    let employee_id: hragents_core::ids::EmployeeId = parse_id(&employee_id)?;
+    with_service(&state, |service| {
+        service.list_checkins(employee_id, year, month)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn update_checkin(
+    state: State<'_, AppState>,
+    checkin_id: String,
+    in_minute: i64,
+    out_minute: i64,
+    note: Option<String>,
+) -> CmdResult<hragents_core::attendance::Checkin> {
+    let checkin_id: hragents_core::ids::CheckinId = parse_id(&checkin_id)?;
+    with_service(&state, |service| {
+        service.update_checkin(checkin_id, in_minute, out_minute, note)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn delete_checkin(state: State<'_, AppState>, checkin_id: String) -> CmdResult<()> {
+    let checkin_id: hragents_core::ids::CheckinId = parse_id(&checkin_id)?;
+    with_service(&state, |service| service.delete_checkin(checkin_id))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3424,6 +3462,17 @@ fn list_documents(
         }
     };
     with_service(&state, |service| service.list_documents(owner, &owner_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn search_documents(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> CmdResult<Vec<Document>> {
+    with_service(&state, |service| {
+        service.search_all_documents(&query, limit.unwrap_or(200))
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3899,6 +3948,9 @@ pub fn run() {
             rank_applications,
             payroll_readiness,
             attendance_findings,
+            list_checkins,
+            update_checkin,
+            delete_checkin,
             document_health,
             daily_briefing,
             ask_assistant,
@@ -3919,6 +3971,7 @@ pub fn run() {
             export_audit,
             upload_document,
             list_documents,
+            search_documents,
             read_document,
             read_document_raw,
             verify_document,

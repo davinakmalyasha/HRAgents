@@ -354,17 +354,26 @@ impl AppService {
 
     /// Attendance findings for one month: late days, overtime days, and the
     /// absent-day count, each as a plain sentence. Leave-approved absences are
-    /// not subtracted here; the caller owns that data.
+    /// not subtracted here; the caller owns that data. Pass the shift the
+    /// employee actually works — the first shift is only a last resort.
     pub fn attendance_findings(
         &self,
         employee_id: EmployeeId,
+        shift_id: Option<hragents_core::ids::ShiftId>,
         year: i32,
         month: u32,
     ) -> AppResult<Vec<AttendanceFinding>> {
         self.require_session_pub()?;
         let _ = self.store().employee(employee_id)?;
-        let shifts = self.store().list_shifts()?;
-        let Some(shift) = shifts.into_iter().next() else {
+        let shift = match shift_id {
+            Some(id) => self
+                .store()
+                .list_shifts()?
+                .into_iter()
+                .find(|shift| shift.id == id),
+            None => self.store().list_shifts()?.into_iter().next(),
+        };
+        let Some(shift) = shift else {
             return Ok(vec![AttendanceFinding {
                 kind: "no_shift".into(),
                 date: None,

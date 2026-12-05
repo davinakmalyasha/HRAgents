@@ -987,6 +987,38 @@ export interface AttendanceFinding {
   detail: string;
 }
 
+export interface Shift {
+  id: string;
+  name: string;
+  start_minute: number;
+  end_minute: number;
+  grace_minutes: number;
+  workdays_mask: number;
+}
+
+export interface Checkin {
+  id: string;
+  employee_id: string;
+  date: string;
+  in_minute: number;
+  out_minute: number;
+  source: "manual" | "import";
+  note: string | null;
+  created_at: string;
+}
+
+export interface AttendanceSummary {
+  employee_id: string;
+  year: number;
+  month: number;
+  workdays: number;
+  present_days: number;
+  absent_days: number;
+  late_minutes: number;
+  overtime_minutes: number;
+  worked_minutes: number;
+}
+
 export interface DocumentHealth {
   expiring: string[];
   overdue_requests: string[];

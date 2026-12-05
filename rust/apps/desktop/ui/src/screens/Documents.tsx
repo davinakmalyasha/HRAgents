@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Download, Eye, FileText, Plus, Upload } from "lucide-react";
 import { command, commandRaw, formatDateTime } from "../api";
 import type { Document, DocumentBytes, DocumentOwnerType, DocumentRequest } from "../types";
-import { ErrorBox, Field, StatusPill } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
 import { useT } from "../i18n";
 
 function errorMessage(caught: unknown): string {
@@ -82,19 +82,7 @@ export function DocumentVault({
     setBusy(true);
     onError(null);
     try {
-      let bytes: Uint8Array;
-      try {
-        bytes = await commandRaw("read_document_raw", { document_id: document.id });
-      } catch {
-        const fallback = await command<DocumentBytes>("read_document", {
-          document_id: document.id,
-        });
-        const binary = atob(fallback.base64);
-        bytes = new Uint8Array(binary.length);
-        for (let index = 0; index < binary.length; index += 1) {
-          bytes[index] = binary.charCodeAt(index);
-        }
-      }
+      const bytes = await loadDocumentBytes(document);
       setPreview({ document, bytes, size_bytes: bytes.length });
       setPreviewOpen(true);
     } catch (caught) {
@@ -192,31 +180,59 @@ export function DocumentVault({
       )}
 
       {previewOpen && preview ? (
-        <div className="card">
-          <div className="card-head">
-            <FileText size={15} />
-            <h3>{preview.document.filename}</h3>
-            <span className="sub">
-              {preview.document.mime_type} · {formatBytes(preview.size_bytes)}
-            </span>
-            <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => setPreviewOpen(false)}>
-              {t("close")}
-            </button>
-          </div>
-          <div className="card-pad">
-            <PreviewBody preview={preview} />
-          </div>
-        </div>
+        <Modal
+          title={preview.document.filename}
+          subtitle={`${preview.document.mime_type} · ${formatBytes(preview.size_bytes)}`}
+          onClose={() => setPreviewOpen(false)}
+          wide
+          footer={
+            <PreviewDownload document={preview.document} bytes={preview.bytes} />
+          }
+        >
+          <PreviewBody preview={preview} />
+        </Modal>
       ) : null}
     </div>
   );
 }
 
-type PreviewBytes = {
+export type PreviewBytes = {
   document: Document;
   bytes: Uint8Array;
   size_bytes: number;
 };
+
+/** Load a document's decrypted bytes (raw command with base64 fallback). */
+export async function loadDocumentBytes(document: Document): Promise<Uint8Array> {
+  try {
+    return await commandRaw("read_document_raw", { document_id: document.id });
+  } catch {
+    const fallback = await command<DocumentBytes>("read_document", {
+      document_id: document.id,
+    });
+    const binary = atob(fallback.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  }
+}
+
+export function PreviewDownload({ document, bytes }: { document: Document; bytes: Uint8Array }) {
+  const t = useT();
+  const url = useObjectUrl(bytes, document.mime_type);
+  return (
+    <a
+      className="btn sm"
+      style={{ textDecoration: "none", pointerEvents: url ? "auto" : "none" }}
+      href={url ?? "#"}
+      download={document.filename}
+    >
+      <Download size={13} /> {t("documents_download_file", { name: document.filename })}
+    </a>
+  );
+}
 
 function useObjectUrl(bytes: Uint8Array, mimeType: string): string | null {
   const [url, setUrl] = useState<string | null>(null);
@@ -231,7 +247,7 @@ function useObjectUrl(bytes: Uint8Array, mimeType: string): string | null {
   return url;
 }
 
-function PreviewBody({ preview }: { preview: PreviewBytes }) {
+export function PreviewBody({ preview }: { preview: PreviewBytes }) {
   const t = useT();
   const { document, bytes } = preview;
   const url = useObjectUrl(bytes, document.mime_type);

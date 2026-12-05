@@ -1,0 +1,187 @@
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Eye, FileText, FolderOpen } from "lucide-react";
+import { businessToday, command } from "../api";
+import type { Document } from "../types";
+import type { Surface } from "../nav";
+import { ErrorBox, Modal, QueryState, StatusPill, errorMessage } from "../components/ui";
+import { VirtualList } from "../components/VirtualList";
+import { loadDocumentBytes, PreviewBody, PreviewDownload, type PreviewBytes } from "./Documents";
+import { formatDateTime } from "../api";
+import { useT } from "../i18n";
+
+function formatBytes(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * Company-wide document vault: full-text search over every encrypted
+ * document (filenames and owners), recent-first when the box is empty,
+ * with status/owner/expiry filters. Rows open a modal preview or jump to
+ * the owning employee/candidate record.
+ */
+export function DocumentsVault({ onNavigate }: { onNavigate: (surface: Surface, id?: string) => void }) {
+  const t = useT();
+  const [text, setText] = useState("");
+  const [query, setQuery] = useState("");
+  const [ownerFilter, setOwnerFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [expiringOnly, setExpiringOnly] = useState(false);
+  const [preview, setPreview] = useState<PreviewBytes | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(text.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [text]);
+
+  const results = useQuery({
+    queryKey: ["document-search", query],
+    queryFn: () => command<Document[]>("search_documents", { query, limit: 200 }),
+  });
+
+  const horizon = (() => {
+    const date = new Date(`${businessToday()}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + 30);
+    return date.toISOString().slice(0, 10);
+  })();
+
+  const filtered = (results.data ?? []).filter((doc) => {
+    if (ownerFilter && doc.owner_type !== ownerFilter) return false;
+    if (statusFilter && doc.status !== statusFilter) return false;
+    if (expiringOnly && !(doc.expires_on && doc.expires_on <= horizon)) return false;
+    return true;
+  });
+
+  async function openPreview(doc: Document) {
+    setBusy(true);
+    setError(null);
+    try {
+      const bytes = await loadDocumentBytes(doc);
+      setPreview({ document: doc, bytes, size_bytes: bytes.length });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openOwner(doc: Document) {
+    if (doc.owner_type === "candidate") onNavigate("hire", doc.owner_id);
+    else if (doc.owner_type === "payroll_run") onNavigate("pay", doc.owner_id);
+    else if (doc.owner_type === "company") onNavigate("settings");
+    else onNavigate("people", doc.owner_id);
+  }
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>{t("nav_documents")}</h1>
+          <p>{t("vault_subtitle")}</p>
+        </div>
+      </div>
+
+      {error ? (
+        <div style={{ marginBottom: 12 }}>
+          <ErrorBox>{error}</ErrorBox>
+        </div>
+      ) : null}
+
+      <section className="card" style={{ overflow: "hidden" }}>
+        <div className="card-head">
+          <h2>{t("vault_title")}</h2>
+          <span className="sub">{t("hire_showing_count", { shown: filtered.length, total: (results.data ?? []).length })}</span>
+          <span style={{ marginLeft: "auto" }} className="row">
+            <input
+              type="search"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder={t("vault_search_placeholder")}
+              aria-label={t("vault_search_placeholder")}
+              style={{ width: 260 }}
+            />
+            <select value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)} aria-label={t("vault_owner_filter")}>
+              <option value="">{t("vault_owner_all")}</option>
+              <option value="employee">{t("vault_owner_employee")}</option>
+              <option value="candidate">{t("vault_owner_candidate")}</option>
+              <option value="company">{t("vault_owner_company")}</option>
+              <option value="payroll_run">{t("vault_owner_payroll")}</option>
+            </select>
+            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label={t("vault_status_filter")}>
+              <option value="">{t("vault_status_all")}</option>
+              <option value="pending">pending</option>
+              <option value="verified">verified</option>
+              <option value="rejected">rejected</option>
+              <option value="expired">expired</option>
+            </select>
+            <label className="row small" style={{ gap: 6 }}>
+              <input type="checkbox" checked={expiringOnly} onChange={(event) => setExpiringOnly(event.target.checked)} />
+              {t("vault_expiring_soon")}
+            </label>
+          </span>
+        </div>
+
+        <QueryState
+          isLoading={results.isLoading}
+          isError={results.isError}
+          error={results.error}
+          onRetry={() => void results.refetch()}
+          empty={filtered.length === 0}
+          emptyTitle={query ? t("vault_no_matches") : t("vault_empty")}
+          emptyBody={query ? undefined : t("vault_empty_body")}
+        >
+          <VirtualList
+            items={filtered}
+            getKey={(doc) => doc.id}
+            ariaLabel={t("vault_title")}
+            height={520}
+            estimateSize={64}
+            renderRow={(doc) => (
+              <div className="list-row" style={{ borderBottom: "1px solid var(--line)" }}>
+                <span className="icon-box"><FileText size={15} /></span>
+                <div className="grow" style={{ minWidth: 0 }}>
+                  <div className="title" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{doc.filename}</div>
+                  <div className="meta">
+                    {doc.owner_type} · {doc.mime_type} · {formatBytes(doc.size_bytes)} · {t("documents_uploaded", { date: formatDateTime(doc.uploaded_at) })}
+                    {doc.expires_on ? ` · ${t("documents_expires", { date: doc.expires_on })}` : ""}
+                  </div>
+                  <div className="mono faint" style={{ marginTop: 2, fontSize: 10.5, wordBreak: "break-all" }} title={doc.sha256}>
+                    sha256 {doc.sha256}
+                  </div>
+                </div>
+                <StatusPill
+                  tone={doc.status === "verified" ? "ok" : doc.status === "pending" ? "warn" : "bad"}
+                  label={doc.status}
+                />
+                <span className="row" style={{ gap: 6 }}>
+                  <button className="btn sm" disabled={busy} onClick={() => void openPreview(doc)}>
+                    <Eye size={13} /> {t("common_preview")}
+                  </button>
+                  <button className="btn sm" disabled={busy} onClick={() => openOwner(doc)}>
+                    <FolderOpen size={13} /> {t("vault_open_owner")}
+                  </button>
+                </span>
+              </div>
+            )}
+          />
+        </QueryState>
+      </section>
+
+      {preview ? (
+        <Modal
+          title={preview.document.filename}
+          subtitle={`${preview.document.owner_type} · ${preview.document.mime_type} · ${formatBytes(preview.size_bytes)}`}
+          onClose={() => setPreview(null)}
+          wide
+          footer={<PreviewDownload document={preview.document} bytes={preview.bytes} />}
+        >
+          <PreviewBody preview={preview} />
+        </Modal>
+      ) : null}
+    </>
+  );
+}

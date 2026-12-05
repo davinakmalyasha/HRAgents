@@ -4,7 +4,7 @@ import { ArrowRight, BookOpen, CornerDownLeft, MessageSquare } from "lucide-reac
 import { command } from "../api";
 import type { AskTurn, PolicyDocument } from "../types";
 import type { Surface as NavSurface } from "../nav";
-import { ErrorBox, Field } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field } from "../components/ui";
 import { ProposalCard } from "../components/ProposalCard";
 import { useAgent } from "../components/useAgent";
 import { useT } from "../i18n";
@@ -13,7 +13,7 @@ import type { StringKey } from "../i18n";
 const SUGGESTIONS: { prompt: string; labelKey: StringKey }[] = [
   { prompt: "What is our headcount?", labelKey: "ask_suggestion_headcount" },
   { prompt: "Who is on leave today?", labelKey: "ask_suggestion_leave" },
-  { prompt: "Record 3 days of annual leave for Ayu Lestari starting next Monday", labelKey: "ask_suggestion_record_leave" },
+  { prompt: "Record 3 days of annual leave for an employee starting next Monday (ask me for the name if needed)", labelKey: "ask_suggestion_record_leave" },
   { prompt: "Is payroll ready?", labelKey: "ask_suggestion_payroll" },
   { prompt: "What happens when consent is withdrawn?", labelKey: "ask_suggestion_consent" },
 ];
@@ -21,6 +21,8 @@ const SUGGESTIONS: { prompt: string; labelKey: StringKey }[] = [
 export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void }) {
   const t = useT();
   const agent = useAgent();
+  const [clearOpen, setClearOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const history = useQuery({
     queryKey: ["ask-history"],
@@ -74,7 +76,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                 </div>
               ),
             )}
-            {agent.busy ? <div className="small faint">{t("agent_working")}</div> : null}
+            {agent.busy ? <div className="small faint" role="status" aria-live="polite">{t("agent_working")}</div> : null}
             {agent.items.length === 0 ? (
               <div className="grid" style={{ gap: 8 }}>
                 <div className="small faint">{t("ask_try_one")}</div>
@@ -141,7 +143,29 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
               <span className="sub">
                 {t("ask_history_meta", { count: (history.data ?? []).length, days: retention.data ?? 90 })}
               </span>
+              {(history.data ?? []).length > 0 ? (
+                <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => setClearOpen(true)}>
+                  {t("ask_clear_history")}
+                </button>
+              ) : null}
             </div>
+            {clearOpen ? (
+              <ConfirmDialog
+                title={t("ask_clear_history_title")}
+                body={t("ask_clear_history_body")}
+                confirmLabel={t("ask_clear_history")}
+                danger
+                busy={clearing}
+                onClose={() => setClearOpen(false)}
+                onConfirm={() => {
+                  setClearing(true);
+                  void agent.clear().finally(() => {
+                    setClearing(false);
+                    setClearOpen(false);
+                  });
+                }}
+              />
+            ) : null}
             {(history.data ?? []).length === 0 ? (
               <div className="card-pad small muted">{t("ask_no_history")}</div>
             ) : (
@@ -150,7 +174,10 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                   key={`${turn.asked_at}-${index}`}
                   className="list-row"
                   style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer" }}
-                  onClick={() => { void agent.send(turn.question).then(scrollDown); }}
+                  onClick={() => {
+                    agent.restore(turn.question, turn.answer, turn.citations?.map((hit) => hit.title));
+                    scrollDown();
+                  }}
                 >
                   <span className="grow">
                     <span style={{ fontWeight: 520, display: "block" }}>{turn.question}</span>
@@ -194,6 +221,7 @@ function PolicyLibrary() {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [deleteFor, setDeleteFor] = useState<PolicyDocument | null>(null);
   const docs = useQuery({ queryKey: ["policy-docs"], queryFn: () => command<PolicyDocument[]>("list_policy_documents") });
   void error;
 
@@ -226,7 +254,7 @@ function PolicyLibrary() {
         {(docs.data ?? []).map((d) => (
           <div key={d.slug} className="row small" style={{ justifyContent: "space-between", gap: 8 }}>
             <span><strong>{d.title}</strong> <span className="faint">· {d.slug}</span></span>
-            <button className="btn sm" onClick={() => remove(d.slug)}>{t("common_delete")}</button>
+            <button className="btn sm" onClick={() => setDeleteFor(d)}>{t("common_delete")}</button>
           </div>
         ))}
         {(docs.data ?? []).length === 0 ? <div className="small faint">{t("ask_policy_empty")}</div> : null}
@@ -238,6 +266,20 @@ function PolicyLibrary() {
         <button className="btn primary sm" type="submit" disabled={!slug.trim() || !title.trim() || body.trim().length < 10}>{t("ask_policy_save")}</button>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
+      {deleteFor ? (
+        <ConfirmDialog
+          title={t("ask_policy_delete_title")}
+          body={t("ask_policy_delete_body", { title: deleteFor.title })}
+          confirmLabel={t("common_delete")}
+          danger
+          onClose={() => setDeleteFor(null)}
+          onConfirm={() => {
+            const doc = deleteFor;
+            setDeleteFor(null);
+            void remove(doc.slug);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

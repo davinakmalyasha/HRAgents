@@ -2572,6 +2572,15 @@ impl AppService {
         Ok(self.store.list_documents(owner_type, owner_id)?)
     }
 
+    /// Company-wide document search: full-text when a query is given
+    /// (filenames and extracted text), newest-first otherwise. Backs the
+    /// global Documents vault.
+    pub fn search_all_documents(&self, query: &str, limit: usize) -> AppResult<Vec<Document>> {
+        self.require_read()?;
+        let limit = limit.clamp(1, 500);
+        Ok(self.store.search_all_documents(query.trim(), limit)?)
+    }
+
     /// Read and decrypt one document file. Every consumer of stored document
     /// bytes goes through this helper so an encrypted install and a plaintext
     /// test harness behave the same way.
@@ -6498,9 +6507,25 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active()?;
         let tables = demo_rate_tables(effective_from, now);
+        // Idempotent: never stack a second demo copy of a kind that is
+        // already seeded for this effective date.
+        let existing = self.store.all_rate_tables()?;
+        let pending: Vec<RateTable> = tables
+            .into_iter()
+            .filter(|table| {
+                !existing.iter().any(|current| {
+                    current.kind == table.kind
+                        && current.effective_from == table.effective_from
+                        && current
+                            .source_note
+                            .as_deref()
+                            .is_some_and(|note| note.contains("demo fixture"))
+                })
+            })
+            .collect();
         let actor = self.actor()?;
         self.store.transact(|tx| {
-            for table in &tables {
+            for table in &pending {
                 tx.save_rate_table(table)?;
             }
             tx.append_audit(
@@ -6508,7 +6533,7 @@ impl AppService {
                 "rate_tables.seeded_demo",
                 "system",
                 "demo",
-                serde_json::json!({"effective_from": effective_from.to_string()}),
+                serde_json::json!({"effective_from": effective_from.to_string(), "tables_inserted": pending.len()}),
                 now,
             )?;
             Ok(())
@@ -7025,6 +7050,8 @@ mod tests {
         let mut stored = service.store.employee(employee.id).unwrap();
         stored.status = hragents_core::people::EmploymentStatus::Exited;
         stored.end_date = Some(end_date);
+        // save_employee advances the row only when the version moves.
+        stored.version += 1;
         service.store.save_employee(&stored).unwrap();
     }
 
@@ -7625,7 +7652,10 @@ mod tests {
         );
         // The record is untouched.
         let stored = service.store.employee(employee.id).unwrap();
-        assert_ne!(stored.status, hragents_core::people::EmploymentStatus::Exited);
+        assert_ne!(
+            stored.status,
+            hragents_core::people::EmploymentStatus::Exited
+        );
     }
 
     #[test]
@@ -9361,7 +9391,9 @@ mod tests {
         assert_eq!(summary.workdays, 20);
         assert_eq!(summary.absent_days, 20);
 
-        let findings = service.attendance_findings(employee.id, 2026, 11).unwrap();
+        let findings = service
+            .attendance_findings(employee.id, None, 2026, 11)
+            .unwrap();
         assert!(findings.iter().any(|finding| {
             finding.kind == "absent" && finding.detail.contains("20 of 20 workdays")
         }));
@@ -9399,6 +9431,54 @@ mod tests {
             .unwrap();
         assert_eq!(summary.workdays, 21);
         assert_eq!(summary.absent_days, 20);
+    }
+
+    #[test]
+    fn checkin_correction_and_deletion_are_audited_and_rescope_the_summary() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        let shift = service
+            .create_shift("Pagi", 480, 1020, 10, 0b0001_1111)
+            .unwrap();
+        let csv = "employee_no,date,in,out\nE-001,2026-11-02,09:30,17:30\n";
+        service.import_attendance_csv(csv).unwrap();
+        // A fat-fingered import is correctable; 08:00 removes the lateness.
+        let before = service
+            .attendance_summary(employee.id, Some(shift.id), 2026, 11)
+            .unwrap();
+        assert!(before.late_minutes > 0);
+        let checkin = service.list_checkins(employee.id, 2026, 11).unwrap()[0].clone();
+        service
+            .update_checkin(checkin.id, 480, 1020, Some("corrected entry".into()))
+            .unwrap();
+        let after = service
+            .attendance_summary(employee.id, Some(shift.id), 2026, 11)
+            .unwrap();
+        assert_eq!(after.late_minutes, 0);
+        assert_eq!(after.overtime_minutes, 0);
+        let recent = service.audit_recent(10).unwrap();
+        assert!(
+            recent
+                .iter()
+                .any(|entry| entry.action == "attendance.checkin_corrected")
+        );
+        service.delete_checkin(checkin.id).unwrap();
+        assert!(
+            service
+                .list_checkins(employee.id, 2026, 11)
+                .unwrap()
+                .is_empty()
+        );
+        let recent = service.audit_recent(10).unwrap();
+        assert!(
+            recent
+                .iter()
+                .any(|entry| entry.action == "attendance.checkin_deleted")
+        );
+        let emptied = service
+            .attendance_summary(employee.id, Some(shift.id), 2026, 11)
+            .unwrap();
+        assert_eq!(emptied.present_days, 0);
     }
 
     #[test]

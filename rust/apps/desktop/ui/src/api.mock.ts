@@ -17,6 +17,7 @@ import type {
   LeaveRequest,
   LeaveType,
   LeaveView,
+  Checkin,
   CandidateMessage,
   Compensation,
   Contract,
@@ -82,6 +83,7 @@ interface MockState {
   leaveTypes: LeaveType[];
   balances: LeaveBalance[];
   leaveRequests: LeaveRequest[];
+  checkins: Checkin[];
   documents: Document[];
   payroll: PayrollRun[];
   ratesSeeded: boolean;
@@ -363,6 +365,7 @@ const state: MockState = {
     },
   ],
   leaveRequests: [],
+  checkins: [],
   documents: [
     {
       id: "doc-ktp-ayu",
@@ -1562,6 +1565,14 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         (document) =>
           document.owner_type === String(args.owner_type) && document.owner_id === String(args.owner_id),
       ) as T;
+    case "search_documents": {
+      requireSession();
+      const needle = String(args.query ?? "").trim().toLowerCase();
+      const limit = Number(args.limit ?? 200);
+      return state.documents
+        .filter((doc) => !needle || doc.filename.toLowerCase().includes(needle))
+        .slice(0, limit) as T;
+    }
     case "read_document": {
       requireSession();
       const doc = state.documents.find((item) => item.id === String(args.document_id));
@@ -2690,9 +2701,48 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "import_attendance_csv":
       requireSession();
       return { imported: 0, errors: ["Browser preview does not import CSV files"] } as T;
-    case "record_checkin":
+    case "record_checkin": {
       requireSession();
-      return { id: uuid(), employee_id: String(args.employee_id), date: String(args.date), in_minute: Number(args.in_minute), out_minute: Number(args.out_minute), source: "manual", note: null, created_at: now() } as T;
+      const checkin: Checkin = {
+        id: uuid(),
+        employee_id: String(args.employee_id),
+        date: String(args.date),
+        in_minute: Number(args.in_minute),
+        out_minute: Number(args.out_minute),
+        source: "manual",
+        note: (args.note as string | null) ?? null,
+        created_at: now(),
+      };
+      const existing = state.checkins.findIndex(
+        (item) => item.employee_id === checkin.employee_id && item.date === checkin.date,
+      );
+      if (existing >= 0) state.checkins[existing] = { ...checkin, id: state.checkins[existing].id };
+      else state.checkins.push(checkin);
+      return checkin as T;
+    }
+    case "list_checkins": {
+      requireSession();
+      const year = Number(args.year);
+      const month = String(Number(args.month)).padStart(2, "0");
+      const prefix = `${year}-${month}`;
+      return state.checkins
+        .filter((item) => item.employee_id === String(args.employee_id) && item.date.startsWith(prefix))
+        .sort((a, b) => a.date.localeCompare(b.date)) as T;
+    }
+    case "update_checkin": {
+      requireSession();
+      const checkin = state.checkins.find((item) => item.id === String(args.checkin_id));
+      if (!checkin) throw { code: "E_NOT_FOUND", message: "Check-in not found" };
+      checkin.in_minute = Number(args.in_minute);
+      checkin.out_minute = Number(args.out_minute);
+      checkin.note = (args.note as string | null) ?? null;
+      return checkin as T;
+    }
+    case "delete_checkin": {
+      requireSession();
+      state.checkins = state.checkins.filter((item) => item.id !== String(args.checkin_id));
+      return undefined as T;
+    }
     case "attendance_summary":
       requireSession();
       return { employee_id: String(args.employee_id), year: Number(args.year), month: Number(args.month), workdays: 22, present_days: 20, absent_days: 2, late_minutes: 15, overtime_minutes: 60, worked_minutes: 9600 } as T;

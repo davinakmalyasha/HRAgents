@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -9,7 +10,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { businessToday, command, formatDate, formatDateTime, formatDays } from "../api";
-import type { CandidateMessage, DailyBriefing, Employee, LeaveBalance, Reminder, SessionView, TodayView } from "../types";
+import type { ApprovalRequest, CandidateMessage, DailyBriefing, Employee, LeaveBalance, Reminder, SessionView, TodayView } from "../types";
 import type { Surface } from "../nav";
 import { Avatar, EmptyState, ErrorBox, StatusPill, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
@@ -20,6 +21,40 @@ function approvalIcon(kind: string) {
   if (kind === "document") return FileText;
   if (kind === "leave") return CalendarDays;
   return ShieldCheck;
+}
+
+/** Where a queue item opens, with its subject id preserved end-to-end. */
+function subjectRoute(subjectType: string, subjectId: string | null | undefined): { surface: Surface; id?: string } | null {
+  if (!subjectId) return null;
+  switch (subjectType) {
+    case "payroll_run":
+      return { surface: "pay", id: subjectId };
+    case "application":
+    case "candidate":
+    case "job":
+    case "message":
+    case "schedule_proposal":
+    case "offer":
+      return { surface: "hire", id: subjectId };
+    case "erasure_request":
+      return { surface: "settings", id: subjectId };
+    default:
+      return { surface: "people", id: subjectId };
+  }
+}
+
+function approvalRoute(approval: ApprovalRequest): { surface: Surface; id?: string } {
+  switch (approval.kind) {
+    case "payroll_sign_off":
+      return { surface: "pay", id: approval.subject_id };
+    case "rejection_override":
+    case "offer_approval":
+      return { surface: "hire", id: approval.subject_id };
+    case "erasure":
+      return { surface: "settings", id: approval.subject_id };
+    default:
+      return subjectRoute(approval.subject_type, approval.subject_id) ?? { surface: "people" };
+  }
 }
 
 export function Today({
@@ -148,7 +183,8 @@ export function Today({
             {approvals.length === 0 ? (
               <EmptyState title={t("today_nothing_waiting_title")} body={t("today_nothing_waiting_body")} />
             ) : (
-              approvals.map((approval) => {
+              <>
+              {approvals.slice(0, 10).map((approval) => {
                 const Icon = approvalIcon(approval.kind);
                 return (
                   <div className="list-row" key={approval.id}>
@@ -166,20 +202,19 @@ export function Today({
                     <button
                       className="btn sm"
                       onClick={() => {
-                        if (approval.kind === "payroll_sign_off") {
-                          onNavigate("pay", approval.subject_id);
-                        } else if (approval.kind === "rejection_override") {
-                          onNavigate("hire", approval.subject_id);
-                        } else {
-                          onNavigate("people");
-                        }
+                        const route = approvalRoute(approval);
+                        onNavigate(route.surface, route.id);
                       }}
                     >
                       {t("today_review")}
                     </button>
                   </div>
                 );
-              })
+              })}
+              {approvals.length > 10 ? (
+                <div className="card-pad small faint">{t("today_more_decisions", { count: approvals.length - 10 })}</div>
+              ) : null}
+              </>
             )}
           </section>
 
@@ -237,6 +272,17 @@ export function Today({
                     tone={item.severity === "urgent" ? "bad" : item.severity === "warning" ? "warn" : "neutral"}
                     label={item.severity}
                   />
+                  {subjectRoute(item.subject_type, item.subject_id) ? (
+                    <button
+                      className="btn sm"
+                      onClick={() => {
+                        const route = subjectRoute(item.subject_type, item.subject_id);
+                        if (route) onNavigate(route.surface, route.id);
+                      }}
+                    >
+                      {t("today_review")}
+                    </button>
+                  ) : null}
                 </div>
               ))}
               {outboxList.map((item) => (
@@ -248,7 +294,7 @@ export function Today({
                     <div className="title">{t("today_waiting_to_send", { kind: item.kind })}</div>
                     <div className="meta">{item.subject ?? item.body.slice(0, 80)} · {item.channel}</div>
                   </div>
-                  <button className="btn sm" onClick={() => onNavigate("hire")}>
+                  <button className="btn sm" onClick={() => onNavigate("hire", item.application_id ?? undefined)}>
                     {t("today_open_case")}
                   </button>
                 </div>
@@ -306,7 +352,9 @@ function LeaveSnapshot({ onNavigate }: { onNavigate: (surface: Surface, id?: str
   const year = Number(businessToday().slice(0, 4));
   const employees = useQuery({ queryKey: ["employees"], queryFn: () => command<Employee[]>("list_employees") });
   const balances = useQuery({ queryKey: ["leave-balances", year], queryFn: () => command<LeaveBalance[]>("leave_balances", { year }) });
-  const first = (employees.data ?? [])[0];
+  const [pickedId, setPickedId] = useState<string>("");
+  const anyEmployee = pickedId && (employees.data ?? []).some((item) => item.id === pickedId) ? pickedId : ((employees.data ?? [])[0]?.id ?? "");
+  const first = (employees.data ?? []).find((item) => item.id === anyEmployee) ?? null;
   const mine = (balances.data ?? []).filter((b) => !first || b.employee_id === first.id);
   const total = mine.reduce((s, b) => s + b.entitled_x2 + b.adjustment_x2, 0);
   const used = mine.reduce((s, b) => s + b.used_x2 + b.pending_x2, 0);
@@ -314,20 +362,32 @@ function LeaveSnapshot({ onNavigate }: { onNavigate: (surface: Surface, id?: str
   const pct = total > 0 ? Math.round((remaining / total) * 100) : 0;
   return (
     <section className="card card-pad">
-      <div className="row" style={{ justifyContent: "space-between" }}>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
         <div>
           <div style={{ fontWeight: 600 }}>{t("today_leave_snapshot")}</div>
           <div className="small muted">{first ? `${first.full_name} · ${year}` : t("today_no_employees_year", { year })}</div>
         </div>
         <span className="pill">{formatDays(remaining)}</span>
       </div>
+      {(employees.data ?? []).length > 1 ? (
+        <select
+          value={anyEmployee}
+          onChange={(event) => setPickedId(event.target.value)}
+          aria-label={t("today_leave_snapshot_employee")}
+          style={{ marginTop: 10, width: "100%" }}
+        >
+          {(employees.data ?? []).map((employee) => (
+            <option key={employee.id} value={employee.id}>{employee.full_name}</option>
+          ))}
+        </select>
+      ) : null}
       <div className="bar" style={{ marginTop: 14 }}>
         <span style={{ width: `${pct}%` }} />
       </div>
       <div className="small muted" style={{ marginTop: 8 }}>
         {mine.length === 0 ? t("today_no_entitlement") : t("today_leave_remaining", { remaining: formatDays(remaining), total: formatDays(total), count: mine.length })}
       </div>
-      <button className="btn sm" style={{ marginTop: 12 }} onClick={() => onNavigate("people")}>
+      <button className="btn sm" style={{ marginTop: 12 }} onClick={() => onNavigate("people", first?.id)}>
         {t("today_record_leave")}
       </button>
     </section>

@@ -5,19 +5,18 @@ import {
   ArrowRight,
   CheckCircle2,
   Database,
+  Download,
   LockKeyhole,
-  Play,
+  Printer,
   ShieldCheck,
   Wallet,
 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
-import { businessMonthStart, command, formatIdr, isDesktop } from "../api";
+import { businessMonthStart, command, downloadText, formatIdr, isDesktop } from "../api";
 import type {
   AnnualReportExport,
   AnnualTaxReconciliation,
-  Employee,
   PayrollDecision,
-  PayrollInput,
   PayrollPeriodInfo,
   PayrollPreview,
   PayrollPreviewLine,
@@ -30,7 +29,7 @@ import type {
   StatutoryReview,
   StatutoryReviewStatus,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
 import { VirtualList, VirtualTable } from "../components/VirtualList";
 import { RateTablesModal } from "../components/RateTables";
 import { RecordReviewModal, ReviewIssues, StatutoryPacketDialog } from "../components/StatutoryReview";
@@ -39,17 +38,15 @@ import { useStatusLabel } from "../status";
 
 export function Pay({ session, focusId }: { session: SessionView; focusId?: string }) {
   const t = useT();
+  const toast = useToast();
   const statusLabel = useStatusLabel();
   const queryClient = useQueryClient();
   const [selectedRun, setSelectedRun] = useState<string | null>(focusId ?? null);
-  const [employeeId, setEmployeeId] = useState("");
-  const [baseSalary, setBaseSalary] = useState("");
-  const [allowances, setAllowances] = useState("0");
-  const [serviceMonths, setServiceMonths] = useState("30");
   const [period, setPeriod] = useState(businessMonthStart());
   const [kind, setKind] = useState<PayrollRun["kind"]>("monthly");
   const [approveOpen, setApproveOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [seedOpen, setSeedOpen] = useState(false);
   const [ratesOpen, setRatesOpen] = useState(false);
   const [reviewPacketOpen, setReviewPacketOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -57,7 +54,6 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const employees = useQuery({ queryKey: ["employees"], queryFn: () => command<Employee[]>("list_employees") });
   const runs = useQuery({ queryKey: ["payroll-runs"], queryFn: () => command<PayrollRun[]>("payroll_runs") });
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
   const tableReviews = useQuery({
@@ -90,6 +86,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
     setError(null);
     try {
       await command("seed_demo_rate_tables", { effective_from: "2026-01-01" });
+      toast.ok(t("ui_created"));
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["rate-tables"] }),
         queryClient.invalidateQueries({ queryKey: ["today"] }),
@@ -104,56 +101,6 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   function reviewCompany() {
     setError(null);
     setPreviewOpen(true);
-  }
-
-  async function compute(event: React.FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const employee = (employees.data ?? []).find((item) => item.id === employeeId) ?? employees.data?.[0];
-      if (!employee) throw new Error("Add an employee first");
-      const rupiah = (value: string) => Math.round(Number(value) * 100);
-      const input: PayrollInput = {
-        employee_id: employee.id,
-        employee_name: employee.full_name,
-        base_salary: rupiah(baseSalary),
-        fixed_allowances: rupiah(allowances),
-        variable_allowances: 0,
-        additional_allowance: 0,
-        overtime_minutes: 0,
-        absence_days: 0,
-        working_days: periodInfo.data?.working_days ?? 0,
-        bonus: 0,
-        other_deductions: 0,
-        loan_deduction: 0,
-        service_months: Number(serviceMonths),
-        severance_pay: 0,
-        unused_leave_days_x2: 0,
-        leave_payout_per_day: 0,
-        leave_payout_divisor_days: 30,
-        thr_pph21_withhold: true,
-        note: null,
-      };
-      const view = await command<PayrollView>("compute_payroll", {
-        kind,
-        period,
-        inputs: [input],
-      });
-      setSelectedRun(view.run.id);
-      if (view.blocking > 0) {
-        setError(`${view.blocking} blocking anomaly(ies). Resolve them before sign-off.`);
-      }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["payroll-runs"] }),
-        queryClient.invalidateQueries({ queryKey: ["today"] }),
-        queryClient.invalidateQueries({ queryKey: ["approvals"] }),
-      ]);
-    } catch (caught) {
-      setError(message(caught));
-    } finally {
-      setBusy(false);
-    }
   }
 
   return (
@@ -192,7 +139,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
             <button className="btn sm" onClick={() => setRatesOpen(true)}>
               {t("pay_enter_rates")}
             </button>
-            <button className="btn ghost sm" onClick={seedRates} disabled={busy}>
+            <button className="btn ghost sm" onClick={() => setSeedOpen(true)} disabled={busy}>
               {t("pay_load_demo")}
             </button>
           </div>
@@ -218,24 +165,8 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
                 {t("pay_review_run")}
               </button>
             </div>
-            <form className="card-pad grid" style={{ gap: 12 }} onSubmit={compute}>
-              <Field label={t("common_employee")}>
-                <select value={employeeId || employees.data?.[0]?.id || ""} onChange={(event) => setEmployeeId(event.target.value)}>
-                  {(employees.data ?? []).map((employee) => (
-                    <option key={employee.id} value={employee.id}>{employee.full_name}</option>
-                  ))}
-                </select>
-              </Field>
+            <div className="card-pad grid" style={{ gap: 12 }}>
               <div className="form-grid">
-                <Field label={t("pay_base_salary")}>
-                  <input type="number" value={baseSalary} onChange={(event) => setBaseSalary(event.target.value)} />
-                </Field>
-                <Field label={t("pay_fixed_allow")}>
-                  <input type="number" value={allowances} onChange={(event) => setAllowances(event.target.value)} />
-                </Field>
-                <Field label={t("pay_service_months")}>
-                  <input type="number" value={serviceMonths} onChange={(event) => setServiceMonths(event.target.value)} />
-                </Field>
                 <Field label={t("pay_kind")}>
                   <select value={kind} onChange={(event) => setKind(event.target.value as PayrollRun["kind"])}>
                     <option value="monthly">{t("pay_kind_monthly")}</option>
@@ -244,23 +175,26 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
                     <option value="adjustment">{t("pay_kind_adjustment")}</option>
                   </select>
                 </Field>
-                <Field label={t("pay_period")} span>
-                  <input type="date" value={period} onChange={(event) => setPeriod(event.target.value)} />
+                <Field label={t("pay_period")} hint={periodInfo.data ? t("pay_period_info", { days: periodInfo.data.working_days }) : undefined}>
+                  <input
+                    type="month"
+                    value={period.slice(0, 7)}
+                    onChange={(event) => {
+                      if (event.target.value) setPeriod(`${event.target.value}-01`);
+                    }}
+                  />
                 </Field>
               </div>
               <div className="notice">
                 <AlertTriangle size={15} />
                 <div>
-                  {t("pay_manual_notice")}
+                  {t("pay_preview_notice")}
                 </div>
               </div>
-              <button className="btn" type="submit" disabled={busy || !baseSalary || verifiedTables < 7 || !periodInfo.data || ((kind === "monthly" || kind === "final") && reviewedTables < 7)}>
-                <Play size={15} /> {busy ? t("pay_computing") : t("pay_compute_manual")}
-              </button>
               <div className="small faint">
                 {t("pay_integer_note")}
               </div>
-            </form>
+            </div>
           </section>
 
           <section className="card" style={{ overflow: "hidden" }}>
@@ -325,6 +259,19 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
       </div>
 
       {ratesOpen ? <RateTablesModal onClose={() => setRatesOpen(false)} /> : null}
+      {seedOpen ? (
+        <ConfirmDialog
+          title={t("pay_seed_title")}
+          body={t("pay_seed_body")}
+          confirmLabel={t("pay_load_demo")}
+          busy={busy}
+          onClose={() => setSeedOpen(false)}
+          onConfirm={() => {
+            setSeedOpen(false);
+            void seedRates();
+          }}
+        />
+      ) : null}
       {reviewPacketOpen ? <StatutoryPacketDialog onClose={() => setReviewPacketOpen(false)} /> : null}
       {annualOpen ? <AnnualTaxModal onClose={() => setAnnualOpen(false)} /> : null}
 
@@ -405,7 +352,36 @@ function RunDetail({
   const [payslipFor, setPayslipFor] = useState<string | null>(null);
   const [resolveCode, setResolveCode] = useState<{ code: string; employeeId: string | null } | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkDone, setBulkDone] = useState(0);
+  const [bulkError, setBulkError] = useState<string | null>(null);
   const queryClient = useQueryClient();
+
+  async function exportAllPayslips() {
+    setBulkBusy(true);
+    setBulkDone(0);
+    setBulkError(null);
+    try {
+      const parts: string[] = [];
+      for (const line of run.lines) {
+        const slip = await command<PayslipView>("payslip", { run_id: run.id, employee_id: line.employee_id });
+        const html = payslipHtml(slip);
+        parts.push(html.slice(html.indexOf("<body>") + "<body>".length, html.lastIndexOf("</body>")));
+        setBulkDone(parts.length);
+      }
+      const doc = [
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Payslips</title>",
+        "<style>body{font-family:Arial,sans-serif;color:black;margin:32px}h1{font-size:20px}h3{font-size:13px;text-transform:uppercase;color:dimgray;margin:18px 0 6px}table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}.total{border-top:1px solid gray;font-weight:bold}hr{border:none;border-top:1px solid silver}</style></head><body>",
+        parts.map((part) => `<div style="page-break-after:always">${part}</div>`).join(""),
+        "</body></html>",
+      ].join("");
+      downloadText(`payslips-${run.kind}-${run.period.slice(0, 7)}.html`, doc, "text/html");
+    } catch (caught) {
+      setBulkError(errorMessage(caught));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
   const readiness = useQuery({
     queryKey: ["payroll-readiness", run.id],
     queryFn: () => command<PayrollReadiness>("payroll_readiness", { run_id: run.id }),
@@ -436,7 +412,7 @@ function RunDetail({
           <MiniStat label={t("pay_employer_cost")} value={formatIdr(run.totals.employer_cost)} />
         </div>
         <div className="row" style={{ marginTop: 15, gap: 8 }}>
-          <button className="btn primary" onClick={onApprove} disabled={busy || run.status !== "computed" || blocking > 0 || (readiness.data?.reviews.length ?? 0) > 0}>
+          <button className="btn primary" onClick={onApprove} disabled={busy || run.status !== "computed" || blocking > 0 || readiness.isLoading || readiness.isError || (readiness.data?.reviews.length ?? 0) > 0}>
             <LockKeyhole size={14} /> {t("pay_sign_off")}
           </button>
           {run.kind === "final" && (readiness.data?.reviews.length ?? 0) > 0 ? (
@@ -447,12 +423,19 @@ function RunDetail({
           <button className="btn" onClick={onExport} disabled={busy}>
             {t("pay_export_packet")}
           </button>
+          <button className="btn" onClick={() => void exportAllPayslips()} disabled={bulkBusy || run.lines.length === 0}>
+            <Download size={13} /> {bulkBusy ? t("pay_payslips_working", { done: bulkDone, total: run.lines.length }) : t("pay_payslips_all")}
+          </button>
           <span className="small faint" style={{ marginLeft: "auto" }}>
-            {readiness.data
-              ? readiness.data.ready
-                ? t("pay_ready")
-                : t("pay_must_fix", { count: readiness.data.blocking })
-              : blocking > 0 ? t("pay_blocking", { count: blocking }) : t("pay_no_blocking")}
+            {readiness.isError
+              ? t("pay_readiness_failed")
+              : readiness.isLoading
+                ? t("pay_checking_readiness")
+                : readiness.data
+                  ? readiness.data.ready
+                    ? t("pay_ready")
+                    : t("pay_must_fix", { count: readiness.data.blocking })
+                  : blocking > 0 ? t("pay_blocking", { count: blocking }) : t("pay_no_blocking")}
           </span>
         </div>
       </div>
@@ -460,6 +443,11 @@ function RunDetail({
       {readiness.data && readiness.data.reviews.length > 0 ? (
         <div className="card-pad" style={{ borderBottom: "1px solid var(--line)" }}>
           <ReviewIssues issues={readiness.data.reviews} />
+        </div>
+      ) : null}
+      {bulkError ? (
+        <div className="card-pad" style={{ borderBottom: "1px solid var(--line)" }}>
+          <ErrorBox>{bulkError}</ErrorBox>
         </div>
       ) : null}
 
@@ -653,6 +641,62 @@ function ResolveAnomalyModal({
   );
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function payslipSectionHtml(title: string, items: { label: string; amount: number }[]): string {
+  if (items.length === 0) return "";
+  const rows = items
+    .map((item) => `<tr><td>${escapeHtml(item.label)}</td><td class="num">${escapeHtml(formatIdr(item.amount))}</td></tr>`)
+    .join("");
+  return `<h3>${escapeHtml(title)}</h3><table>${rows}</table>`;
+}
+
+function payslipHtml(data: PayslipView): string {
+  return [
+    "<!doctype html><html><head><meta charset=\"utf-8\"><title>Payslip</title>",
+    "<style>body{font-family:Arial,sans-serif;color:black;margin:32px}h1{font-size:20px}h3{font-size:13px;text-transform:uppercase;color:dimgray;margin:18px 0 6px}table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}.total{border-top:1px solid gray;font-weight:bold}hr{border:none;border-top:1px solid silver}</style></head><body>",
+    `<div>${escapeHtml(data.company ?? "")}</div><h1>${escapeHtml(data.employee_name)}</h1>`,
+    `<div>${escapeHtml([data.employee_no, data.job_title].filter(Boolean).join(" · "))} · ${escapeHtml(data.kind)} · ${escapeHtml(data.period.slice(0, 7))} · ${escapeHtml(data.status)}</div>`,
+    payslipSectionHtml("Earnings", data.earnings),
+    `<table><tr class="total"><td>Gross pay</td><td class="num">${escapeHtml(formatIdr(data.gross))}</td></tr></table>`,
+    payslipSectionHtml("Employee deductions", data.deductions),
+    `<table><tr class="total"><td>Total deductions</td><td class="num">${escapeHtml(formatIdr(data.total_deductions))}</td></tr></table>`,
+    payslipSectionHtml("Employer contributions (not deducted from pay)", data.employer_contributions),
+    `<table><tr class="total"><td>Employer cost</td><td class="num">${escapeHtml(formatIdr(data.employer_cost))}</td></tr></table>`,
+    `<hr><table><tr class="total"><td>Take-home pay</td><td class="num">${escapeHtml(formatIdr(data.net))}</td></tr></table>`,
+    data.notes.length > 0 ? `<div>${data.notes.map((note) => `<div>· ${escapeHtml(note)}</div>`).join("")}</div>` : "",
+    "</body></html>",
+  ].join("");
+}
+
+function printHtmlDocument(html: string) {
+  const frame = document.createElement("iframe");
+  frame.style.position = "fixed";
+  frame.style.right = "0";
+  frame.style.bottom = "0";
+  frame.style.width = "0";
+  frame.style.height = "0";
+  frame.style.border = "0";
+  document.body.appendChild(frame);
+  const win = frame.contentWindow;
+  if (!win) {
+    frame.remove();
+    return;
+  }
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+  win.focus();
+  win.print();
+  window.setTimeout(() => frame.remove(), 1000);
+}
+
 function PayslipModal({
   runId,
   employeeId,
@@ -674,6 +718,23 @@ function PayslipModal({
       subtitle={data ? t("pay_payslip_subtitle", { kind: data.kind, period: data.period.slice(0, 7) }) : t("pay_loading_payslip")}
       onClose={onClose}
       wide
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>{t("close")}</button>
+          <button
+            className="btn"
+            disabled={!data}
+            onClick={() => {
+              if (data) downloadText(`payslip-${data.employee_no ?? data.employee_name}.html`, payslipHtml(data), "text/html");
+            }}
+          >
+            <Download size={13} /> {t("pay_payslip_download")}
+          </button>
+          <button className="btn primary" disabled={!data} onClick={() => { if (data) printHtmlDocument(payslipHtml(data)); }}>
+            <Printer size={13} /> {t("pay_payslip_print")}
+          </button>
+        </>
+      }
     >
       {payslip.isLoading ? <div className="empty">{t("pay_loading_payslip_body")}</div> : null}
       {payslip.isError ? <ErrorBox>{errorMessage(payslip.error)}</ErrorBox> : null}
@@ -925,6 +986,11 @@ function PreviewDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [thrReviewOpen, setThrReviewOpen] = useState(false);
+  const [rowSearch, setRowSearch] = useState("");
+  const [rowPage, setRowPage] = useState(0);
+  const [bulkField, setBulkField] = useState<"bonus" | "additional" | "other">("bonus");
+  const [bulkAmount, setBulkAmount] = useState("");
+  const PAGE_SIZE = 25;
 
   useEffect(() => {
     if (!data) return;
@@ -949,6 +1015,56 @@ function PreviewDialog({
         [field]: value,
       },
     }));
+  }
+
+  // Every validation problem in the grid, keyed by employee — shown inline
+  // on the row instead of stopping at the first failure on submit.
+  function rowProblem(line: PayrollPreviewLine): string | null {
+    const draft = drafts[line.input.employee_id] ?? draftFor(line, kind);
+    const badAmount = (value: number) => !Number.isFinite(value) || value < 0;
+    if (badAmount(draft.bonus) || badAmount(draft.additional) || badAmount(draft.other) || badAmount(draft.loan) || badAmount(draft.severance) || badAmount(draft.leavePerDay)) {
+      return t("pay_row_negative");
+    }
+    const deduct = Number(draft.deduct);
+    const overtime = Number(draft.overtime);
+    if (!Number.isInteger(deduct) || deduct < 0 || deduct > line.missing_checkin_x2) return t("pay_row_deduct_range", { max: line.missing_checkin_x2 });
+    if (!Number.isInteger(overtime) || overtime < 0 || overtime > line.proposed_overtime_minutes) return t("pay_row_overtime_range", { max: line.proposed_overtime_minutes });
+    if (!Number.isInteger(draft.unusedLeaveX2) || draft.unusedLeaveX2 < 0 || draft.unusedLeaveX2 > line.unused_leave_x2) return t("pay_row_unused_range", { max: line.unused_leave_x2 });
+    if (kind !== "final" && (draft.severance > 0 || draft.unusedLeaveX2 > 0 || draft.leavePerDay > 0)) return t("pay_row_final_only");
+    const manual =
+      deduct > 0 || overtime > 0 || draft.bonus > 0 || draft.additional > 0 ||
+      draft.other > 0 || draft.loan > 0 || draft.severance > 0 ||
+      draft.unusedLeaveX2 > 0 || draft.leavePerDay > 0;
+    if (manual && draft.note.trim().length < 10) return t("pay_row_reason_short");
+    if (draft.loan > 0 && !draft.loanId) return t("pay_row_loan_unselected");
+    if (draft.loan > line.loan_outstanding) return t("pay_row_loan_exceeds");
+    return null;
+  }
+
+  const filteredLines = (data?.lines ?? []).filter((line) =>
+    !rowSearch.trim() || line.input.employee_name.toLowerCase().includes(rowSearch.trim().toLowerCase()),
+  );
+  const pageCount = Math.max(1, Math.ceil(filteredLines.length / PAGE_SIZE));
+  const safePage = Math.min(rowPage, pageCount - 1);
+  const pageLines = filteredLines.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
+
+  function applyBulk() {
+    if (!data) return;
+    const amount = Number(bulkAmount);
+    if (!Number.isFinite(amount) || amount < 0) {
+      setError(t("pay_bulk_invalid"));
+      return;
+    }
+    const sen = Math.round(amount * 100);
+    setDrafts((current) => {
+      const next = { ...current };
+      for (const line of data.lines) {
+        const base = next[line.input.employee_id] ?? draftFor(line, kind);
+        next[line.input.employee_id] = { ...base, [bulkField]: sen };
+      }
+      return next;
+    });
+    setError(null);
   }
 
   async function confirmPolicy() {
@@ -987,6 +1103,20 @@ function PreviewDialog({
     setBusy(true);
     setError(null);
     try {
+      const problems = data.lines
+        .map((line) => ({ line, problem: rowProblem(line) }))
+        .filter((entry) => entry.problem !== null);
+      if (problems.length > 0) {
+        const first = problems[0].line;
+        setRowSearch(first.input.employee_name);
+        setRowPage(0);
+        throw new Error(
+          t("pay_rows_invalid", {
+            count: problems.length,
+            names: problems.slice(0, 3).map((entry) => `${entry.line.input.employee_name} (${entry.problem})`).join("; "),
+          }),
+        );
+      }
       const decisions: PayrollDecision[] = data.lines.map((line) => {
         const draft = drafts[line.input.employee_id] ?? draftFor(line, kind);
         const deduct = Number(draft.deduct);
@@ -1168,6 +1298,34 @@ function PreviewDialog({
                 </div>
               </div>
             ) : null}
+            <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+              <label className="small" style={{ flex: "1 1 180px" }}>
+                {t("people_search_aria")}
+                <input
+                  type="search"
+                  value={rowSearch}
+                  onChange={(event) => { setRowSearch(event.target.value); setRowPage(0); }}
+                  placeholder={t("pay_row_search_placeholder")}
+                  aria-label={t("people_search_aria")}
+                  style={{ width: "100%" }}
+                />
+              </label>
+              <label className="small">
+                {t("pay_bulk_label")}
+                <select value={bulkField} onChange={(event) => setBulkField(event.target.value as typeof bulkField)}>
+                  <option value="bonus">{t("pay_col_bonus")}</option>
+                  <option value="additional">{t("pay_col_additional")}</option>
+                  <option value="other">{t("pay_col_other")}</option>
+                </select>
+              </label>
+              <label className="small">
+                {t("pay_bulk_amount")}
+                <input type="number" min="0" value={bulkAmount} onChange={(event) => setBulkAmount(event.target.value)} placeholder="500000" style={{ width: 120 }} />
+              </label>
+              <button className="btn sm" type="button" onClick={applyBulk} disabled={!bulkAmount}>
+                {t("pay_bulk_apply", { count: data.lines.length })}
+              </button>
+            </div>
             <div className="table" style={{ overflowX: "auto" }}>
               <table className="table">
                 <thead>
@@ -1189,10 +1347,17 @@ function PreviewDialog({
                   </tr>
                 </thead>
                 <tbody>
-                  {data.lines.map((line) => {
+                  {pageLines.map((line) => {
                     const draft = drafts[line.input.employee_id] ?? draftFor(line, kind);
+                    const problem = rowProblem(line);
                     const rupiah = (value: number) => (value === 0 ? "" : value / 100);
-                    const asSen = (value: string) => Math.max(0, Math.round(Number(value || 0) * 100));
+                    const asSen = (value: string) => {
+                      if (value.trim() === "") return 0;
+                      const parsed = Number(value);
+                      // Keep invalid input visible as an error instead of
+                      // silently clamping it to zero.
+                      return Number.isFinite(parsed) ? Math.round(parsed * 100) : Number.NaN;
+                    };
                     return (
                       <tr key={line.input.employee_id}>
                         <td>
@@ -1209,6 +1374,11 @@ function PreviewDialog({
                           {line.anomalies.length > 0 ? (
                             <div className="small" style={{ color: "var(--warning)", marginTop: 4 }}>
                               {line.anomalies.join(" · ")}
+                            </div>
+                          ) : null}
+                          {problem ? (
+                            <div className="small" role="alert" style={{ color: "var(--danger)", marginTop: 4, fontWeight: 600 }}>
+                              {problem}
                             </div>
                           ) : null}
                         </td>
@@ -1342,6 +1512,24 @@ function PreviewDialog({
                   })}
                 </tbody>
               </table>
+            </div>
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <span className="small faint">
+                {t("pay_preview_showing", {
+                  from: filteredLines.length === 0 ? 0 : safePage * PAGE_SIZE + 1,
+                  to: Math.min(filteredLines.length, safePage * PAGE_SIZE + PAGE_SIZE),
+                  total: filteredLines.length,
+                })}
+              </span>
+              <span className="row" style={{ gap: 6 }}>
+                <button className="btn sm" type="button" disabled={safePage <= 0} onClick={() => setRowPage(safePage - 1)}>
+                  ← {t("pay_prev_page")}
+                </button>
+                <span className="small faint">{safePage + 1} / {pageCount}</span>
+                <button className="btn sm" type="button" disabled={safePage >= pageCount - 1} onClick={() => setRowPage(safePage + 1)}>
+                  {t("pay_next_page")} →
+                </button>
+              </span>
             </div>
             <div className="small faint">
               {t("pay_preview_footer")}

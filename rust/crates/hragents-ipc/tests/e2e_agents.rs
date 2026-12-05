@@ -216,7 +216,9 @@ fn attendance_cleaner_flags_late_days() {
         .create_employee(employee_input("E-001", "Ayu Lestari"))
         .unwrap();
     // No shift yet: the helper says what is missing instead of guessing.
-    let findings = service.attendance_findings(employee.id, 2026, 2).unwrap();
+    let findings = service
+        .attendance_findings(employee.id, None, 2026, 2)
+        .unwrap();
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].kind, "no_shift");
 
@@ -233,13 +235,15 @@ fn attendance_cleaner_flags_late_days() {
             None,
         )
         .unwrap();
-    let findings = service.attendance_findings(employee.id, 2026, 2).unwrap();
+    let findings = service
+        .attendance_findings(employee.id, None, 2026, 2)
+        .unwrap();
     assert!(findings.iter().any(|finding| finding.kind == "late"));
     assert!(findings.iter().any(|finding| finding.kind == "absent"));
     // Unknown employees fail closed.
     assert!(
         service
-            .attendance_findings(hragents_core::ids::EmployeeId::new(), 2026, 2)
+            .attendance_findings(hragents_core::ids::EmployeeId::new(), None, 2026, 2)
             .is_err()
     );
 }
