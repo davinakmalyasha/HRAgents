@@ -458,13 +458,29 @@ shell/Today/Settings/Compliance) ranked defects against a busy-HR,
   dates validate, and the offboarding final-pay select no longer calls the
   command with an empty run id.
 
-Evidence: UI typecheck, token check, 1,619-string i18n verify, 11 unit
+Evidence: UI typecheck, token check, 1,620-string i18n verify, 11 unit
 tests, and the 13-test preview suite (9 surfaces, light/dark a11y, zero
 serious axe issues) pass. Rust: `hragents-store` 53 tests, `hragents-ipc`
 96 tests (including the new self-approval, exit-bypass, and check-in
 correction regressions), clippy `-D warnings`, fmt clean. Preview
 screenshots for the new Pay/Attendance/Documents/Reports surfaces were
 produced during the pass.
+
+**Live install verification (2026-12-06).** The host install updated
+0.1.24 → 0.1.31 → 0.1.32 through the signed auto-updater without losing
+the company, provider key, or session. On 0.1.32: Pay listed the two real
+runs from header summaries with net Rp21,877,500 for the signed November
+run; its payslip dialog showed Andi's real earnings and Print/Download
+controls. Attendance's searchable picker found "Sari Wulandari · E-002 ·
+Staff Keuangan · Keuangan", the month register rendered workdays/findings,
+and the November check-in row (2026-11-28, 08:05–18:15, manual) opened the
+audited edit dialog. Reports exposed three CSV exports; Settings showed
+the jump-nav and the four provider presets with the saved key. The pass
+also found a real defect on the live build: the employee picker called
+`search_employees`, which existed in the IPC service but was never
+registered as a Tauri command, so searches silently returned nothing;
+`8f43cd7` registers it and a scripted audit now confirms all 215 commands
+invoked by the UI are present in the handler.
 
 ## 7. Next, in order
 
