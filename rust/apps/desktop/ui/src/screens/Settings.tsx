@@ -175,9 +175,43 @@ export function Settings({ session }: { session: SessionView }) {
         </div>
       </div>
 
+      <nav
+        aria-label={t("settings_jump_nav")}
+        style={{
+          position: "sticky",
+          top: 0,
+          zIndex: 20,
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 6,
+          padding: "8px 0 10px",
+          marginBottom: 8,
+          background: "var(--surface-muted)",
+        }}
+      >
+        {[
+          ["settings-appearance", t("settings_appearance")],
+          ["settings-company", t("settings_company")],
+          ["settings-provider", t("settings_provider")],
+          ["settings-operators", t("settings_operators")],
+          ["settings-audit", t("settings_audit_chain")],
+          ["settings-backup", t("settings_backup")],
+          ["settings-compliance", t("compliance_retention")],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            className="btn ghost sm"
+            type="button"
+            onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
       <div className="grid two-col">
         <div className="grid" style={{ alignContent: "start" }}>
-          <section className="card card-pad">
+          <section className="card card-pad" id="settings-appearance">
             <div style={{ fontWeight: 620 }}>{t("settings_appearance")}</div>
             <div className="small muted" style={{ marginTop: 4 }}>
               {t("settings_appearance_hint")}
@@ -206,7 +240,7 @@ export function Settings({ session }: { session: SessionView }) {
             </div>
           </section>
 
-          <section className="card">
+          <section className="card" id="settings-company">
             <div className="card-head">
               <Building2 size={15} />
               <h2>{t("settings_company")}</h2>
@@ -238,9 +272,11 @@ export function Settings({ session }: { session: SessionView }) {
 
           <HolidayCard />
 
-          <ProviderCard />
+          <div id="settings-provider">
+            <ProviderCard />
+          </div>
 
-          <section className="card">
+          <section className="card" id="settings-operators">
             <div className="card-head">
               <Users size={15} />
               <h2>{t("settings_operators")}</h2>
@@ -285,7 +321,7 @@ export function Settings({ session }: { session: SessionView }) {
             ) : null}
           </section>
 
-          <section className="card">
+          <section className="card" id="settings-audit">
             <div className="card-head">
               <ShieldCheck size={15} />
               <h2>{t("settings_audit_chain")}</h2>
@@ -423,7 +459,7 @@ export function Settings({ session }: { session: SessionView }) {
             </div>
           </section>
 
-          <section className="card">
+          <section className="card" id="settings-backup">
             <div className="card-head">
               <HardDriveDownload size={15} />
               <h2>{t("settings_backup")}</h2>
@@ -578,7 +614,9 @@ export function Settings({ session }: { session: SessionView }) {
         </div>
       </div>
       {complianceError ? <ErrorBox>{complianceError}</ErrorBox> : null}
-      <ComplianceSection onError={setComplianceError} />
+      <div id="settings-compliance">
+        <ComplianceSection onError={setComplianceError} />
+      </div>
       {companyOpen ? (
         <Modal
           title={t("settings_company_title")}

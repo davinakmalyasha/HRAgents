@@ -88,12 +88,12 @@ const NAV: { id: Surface; labelKey: StringKey; icon: typeof Sun }[] = [
 
 export function App() {
   const queryClient = useQueryClient();
-  const t = useT();
-  const [surface, setSurface] = useState<Surface>("today");
+  const t = useT();  const [surface, setSurface] = useState<Surface>("today");
   const [showRecovery, setShowRecovery] = useState(false);
   const [focus, setFocus] = useState<{ surface: Surface; id: string } | null>(null);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchActive, setSearchActive] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const gPrefix = useRef<number | null>(null);
@@ -153,6 +153,49 @@ export function App() {
     enabled: deferredSearch.trim().length > 1 && Boolean(session.data),
   });
   const hits = results.data ?? [];
+
+  function openSearchHit(hit: SearchHit) {
+    const surface: Surface = hit.kind === "candidate" || hit.kind === "job"
+      ? "hire"
+      : hit.kind === "policy"
+        ? "ask"
+        : hit.kind === "document"
+          ? hit.parent_kind === "candidate" ? "hire" : "people"
+          : "people";
+    const focusId = hit.kind === "document" ? hit.parent_id ?? hit.id : hit.id;
+    setFocus({ surface, id: focusId });
+    setSurface(surface);
+    setSearchOpen(false);
+    setSearch("");
+    setSearchActive(0);
+  }
+
+  /** Notifications carry a subject; send the operator to the owning surface. */
+  function subjectSurface(subjectType: string): Surface {
+    switch (subjectType) {
+      case "payroll_run":
+        return "pay";
+      case "application":
+      case "candidate":
+      case "job":
+      case "offer":
+      case "schedule_proposal":
+      case "message":
+        return "hire";
+      case "document":
+        return "documents";
+      case "erasure_request":
+      case "breach":
+        return "settings";
+      default:
+        return "people";
+    }
+  }
+
+  useEffect(() => {
+    setSearchActive(0);
+    setSearchOpen(true);
+  }, [search]);
 
   useEffect(() => {
     function inEditable(target: EventTarget | null): boolean {
@@ -405,14 +448,33 @@ export function App() {
                   setSearchOpen(false);
                   setSearch("");
                   event.currentTarget.blur();
+                  return;
+                }
+                if (hits.length === 0) return;
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setSearchActive((index) => Math.min(index + 1, hits.length - 1));
+                } else if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setSearchActive((index) => Math.max(index - 1, 0));
+                } else if (event.key === "Enter") {
+                  const hit = hits[Math.min(searchActive, hits.length - 1)];
+                  if (!hit) return;
+                  event.preventDefault();
+                  openSearchHit(hit);
                 }
               }}
+              role="combobox"
+              aria-expanded={searchOpen && search.trim().length > 1}
+              aria-controls="global-search-results"
+              aria-autocomplete="list"
+              aria-activedescendant={hits[searchActive] ? `search-hit-${hits[searchActive].kind}-${hits[searchActive].id}` : undefined}
               placeholder={t("app_search_placeholder")}
               aria-label={t("app_search_aria")}
             />
             <span className="kbd" style={{ position: "absolute", right: 8, top: 8 }}>Ctrl K</span>
             {searchOpen && search.trim().length > 1 ? (
-              <div className="card" style={{ position: "absolute", top: 42, left: 0, right: 0, zIndex: 40, overflow: "hidden" }}>
+              <div id="global-search-results" role="listbox" className="card" style={{ position: "absolute", top: 42, left: 0, right: 0, zIndex: 40, overflow: "hidden" }}>
                 {hits.length === 0 ? (
                   <div className="card-pad small muted">{results.isLoading ? t("app_searching") : t("common_no_results")}</div>
                 ) : (
@@ -424,22 +486,22 @@ export function App() {
                     estimateSize={56}
                     renderRow={(hit) => (
                       <button
+                        id={`search-hit-${hit.kind}-${hit.id}`}
+                        role="option"
+                        aria-selected={hits[searchActive]?.id === hit.id && hits[searchActive]?.kind === hit.kind}
                         className="list-row"
-                        style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer" }}
-                        onClick={() => {
-                          const surface: Surface = hit.kind === "candidate" || hit.kind === "job"
-                            ? "hire"
-                            : hit.kind === "policy"
-                              ? "ask"
-                              : hit.kind === "document"
-                                ? hit.parent_kind === "candidate" ? "hire" : "people"
-                                : "people";
-                          const focusId = hit.kind === "document" ? hit.parent_id ?? hit.id : hit.id;
-                          setFocus({ surface, id: focusId });
-                          setSurface(surface);
-                          setSearchOpen(false);
-                          setSearch("");
+                        style={{
+                          width: "100%",
+                          border: 0,
+                          background: hits[searchActive]?.id === hit.id && hits[searchActive]?.kind === hit.kind ? "var(--surface-muted)" : "transparent",
+                          textAlign: "left",
+                          cursor: "pointer",
                         }}
+                        onMouseEnter={() => {
+                          const index = hits.findIndex((entry) => entry.id === hit.id && entry.kind === hit.kind);
+                          if (index >= 0) setSearchActive(index);
+                        }}
+                        onClick={() => openSearchHit(hit)}
                       >
                         <span className="icon-box"><Search size={13} /></span>
                         <span className="grow">
@@ -499,6 +561,26 @@ export function App() {
             <div className="empty">{t("app_nothing_attention")}</div>
           ) : (
             <div className="grid" style={{ gap: 8 }}>
+              {unread > 0 ? (
+                <div className="row" style={{ justifyContent: "flex-end" }}>
+                  <button
+                    className="btn sm"
+                    onClick={async () => {
+                      try {
+                        for (const item of notifications.data ?? []) {
+                          if (!item.read_at) await command("mark_notification_read", { id: item.id });
+                        }
+                        await notifications.refetch();
+                        await queryClient.invalidateQueries({ queryKey: ["unread-notifications"] });
+                      } catch (caught) {
+                        console.error(caught);
+                      }
+                    }}
+                  >
+                    {t("app_mark_all_read")}
+                  </button>
+                </div>
+              ) : null}
               {(notifications.data ?? []).map((item) => (
                 <div
                   className="list-row"
@@ -516,12 +598,35 @@ export function App() {
                     </div>
                   </div>
                   <div className="row" style={{ gap: 4 }}>
+                    {item.subject_id ? (
+                      <button
+                        className="btn sm"
+                        onClick={async () => {
+                          try {
+                            if (!item.read_at) {
+                              await command("mark_notification_read", { id: item.id });
+                              await notifications.refetch();
+                            }
+                          } finally {
+                            setNotificationsOpen(false);
+                            navigate(subjectSurface(item.subject_type), item.subject_id ?? undefined);
+                          }
+                        }}
+                      >
+                        {t("common_open")}
+                      </button>
+                    ) : null}
                     {!item.read_at ? (
                       <button
                         className="btn ghost sm"
                         onClick={async () => {
-                          await command("mark_notification_read", { id: item.id });
-                          await notifications.refetch();
+                          try {
+                            await command("mark_notification_read", { id: item.id });
+                            await notifications.refetch();
+                            await queryClient.invalidateQueries({ queryKey: ["unread-notifications"] });
+                          } catch (caught) {
+                            console.error(caught);
+                          }
                         }}
                       >
                         {t("common_read")}
@@ -530,8 +635,13 @@ export function App() {
                     <button
                       className="btn ghost sm"
                       onClick={async () => {
-                        await command("dismiss_notification", { id: item.id });
-                        await notifications.refetch();
+                        try {
+                          await command("dismiss_notification", { id: item.id });
+                          await notifications.refetch();
+                          await queryClient.invalidateQueries({ queryKey: ["unread-notifications"] });
+                        } catch (caught) {
+                          console.error(caught);
+                        }
                       }}
                       aria-label={t("app_dismiss_item", { title: reminderTitle(item, t) })}
                     >

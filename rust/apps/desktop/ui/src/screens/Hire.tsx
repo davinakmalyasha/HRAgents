@@ -94,6 +94,8 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [textFilter, setTextFilter] = useState("");
   const [stageFilter, setStageFilter] = useState("");
   const [sortMode, setSortMode] = useState("newest");
+  const [scheduleSignal, setScheduleSignal] = useState(0);
+  const [messageSignal, setMessageSignal] = useState(0);
   const [jobOpen, setJobOpen] = useState(false);
   const [jobTitle, setJobTitle] = useState("");
   const [jobUnit, setJobUnit] = useState("Company");
@@ -487,10 +489,10 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                   >
                     <ShieldAlert size={15} /> {t("hire_reject")}
                   </button>
-                  <button className="btn" onClick={() => document.getElementById("hire-schedule")?.scrollIntoView({ behavior: "smooth" })}>
+                  <button className="btn" onClick={() => { setScheduleSignal((value) => value + 1); document.getElementById("hire-schedule")?.scrollIntoView({ behavior: "smooth" }); }}>
                     {t("hire_schedule")}
                   </button>
-                  <button className="btn" onClick={() => document.getElementById("hire-messages")?.scrollIntoView({ behavior: "smooth" })}>
+                  <button className="btn" onClick={() => { setMessageSignal((value) => value + 1); document.getElementById("hire-messages")?.scrollIntoView({ behavior: "smooth" }); }}>
                     {t("hire_draft_message")}
                   </button>
                   <span className="small faint" style={{ marginLeft: "auto" }}>
@@ -512,11 +514,11 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 <Fact k={t("nav_documents")} v={t("hire_documents_count", { count: candidate.document_ids.length })} />
               </div>
               <div className="card-pad grid" id="hire-schedule" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
-                <ScheduleSection application={activeApplication} onError={setError} />
+                <ScheduleSection application={activeApplication} onError={setError} openSignal={scheduleSignal} />
                 <OfferSection application={activeApplication} jobTitle={(jobs.data ?? []).find((job) => job.id === activeApplication.job_id)?.title ?? "Role"} onError={setError} />
               </div>
               <div className="card-pad grid" id="hire-messages" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
-                <MessageSection application={activeApplication} candidate={candidate} onError={setError} />
+                <MessageSection application={activeApplication} candidate={candidate} onError={setError} openSignal={messageSignal} />
                 <FeedbackSection application={activeApplication} onError={setError} />
               </div>
               <div className="card-pad" style={{ borderTop: "1px solid var(--line)" }}>

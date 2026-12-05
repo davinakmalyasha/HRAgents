@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDays,
@@ -40,15 +40,22 @@ function toLocalInput(instant: string): string {
 export function ScheduleSection({
   application,
   onError,
+  openSignal = 0,
 }: {
   application: Application;
   onError: (error: string | null) => void;
+  openSignal?: number;
 }) {
   const t = useT();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [declineFor, setDeclineFor] = useState<ScheduleProposal | null>(null);
+
+  // The "Schedule" button in the application header opens this dialog.
+  useEffect(() => {
+    if (openSignal > 0) setOpen(true);
+  }, [openSignal]);
 
   const proposals = useQuery({
     queryKey: ["schedules", application.id],
@@ -774,10 +781,12 @@ export function MessageSection({
   application,
   candidate,
   onError,
+  openSignal = 0,
 }: {
   application: Application;
   candidate: Candidate;
   onError: (error: string | null) => void;
+  openSignal?: number;
 }) {
   const t = useT();
   const toast = useToast();
@@ -787,6 +796,11 @@ export function MessageSection({
   const [queueFor, setQueueFor] = useState<CandidateMessage | null>(null);
   const [cancelFor, setCancelFor] = useState<CandidateMessage | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // The "Draft message" button in the application header opens this dialog.
+  useEffect(() => {
+    if (openSignal > 0) setOpen(true);
+  }, [openSignal]);
 
   const messages = useQuery({
     queryKey: ["messages", application.id],

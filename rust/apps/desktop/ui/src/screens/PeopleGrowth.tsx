@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CalendarDays, Check, Plus } from "lucide-react";
-import { command, formatDate, formatIdr } from "../api";
+import { businessToday, command, formatDate, formatIdr } from "../api";
 import type {
   Employee,
   Goal,
@@ -10,7 +10,7 @@ import type {
   ReviewAssignment,
   ReviewCycle,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, PasswordField } from "../components/ui";
+import { ErrorBox, Field, Modal, StatusPill, PasswordField, useToast } from "../components/ui";
 import { useT } from "../i18n";
 
 export function GrowthTab({
@@ -21,13 +21,16 @@ export function GrowthTab({
   onError: (error: string | null) => void;
 }) {
   const t = useT();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const [cycleName, setCycleName] = useState("");
-  const [startsOn, setStartsOn] = useState("2026-07-01");
-  const [endsOn, setEndsOn] = useState("2026-12-31");
+  const [cycleStart, setCycleStart] = useState(businessToday());
+  const [cycleEnd, setCycleEnd] = useState("");
   const [reviewer, setReviewer] = useState("");
   const [goalTitle, setGoalTitle] = useState("");
   const [busy, setBusy] = useState(false);
+  const [respondFor, setRespondFor] = useState<ReviewAssignment | null>(null);
+  const [progressFor, setProgressFor] = useState<Goal | null>(null);
 
   const cycles = useQuery({
     queryKey: ["review-cycles"],
@@ -119,26 +122,30 @@ export function GrowthTab({
           style={{ marginTop: 10 }}
           onSubmit={(event) => {
             event.preventDefault();
+            if (cycleEnd && cycleEnd < cycleStart) {
+              onError(t("growth_cycle_dates"));
+              return;
+            }
             void run(() =>
               command("create_review_cycle", {
                 name: cycleName,
-                starts_on: startsOn,
-                ends_on: endsOn,
+                starts_on: cycleStart,
+                ends_on: cycleEnd || cycleStart,
               }),
             );
           }}
         >
           <Field label={t("growth_cycle_name")}>
-            <input value={cycleName} onChange={(event) => setCycleName(event.target.value)} />
+            <input value={cycleName} onChange={(event) => setCycleName(event.target.value)} required />
           </Field>
           <Field label={t("growth_reviewer")}>
             <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} />
           </Field>
           <Field label={t("growth_starts")}>
-            <input type="date" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
+            <input type="date" value={cycleStart} onChange={(event) => setCycleStart(event.target.value)} required />
           </Field>
           <Field label={t("growth_ends")}>
-            <input type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
+            <input type="date" value={cycleEnd} onChange={(event) => setCycleEnd(event.target.value)} required />
           </Field>
           <div className="span-2 row">
             <button className="btn" type="submit" disabled={busy || !cycleName}>
@@ -200,22 +207,7 @@ export function GrowthTab({
                   <button
                     className="btn sm"
                     disabled={busy}
-                    onClick={() => {
-                      const text = window.prompt(t("growth_response_prompt"));
-                      if (!text || text.trim().length < 10) return;
-                      const ratingRaw = window.prompt(t("growth_rating_prompt"), "4");
-                      const rating = Number(ratingRaw);
-                      if (!Number.isInteger(rating) || rating < 1 || rating > 5) return;
-                      void run(() =>
-                        command("submit_review_response", {
-                          assignment_id: assignment.id,
-                          answers: {
-                            outcomes: { rating: null, text, yes_no: null },
-                            collaboration: { rating, text: null, yes_no: null },
-                          },
-                        }),
-                      );
-                    }}
+                    onClick={() => setRespondFor(assignment)}
                   >
                     {t("growth_record_response")}
                   </button>
@@ -235,6 +227,34 @@ export function GrowthTab({
         )}
       </div>
 
+      {respondFor ? (
+        <ReviewResponseDialog
+          assignment={respondFor}
+          onClose={() => setRespondFor(null)}
+          onSubmit={async (answers) => {
+            await command("submit_review_response", { assignment_id: respondFor.id, answers });
+            setRespondFor(null);
+            toast.ok(t("ui_saved"));
+            await refresh();
+          }}
+        />
+      ) : null}
+      {progressFor ? (
+        <GoalProgressDialog
+          goal={progressFor}
+          onClose={() => setProgressFor(null)}
+          onSubmit={async (percent) => {
+            await command("update_goal_progress", {
+              goal_id: progressFor.id,
+              progress_bp: Math.round(percent * 100),
+            });
+            setProgressFor(null);
+            toast.ok(t("ui_saved"));
+            await refresh();
+          }}
+        />
+      ) : null}
+
       <div>
         <div style={{ fontWeight: 620, marginBottom: 8 }}>{t("growth_goals")}</div>
         <div className="card">
@@ -252,18 +272,7 @@ export function GrowthTab({
                 <button
                   className="btn sm"
                   disabled={busy}
-                  onClick={() => {
-                    const raw = window.prompt(t("growth_progress_prompt"), String(Math.round(goal.progress_bp / 100)));
-                    if (raw === null) return;
-                    const percent = Number(raw);
-                    if (!Number.isFinite(percent) || percent < 0 || percent > 100) return;
-                    void run(() =>
-                      command("update_goal_progress", {
-                        goal_id: goal.id,
-                        progress_bp: Math.round(percent * 100),
-                      }),
-                    );
-                  }}
+                  onClick={() => setProgressFor(goal)}
                 >
                   {t("growth_update_progress")}
                 </button>
@@ -415,14 +424,18 @@ export function OffboardingTab({
       <div className="row" style={{ gap: 8 }}>
         <select
           value={value.final_pay_run_id ?? ""}
-          onChange={(event) =>
-            run(() =>
+          onChange={(event) => {
+            // The placeholder is not a run id; selecting it back must not call
+            // the command with an empty id.
+            if (!event.target.value) return;
+            void run(() =>
               command("record_offboarding_final_pay", {
                 employee_id: employee.id,
                 run_id: event.target.value,
               }),
-            )
-          }
+            );
+          }}
+          aria-label={t("offboarding_final_pay_label")}
           style={{ height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 8px", flex: 1 }}
         >
           <option value="">{t("offboarding_record_final")}</option>
@@ -506,6 +519,223 @@ function FinishOffboardingDialog({
       <form id="finish-offboarding" onSubmit={submit} className="grid" style={{ gap: 12 }}>
         <Field label={t("offboarding_confirm_password")}>
           <PasswordField value={password} onChange={setPassword} autoFocus />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function ReviewResponseDialog({
+  assignment,
+  onClose,
+  onSubmit,
+}: {
+  assignment: ReviewAssignment;
+  onClose: () => void;
+  onSubmit: (answers: Record<string, { rating: number | null; text: string | null; yes_no: boolean | null }>) => Promise<void>;
+}) {
+  const t = useT();
+  const [values, setValues] = useState<Record<string, { rating: string; text: string; yes_no: boolean }>>(() => {
+    const seed: Record<string, { rating: string; text: string; yes_no: boolean }> = {};
+    for (const question of assignment.form.questions) {
+      seed[question.key] = { rating: "4", text: "", yes_no: true };
+    }
+    return seed;
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const missing = assignment.form.questions.filter((question) => {
+    if (!question.required) return false;
+    const value = values[question.key];
+    if (!value) return true;
+    if (question.kind === "text") return value.text.trim().length < 2;
+    if (question.kind === "rating") {
+      const rating = Number(value.rating);
+      return !Number.isInteger(rating) || rating < 1 || rating > 5;
+    }
+    return false;
+  });
+
+  function update(key: string, patch: Partial<{ rating: string; text: string; yes_no: boolean }>) {
+    setValues((current) => ({ ...current, [key]: { ...current[key], ...patch } }));
+  }
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (missing.length > 0) {
+      setError(t("growth_answer_required"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const answers: Record<string, { rating: number | null; text: string | null; yes_no: boolean | null }> = {};
+      for (const question of assignment.form.questions) {
+        const value = values[question.key];
+        answers[question.key] = {
+          rating: question.kind === "rating" ? Number(value.rating) : null,
+          text: question.kind === "text" ? value.text.trim() : null,
+          yes_no: question.kind === "yes_no" ? value.yes_no : null,
+        };
+      }
+      await onSubmit(answers);
+    } catch (caught) {
+      setError(
+        typeof caught === "object" && caught && "message" in caught
+          ? String((caught as { message: unknown }).message)
+          : String(caught),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={t("growth_response_title")}
+      subtitle={t("growth_response_sub", { reviewer: assignment.reviewer_name })}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
+          <button className="btn primary" form="review-response-form" type="submit" disabled={busy}>
+            {busy ? t("common_saving") : t("growth_submit_response")}
+          </button>
+        </>
+      }
+    >
+      <form id="review-response-form" onSubmit={submit} className="grid" style={{ gap: 14 }}>
+        <div className="small muted">{t("growth_response_hint")}</div>
+        {assignment.form.questions.map((question) => (
+          <div key={question.key} className="grid" style={{ gap: 6 }}>
+            <span className="small" style={{ fontWeight: 600 }}>
+              {question.prompt}
+              {question.required ? <span style={{ color: "var(--danger)" }}> *</span> : null}
+            </span>
+            {question.kind === "rating" ? (
+              <div className="row" style={{ gap: 6 }} role="radiogroup" aria-label={question.prompt}>
+                {[1, 2, 3, 4, 5].map((rating) => (
+                  <button
+                    key={rating}
+                    type="button"
+                    role="radio"
+                    aria-checked={values[question.key]?.rating === String(rating)}
+                    className={`btn sm ${values[question.key]?.rating === String(rating) ? "primary" : ""}`}
+                    onClick={() => update(question.key, { rating: String(rating) })}
+                  >
+                    {rating}
+                  </button>
+                ))}
+                <span className="small faint">{t("growth_rating_scale")}</span>
+              </div>
+            ) : question.kind === "yes_no" ? (
+              <div className="row" style={{ gap: 6 }} role="radiogroup" aria-label={question.prompt}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={values[question.key]?.yes_no === true}
+                  className={`btn sm ${values[question.key]?.yes_no === true ? "primary" : ""}`}
+                  onClick={() => update(question.key, { yes_no: true })}
+                >
+                  {t("common_yes")}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={values[question.key]?.yes_no === false}
+                  className={`btn sm ${values[question.key]?.yes_no === false ? "primary" : ""}`}
+                  onClick={() => update(question.key, { yes_no: false })}
+                >
+                  {t("common_no")}
+                </button>
+              </div>
+            ) : (
+              <textarea
+                value={values[question.key]?.text ?? ""}
+                onChange={(event) => update(question.key, { text: event.target.value })}
+                rows={3}
+                aria-label={question.prompt}
+              />
+            )}
+          </div>
+        ))}
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function GoalProgressDialog({
+  goal,
+  onClose,
+  onSubmit,
+}: {
+  goal: Goal;
+  onClose: () => void;
+  onSubmit: (percent: number) => Promise<void>;
+}) {
+  const t = useT();
+  const [percent, setPercent] = useState(String(Math.round(goal.progress_bp / 100)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const parsed = Number(percent);
+  const valid = Number.isFinite(parsed) && parsed >= 0 && parsed <= 100;
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!valid) {
+      setError(t("growth_progress_range"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit(parsed);
+    } catch (caught) {
+      setError(
+        typeof caught === "object" && caught && "message" in caught
+          ? String((caught as { message: unknown }).message)
+          : String(caught),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={t("growth_progress_title", { title: goal.title })}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
+          <button className="btn primary" form="goal-progress-form" type="submit" disabled={busy || !valid}>
+            {busy ? t("common_saving") : t("common_save_changes")}
+          </button>
+        </>
+      }
+    >
+      <form id="goal-progress-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <label className="small">
+          {t("growth_progress_label")}
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={valid ? percent : "0"}
+            onChange={(event) => setPercent(event.target.value)}
+          />
+          <div className="row" style={{ justifyContent: "space-between", marginTop: 4 }}>
+            <span className="small faint">0%</span>
+            <strong>{valid ? percent : "—"}%</strong>
+            <span className="small faint">100%</span>
+          </div>
+        </label>
+        <Field label={t("growth_progress_exact")}>
+          <input type="number" min={0} max={100} value={percent} onChange={(event) => setPercent(event.target.value)} />
         </Field>
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
