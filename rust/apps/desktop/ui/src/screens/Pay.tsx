@@ -22,6 +22,7 @@ import type {
   PayrollPreviewLine,
   PayrollReadiness,
   PayrollRun,
+  PayrollRunSummary,
   PayrollView,
   PayslipView,
   RateTable,
@@ -54,7 +55,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const runs = useQuery({ queryKey: ["payroll-runs"], queryFn: () => command<PayrollRun[]>("payroll_runs") });
+  const runs = useQuery({ queryKey: ["payroll-runs"], queryFn: () => command<PayrollRunSummary[]>("payroll_run_summaries") });
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
   const tableReviews = useQuery({
     queryKey: ["rate-table-review-status"],
@@ -73,6 +74,12 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
     const list = runs.data ?? [];
     return list.find((run) => run.id === selectedRun) ?? list[0] ?? null;
   }, [runs.data, selectedRun]);
+
+  const activeDetail = useQuery({
+    queryKey: ["payroll-run-detail", activeRun?.id],
+    queryFn: () => command<PayrollRun>("payroll_run", { run_id: activeRun!.id }),
+    enabled: Boolean(activeRun),
+  });
 
   const required = new Set(["bpjs_kesehatan", "bpjs_ketenagakerjaan_jht", "bpjs_ketenagakerjaan_jp", "bpjs_jkk", "bpjs_jkm", "pph21_ter", "pph21_ptkp"]);
   const verifiedTables = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind)).length;
@@ -241,13 +248,26 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
         </div>
 
         <section className="card">
-          {activeRun ? (
+          {activeRun && activeDetail.data ? (
             <RunDetail
-              run={activeRun}
+              run={activeDetail.data}
               onApprove={() => setApproveOpen(true)}
               onExport={() => setExportOpen(true)}
               busy={busy}
             />
+          ) : activeRun && activeDetail.isLoading ? (
+            <div className="card-pad grid" style={{ gap: 10 }} aria-busy="true">
+              <div className="skeleton" style={{ height: 26, width: "60%" }} />
+              <div className="skeleton" style={{ height: 14, width: "40%" }} />
+              <div className="skeleton" style={{ height: 120 }} />
+            </div>
+          ) : activeRun && activeDetail.isError ? (
+            <div className="card-pad grid" style={{ gap: 10 }}>
+              <ErrorBox>{t("pay_readiness_failed")}</ErrorBox>
+              <button className="btn sm" style={{ width: "fit-content" }} onClick={() => void activeDetail.refetch()}>
+                {t("retry")}
+              </button>
+            </div>
           ) : (
             <div className="empty" style={{ padding: "70px 24px" }}>
               <div className="icon"><Wallet size={18} /></div>
@@ -295,22 +315,23 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
         />
       ) : null}
 
-      {exportOpen && activeRun ? (
+      {exportOpen && activeDetail.data ? (
         <ExportDialog
-          run={activeRun}
+          run={activeDetail.data}
           onClose={() => setExportOpen(false)}
         />
       ) : null}
 
-      {approveOpen && activeRun ? (
+      {approveOpen && activeDetail.data ? (
         <ApproveDialog
-          run={activeRun}
+          run={activeDetail.data}
           session={session}
           onClose={() => setApproveOpen(false)}
           onApproved={async () => {
             setApproveOpen(false);
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: ["payroll-runs"] }),
+              queryClient.invalidateQueries({ queryKey: ["payroll-run-detail", activeDetail.data?.id] }),
               queryClient.invalidateQueries({ queryKey: ["today"] }),
               queryClient.invalidateQueries({ queryKey: ["approvals"] }),
             ]);

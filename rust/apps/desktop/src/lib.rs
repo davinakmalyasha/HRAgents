@@ -2945,6 +2945,13 @@ fn payroll_runs(state: State<'_, AppState>) -> CmdResult<Vec<PayrollRun>> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn payroll_run_summaries(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<hragents_ipc::PayrollRunSummary>> {
+    with_service(&state, |service| service.payroll_run_summaries())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn payroll_run(state: State<'_, AppState>, run_id: String) -> CmdResult<PayrollRun> {
     let run_id: PayrollRunId = parse_id(&run_id)?;
     with_service(&state, |service| service.payroll_run(run_id))
@@ -3930,6 +3937,7 @@ pub fn run() {
             export_payroll,
             cancel_operation,
             payroll_runs,
+            payroll_run_summaries,
             payroll_run,
             payslip,
             list_approvals,

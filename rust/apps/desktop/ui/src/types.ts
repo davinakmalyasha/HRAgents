@@ -531,6 +531,20 @@ export interface PayrollDecision {
   note: string;
 }
 
+export interface PayrollRunSummary {
+  id: string;
+  kind: "monthly" | "thr" | "final" | "adjustment";
+  period: string;
+  status: "draft" | "computed" | "approved" | "cancelled" | "superseded";
+  anomalies: PayrollRun["anomalies"];
+  totals: PayrollRun["totals"];
+  created_at: string;
+  computed_at: string | null;
+  approved_at: string | null;
+  approved_by: string | null;
+  supersede_reason: string | null;
+}
+
 export interface PayrollPeriodInfo {
   period: string;
   working_days: number;

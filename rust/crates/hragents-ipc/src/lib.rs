@@ -53,6 +53,7 @@ pub use employee_retention::{
     AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
     EmployeeRetentionPreview, EmployeeRetentionResult,
 };
+pub use hragents_store::PayrollRunSummary;
 use rust_xlsxwriter::{Format, Workbook};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -5503,6 +5504,13 @@ impl AppService {
     pub fn payroll_runs(&self) -> AppResult<Vec<PayrollRun>> {
         self.require_read()?;
         Ok(self.store.list_payroll_runs()?)
+    }
+
+    /// List projection without per-employee line hydration; the UI fetches
+    /// `payroll_run` for the selected row only.
+    pub fn payroll_run_summaries(&self) -> AppResult<Vec<PayrollRunSummary>> {
+        self.require_read()?;
+        Ok(self.store.list_payroll_run_summaries()?)
     }
 
     pub fn payroll_run(&self, id: PayrollRunId) -> AppResult<PayrollRun> {

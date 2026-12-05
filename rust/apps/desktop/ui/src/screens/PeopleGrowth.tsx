@@ -6,7 +6,7 @@ import type {
   Employee,
   Goal,
   OffboardingPlan,
-  PayrollRun,
+  PayrollRunSummary,
   ReviewAssignment,
   ReviewCycle,
 } from "../types";
@@ -324,7 +324,7 @@ export function OffboardingTab({
   });
   const runs = useQuery({
     queryKey: ["payroll-runs"],
-    queryFn: () => command<PayrollRun[]>("payroll_runs"),
+    queryFn: () => command<PayrollRunSummary[]>("payroll_run_summaries"),
   });
 
   async function refresh() {

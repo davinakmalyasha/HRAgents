@@ -4275,6 +4275,37 @@ impl Store {
         Ok(runs)
     }
 
+    /// Headers only (no line hydration) for list screens. A company with
+    /// years of runs × hundreds of employees should never need every line to
+    /// render a picker; the detail is fetched for the selected run alone.
+    pub fn list_payroll_run_summaries(&self) -> StoreResult<Vec<PayrollRunSummary>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
+                    created_at, computed_at, approved_at, approved_by, supersede_reason,
+                    operator_inputs_json
+             FROM payroll_runs ORDER BY period DESC, created_at DESC",
+        )?;
+        let rows = statement.query_map([], payroll_run_row)?;
+        let mut runs = Vec::new();
+        for row in rows {
+            let header = row?;
+            runs.push(PayrollRunSummary {
+                id: header.id,
+                kind: header.kind,
+                period: header.period,
+                status: header.status,
+                anomalies: header.anomalies,
+                totals: header.totals,
+                created_at: header.created_at,
+                computed_at: header.computed_at,
+                approved_at: header.approved_at,
+                approved_by: header.approved_by,
+                supersede_reason: header.supersede_reason,
+            });
+        }
+        Ok(runs)
+    }
+
     fn hydrate_run(&self, header: RunHeader) -> StoreResult<PayrollRun> {
         let mut statement = self
             .conn
@@ -5786,6 +5817,23 @@ impl Store {
 // ----------------------------------------------------------------------
 
 type RunHeader = PayrollRunHeader;
+
+/// List-row projection of a payroll run: everything a picker shows, nothing
+/// that requires hydrating per-employee lines.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PayrollRunSummary {
+    pub id: PayrollRunId,
+    pub kind: PayrollKind,
+    pub period: BusinessDate,
+    pub status: RunStatus,
+    pub anomalies: Vec<hragents_core::payroll::PayrollAnomaly>,
+    pub totals: PayrollTotals,
+    pub created_at: UtcInstant,
+    pub computed_at: Option<UtcInstant>,
+    pub approved_at: Option<UtcInstant>,
+    pub approved_by: Option<OperatorId>,
+    pub supersede_reason: Option<String>,
+}
 
 #[derive(Debug)]
 struct PayrollRunHeader {
