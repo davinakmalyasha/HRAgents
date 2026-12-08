@@ -1546,7 +1546,9 @@ impl AppService {
             UtcInstant::now(),
         )?;
         hragents_store::rotation::finish(&data_dir)?;
-        self.refresh_audit_anchor()?;
+        // Slots were deleted above: the throttled refresh would skip and
+        // leave the install anchorless (next login hard-fails). Force it.
+        self.force_refresh_audit_anchor()?;
         Ok(new_key)
     }
 
@@ -6947,7 +6949,7 @@ impl AppService {
         }
         let status = self.audit_anchor_status_inner()?;
         match status.state {
-            AuditAnchorState::Missing if status.live_seq == 0 => self.refresh_audit_anchor(),
+            AuditAnchorState::Missing if status.live_seq == 0 => self.force_refresh_audit_anchor(),
             AuditAnchorState::Ok => Ok(()),
             other => {
                 hragents_core::logging::error(
@@ -7022,7 +7024,7 @@ impl AppService {
             }),
             UtcInstant::now(),
         )?;
-        self.refresh_audit_anchor()?;
+        self.force_refresh_audit_anchor()?;
         self.audit_anchor_status_inner()
     }
 
@@ -7071,7 +7073,7 @@ impl AppService {
             }),
             UtcInstant::now(),
         )?;
-        self.refresh_audit_anchor()?;
+        self.force_refresh_audit_anchor()?;
         self.audit_anchor_status_inner()
     }
 
