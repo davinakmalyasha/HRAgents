@@ -213,6 +213,9 @@ pub fn fetch_models(
         use std::time::Duration;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            // Never follow redirects: a configured provider URL must not
+            // bounce the bearer key to an attacker-chosen host (SSRF).
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| AgentError::Provider(format!("http client: {error}")))?;
         let redact = |text: &str| {
@@ -457,33 +460,57 @@ impl LlmClient for RigLlmClient {
                         .preamble(&system)
                         .additional_params(serde_json::json!({"reasoning_effort": "low"}))
                         .build();
-                return agent
-                    .prompt(user)
-                    .await
-                    .map(|response| response.output())
-                    .map_err(|error| AgentError::Provider(error.to_string()));
+                return match tokio::time::timeout(
+                    std::time::Duration::from_secs(60),
+                    agent.prompt(user),
+                )
+                .await
+                {
+                    Ok(result) => result
+                        .map(|response| response.output())
+                        .map_err(|error| AgentError::Provider(error.to_string())),
+                    Err(_) => Err(AgentError::Provider(
+                        "the provider did not answer within 60 seconds".into(),
+                    )),
+                };
             }
             if provider == "anthropic" {
                 let client = rig::providers::anthropic::Anthropic::new(api_key);
                 let agent = AgentBuilder::new(client.completion(&model))
                     .preamble(&system)
                     .build();
-                return agent
-                    .prompt(user)
-                    .await
-                    .map(|response| response.output())
-                    .map_err(|error| AgentError::Provider(error.to_string()));
+                return match tokio::time::timeout(
+                    std::time::Duration::from_secs(60),
+                    agent.prompt(user),
+                )
+                .await
+                {
+                    Ok(result) => result
+                        .map(|response| response.output())
+                        .map_err(|error| AgentError::Provider(error.to_string())),
+                    Err(_) => Err(AgentError::Provider(
+                        "the provider did not answer within 60 seconds".into(),
+                    )),
+                };
             }
             if provider == "gemini" {
                 let client = rig::providers::gemini::Gemini::new(api_key);
                 let agent = AgentBuilder::new(client.completion(&model))
                     .preamble(&system)
                     .build();
-                return agent
-                    .prompt(user)
-                    .await
-                    .map(|response| response.output())
-                    .map_err(|error| AgentError::Provider(error.to_string()));
+                return match tokio::time::timeout(
+                    std::time::Duration::from_secs(60),
+                    agent.prompt(user),
+                )
+                .await
+                {
+                    Ok(result) => result
+                        .map(|response| response.output())
+                        .map_err(|error| AgentError::Provider(error.to_string())),
+                    Err(_) => Err(AgentError::Provider(
+                        "the provider did not answer within 60 seconds".into(),
+                    )),
+                };
             }
             use rig::providers::openai::{OpenAI, OpenAIConfig};
             let client: OpenAI = match base_url {
@@ -497,11 +524,15 @@ impl LlmClient for RigLlmClient {
             let agent = AgentBuilder::new(client.completion(&model))
                 .preamble(&system)
                 .build();
-            agent
-                .prompt(user)
-                .await
-                .map(|response| response.output())
-                .map_err(|error| AgentError::Provider(error.to_string()))
+            match tokio::time::timeout(std::time::Duration::from_secs(60), agent.prompt(user)).await
+            {
+                Ok(result) => result
+                    .map(|response| response.output())
+                    .map_err(|error| AgentError::Provider(error.to_string())),
+                Err(_) => Err(AgentError::Provider(
+                    "the provider did not answer within 60 seconds".into(),
+                )),
+            }
         })
     }
 }

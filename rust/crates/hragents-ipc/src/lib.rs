@@ -45,6 +45,7 @@ mod employee_retention;
 mod growth_services;
 mod hiring_services;
 pub mod import;
+pub mod interview_services;
 mod offer_letter;
 pub mod scheduler;
 
@@ -54,6 +55,7 @@ pub use employee_retention::{
     EmployeeRetentionPreview, EmployeeRetentionResult,
 };
 pub use hragents_store::PayrollRunSummary;
+pub use interview_services::InterviewView;
 use rust_xlsxwriter::{Format, Workbook};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -92,6 +94,16 @@ impl AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+/// Bounded page returned by list commands so a 10k-headcount directory
+/// never has to hydrate in a single response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub total: usize,
+    pub limit: usize,
+    pub offset: usize,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionView {
@@ -727,6 +739,9 @@ pub struct AppService {
     session: Option<Session>,
     operator: Option<Operator>,
     provider_key_memory: Option<String>,
+    /// (seq, millis) of the last successful audit-anchor refresh; drives
+    /// the 100-entry / 60-second throttle in `refresh_audit_anchor`.
+    last_anchor_refresh: Option<(i64, i64)>,
 }
 
 /// Open the desktop database with SQLCipher, migrating a legacy plaintext
@@ -878,6 +893,7 @@ impl AppService {
             session: None,
             operator: None,
             provider_key_memory: None,
+            last_anchor_refresh: None,
         })
     }
 
@@ -898,6 +914,7 @@ impl AppService {
             session: None,
             operator: None,
             provider_key_memory: None,
+            last_anchor_refresh: None,
         })
     }
 
@@ -1013,7 +1030,7 @@ impl AppService {
             "operator.created",
             "operator",
             &operator.id.to_string(),
-            serde_json::json!({"username": operator.username, "role": "hr_operator"}),
+            serde_json::json!({"username": operator.username, "role": operator.role.as_str()}),
             now,
         )?;
         self.append_audit(
@@ -1102,8 +1119,29 @@ impl AppService {
         let now = UtcInstant::now();
         let outcome = self.auth.login(&operator, password, now)?;
         self.ensure_audit_anchor()?;
+        // Transparent hash upgrade on successful login (older PHC params).
+        if let Some(new_hash) = &outcome.rehashed_password {
+            let mut upgraded = operator.clone();
+            upgraded.password_hash = new_hash.clone();
+            let actor = outcome.session.actor();
+            let subject_id = upgraded.id.to_string();
+            let _ = self.store.transact(|tx| {
+                tx.save_operator(&upgraded)?;
+                tx.append_audit(
+                    &actor,
+                    "operator.password_rehashed",
+                    "operator",
+                    &subject_id,
+                    serde_json::json!({"reason": "argon2_parameter_upgrade"}),
+                    now,
+                )?;
+                Ok(())
+            });
+            self.operator = Some(upgraded);
+        } else {
+            self.operator = Some(operator);
+        }
         self.session = Some(outcome.session.clone());
-        self.operator = Some(operator);
         self.append_audit(
             "session.login",
             "operator",
@@ -1140,7 +1178,12 @@ impl AppService {
             role: operator.role,
             started_at: now,
             last_activity_at: now,
-            last_reauth_at: Some(now),
+            // Deliberately None: a vault-verified sign-in proves the
+            // password at unlock time, but consequential gates (payroll
+            // approval, erasure, rejection) demand a *fresh* password via
+            // the reauth flow. Stamping reauth here would let a remembered
+            // session sail through those gates with no password at all.
+            last_reauth_at: None,
             locked: false,
         };
         self.session = Some(session.clone());
@@ -1252,15 +1295,24 @@ impl AppService {
             message: error.to_string(),
         })?;
         operator.password_hash = hash;
-        self.store.save_operator(&operator)?;
-        self.operator = Some(operator.clone());
-        self.append_audit(
-            "operator.password_changed",
-            "operator",
-            &operator.id.to_string(),
-            serde_json::json!({}),
-            UtcInstant::now(),
-        )?;
+        // Password change and its audit receipt commit together: a crash
+        // must never leave a changed credential with no trace.
+        let actor = self.actor()?;
+        let subject_id = operator.id.to_string();
+        let operator_for_tx = operator.clone();
+        self.store.transact(|tx| {
+            tx.save_operator(&operator_for_tx)?;
+            tx.append_audit(
+                &actor,
+                "operator.password_changed",
+                "operator",
+                &subject_id,
+                serde_json::json!({}),
+                UtcInstant::now(),
+            )?;
+            Ok(())
+        })?;
+        self.operator = Some(operator);
         Ok(())
     }
 
@@ -1312,7 +1364,25 @@ impl AppService {
         let operator = self.operator.clone().ok_or(AppError::Unauthenticated)?;
         let now = UtcInstant::now();
         let session = self.session.as_mut().ok_or(AppError::Unauthenticated)?;
-        self.auth.mark_reauth(session, &operator, password, now)?;
+        match self.auth.mark_reauth(session, &operator, password, now) {
+            Ok(()) => {}
+            Err(error) => {
+                // Failed re-authentication is a security event: record it
+                // (the in-memory lockout counter bounds guessing between
+                // restarts; the audit row makes attempts reconstructible).
+                let operator_id = operator.id.to_string();
+                let _ = self.append_audit(
+                    "session.reauth_failed",
+                    "operator",
+                    &operator_id,
+                    serde_json::json!({
+                        "failed_attempts": self.auth.reauth_failed_attempts(),
+                    }),
+                    now,
+                );
+                return Err(error.into());
+            }
+        }
         let session = session.clone();
         self.append_audit(
             "session.reauth",
@@ -1338,6 +1408,10 @@ impl AppService {
     }
 
     fn require_active(&mut self) -> AppResult<&mut Session> {
+        // Mutation chokepoint (internal path): read-only auditor seats
+        // fail closed on every write that requires an active session.
+        // `require_read` remains open for reads.
+        self.require_mutation_role()?;
         let now = UtcInstant::now();
         let policy = self.auth.policy();
         let session = self.session.as_mut().ok_or(AppError::Unauthenticated)?;
@@ -1346,6 +1420,37 @@ impl AppService {
         }
         session.last_activity_at = now;
         Ok(session)
+    }
+
+    /// Role gate: the signed-in operator must hold one of the given roles.
+    /// Legacy installs carry `hr_operator` (full access), so this only
+    /// bites when an admin issues narrower roles.
+    fn require_role(&self, allowed: &[Role]) -> AppResult<Role> {
+        let session = self.session.as_ref().ok_or(AppError::Unauthenticated)?;
+        if allowed.contains(&session.role) {
+            Ok(session.role)
+        } else {
+            Err(AppError::Domain(DomainError::Forbidden))
+        }
+    }
+
+    fn current_role(&self) -> AppResult<Role> {
+        Ok(self.session.as_ref().ok_or(AppError::Unauthenticated)?.role)
+    }
+
+    /// Read-only auditor seats mutate nothing. Checked at the two chokepoints
+    /// every mutation passes through (`require_active`/`require_reauth` call
+    /// sites are too numerous to gate individually), so reads keep working
+    /// while every write fails closed with E_FORBIDDEN_ROLE.
+    fn require_mutation_role(&self) -> AppResult<Role> {
+        let role = self.current_role()?;
+        if role.can_mutate() {
+            Ok(role)
+        } else {
+            Err(AppError::Domain(
+                hragents_core::error::DomainError::Forbidden,
+            ))
+        }
     }
 
     /// Re-authenticate, then return the 64-hex install key for offline storage.
@@ -1476,6 +1581,7 @@ impl AppService {
     }
 
     fn require_reauth(&mut self) -> AppResult<&Session> {
+        self.require_mutation_role()?;
         let now = UtcInstant::now();
         self.require_active()?;
         let session = self.require_read()?;
@@ -1506,10 +1612,13 @@ impl AppService {
     }
 
     pub(crate) fn require_active_pub(&mut self) -> AppResult<&mut Session> {
+        // Mutation chokepoint: read-only auditor seats fail closed here.
+        self.require_mutation_role()?;
         self.require_active()
     }
 
     pub(crate) fn require_reauth_pub(&mut self) -> AppResult<&Session> {
+        self.require_mutation_role()?;
         self.require_reauth()
     }
 
@@ -1535,6 +1644,7 @@ impl AppService {
         now: UtcInstant,
         write: impl FnOnce(&mut StoreTx<'_>) -> hragents_store::StoreResult<T>,
     ) -> AppResult<T> {
+        self.require_mutation_role()?;
         let actor = self.actor()?;
         Ok(self.store_mut().transact(|tx| {
             let value = write(tx)?;
@@ -1551,6 +1661,16 @@ impl AppService {
         payload: serde_json::Value,
         now: UtcInstant,
     ) -> AppResult<AuditEntry> {
+        if !matches!(
+            action,
+            "session.login"
+                | "session.logout"
+                | "session.lock"
+                | "session.unlock"
+                | "session.reauth_failed"
+        ) {
+            self.require_mutation_role()?;
+        }
         let actor = self.actor()?;
         Ok(self
             .store
@@ -1563,6 +1683,7 @@ impl AppService {
 
     pub fn create_employee(&mut self, input: CreateEmployeeInput) -> AppResult<Employee> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let mut employee = Employee::new(
             input.employee_no,
@@ -1603,9 +1724,29 @@ impl AppService {
     /// Import employees from a header CSV. All rows validate first; a single
     /// bad row returns errors and writes nothing. This is the Excel migration
     /// path a real HR team needs before the app is useful.
+    /// Hard caps for CSV imports: the renderer passes the whole file as
+    /// one string, so without bounds a huge payload exhausts memory
+    /// before any row validation runs.
+    fn check_csv_bounds(csv: &str) -> AppResult<()> {
+        if csv.len() > 10 * 1024 * 1024 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CSV_TOO_LARGE",
+                "CSV imports are limited to 10 MB",
+            )));
+        }
+        if csv.lines().count() > 50_000 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CSV_TOO_LARGE",
+                "CSV imports are limited to 50,000 rows",
+            )));
+        }
+        Ok(())
+    }
+
     pub fn import_employees_csv(&mut self, csv: &str) -> AppResult<EmployeeCsvOutcome> {
         let now = UtcInstant::now();
         self.require_active()?;
+        Self::check_csv_bounds(csv)?;
         let mut lines = csv.lines().filter(|line| !line.trim().is_empty());
         let header = lines.next().ok_or_else(|| {
             AppError::Domain(DomainError::validation("E_CSV_EMPTY", "CSV is empty"))
@@ -1691,8 +1832,33 @@ impl AppService {
             employee.email = optional("email");
             employee.phone = optional("phone");
             employee.ptkp_status = optional("ptkp_status");
-            employee.dependents = value("dependents").parse().unwrap_or(0);
-            employee.jkk_risk_class = value("jkk_risk_class").parse().ok();
+            // Invalid numerics are hard errors, never silent zeroes: a
+            // typo must not quietly change PTKP dependents or JKK class
+            // (both drive statutory contributions).
+            let dependents_raw = value("dependents");
+            match dependents_raw.parse::<u8>() {
+                Ok(dependents) => employee.dependents = dependents,
+                Err(_) if dependents_raw.is_empty() => employee.dependents = 0,
+                Err(_) => {
+                    errors.push(format!(
+                        "line {}: dependents must be a number 0-255",
+                        line_number + 2
+                    ));
+                    continue;
+                }
+            }
+            let jkk_raw = value("jkk_risk_class");
+            match jkk_raw.parse::<u8>() {
+                Ok(class) => employee.jkk_risk_class = Some(class),
+                Err(_) if jkk_raw.is_empty() => employee.jkk_risk_class = None,
+                Err(_) => {
+                    errors.push(format!(
+                        "line {}: jkk_risk_class must be a number 0-255",
+                        line_number + 2
+                    ));
+                    continue;
+                }
+            }
             employee.npwp = optional("npwp");
             employee.bank_name = optional("bank_name");
             employee.bank_account = optional("bank_account");
@@ -1744,6 +1910,7 @@ impl AppService {
     }
 
     pub fn set_compensation(&mut self, input: SetCompensationInput) -> AppResult<Compensation> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         let now = UtcInstant::now();
         let operator_name = self.require_active()?.operator_name.clone();
         self.store.employee(input.employee_id)?;
@@ -1783,12 +1950,22 @@ impl AppService {
     }
 
     pub fn compensation_for(
-        &self,
+        &mut self,
         employee_id: EmployeeId,
         on: BusinessDate,
     ) -> AppResult<Option<Compensation>> {
         self.require_read()?;
-        Ok(self.store.compensation_for(employee_id, on)?)
+        let compensation = self.store.compensation_for(employee_id, on)?;
+        // Compensation is the most sensitive read in the product: audit it
+        // like payslip views (actor + subject + effective date only, no amounts).
+        self.append_audit(
+            "compensation.viewed",
+            "employee",
+            &employee_id.to_string(),
+            serde_json::json!({"effective_on": on.to_string(), "found": compensation.is_some()}),
+            UtcInstant::now(),
+        )?;
+        Ok(compensation)
     }
 
     /// The company payroll path. The preview is rebuilt server-side; a decision
@@ -2266,6 +2443,7 @@ impl AppService {
         input: UpdateEmployeeInput,
     ) -> AppResult<Employee> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let mut employee = self.store.employee(id)?;
         if employee.version != input.version {
@@ -2367,6 +2545,18 @@ impl AppService {
     pub fn list_employees(&self) -> AppResult<Vec<Employee>> {
         self.require_read()?;
         Ok(self.store.list_employees()?)
+    }
+
+    pub fn list_employees_page(&self, limit: usize, offset: usize) -> AppResult<Page<Employee>> {
+        self.require_read()?;
+        let limit = limit.clamp(1, 1_000);
+        let (items, total) = self.store.list_employees_paged(limit, offset)?;
+        Ok(Page {
+            items,
+            total,
+            limit,
+            offset,
+        })
     }
 
     pub fn search_employees(&self, query: &str, limit: usize) -> AppResult<Vec<Employee>> {
@@ -2606,6 +2796,27 @@ impl AppService {
         let document = self.store.document(id)?;
         let path = self.store.document_path(id)?;
         let bytes = self.decode_document_file(&path)?;
+        // Integrity gate on every read, not just explicit verify: on an
+        // encrypted install a headerless (stripped) blob must never be
+        // served as plaintext, and any byte drift from the recorded
+        // upload hash fails closed.
+        if self.document_key.is_some() {
+            let stored = std::fs::read(&path)
+                .map_err(|error| AppError::Export(format!("read document: {error}")))?;
+            if !hragents_store::document_crypto::is_encrypted(&stored) {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_DOCUMENT_NOT_ENCRYPTED",
+                    "the stored document is not encrypted on an encrypted install; treating it as tampered",
+                )));
+            }
+        }
+        let actual = hragents_core::audit::hex_sha256(&bytes);
+        if actual != document.sha256 {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_DOCUMENT_HASH",
+                "the stored bytes do not match the hash recorded at upload",
+            )));
+        }
         self.append_audit(
             "document.viewed",
             "document",
@@ -2939,6 +3150,30 @@ impl AppService {
         self.require_active()?;
         let application = self.store.application(input.application_id)?;
         let candidate = self.store.candidate(application.candidate_id)?;
+        // Caller-supplied runs/evidence are only trustworthy when the
+        // candidate consents to processing. Without this check a
+        // withdrawn candidate could be scored and ranked anyway; the
+        // Blocked policy outcome was computed but never enforced.
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; evaluation is blocked",
+            )));
+        }
+        // Every evidence quote must cite a stored document that belongs to
+        // this candidate — fabricated provenance is rejected, matching the
+        // file/provider extraction paths.
+        for item in &input.evidence {
+            let document = self.store.document(item.source_document_id)?;
+            if document.owner_type != DocumentOwnerType::Candidate
+                || document.owner_id != candidate.id.to_string()
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_DOCUMENT_OWNER",
+                    "evidence cites a document that does not belong to the candidate",
+                )));
+            }
+        }
         let evaluation = Evaluation::from_runs(
             application.id,
             &input.rubric,
@@ -3246,6 +3481,18 @@ impl AppService {
         Ok(self.store.list_candidates()?)
     }
 
+    pub fn list_candidates_page(&self, limit: usize, offset: usize) -> AppResult<Page<Candidate>> {
+        self.require_read()?;
+        let limit = limit.clamp(1, 1_000);
+        let (items, total) = self.store.list_candidates_paged(limit, offset)?;
+        Ok(Page {
+            items,
+            total,
+            limit,
+            offset,
+        })
+    }
+
     pub fn candidate(&self, id: CandidateId) -> AppResult<Candidate> {
         self.require_read()?;
         Ok(self.store.candidate(id)?)
@@ -3254,6 +3501,23 @@ impl AppService {
     pub fn list_applications(&self, job_id: Option<JobId>) -> AppResult<Vec<Application>> {
         self.require_read()?;
         Ok(self.store.list_applications(job_id)?)
+    }
+
+    pub fn list_applications_page(
+        &self,
+        job_id: Option<JobId>,
+        limit: usize,
+        offset: usize,
+    ) -> AppResult<Page<Application>> {
+        self.require_read()?;
+        let limit = limit.clamp(1, 1_000);
+        let (items, total) = self.store.list_applications_paged(job_id, limit, offset)?;
+        Ok(Page {
+            items,
+            total,
+            limit,
+            offset,
+        })
     }
 
     // ------------------------------------------------------------------
@@ -3500,9 +3764,11 @@ impl AppService {
         display_name: &str,
         username: &str,
         password: &str,
+        role: Role,
     ) -> AppResult<OperatorView> {
         let now = UtcInstant::now();
         self.require_reauth()?;
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let active_operators = self
             .store
             .list_operators()?
@@ -3532,7 +3798,8 @@ impl AppService {
             code: "E_PASSWORD",
             message: error.to_string(),
         })?;
-        let operator = Operator::new(username, display_name.trim(), hash, now);
+        let mut operator = Operator::new(username, display_name.trim(), hash, now);
+        operator.role = role;
         let actor = self.actor()?;
         self.store.transact(|tx| {
             tx.insert_operator(&operator)?;
@@ -3563,6 +3830,7 @@ impl AppService {
     ) -> AppResult<OperatorView> {
         let now = UtcInstant::now();
         let current_id = self.require_reauth()?.operator_id;
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         if operator_id == current_id && !active {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_SELF_DISABLE",
@@ -3622,6 +3890,76 @@ impl AppService {
         })
     }
 
+    /// Change an operator's role. Admin + re-auth + audited. Refuses to
+    /// narrow the last full-access operator and to change your own role.
+    pub fn set_operator_role(
+        &mut self,
+        operator_id: OperatorId,
+        role: Role,
+    ) -> AppResult<OperatorView> {
+        let now = UtcInstant::now();
+        let current_id = self.require_reauth()?.operator_id;
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        if operator_id == current_id {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_SELF_ROLE",
+                "you cannot change your own role; ask another administrator",
+            )));
+        }
+        let mut operator = self
+            .store
+            .list_operators()?
+            .into_iter()
+            .find(|item| item.id == operator_id)
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "operator",
+                    id: operator_id.to_string(),
+                })
+            })?;
+        if operator.active && operator.role.is_full_access() && !role.is_full_access() {
+            let full_access_active = self
+                .store
+                .list_operators()?
+                .iter()
+                .filter(|item| item.active && item.role.is_full_access())
+                .count();
+            if full_access_active <= 1 {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_LAST_ADMIN",
+                    "the last full-access operator cannot be narrowed",
+                )));
+            }
+        }
+        let previous = operator.role.as_str().to_owned();
+        operator.role = role;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_operator(&operator)?;
+            tx.append_audit(
+                &actor,
+                "operator.role_changed",
+                "operator",
+                &operator.id.to_string(),
+                serde_json::json!({
+                    "username": operator.username,
+                    "from": previous,
+                    "to": role.as_str(),
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(OperatorView {
+            id: operator.id.to_string(),
+            username: operator.username,
+            display_name: operator.display_name,
+            role: operator.role,
+            active: operator.active,
+            created_at: operator.created_at,
+        })
+    }
+
     pub fn list_operators(&self) -> AppResult<Vec<OperatorView>> {
         self.require_read()?;
         Ok(self
@@ -3648,15 +3986,36 @@ impl AppService {
     ) -> AppResult<LeaveBalance> {
         let now = UtcInstant::now();
         self.require_active()?;
+        // Bounds: negative or absurd entitlements would corrupt balances
+        // (and `days * 2` would overflow at the extremes).
+        if !(0..=365).contains(&days) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_LEAVE_ENTITLEMENT",
+                "leave entitlement must be between 0 and 365 days",
+            )));
+        }
+        let entitled_x2 = days.checked_mul(2).ok_or_else(|| {
+            AppError::Domain(DomainError::validation(
+                "E_LEAVE_ENTITLEMENT",
+                "leave entitlement is out of range",
+            ))
+        })?;
         let (balance, action) =
             if let Some(existing) = self.store.leave_balance(employee_id, leave_type_id, year)? {
                 let mut balance = existing;
-                let delta = days * 2 - balance.entitled_x2;
+                let delta = entitled_x2
+                    .checked_sub(balance.entitled_x2)
+                    .ok_or_else(|| {
+                        AppError::Domain(DomainError::validation(
+                            "E_LEAVE_ENTITLEMENT",
+                            "leave entitlement change is out of range",
+                        ))
+                    })?;
                 balance.adjust(delta, "operator entitlement update")?;
                 (balance, "leave.entitlement_updated")
             } else {
                 (
-                    LeaveBalance::new(employee_id, leave_type_id, year, days * 2),
+                    LeaveBalance::new(employee_id, leave_type_id, year, entitled_x2),
                     "leave.entitlement_set",
                 )
             };
@@ -3739,6 +4098,25 @@ impl AppService {
                     id: input.employee_id.to_string(),
                 })
             })?;
+        // Recorded days must equal the working-day count for the range
+        // (company workweek + holidays, honouring half-day flags).
+        // Core `LeaveRequest::record` only bounds against calendar days,
+        // so a weekend-inflated count would drift balance and payroll.
+        let expected_days_x2 = self.leave_workdays(
+            input.start_date,
+            input.end_date,
+            input.half_day_start,
+            input.half_day_end,
+        )?;
+        if input.days_x2 != expected_days_x2 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_LEAVE_DAYS",
+                format!(
+                    "recorded leave is {} half-day(s) but the range contains {} working half-day(s); recount with the work calendar",
+                    input.days_x2, expected_days_x2
+                ),
+            )));
+        }
         let mut request = LeaveRequest::record(
             input.employee_id,
             input.leave_type_id,
@@ -3819,6 +4197,25 @@ impl AppService {
         } else {
             hragents_core::leave::LeaveDecision::Reject
         };
+        // Separation of duties, mirroring decide_approval: the operator who
+        // recorded a leave request may not also approve it while a second
+        // active operator account exists. Single-operator installs stay
+        // usable, but the self-sign-off is flagged in the audit payload.
+        let mut self_sign_off_single_operator = false;
+        if approve && request.recorded_by == operator_id {
+            let another_active = self
+                .store
+                .list_operators()?
+                .iter()
+                .any(|operator| operator.active && operator.id != operator_id);
+            if another_active {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_SELF_APPROVAL",
+                    "the operator who recorded this leave cannot also approve it while another operator account exists; sign in as a second operator to approve",
+                )));
+            }
+            self_sign_off_single_operator = true;
+        }
         request.decide(&mut balance, decision, operator_id, note, now)?;
         let actor = self.actor()?;
         let subject_id = request.id.to_string();
@@ -3834,7 +4231,11 @@ impl AppService {
                 },
                 "leave_request",
                 &subject_id,
-                serde_json::json!({"note": note, "employee_id": employee_id}),
+                serde_json::json!({
+                    "note": note,
+                    "employee_id": employee_id,
+                    "self_sign_off_single_operator": self_sign_off_single_operator,
+                }),
                 now,
             )?;
             // The Today queue is a projection of open approvals. Deciding the
@@ -3869,6 +4270,7 @@ impl AppService {
     /// mark its own table verified.
     pub fn upsert_rate_table(&mut self, mut table: RateTable) -> AppResult<RateTable> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         self.require_active()?;
         table.verified = false;
         table.verified_by = None;
@@ -3942,6 +4344,7 @@ impl AppService {
         id: RateTableId,
         source_note: &str,
     ) -> AppResult<RateTable> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         let now = UtcInstant::now();
         let operator_name = self.require_reauth()?.operator_name.clone();
         let mut table = self
@@ -3978,6 +4381,94 @@ impl AppService {
         Ok(table)
     }
 
+    /// Set the payroll workweek mask. This changes proration in every
+    /// future run, so it is a consequential, audited write behind fresh
+    /// re-auth — the renderer preference path (`setting_set`) must never
+    /// be able to move payroll silently.
+    pub fn set_workweek_mask(&mut self, mask: u8) -> AppResult<()> {
+        if !(1..=127).contains(&mask) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_WORKWEEK_MASK",
+                "the workweek mask must mark at least one day (1..=127)",
+            )));
+        }
+        let now = UtcInstant::now();
+        self.require_reauth()?;
+        let actor = self.actor()?;
+        let value = serde_json::json!(mask);
+        self.store.transact(|tx| {
+            tx.set_setting("payroll.workweek_mask", &value, now)?;
+            tx.append_audit(
+                &actor,
+                "payroll.workweek_changed",
+                "setting",
+                "payroll.workweek_mask",
+                serde_json::json!({"mask": mask, "reauth": true}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Set the idle-lock timeout. Security-relevant (it decides how fast
+    /// an unattended unlocked session locks), so it requires fresh
+    /// re-auth and lands an audit receipt in the same transaction —
+    /// never a silent renderer preference write.
+    pub fn set_idle_lock_minutes(&mut self, minutes: u64) -> AppResult<()> {
+        if !(1..=120).contains(&minutes) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_IDLE_LOCK",
+                "idle lock must be between 1 and 120 minutes",
+            )));
+        }
+        let now = UtcInstant::now();
+        self.require_reauth()?;
+        let actor = self.actor()?;
+        let value = serde_json::json!(minutes);
+        self.store.transact(|tx| {
+            tx.set_setting("security.idle_lock_minutes", &value, now)?;
+            tx.append_audit(
+                &actor,
+                "security.idle_lock_changed",
+                "setting",
+                "security.idle_lock_minutes",
+                serde_json::json!({"minutes": minutes, "reauth": true}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Set Ask-history retention (days). Retention is a compliance
+    /// decision, so it requires fresh re-auth and an audit receipt.
+    pub fn set_ask_retention_days(&mut self, days: u64) -> AppResult<()> {
+        if !(1..=3_650).contains(&days) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_RETENTION_DAYS",
+                "ask retention must be between 1 and 3,650 days",
+            )));
+        }
+        let now = UtcInstant::now();
+        self.require_reauth()?;
+        let actor = self.actor()?;
+        let value = serde_json::json!(days);
+        self.store.transact(|tx| {
+            tx.set_setting("ask.retention_days", &value, now)?;
+            tx.append_audit(
+                &actor,
+                "ask.retention_changed",
+                "setting",
+                "ask.retention_days",
+                serde_json::json!({"days": days, "reauth": true}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     pub fn work_calendar(&self) -> AppResult<hragents_core::calendar::WorkCalendar> {
         self.require_read()?;
         let mask = self
@@ -4007,8 +4498,18 @@ impl AppService {
         })
     }
 
-    pub fn payroll_preview(&self, period: BusinessDate) -> AppResult<PayrollPreview> {
+    pub fn payroll_preview(&mut self, period: BusinessDate) -> AppResult<PayrollPreview> {
         self.require_read()?;
+        // Bulk salary read: one audited receipt per preview (the Payslip
+        // screen opens previews repeatedly; per-employee rows would flood
+        // the chain without adding reconstruction value).
+        self.append_audit(
+            "payroll.preview_viewed",
+            "payroll_period",
+            &period.to_string(),
+            serde_json::json!({}),
+            UtcInstant::now(),
+        )?;
         let (thr_policy, thr_policy_confirmed) = self.thr_policy_state()?;
         let (thr_pph21_withhold, thr_pph21_confirmed) = self.thr_pph21_state()?;
         let rate_tables = self.store.rate_tables(period)?;
@@ -4257,6 +4758,7 @@ impl AppService {
         period: BusinessDate,
         inputs: Vec<PayrollInput>,
     ) -> AppResult<PayrollView> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         for input in &inputs {
             // PayrollInput carries no loan_id, so a loan deduction on this
             // path could never post a repayment to the loan ledger: the
@@ -4366,6 +4868,7 @@ impl AppService {
             thr_policy,
             thr_pph21_withhold,
         } = request;
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         let now = UtcInstant::now();
         self.require_active()?;
         // Monthly and THR runs are calendar-month scoped. Normalize to the
@@ -4399,6 +4902,14 @@ impl AppService {
         let mut run =
             hragents_core::payroll::compute_run(kind, period, &inputs, &employees, &tables, now)?;
         run.operator_inputs = operator_inputs;
+        // Maker–checker provenance: who computed this run. Approval refuses
+        // the same operator when a second active operator exists.
+        run.computed_by = Some(actor.actor_id.parse().map_err(|_| {
+            AppError::Domain(DomainError::conflict(
+                "E_ACTOR",
+                "the signed-in operator could not be resolved",
+            ))
+        })?);
         let blocking = run.blocking_count();
         let subject_id = run.id.to_string();
         let title = format!("Sign off {:?} {}", kind, period).to_lowercase();
@@ -4559,6 +5070,7 @@ impl AppService {
     }
 
     pub fn approve_payroll(&mut self, run_id: PayrollRunId) -> AppResult<PayrollRun> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollApprover])?;
         let now = UtcInstant::now();
         let operator_id = self.require_reauth()?.operator_id;
         let actor = self.actor()?;
@@ -4576,6 +5088,25 @@ impl AppService {
                     run.kind, run.period, existing.id
                 ),
             )));
+        }
+        // Maker–checker separation of duties: the operator who computed a
+        // run cannot also sign it off while a second active operator
+        // exists. Single-operator installs stay usable, but the
+        // self-sign-off is flagged in the audit payload below.
+        let mut self_sign_off_single_operator = false;
+        if run.computed_by == Some(operator_id) {
+            let another_active = self
+                .store
+                .list_operators()?
+                .iter()
+                .any(|operator| operator.active && operator.id != operator_id);
+            if another_active {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_SELF_APPROVAL",
+                    "the operator who computed this payroll run cannot also sign it off while another operator account exists; sign in as a second operator to approve",
+                )));
+            }
+            self_sign_off_single_operator = true;
         }
         let review_issues = self.review_issues_for_run(&run)?;
         if !review_issues.is_empty() {
@@ -4632,6 +5163,8 @@ impl AppService {
                     "employees": run.lines.len(),
                     "net_sen": run.totals.net.sen(),
                     "reauth": true,
+                    "computed_by": run.computed_by.map(|id| id.to_string()),
+                    "self_sign_off_single_operator": self_sign_off_single_operator,
                 }),
                 now,
             )?;
@@ -4648,6 +5181,88 @@ impl AppService {
                     note: "payroll signed off",
                     operator_id,
                 },
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(run)
+    }
+
+    /// Supersede a payroll run. This is the only correction path for an
+    /// approved (or computed) run: it frees the period for a corrected
+    /// recompute, keeps the original run readable for audit, and reverses
+    /// any loan repayments the approved run already posted. Requires fresh
+    /// re-auth and a reason; never touches money movement (the app prepares
+    /// and exports payroll only).
+    pub fn supersede_payroll(
+        &mut self,
+        run_id: PayrollRunId,
+        reason: &str,
+    ) -> AppResult<PayrollRun> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth()?.operator_id;
+        let actor = self.actor()?;
+        let mut run = self.store.payroll_run(run_id)?;
+        if run.status == hragents_core::payroll::RunStatus::Superseded {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_ALREADY_SUPERSEDED",
+                "this run has already been superseded",
+            )));
+        }
+        let was_approved = run.status == hragents_core::payroll::RunStatus::Approved;
+        run.supersede(reason)?;
+        let subject_id = run.id.to_string();
+        let run_for_tx = run.clone();
+        self.store.transact(|tx| {
+            // Reverse loan repayments posted by this run at approval, so a
+            // corrected run re-posts them exactly once.
+            if was_approved {
+                for input in &run_for_tx.operator_inputs {
+                    if let (Some(loan_id), Some(_employee_id)) = (input.loan_id, input.employee_id)
+                        && !input.loan_deduction.is_zero()
+                    {
+                        let mut loan = tx.loan(loan_id)?;
+                        loan.outstanding = match loan.outstanding.checked_add(input.loan_deduction)
+                        {
+                            Ok(value) => value,
+                            Err(_) => {
+                                return Err(StoreError::Corrupt(
+                                    "loan reversal overflowed the outstanding balance".into(),
+                                ));
+                            }
+                        };
+                        loan.updated_at = now;
+                        tx.save_loan(&loan)?;
+                        tx.append_audit(
+                            &actor,
+                            "loan.repayment_reversed",
+                            "loan",
+                            &loan_id.to_string(),
+                            serde_json::json!({
+                                "payroll_run_id": run_for_tx.id.to_string(),
+                                "amount_sen": input.loan_deduction.sen(),
+                                "outstanding_sen": loan.outstanding.sen(),
+                                "reason": reason,
+                            }),
+                            now,
+                        )?;
+                    }
+                }
+            }
+            tx.save_payroll_run(&run_for_tx)?;
+            tx.append_audit(
+                &actor,
+                "payroll.superseded",
+                "payroll_run",
+                &subject_id,
+                serde_json::json!({
+                    "period": run_for_tx.period.to_string(),
+                    "kind": format!("{:?}", run_for_tx.kind),
+                    "was_approved": was_approved,
+                    "reason": reason.trim(),
+                    "reauth": true,
+                    "superseded_by": operator_id.to_string(),
+                }),
                 now,
             )?;
             Ok(())
@@ -5513,6 +6128,22 @@ impl AppService {
         Ok(self.store.list_payroll_run_summaries()?)
     }
 
+    pub fn payroll_run_summaries_page(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> AppResult<Page<PayrollRunSummary>> {
+        self.require_read()?;
+        let limit = limit.clamp(1, 500);
+        let (items, total) = self.store.list_payroll_run_summaries_paged(limit, offset)?;
+        Ok(Page {
+            items,
+            total,
+            limit,
+            offset,
+        })
+    }
+
     pub fn payroll_run(&self, id: PayrollRunId) -> AppResult<PayrollRun> {
         self.require_read()?;
         Ok(self.store.payroll_run(id)?)
@@ -5922,7 +6553,8 @@ impl AppService {
     }
 
     pub fn notifications(&mut self, include_dismissed: bool) -> AppResult<Vec<Notification>> {
-        self.sync_notifications()?;
+        // Read-only: syncing (insert/dismiss writes) happens in the
+        // scheduler's reminder job, never as a side effect of a read.
         Ok(self.store.list_notifications(include_dismissed)?)
     }
 
@@ -6072,6 +6704,20 @@ impl AppService {
         Ok(self.store.consent_for(subject, subject_id)?)
     }
 
+    /// Purpose-specific consent read (for gates that must never confuse
+    /// recruitment consent with, e.g., AI-processing consent).
+    pub fn consent_for_purpose_pub(
+        &self,
+        subject: SubjectType,
+        subject_id: &str,
+        purpose: ConsentPurpose,
+    ) -> AppResult<Option<ConsentRecord>> {
+        self.require_read()?;
+        Ok(self
+            .store
+            .consent_for_purpose(subject, subject_id, purpose)?)
+    }
+
     pub fn grant_consent(
         &mut self,
         subject: SubjectType,
@@ -6083,14 +6729,18 @@ impl AppService {
         self.require_active()?;
         let mut consent = ConsentRecord::new(subject, subject_id, purpose, source, now);
         consent.grant(now)?;
-        let mut candidate = if subject == SubjectType::Candidate {
-            subject_id
-                .parse::<CandidateId>()
-                .ok()
-                .and_then(|id| self.store.candidate(id).ok())
-        } else {
-            None
-        };
+        // Only recruitment consent flips the candidate-level processing
+        // switch. Other purposes (e.g. AI interview processing) are
+        // recorded but must not silently enable general processing.
+        let mut candidate =
+            if subject == SubjectType::Candidate && purpose == ConsentPurpose::Recruitment {
+                subject_id
+                    .parse::<CandidateId>()
+                    .ok()
+                    .and_then(|id| self.store.candidate(id).ok())
+            } else {
+                None
+            };
         let actor = self.actor()?;
         let subject_id_owned = subject_id.to_owned();
         let purpose_label = format!("{purpose:?}");
@@ -6113,25 +6763,35 @@ impl AppService {
         Ok(consent)
     }
 
+    /// Withdraw consent. When `purpose` is given, only that purpose's
+    /// latest record is withdrawn (withdrawing AI-interview consent must
+    /// not erase recruitment consent, and vice versa). Recruitment
+    /// withdrawal also flips the candidate-level processing switch off.
     pub fn withdraw_consent(
         &mut self,
         subject: SubjectType,
         subject_id: &str,
         reason: &str,
+        purpose: Option<ConsentPurpose>,
     ) -> AppResult<ConsentRecord> {
         let now = UtcInstant::now();
         self.require_active()?;
-        let mut consent = self
-            .store
-            .consent_for(subject, subject_id)?
-            .ok_or_else(|| {
-                AppError::Domain(DomainError::NotFound {
-                    entity: "consent",
-                    id: subject_id.to_owned(),
-                })
-            })?;
+        let mut consent = match purpose {
+            Some(purpose) => self
+                .store
+                .consent_for_purpose(subject, subject_id, purpose)?,
+            None => self.store.consent_for(subject, subject_id)?,
+        }
+        .ok_or_else(|| {
+            AppError::Domain(DomainError::NotFound {
+                entity: "consent",
+                id: subject_id.to_owned(),
+            })
+        })?;
         consent.withdraw(reason, now)?;
-        let mut candidate = if subject == SubjectType::Candidate {
+        let mut candidate = if subject == SubjectType::Candidate
+            && consent.purpose == ConsentPurpose::Recruitment
+        {
             subject_id
                 .parse::<CandidateId>()
                 .ok()
@@ -6212,8 +6872,40 @@ impl AppService {
         let Some(head) = head else {
             return Ok(());
         };
-        hragents_store::audit_anchor::write(data_dir, key, seq, &head, UtcInstant::now().millis())
-            .map_err(AppError::Export)
+        // Throttle: anchoring writes two sidecar slots (Windows Credential
+        // Manager + file) with read-back verification. Doing that after
+        // EVERY command makes busy screens crawl at scale, so only refresh
+        // when the chain moved by >=100 entries or >=60s elapsed since the
+        // last refresh. `force_refresh_audit_anchor` bypasses the throttle
+        // for login, shutdown-adjacent writes, and explicit repair flows.
+        let now_ms = UtcInstant::now().millis();
+        let due = match self.last_anchor_refresh {
+            None => true,
+            Some((last_seq, last_ms)) => seq - last_seq >= 100 || now_ms - last_ms >= 60_000,
+        };
+        if !due {
+            return Ok(());
+        }
+        hragents_store::audit_anchor::write(data_dir, key, seq, &head, now_ms)
+            .map_err(AppError::Export)?;
+        self.last_anchor_refresh = Some((seq, now_ms));
+        Ok(())
+    }
+
+    /// Unthrottled anchor refresh for login/repair/shutdown paths.
+    pub fn force_refresh_audit_anchor(&mut self) -> AppResult<()> {
+        let (Some(data_dir), Some(key)) = (&self.data_dir, &self.database_key) else {
+            return Ok(());
+        };
+        let (seq, head) = self.store.audit_tail()?;
+        let Some(head) = head else {
+            return Ok(());
+        };
+        let now_ms = UtcInstant::now().millis();
+        hragents_store::audit_anchor::write(data_dir, key, seq, &head, now_ms)
+            .map_err(AppError::Export)?;
+        self.last_anchor_refresh = Some((seq, now_ms));
+        Ok(())
     }
 
     /// Called after the vault authenticates the operator and before a session
@@ -6513,6 +7205,7 @@ impl AppService {
     /// enter/confirm the source and verify each table before a real run.
     pub fn seed_demo_rate_tables(&mut self, effective_from: BusinessDate) -> AppResult<()> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         self.require_active()?;
         let tables = demo_rate_tables(effective_from, now);
         // Idempotent: never stack a second demo copy of a kind that is
@@ -6605,6 +7298,61 @@ fn validate_rate_table_shape(table: &RateTable) -> AppResult<()> {
                     return Err(AppError::Domain(DomainError::validation(
                         "E_RATE_BRACKET",
                         format!("{key} brackets must be contiguous and non-overlapping"),
+                    )));
+                }
+            }
+        }
+    }
+    // BPJS contribution tables must carry the entries payroll prices
+    // from; a missing entry would otherwise price at zero silently
+    // (compute now also flags it, but verification is the first gate).
+    let required_bpjs_keys: &[(&str, Option<&str>)] = match table.kind {
+        RateTableKind::BpjsKesehatan => &[("bpjs_kesehatan", None)],
+        RateTableKind::BpjsKetenagakerjaanJht => &[("bpjs_ketenagakerjaan_jht", Some("normal"))],
+        RateTableKind::BpjsKetenagakerjaanJp => &[("bpjs_ketenagakerjaan_jp", None)],
+        RateTableKind::BpjsJkm => &[("bpjs_jkm", None)],
+        _ => &[],
+    };
+    for (label, key) in required_bpjs_keys {
+        let present = match key {
+            Some(key) => table.entry(Some(key)).is_some(),
+            None => table.entry(None).is_some(),
+        };
+        if !present {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_RATE_ENTRY_MISSING",
+                format!(
+                    "{label} table is missing its required entry{}",
+                    key.map(|k| format!(" ('{k}')")).unwrap_or_default()
+                ),
+            )));
+        }
+    }
+    if table.kind == RateTableKind::OvertimePremium {
+        let hours = table
+            .entry(Some("hours_per_month"))
+            .and_then(|entry| entry.hours_per_month);
+        match hours {
+            Some(hours) if (1..=744).contains(&hours) => {}
+            _ => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_RATE_OVERTIME_HOURS",
+                    "the overtime_premium table needs hours_per_month between 1 and 744",
+                )));
+            }
+        }
+        for tier in ["first_tier", "rest_tier"] {
+            let multiplier = table
+                .entry(Some(tier))
+                .and_then(|entry| entry.multiplier_bp);
+            match multiplier {
+                Some(value) if (0..=100_000).contains(&value) => {}
+                _ => {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_RATE_OVERTIME_TIER",
+                        format!(
+                            "the overtime_premium table needs a {tier} multiplier between 0 and 100000 bp"
+                        ),
                     )));
                 }
             }
@@ -7258,7 +8006,12 @@ mod tests {
             .expect("above-floor rejection needs an approval");
         // With a second active operator, the requester cannot self-approve.
         let second = service
-            .create_operator("Second Operator", "second", "another correct horse")
+            .create_operator(
+                "Second Operator",
+                "second",
+                "another correct horse",
+                Role::HrOperator,
+            )
             .unwrap();
         let refused = service.decide_approval(&approval.id, true, "self approval attempt");
         assert!(
@@ -7434,6 +8187,8 @@ mod tests {
         );
         approval.due_on = Some(BusinessDate::parse("2026-10-01").unwrap());
         service.create_approval(approval).unwrap();
+        // Sync is scheduler-owned now (reads never write); simulate its tick.
+        service.sync_notifications().unwrap();
         let first = service.notifications(false).unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].code, "approval_overdue");
@@ -7543,7 +8298,7 @@ mod tests {
     fn operator_add_and_disable_keep_a_named_last_operator() {
         let mut service = service();
         let budi = service
-            .create_operator("Budi", "budi", "another correct horse")
+            .create_operator("Budi", "budi", "another correct horse", Role::HrOperator)
             .unwrap();
         assert_eq!(service.list_operators().unwrap().len(), 2);
         let disabled = service
@@ -7781,6 +8536,7 @@ mod tests {
                 hragents_core::compliance::SubjectType::Candidate,
                 &candidate.id.to_string(),
                 "candidate asked to stop",
+                None,
             )
             .unwrap();
         let offer_error = service.send_offer(offer.id).unwrap_err();
@@ -9708,6 +10464,131 @@ mod tests {
         );
     }
 
+    /// Corporate-scale smoke (debug-friendly size): 2,000 employees must
+    /// paginate, preview, and search without hydrating unbounded lists.
+    /// The ignored 10k release benchmark below covers the full scale;
+    /// this smaller always-on test guards regressions in CI time.
+    #[test]
+    fn directory_pagination_and_preview_scale_to_thousands() {
+        let mut service = service();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        for index in 0..2_000_usize {
+            let mut employee = Employee::new(
+                format!("E-{index:05}"),
+                format!("Employee {index:05}"),
+                "Engineer",
+                "Product",
+                BusinessDate::parse("2024-01-01").unwrap(),
+                UtcInstant::now(),
+            );
+            employee.jkk_risk_class = Some(((index % 5) + 1) as u8);
+            employee.dependents = (index % 4) as u8;
+            employee.ptkp_status = Some("TK/1".into());
+            service.store_mut().save_employee(&employee).unwrap();
+            service
+                .store_mut()
+                .save_compensation(
+                    &hragents_core::compensation::Compensation::new(
+                        employee.id,
+                        BusinessDate::parse("2026-01-01").unwrap(),
+                        Money::from_rupiah(8_000_000).unwrap(),
+                        Money::from_rupiah(1_500_000).unwrap(),
+                        Money::ZERO,
+                        "scale-test".to_owned(),
+                        UtcInstant::now(),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+
+        // Paged directory: bounded pages tile the whole set exactly once.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut offset = 0usize;
+        loop {
+            let page = service.list_employees_page(500, offset).unwrap();
+            assert_eq!(page.limit, 500);
+            for employee in &page.items {
+                assert!(seen.insert(employee.id), "duplicate employee across pages");
+            }
+            offset += page.items.len();
+            if page.items.is_empty() || offset >= page.total {
+                assert_eq!(page.total, 2_000);
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 2_000);
+
+        // FTS search stays bounded.
+        let hits = service.search_employees("Employee", 10).unwrap();
+        assert_eq!(hits.len(), 10);
+
+        // Preview over the full directory completes and prices everyone.
+        let preview = service.payroll_preview(period).unwrap();
+        assert_eq!(preview.lines.len(), 2_000);
+    }
+
+    #[test]
+    #[ignore = "release benchmark; run explicitly with --release --ignored"]
+    fn payroll_10000_lines_under_ten_seconds() {
+        let mut service = service();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let mut inputs = Vec::with_capacity(10_000);
+        for index in 0..10_000_usize {
+            let mut employee = Employee::new(
+                format!("E-{index:05}"),
+                format!("Employee {index:05}"),
+                "Engineer",
+                "Product",
+                BusinessDate::parse("2024-01-01").unwrap(),
+                UtcInstant::now(),
+            );
+            employee.jkk_risk_class = Some(((index % 5) + 1) as u8);
+            employee.dependents = (index % 4) as u8;
+            service.store_mut().save_employee(&employee).unwrap();
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(8_000_000 + (index as i64 % 20) * 250_000).unwrap(),
+            );
+            input.fixed_allowances = Money::from_rupiah(1_500_000).unwrap();
+            input.service_months = 12 + (index % 60) as u32;
+            input.working_days = 22;
+            inputs.push(input);
+        }
+        let started = std::time::Instant::now();
+        let view = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                inputs,
+            )
+            .unwrap();
+        let elapsed = started.elapsed();
+        println!(
+            "payroll_10000: {} lines, net {}, elapsed {:?}",
+            view.run.lines.len(),
+            view.run.totals.net,
+            elapsed
+        );
+        assert_eq!(view.run.lines.len(), 10_000);
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "payroll 10,000 took {elapsed:?}, budget is 10s"
+        );
+        // Paged summaries must not hydrate all 10k lines.
+        let page = service.payroll_run_summaries_page(10, 0).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items.len(), 1);
+    }
+
     #[test]
     fn payroll_export_can_be_cancelled_before_installing_a_file() {
         let mut service = service();
@@ -10716,6 +11597,99 @@ mod tests {
     }
 
     #[test]
+    fn payroll_maker_cannot_self_approve_and_supersede_frees_period() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        let mut input = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(8_000_000).unwrap(),
+        );
+        input.working_days = 22;
+        input.service_months = 12;
+        let view = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-03-01").unwrap(),
+                vec![input],
+            )
+            .unwrap();
+        let run_id = view.run.id;
+        // computed_by is stamped with the computing operator.
+        assert!(view.run.computed_by.is_some());
+
+        // Add a second active operator: maker–checker now binds.
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .create_operator(
+                "Second HR",
+                "second",
+                "second operator password",
+                Role::HrOperator,
+            )
+            .unwrap();
+        service.logout().ok();
+        service
+            .login("rina", "correct horse battery staple")
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        let err = service.approve_payroll(run_id).unwrap_err();
+        assert_eq!(err.code(), "E_SELF_APPROVAL");
+
+        // The second operator can approve.
+        service.logout().ok();
+        service.login("second", "second operator password").unwrap();
+        service.reauth("second operator password").unwrap();
+        let approved = service.approve_payroll(run_id).unwrap();
+        assert_eq!(format!("{:?}", approved.status), "Approved");
+
+        // Supersede (reauth + reason) frees the period for a corrected run.
+        service.reauth("second operator password").unwrap();
+        let superseded = service
+            .supersede_payroll(run_id, "correction: wrong overtime basis")
+            .unwrap();
+        assert_eq!(format!("{:?}", superseded.status), "Superseded");
+        let stored = service.store.payroll_run(run_id).unwrap();
+        assert_eq!(format!("{:?}", stored.status), "Superseded");
+
+        // A fresh compute for the same period is no longer blocked.
+        let mut input2 = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(8_500_000).unwrap(),
+        );
+        input2.working_days = 22;
+        input2.service_months = 12;
+        let recomputed = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-03-01").unwrap(),
+                vec![input2],
+            )
+            .unwrap();
+        assert_ne!(recomputed.run.id, run_id);
+    }
+
+    #[test]
+    fn payroll_input_rejects_negative_leave_and_huge_overtime() {
+        let mut input = PayrollInput::new(
+            hragents_core::ids::EmployeeId::new(),
+            "X".to_owned(),
+            Money::from_rupiah(1_000_000).unwrap(),
+        );
+        input.working_days = 22;
+        input.unused_leave_days_x2 = -4;
+        assert!(input.validate().is_err());
+        input.unused_leave_days_x2 = 0;
+        input.overtime_minutes = 999_999;
+        assert!(input.validate().is_err());
+    }
+
+    #[test]
     fn offboarding_requires_all_steps_and_final_pay() {
         let mut service = service();
         let employee = service.create_employee(employee_input()).unwrap();
@@ -10752,6 +11726,14 @@ mod tests {
             .unwrap();
         let finished = service.finish_offboarding(employee.id).unwrap();
         assert_eq!(format!("{:?}", finished.status), "Completed");
+        // Regression: finishing offboarding must exit the employee, or
+        // payroll preview keeps paying a leaver forever.
+        let exited = service.store.employee(employee.id).unwrap();
+        assert_eq!(format!("{:?}", exited.status), "Exited");
+        assert_eq!(
+            exited.end_date,
+            Some(BusinessDate::parse("2026-12-31").unwrap())
+        );
     }
 
     #[test]
@@ -11217,7 +12199,7 @@ mod tests {
             assert!(!text.contains(secret), "bundle leaks {secret:?}");
         }
         assert_eq!(bundle["tables"]["employees"], serde_json::Value::from(1));
-        assert_eq!(bundle["schema_version"], serde_json::Value::from(16));
+        assert_eq!(bundle["schema_version"], serde_json::Value::from(19));
         assert_eq!(bundle["integrity"], serde_json::Value::from("ok"));
         assert!(bundle["audit"]["entries"].as_u64().unwrap() >= 2);
     }
@@ -11607,7 +12589,7 @@ mod tests {
             service.company_name().unwrap().as_deref(),
             Some("Nusantara Labs")
         );
-        assert_eq!(service.store().schema_version().unwrap(), 16);
+        assert_eq!(service.store().schema_version().unwrap(), 19);
         assert!(AppService::open_encrypted(&db, "wrong key").is_err());
 
         assert!(service.recovery_key("wrong password").is_err());

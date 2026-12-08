@@ -79,7 +79,10 @@ impl LeaveBalance {
     }
 
     pub fn available_x2(&self) -> i32 {
-        self.entitled_x2 + self.adjustment_x2 - self.used_x2 - self.pending_x2
+        self.entitled_x2
+            .saturating_add(self.adjustment_x2)
+            .saturating_sub(self.used_x2)
+            .saturating_sub(self.pending_x2)
     }
 
     pub fn available_days(&self) -> f64 {
@@ -93,13 +96,13 @@ impl LeaveBalance {
                 "a balance adjustment needs a reason",
             ));
         }
-        if self.available_x2() + delta_x2 < 0 {
+        if self.available_x2().saturating_add(delta_x2) < 0 {
             return Err(DomainError::conflict(
                 "E_BALANCE_NEGATIVE",
                 "this adjustment would make the available balance negative",
             ));
         }
-        self.adjustment_x2 += delta_x2;
+        self.adjustment_x2 = self.adjustment_x2.saturating_add(delta_x2);
         Ok(())
     }
 

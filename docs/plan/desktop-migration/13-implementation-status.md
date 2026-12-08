@@ -16,8 +16,8 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Item | Value |
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
-| Database schema | **v16** — hash-bound statutory reviews, employee archive records, structured notification fields, plus v15 payroll inputs/loans/offer terms |
-| Tauri commands | 209 registered in `apps/desktop/src/` |
+| Database schema | **v19** — operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
+| Tauri commands | 254 registered in `apps/desktop/src/` |
 | UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
 
@@ -40,6 +40,23 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Audit truncation anchor | **Yes** — HMAC anchor in a protected sidecar + Windows Credential Manager; partial/mismatch states block login and require audited repair/re-anchor | `store/audit_anchor.rs`, `AuditAnchor.tsx` |
 | Local logs / diagnostics | **Yes** — protected rolling log, panic hook, redacted JSON bundle | `core/logging.rs`, `export_diagnostics` |
 | Deterministic scoring, evidence, policy outcome | **Yes** | `core/hiring.rs`, `Hire` |
+| AI-assisted interview (guide → transcript → scorecard → aggregate → confirmed debrief) | **Yes** — model drafts questions/quotes/summary only; named humans rate 1–5; aggregation is deterministic; AI needs separate `interview_ai_processing` consent; agent read tools are consent-filtered and scorecard kinds are explicitly forbidden | `core/interview.rs`, `interview_services.rs`, `tests/e2e_interview.rs`, `InterviewSection.tsx` |
+| Payroll maker–checker + supersede | **Yes** — `computed_by` stamped at compute; self-approval refused while a second active operator exists (flagged otherwise); `supersede_payroll` (reauth + reason) frees the period and reverses posted loan repayments | migration `18`, `approve_payroll`, `supersede_payroll`, Pay UI |
+| Operator RBAC (hr_admin / payroll_preparer / payroll_approver / read_only_auditor) | **Yes** — legacy `hr_operator` keeps full access; auditors fail closed on every mutation; payroll prepare/approve seats are separated; role changes are admin + re-auth + audited | migration `19`, `require_role`, `e2e_rbac` |
+| Dialog-approved export/restore paths | **Yes** — exports/backups/restore consume single-use paths registered by native file dialogs; renderer-supplied paths are refused | `approved_paths`, `pick_open_file` |
+| Renderer error redaction + diagnostics PII contract | **Yes** — store/SQL detail goes to the local log only; diagnostics reference the log file instead of embedding a raw tail | `CommandError`, `export_diagnostics` |
+| CSV import bounds | **Yes** — 10 MB / 50k-row caps; invalid dependents/JKK numerics are hard errors, never silent zeroes | `check_csv_bounds` |
+| Retention bulk purge separation of duties | **Yes** — bulk purge refuses to self-approve while a second operator exists; per-subject erasure lifecycle remains the multi-operator path; inline VACUUM removed | `purge_retention_due` |
+| Streaming audit verification + backup manifest ordering | **Yes** — chain verified row-by-row; backup hashes taken after checkpoint/open; restore enforces 2 GiB member caps | `verify_audit`, `backup_set::create` |
+| Pre-migration snapshots + atomic password change | **Yes** — existing DBs are snapshotted to `backups/pre-migration-v{n}-{ts}.db` (refusing to migrate on snapshot failure); password change + receipt commit in one transaction | `migrate_to`, `update_operator_password` |
+| Security settings via audited re-auth services | **Yes** — idle-lock and Ask-retention changes require fresh re-auth and audit; renderer preference writes cannot move them | `set_idle_lock_minutes`, `set_ask_retention_days` |
+| RBAC mutation chokepoints | **Yes** — `transact_audit`/`append_audit`/active/reauth gates refuse read-only auditors on every write; payroll-seat and compliance-seat gates on their lanes | `require_mutation_role`, `require_role` |
+| Payroll fail-closed edges | **Yes** — empty PPh21 brackets error instead of zero; unusable TER table raises blocking anomaly; PTKP vocabulary validated at write | `compute_pph21`, `Employee::validate` |
+| Audited sensitive reads | **Yes** — compensation views and payroll previews append receipts; notification sync moved to the scheduler (reads never write) | `compensation_for`, `payroll_preview` |
+| Supply-chain CI | **Yes** — `cargo audit` (RustSec) + `npm audit --omit=dev --audit-level=high` for desktop UI and landing on every push/PR; releases publish `SHA256SUMS.txt` beside signed artifacts | `ci.yml` supply-chain job, `release-desktop.yml` |
+| Audit anchor throttling | **Yes** — anchor writes refresh at most every 100 entries / 60s (`force_refresh_audit_anchor` for login/repair); keyword extraction uses word-boundary matching (no `led` in `handled` false positives) | `refresh_audit_anchor`, `KeywordExtractor` |
+| Server-side pagination (employees/candidates/applications/payroll summaries) | **Yes** — bounded `Page<T>` queries with totals; People/Hire/Pay fetch via 500-row pages; legacy full-list APIs remain for internal callers | `*_paged`, `list_*_page`, `paged.ts` |
+| Corporate-scale benchmarks | **Yes** — always-on 2,000-employee pagination/preview/search smoke (~3s debug); ignored release benchmark computes 10,000 payroll lines in ~0.16s (budget 10s) | `directory_pagination_and_preview_scale_to_thousands`, `payroll_10000_lines_under_ten_seconds` |
 | Offline extraction TXT/PDF/DOCX | **Yes** | `agents/documents_text.rs` |
 | Encrypted CV extraction on the packaged path | **Yes** — uploaded bytes are decrypted before parsing; PDF and TXT covered by an encrypted-DB e2e | `tests/e2e_encrypted_documents.rs`, `extract_and_evaluate` |
 | Provider extraction + recorded replay | **Yes**; the model returns only verbatim evidence, deterministic code scores it | `agents/provider.rs`, `hiring_services.rs` |
@@ -92,14 +109,14 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
 | Frontend bundle | **315.17 kB / 95.94 kB gzip** initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB | `npm run build` |
-| Ask with citations | **Yes** — full-LLM agent (`agent_act`): the model drives read tools (max 4 turns), then answers or returns an action proposal; deterministic code only reads, validates, and executes via existing gated commands after operator Confirm. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the `useAgent` hook with the Ask page; CV scoring stays deterministic | `agent_loop.rs`, `agent_helpers.rs`, `Ask.tsx`, `AskBubble.tsx`, `useAgent.ts`, `ProposalCard.tsx` |
+| Ask with citations | **Yes** — full-LLM agent (`agent_act`): the model drives **47 read tools** (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the **52-kind catalogue**; deterministic code reads, validates, and — on Confirm — **re-validates and executes server-side** (`agent_execute_proposal`, canonical payload rebuild, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the `useAgent` hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, `mark_message_sent`, provider/operator/credential changes, restore/key flows | `agent_loop.rs`, `agent_helpers.rs`, `Ask.tsx`, `AskBubble.tsx`, `useAgent.ts`, `ProposalCard.tsx`, `tests/e2e_agent_loop.rs` |
 | Big-company UI pass (2026-12-06) | **Yes** — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; `window.prompt` eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (`E_EXIT_VIA_OFFBOARDING`), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (`E_SELF_APPROVAL`), single-operator self-sign-off is flagged in the audit payload | `components/ui.tsx`, `EmployeePicker.tsx`, `DocumentsVault.tsx`, screens above, `crates/hragents-ipc/src/lib.rs` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
 | i18n / dark theme | **Yes** — 1,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
-| Provider settings UI | **Yes** — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + session + audit gate (no password field) | `Settings.tsx`, `provider.rs`, `agent_helpers.rs` |
+| Provider settings UI | **Yes** — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + fresh-password reauth gate + audit (confirm-password field may stay blank within minutes of sign-in) | `Settings.tsx`, `provider.rs`, `agent_helpers.rs` |
 | Retention purge / employee anonymization | **Yes** — candidate purge and employee archive+anonymize use transactions and queued blob deletion; holds, unresolved payroll, typed confirmation, and residual-PII disclosure gate the employee path | `employee_retention.rs`, `archive_crypto.rs`, Compliance |
 | Audit write + domain write in one transaction | **Yes for domain writes** — offboarding, offer decline/expiry, ask-provider history, retention seed/purge, and employee archive/anonymize now join the existing transactional receipts; filesystem export receipts follow the completed export | `Store::transact`, `StoreTx`, `pending_effects` |
 | Velocity: command async/spawn_blocking | **Yes** — long operations run off the UI thread; search uses a read-only SQLCipher connection; payroll export has progress/cancel. Writes stay single-writer by design | `apps/desktop`, `Store::open_read_only` |
@@ -136,6 +153,13 @@ Known residual gaps:
   payment; the operator must decide how an under/over-withholding is settled.
 - Provider scoring is a transparent evidence-count policy, not a semantic
   judgment; it must not be marketed as a model score.
+- Agent proposals execute server-side with canonical re-validation, but
+  identical `record_checkin`/`create_job` confirmations remain replayable at
+  the service level (the card's confirming-state guard prevents accidental
+  doubles; attendance merges per-day min/max so counts are unaffected).
+  Payroll compute and diff-based employee edits are deliberately not agent
+  proposals: per-employee money decisions stay in the local Pay/People
+  editors, and sensitive employee fields never transit the provider.
 - The static UI, known status labels, mapped error codes, reminders, and
   briefings are localized in English and Bahasa Indonesia. Unknown server text,
   record data, and provider output remain as entered/English. `i18n:export`
@@ -481,6 +505,105 @@ also found a real defect on the live build: the employee picker called
 registered as a Tauri command, so searches silently returned nothing;
 `8f43cd7` registers it and a scripted audit now confirms all 215 commands
 invoked by the UI are present in the handler.
+
+## 6e. Agent production pass (2026-12-06)
+
+Three read-only audits (agent loop safety, HR-task coverage, test coverage)
+drove this pass. The agent surface went from 14 read tools + 7 proposals
+executed by renderer-side field mapping to **47 read tools + 52 proposal
+kinds executed server-side**, with the live loop actually under test:
+
+- **Server-side Confirm execution.** New `agent_execute_proposal` command:
+  the backend re-validates and canonically rebuilds the payload, refuses
+  stale/invalid proposals (`E_AGENT_PROPOSAL`) before any write, demands a
+  fresh password for the 8 reauth kinds (reject, queue message, approve
+  offer, close loan, finish offboarding, resolve anomaly, THR policies —
+  collected locally in `ProposalCard`, never through the model), and records
+  an `agent.proposal_executed` provenance audit row (kind + payload SHA-256)
+  bound to the underlying command's own receipt. The renderer no longer maps
+  proposal fields to commands.
+- **Consent enforced on agent paths.** `advance_application` now refuses
+  consent-withdrawn candidates at the service layer (Hire surface included);
+  agent read tools filter to granted-consent candidates (`applications`,
+  `rank`, `messages`) and `candidate_detail`/`feedback_for` refuse otherwise.
+- **Loop correctness.** Turn budget fixed (budget instruction now precedes
+  the final model call instead of being appended to a dead turn); final
+  replies capped at 8,000 chars; replay env fixtures compiled out of release
+  builds and canonicalised through the validator in debug; proposal turns
+  persist kind+payload hash in the `ask.provider_used` audit. Provider calls
+  now time out inside the client (60s per call via `tokio::time::timeout`),
+  documents truncation is char-boundary safe, DOCX entry reads are bounded,
+  and attendance month windows use the real month end (the `+31 days` spill
+  corrupted findings at month boundaries).
+- **Separation of duties + provider swap.** `decide_leave` approvals by the
+  recorder are refused while a second active operator exists
+  (`E_SELF_APPROVAL`; single-operator flagged in audit, mirroring
+  `decide_approval`). `set_provider_config` (set and clear) now requires
+  fresh re-auth, with a confirm-password field in Settings that stays blank
+  right after sign-in.
+- **Coverage.** New read tools close the grounding gaps: `today_queue`,
+  `company_report`, `org_tree`, `candidate_detail`, `employee_detail`
+  (work fields only — never bank/NPWP/BPJS), `onboarding_status`, `contracts`,
+  `list_shifts`, `list_checkins`, `leave_calendar`, `schedule_proposals`,
+  `offers` (no salary amounts), `messages`, `document_search` (metadata
+  only), `document_requests`, `goals`, `review_cycles`/`review_assignments`
+  (no answer bodies), `offboarding_status`, `compliance_summary`,
+  `consent_status`, `rate_table_status`, `statutory_review_status`,
+  `audit_status`, `provider_status`, `list_operators`,
+  `payroll_preview_summary` (counts/codes only — no amounts),
+  `annual_summary` (aggregates only), `job_rubric`, `feedback_for`, `loans`,
+  `notifications_summary`. New proposals cover draft/reversible and gated
+  steps across hiring (messages draft→queue, offer draft→approve→letter→
+  send→onboard as separate proposals, schedule propose→confirm, feedback),
+  people (onboarding steps, contracts, shifts, check-in correction, leave
+  types/entitlements, job status), documents (request/attach/verify/reject,
+  hash verify), growth (cycles, assignments, goal progress, offboarding
+  steps), compliance create-side (erasure request, retention hold, breach
+  report, consent withdrawal), settings drafts (holiday, policy document),
+  and money-adjacent prep (loans, THR policy confirmations, one-at-a-time
+  anomaly resolution). Deliberately **not** proposals: payroll compute/
+  sign-off/export, erasure approve/execute, retention purge, employee
+  archive/anonymize, rate-table verification, statutory-review recording,
+  review-response submission, `mark_message_sent`, compensation reads/writes,
+  diff-based `update_employee` (sensitive fields stay on the People screen),
+  `save_job_rubric` (the agent drafts; the operator saves in Hire), and every
+  credential/key/path-bearing flow. Above-merit-floor rejection is refused at
+  validation (`override` missing) — the signed override flow on Hire remains
+  the only path.
+- **Evidence.** `tests/e2e_agent_loop.rs` (14 tests): scripted-handler loop
+  (tool→final grounding, tool-error recovery, budget exhaustion with calls
+  counted, canonical proposal + hash audit, key redaction, empty-final),
+  gates (lock/length/not-configured make zero model calls), all-47-tools
+  matrix, PII canaries absent from tool outputs and captured prompts,
+  consent gates, tamper resistance, leave separation of duties through the
+  agent path, and one full journey executing ~40 proposals end-to-end with
+  `audit_verify()` passing. UI: 10 new unit tests (`agent-ui.test.tsx` —
+  server-command dispatch, password collection/clearing, missing/done/card
+  states, leave-date rows, hook confirm), preview e2e (13/13 incl. the
+  provider+bubble agent journey through the new command), i18n verify
+  1,709 strings.
+
+Residual agent gaps, honestly: identical `record_checkin`/`create_job`
+confirmations remain replayable at the service level (the card's
+confirming-state guard prevents accidental doubles; attendance merges
+per-day min/max so counts are unaffected); there is no offline answer when
+no provider is configured (`E_PROVIDER_NOT_CONFIGURED` by design — the UI
+points at Settings); `compute_payroll` from the agent stays out because
+per-employee money decisions must be operator-entered locally in the Pay
+preview editor; and model-emitted free text in titles/summaries is
+operator-visible on the card but not sanitised beyond canonical payload
+rebuild — the Confirm click on server-resolved values remains the gate.
+
+## 6f. Window chrome pass (2026-12-06)
+
+The frameless window controls are now native-style: minimize/maximize/close
+are full-height (46px wide) buttons flush against the top-right window
+edges with no corner radius, hover fills, and a solid-red close hover
+(`--danger-solid` token); the whole band is the click target, not just the
+glyph. The topbar “audited” pill was removed — chain verification stays in
+Settings (audit anchor card + Verify chain). Assistant replies now render
+as markdown (`react-markdown`, raw HTML dropped, link clicks contained in
+the webview) instead of showing literal `**bold**` markers.
 
 ## 7. Next, in order
 

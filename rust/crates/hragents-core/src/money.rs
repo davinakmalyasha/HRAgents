@@ -164,11 +164,17 @@ impl Money {
     /// Multiply by `numerator / denominator`, rounding half away from zero.
     /// The intermediate is `i128`, so plausible payroll amounts never overflow.
     pub fn mul_ratio(self, numerator: i64, denominator: i64) -> MoneyResult<Self> {
+        self.mul_ratio_i128(i128::from(numerator), i128::from(denominator))
+    }
+
+    /// Like `mul_ratio` but the numerator is already `i128` (computed
+    /// products such as overtime weights must not be squeezed through i64).
+    pub fn mul_ratio_i128(self, numerator: i128, denominator: i128) -> MoneyResult<Self> {
         if denominator == 0 {
             return Err(MoneyError::DivisionByZero);
         }
-        let value = i128::from(self.0) * i128::from(numerator);
-        let den = i128::from(denominator);
+        let value = i128::from(self.0) * numerator;
+        let den = denominator;
         let rounded = if value >= 0 {
             (value + den / 2) / den
         } else {

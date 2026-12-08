@@ -7,7 +7,7 @@
 
 use hragents_core::Role;
 use hragents_core::approvals::{ApprovalRequest, ApprovalStatus, Priority};
-use hragents_core::audit::{AuditActor, AuditChain, AuditEntry, AuditVerification};
+use hragents_core::audit::{AuditActor, AuditEntry, AuditVerification};
 use hragents_core::auth::Operator;
 use hragents_core::calendar::PublicHoliday;
 use hragents_core::compensation::Compensation;
@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 19;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -490,6 +490,20 @@ impl StoreTx<'_> {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn save_interview_session(
+        &mut self,
+        session: &hragents_core::interview::InterviewSession,
+    ) -> StoreResult<()> {
+        save_interview_session_on(self.conn, session)
+    }
+
+    pub fn save_interview_scorecard(
+        &mut self,
+        scorecard: &hragents_core::interview::InterviewScorecard,
+    ) -> StoreResult<()> {
+        save_interview_scorecard_on(self.conn, scorecard)
     }
 
     pub fn list_approvals(&self, open_only: bool) -> StoreResult<Vec<ApprovalRequest>> {
@@ -1130,7 +1144,7 @@ impl Store {
             .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         self.conn.execute_batch(
             "PRAGMA foreign_keys = ON;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA busy_timeout = 5000;
              PRAGMA secure_delete = ON;
              PRAGMA temp_store = MEMORY;
@@ -1159,6 +1173,27 @@ impl Store {
         }
         if target <= version {
             return Ok(());
+        }
+        // Pre-migration snapshot: before any destructive step touches an
+        // existing database, keep a byte-exact copy beside it so a faulty
+        // migration can be rolled back by restoring the file. Fresh
+        // installs (version 0) and in-memory stores are exempt.
+        if version > 0
+            && self.path.as_os_str() != ":memory:"
+            && let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let backups = parent.join("backups");
+            let _ = std::fs::create_dir_all(&backups);
+            let snapshot = backups.join(format!(
+                "pre-migration-v{version}-{}.db",
+                UtcInstant::now().millis()
+            ));
+            if let Err(error) = self.backup_to(&snapshot) {
+                return Err(StoreError::Migration(format!(
+                    "pre-migration snapshot failed (refusing to migrate the only copy): {error}"
+                )));
+            }
         }
         if version == 0 {
             let tx = self
@@ -1753,6 +1788,158 @@ impl Store {
             tx.pragma_update(None, "user_version", 16)?;
             tx.commit()?;
         }
+        if version < 17 && target >= 17 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // AI-assisted interviews: session holds a frozen rubric snapshot
+            // plus guide/evidence/summary JSON blobs (same convention as
+            // evaluations.evidence_json); scorecards keep one row per
+            // operator version so a human amendment never overwrites the
+            // original rating. Transcripts live as encrypted candidate
+            // documents, so erasure removes them with the candidate.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS interview_sessions (
+                    id                     TEXT PRIMARY KEY,
+                    application_id         TEXT NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+                    schedule_proposal_id   TEXT,
+                    rubric_json            TEXT NOT NULL CHECK (json_valid(rubric_json)),
+                    status                 TEXT NOT NULL CHECK (status IN ('scheduled','in_progress','awaiting_ratings','submitted','debrief_confirmed')),
+                    transcript_document_id TEXT,
+                    transcript_sha256      TEXT,
+                    guide_json             TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(guide_json)),
+                    evidence_json          TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(evidence_json)),
+                    summary_ai             TEXT,
+                    summary_final          TEXT,
+                    summary_confirmed_by   TEXT,
+                    summary_confirmed_at   INTEGER,
+                    created_by             TEXT NOT NULL,
+                    created_at             INTEGER NOT NULL
+                 ) STRICT;
+                 CREATE INDEX IF NOT EXISTS interview_sessions_application_idx
+                     ON interview_sessions(application_id, created_at DESC);
+                 CREATE TABLE IF NOT EXISTS interview_scorecards (
+                    id                 TEXT PRIMARY KEY,
+                    session_id         TEXT NOT NULL REFERENCES interview_sessions(id) ON DELETE CASCADE,
+                    operator_id        TEXT NOT NULL,
+                    status             TEXT NOT NULL CHECK (status IN ('draft','submitted','superseded')),
+                    ratings_json       TEXT NOT NULL CHECK (json_valid(ratings_json)),
+                    version            INTEGER NOT NULL DEFAULT 1,
+                    created_at         INTEGER NOT NULL,
+                    submitted_at       INTEGER,
+                    UNIQUE (session_id, operator_id, version)
+                 ) STRICT;
+                 CREATE INDEX IF NOT EXISTS interview_scorecards_session_idx
+                     ON interview_scorecards(session_id, status);",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "17",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 17,
+                        "interview_sessions": true,
+                        "interview_scorecards": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (17, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 17)?;
+            tx.commit()?;
+        }
+        if version < 18 && target >= 18 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Maker–checker: record who computed each payroll run so the
+            // approver cannot be the same person when a second active
+            // operator exists. Nullable: runs computed before this version
+            // keep NULL and stay approvable (flagged in audit payloads).
+            if !column_exists(&tx, "payroll_runs", "computed_by")? {
+                tx.execute_batch("ALTER TABLE payroll_runs ADD COLUMN computed_by TEXT;")?;
+            }
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "18",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 18,
+                        "payroll_computed_by": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (18, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 18)?;
+            tx.commit()?;
+        }
+        if version < 19 && target >= 19 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // RBAC: widen the operator role CHECK so narrower roles can be
+            // issued. SQLite cannot alter a CHECK in place, so rebuild the
+            // table preserving every row. Existing operators keep
+            // 'hr_operator' (full access) — no account loses capability in
+            // the upgrade; narrowing is an explicit admin action afterwards.
+            tx.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 CREATE TABLE operator_v19 (
+                    id            TEXT PRIMARY KEY,
+                    username      TEXT NOT NULL UNIQUE,
+                    display_name  TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role          TEXT NOT NULL DEFAULT 'hr_operator'
+                                  CHECK (role IN ('hr_operator','hr_admin','payroll_preparer','payroll_approver','read_only_auditor')),
+                    active        INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+                    created_at    INTEGER NOT NULL
+                 ) STRICT;
+                 INSERT INTO operator_v19 (id, username, display_name, password_hash, role, active, created_at)
+                 SELECT id, username, display_name, password_hash, role, active, created_at FROM operator;
+                 DROP TABLE operator;
+                 ALTER TABLE operator_v19 RENAME TO operator;
+                 PRAGMA foreign_keys = ON;",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "19",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 19,
+                        "operator_roles_widened": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (19, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 19)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -1885,7 +2072,7 @@ impl Store {
                 username: row.1,
                 display_name: row.2,
                 password_hash: row.3,
-                role: Role::HrOperator,
+                role: Role::parse(&row.4).unwrap_or(Role::HrOperator),
                 active: row.5 != 0,
                 created_at: instant(row.6)?,
             })
@@ -1904,6 +2091,7 @@ impl Store {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
                 row.get::<_, i64>(5)?,
                 row.get::<_, i64>(6)?,
             ))
@@ -1916,9 +2104,9 @@ impl Store {
                 username: row.1,
                 display_name: row.2,
                 password_hash: row.3,
-                role: Role::HrOperator,
-                active: row.4 != 0,
-                created_at: instant(row.5)?,
+                role: Role::parse(&row.4).unwrap_or(Role::HrOperator),
+                active: row.5 != 0,
+                created_at: instant(row.6)?,
             });
         }
         Ok(operators)
@@ -2666,11 +2854,44 @@ impl Store {
     }
 
     pub fn verify_audit(&self) -> StoreResult<AuditVerification> {
-        let chain = AuditChain::from_entries(self.audit_entries()?)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        chain
-            .verify()
-            .map_err(|error| StoreError::Corrupt(error.to_string()))
+        // Streaming verification: walk the chain one row at a time so a
+        // multi-year audit log never has to fit in memory at once.
+        let mut statement = self.conn.prepare(
+            "SELECT seq, entry_id, created_at, actor_json, action, subject_type,
+                    subject_id, payload_json, prev_hash, entry_hash
+             FROM audit_log ORDER BY seq",
+        )?;
+        let mut previous: Option<AuditEntry> = None;
+        let mut entries: usize = 0;
+        let mut head_hash: Option<String> = None;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let entry = AuditEntry {
+                seq: row.get(0)?,
+                entry_id: parse_id(&row.get::<_, String>(1)?, "audit_entry")?,
+                created_at: instant(row.get(2)?)?,
+                actor: serde_json::from_str(&row.get::<_, String>(3)?).map_err(json_err)?,
+                action: row.get(4)?,
+                subject_type: row.get(5)?,
+                subject_id: row.get(6)?,
+                payload: serde_json::from_str(&row.get::<_, String>(7)?).map_err(json_err)?,
+                prev_hash: row.get(8)?,
+                entry_hash: row.get(9)?,
+            };
+            if entry.seq != entries as i64 {
+                return Err(StoreError::Corrupt(format!(
+                    "audit sequence gap at {} (expected {})",
+                    entry.seq, entries
+                )));
+            }
+            entry
+                .verify(previous.as_ref())
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+            head_hash = Some(entry.entry_hash.clone());
+            previous = Some(entry);
+            entries += 1;
+        }
+        Ok(AuditVerification { entries, head_hash })
     }
 
     pub fn audit_head(&self) -> StoreResult<Option<String>> {
@@ -2752,11 +2973,34 @@ impl Store {
     }
 
     pub fn list_employees(&self) -> StoreResult<Vec<Employee>> {
-        let mut statement = self
+        Ok(self.list_employees_paged(usize::MAX, 0)?.0)
+    }
+
+    /// Bounded page of employees (name order, matching `list_employees`).
+    /// `total` is the full matching count so callers can render pagination
+    /// without hydrating a 10k-headcount directory in one response.
+    pub fn list_employees_paged(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<(Vec<Employee>, usize)> {
+        let total: usize = self
             .conn
-            .prepare("SELECT id, employee_no, full_name, preferred_name, email, phone, job_title, org_unit, manager_id, status, hire_date, end_date, birth_date, ptkp_status, dependents, jkk_risk_class, npwp, bank_name, bank_account, bpjs_kesehatan_no, bpjs_ketenagakerjaan_no, created_at, updated_at, version FROM employees ORDER BY full_name")?;
-        let rows = statement.query_map([], employee_row)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            .query_row("SELECT COUNT(*) FROM employees", [], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .max(0) as usize;
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_no, full_name, preferred_name, email, phone, job_title, org_unit, manager_id, status, hire_date, end_date, birth_date, ptkp_status, dependents, jkk_risk_class, npwp, bank_name, bank_account, bpjs_kesehatan_no, bpjs_ketenagakerjaan_no, created_at, updated_at, version FROM employees ORDER BY full_name LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = statement.query_map(
+            params![
+                limit.min(i64::MAX as usize) as i64,
+                offset.min(i64::MAX as usize) as i64
+            ],
+            employee_row,
+        )?;
+        Ok((rows.collect::<Result<Vec<_>, _>>()?, total))
     }
 
     pub fn search_employees(&self, query: &str, limit: usize) -> StoreResult<Vec<Employee>> {
@@ -3633,23 +3877,44 @@ impl Store {
     }
 
     pub fn list_candidates(&self) -> StoreResult<Vec<Candidate>> {
+        Ok(self.list_candidates_paged(usize::MAX, 0)?.0)
+    }
+
+    /// Bounded page of candidates (newest first) with the full count.
+    pub fn list_candidates_paged(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<(Vec<Candidate>, usize)> {
+        let total: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM candidates", [], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .max(0) as usize;
         let mut statement = self.conn.prepare(
             "SELECT id, full_name, email, phone, source, headline, location, consent, created_at
-             FROM candidates ORDER BY created_at DESC",
+             FROM candidates ORDER BY created_at DESC LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, i64>(8)?,
-            ))
-        })?;
+        let rows = statement.query_map(
+            params![
+                limit.min(i64::MAX as usize) as i64,
+                offset.min(i64::MAX as usize) as i64
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            },
+        )?;
         let mut candidates = Vec::new();
         for row in rows {
             let row = row?;
@@ -3666,7 +3931,7 @@ impl Store {
                 created_at: instant(row.8)?,
             });
         }
-        Ok(candidates)
+        Ok((candidates, total))
     }
 
     pub fn search_documents(
@@ -3748,14 +4013,44 @@ impl Store {
     }
 
     pub fn list_applications(&self, job_id: Option<JobId>) -> StoreResult<Vec<Application>> {
+        Ok(self.list_applications_paged(job_id, usize::MAX, 0)?.0)
+    }
+
+    /// Bounded page of applications (priority order preserved) with count.
+    pub fn list_applications_paged(
+        &self,
+        job_id: Option<JobId>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<(Vec<Application>, usize)> {
+        let total: usize = match job_id {
+            Some(job_id) => self.conn.query_row(
+                "SELECT COUNT(*) FROM applications WHERE job_id = ?1",
+                params![job_id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )?,
+            None => self
+                .conn
+                .query_row("SELECT COUNT(*) FROM applications", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+        }
+        .max(0) as usize;
         let mut applications = Vec::new();
         match job_id {
             Some(job_id) => {
                 let mut statement = self.conn.prepare(
                     "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by
-                     FROM applications WHERE job_id = ?1 ORDER BY priority DESC, created_at",
+                     FROM applications WHERE job_id = ?1 ORDER BY priority DESC, created_at LIMIT ?2 OFFSET ?3",
                 )?;
-                let rows = statement.query_map(params![job_id.to_string()], application_row)?;
+                let rows = statement.query_map(
+                    params![
+                        job_id.to_string(),
+                        limit.min(i64::MAX as usize) as i64,
+                        offset.min(i64::MAX as usize) as i64
+                    ],
+                    application_row,
+                )?;
                 for row in rows {
                     applications.push(row?);
                 }
@@ -3763,15 +4058,21 @@ impl Store {
             None => {
                 let mut statement = self.conn.prepare(
                     "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by
-                     FROM applications ORDER BY priority DESC, created_at",
+                     FROM applications ORDER BY priority DESC, created_at LIMIT ?1 OFFSET ?2",
                 )?;
-                let rows = statement.query_map([], application_row)?;
+                let rows = statement.query_map(
+                    params![
+                        limit.min(i64::MAX as usize) as i64,
+                        offset.min(i64::MAX as usize) as i64
+                    ],
+                    application_row,
+                )?;
                 for row in rows {
                     applications.push(row?);
                 }
             }
         }
-        Ok(applications)
+        Ok((applications, total))
     }
 
     pub fn save_evaluation(&mut self, evaluation: &Evaluation) -> StoreResult<()> {
@@ -4247,7 +4548,7 @@ impl Store {
             .query_row(
                 "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
                         created_at, computed_at, approved_at, approved_by, supersede_reason,
-                        operator_inputs_json
+                        operator_inputs_json, computed_by
                  FROM payroll_runs WHERE id = ?1",
                 params![id.to_string()],
                 payroll_run_row,
@@ -4264,7 +4565,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
                     created_at, computed_at, approved_at, approved_by, supersede_reason,
-                    operator_inputs_json
+                    operator_inputs_json, computed_by
              FROM payroll_runs ORDER BY period DESC, created_at DESC",
         )?;
         let rows = statement.query_map([], payroll_run_row)?;
@@ -4279,13 +4580,34 @@ impl Store {
     /// years of runs × hundreds of employees should never need every line to
     /// render a picker; the detail is fetched for the selected run alone.
     pub fn list_payroll_run_summaries(&self) -> StoreResult<Vec<PayrollRunSummary>> {
+        Ok(self.list_payroll_run_summaries_paged(usize::MAX, 0)?.0)
+    }
+
+    /// Bounded page of run summaries (newest period first) with count.
+    pub fn list_payroll_run_summaries_paged(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<(Vec<PayrollRunSummary>, usize)> {
+        let total: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM payroll_runs", [], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .max(0) as usize;
         let mut statement = self.conn.prepare(
             "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
                     created_at, computed_at, approved_at, approved_by, supersede_reason,
-                    operator_inputs_json
-             FROM payroll_runs ORDER BY period DESC, created_at DESC",
+                    operator_inputs_json, computed_by
+             FROM payroll_runs ORDER BY period DESC, created_at DESC LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = statement.query_map([], payroll_run_row)?;
+        let rows = statement.query_map(
+            params![
+                limit.min(i64::MAX as usize) as i64,
+                offset.min(i64::MAX as usize) as i64
+            ],
+            payroll_run_row,
+        )?;
         let mut runs = Vec::new();
         for row in rows {
             let header = row?;
@@ -4300,10 +4622,11 @@ impl Store {
                 computed_at: header.computed_at,
                 approved_at: header.approved_at,
                 approved_by: header.approved_by,
+                computed_by: header.computed_by,
                 supersede_reason: header.supersede_reason,
             });
         }
-        Ok(runs)
+        Ok((runs, total))
     }
 
     fn hydrate_run(&self, header: RunHeader) -> StoreResult<PayrollRun> {
@@ -4332,6 +4655,7 @@ impl Store {
             computed_at: header.computed_at,
             approved_at: header.approved_at,
             approved_by: header.approved_by,
+            computed_by: header.computed_by,
             supersede_reason: header.supersede_reason,
         })
     }
@@ -4352,6 +4676,31 @@ impl Store {
         save_consent_on(&self.conn, consent)
     }
 
+    /// Latest consent record for one purpose. Purpose matters: recruitment
+    /// consent must never be read as consent to AI interview processing.
+    pub fn consent_for_purpose(
+        &self,
+        subject_kind: SubjectType,
+        subject_id: &str,
+        purpose: ConsentPurpose,
+    ) -> StoreResult<Option<ConsentRecord>> {
+        self.conn
+            .query_row(
+                "SELECT id, subject_type, subject_id, purpose, state, source, granted_at,
+                        withdrawn_at, expires_on, note
+                 FROM consents WHERE subject_type=?1 AND subject_id=?2 AND purpose=?3
+                 ORDER BY COALESCE(granted_at, 0) DESC LIMIT 1",
+                params![
+                    subject_type(subject_kind),
+                    subject_id,
+                    consent_purpose(purpose)
+                ],
+                consent_record_from_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
     pub fn consent_for(
         &self,
         subject_kind: SubjectType,
@@ -4364,24 +4713,7 @@ impl Store {
                  FROM consents WHERE subject_type=?1 AND subject_id=?2
                  ORDER BY COALESCE(granted_at, 0) DESC LIMIT 1",
                 params![subject_type(subject_kind), subject_id],
-                |row| {
-                    Ok(ConsentRecord {
-                        id: parse_id(&row.get::<_, String>(0)?, "consent")?,
-                        subject_type: parse_subject_type(&row.get::<_, String>(1)?)?,
-                        subject_id: row.get(2)?,
-                        purpose: parse_consent_purpose(&row.get::<_, String>(3)?)?,
-                        state: parse_consent_state(&row.get::<_, String>(4)?)?,
-                        source: row.get(5)?,
-                        granted_at: row.get::<_, Option<i64>>(6)?.map(instant).transpose()?,
-                        withdrawn_at: row.get::<_, Option<i64>>(7)?.map(instant).transpose()?,
-                        expires_on: row
-                            .get::<_, Option<String>>(8)?
-                            .as_deref()
-                            .map(parse_date)
-                            .transpose()?,
-                        note: row.get(9)?,
-                    })
-                },
+                consent_record_from_row,
             )
             .optional()
             .map_err(StoreError::from)
@@ -4789,6 +5121,41 @@ impl Store {
             }
         }
         Ok(proposals)
+    }
+
+    pub fn save_interview_session(
+        &mut self,
+        session: &hragents_core::interview::InterviewSession,
+    ) -> StoreResult<()> {
+        save_interview_session_on(&self.conn, session)
+    }
+
+    pub fn interview_session(
+        &self,
+        id: hragents_core::ids::InterviewSessionId,
+    ) -> StoreResult<Option<hragents_core::interview::InterviewSession>> {
+        interview_session_on(&self.conn, id)
+    }
+
+    pub fn list_interview_sessions(
+        &self,
+        application_id: ApplicationId,
+    ) -> StoreResult<Vec<hragents_core::interview::InterviewSession>> {
+        list_interview_sessions_on(&self.conn, application_id)
+    }
+
+    pub fn save_interview_scorecard(
+        &mut self,
+        scorecard: &hragents_core::interview::InterviewScorecard,
+    ) -> StoreResult<()> {
+        save_interview_scorecard_on(&self.conn, scorecard)
+    }
+
+    pub fn list_interview_scorecards(
+        &self,
+        session_id: hragents_core::ids::InterviewSessionId,
+    ) -> StoreResult<Vec<hragents_core::interview::InterviewScorecard>> {
+        list_interview_scorecards_on(&self.conn, session_id)
     }
 
     pub fn save_offer(&mut self, offer: &hragents_core::hiring_comms::Offer) -> StoreResult<()> {
@@ -5832,6 +6199,7 @@ pub struct PayrollRunSummary {
     pub computed_at: Option<UtcInstant>,
     pub approved_at: Option<UtcInstant>,
     pub approved_by: Option<OperatorId>,
+    pub computed_by: Option<OperatorId>,
     pub supersede_reason: Option<String>,
 }
 
@@ -5848,6 +6216,7 @@ struct PayrollRunHeader {
     computed_at: Option<UtcInstant>,
     approved_at: Option<UtcInstant>,
     approved_by: Option<OperatorId>,
+    computed_by: Option<OperatorId>,
     supersede_reason: Option<String>,
     operator_inputs: Vec<hragents_core::payroll::PayrollOperatorInput>,
 }
@@ -5899,6 +6268,10 @@ fn payroll_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunHeader> {
         )?,
         supersede_reason: row.get(11)?,
         operator_inputs: serde_json::from_str(&row.get::<_, String>(12)?).map_err(json_err)?,
+        computed_by: optional_id::<OperatorId>(
+            row.get::<_, Option<String>>(13)?.as_deref(),
+            "operator",
+        )?,
     })
 }
 
@@ -6145,7 +6518,8 @@ enum_mapping!(consent_state, parse_consent_state, ConsentState,
 enum_mapping!(consent_purpose, parse_consent_purpose, ConsentPurpose,
     ConsentPurpose::Recruitment => "recruitment", ConsentPurpose::Employment => "employment",
     ConsentPurpose::Payroll => "payroll", ConsentPurpose::BackgroundCheck => "background_check",
-    ConsentPurpose::Marketing => "marketing");
+    ConsentPurpose::Marketing => "marketing",
+    ConsentPurpose::InterviewAiProcessing => "interview_ai_processing");
 enum_mapping!(subject_type, parse_subject_type, SubjectType,
     SubjectType::Candidate => "candidate", SubjectType::Employee => "employee");
 enum_mapping!(employment_status, parse_employment_status, EmploymentStatus,
@@ -6472,13 +6846,14 @@ fn save_payroll_run_on(conn: &Connection, run: &PayrollRun) -> StoreResult<()> {
         "INSERT INTO payroll_runs
          (id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
           created_at, computed_at, approved_at, approved_by, supersede_reason,
-          operator_inputs_json)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+          operator_inputs_json, computed_by)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status, anomalies_json=excluded.anomalies_json,
             totals_json=excluded.totals_json, rate_table_ids_json=excluded.rate_table_ids_json,
             computed_at=excluded.computed_at, approved_at=excluded.approved_at,
             approved_by=excluded.approved_by, supersede_reason=excluded.supersede_reason,
-            operator_inputs_json=excluded.operator_inputs_json",
+            operator_inputs_json=excluded.operator_inputs_json,
+            computed_by=COALESCE(excluded.computed_by, payroll_runs.computed_by)",
         params![
             run.id.to_string(),
             payroll_kind(run.kind),
@@ -6493,6 +6868,7 @@ fn save_payroll_run_on(conn: &Connection, run: &PayrollRun) -> StoreResult<()> {
             run.approved_by.map(|id| id.to_string()),
             run.supersede_reason,
             serde_json::to_string(&run.operator_inputs)?,
+            run.computed_by.map(|id| id.to_string()),
         ],
     )?;
     conn.execute(
@@ -6588,6 +6964,209 @@ fn list_approvals_on(conn: &Connection, open_only: bool) -> StoreResult<Vec<Appr
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+fn consent_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConsentRecord> {
+    Ok(ConsentRecord {
+        id: parse_id(&row.get::<_, String>(0)?, "consent")?,
+        subject_type: parse_subject_type(&row.get::<_, String>(1)?)?,
+        subject_id: row.get(2)?,
+        purpose: parse_consent_purpose(&row.get::<_, String>(3)?)?,
+        state: parse_consent_state(&row.get::<_, String>(4)?)?,
+        source: row.get(5)?,
+        granted_at: row.get::<_, Option<i64>>(6)?.map(instant).transpose()?,
+        withdrawn_at: row.get::<_, Option<i64>>(7)?.map(instant).transpose()?,
+        expires_on: row
+            .get::<_, Option<String>>(8)?
+            .as_deref()
+            .map(parse_date)
+            .transpose()?,
+        note: row.get(9)?,
+    })
+}
+
+fn save_interview_session_on(
+    conn: &Connection,
+    session: &hragents_core::interview::InterviewSession,
+) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO interview_sessions
+         (id, application_id, schedule_proposal_id, rubric_json, status,
+          transcript_document_id, transcript_sha256, guide_json, evidence_json,
+          summary_ai, summary_final, summary_confirmed_by, summary_confirmed_at,
+          created_by, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+         ON CONFLICT(id) DO UPDATE SET application_id=excluded.application_id,
+            schedule_proposal_id=excluded.schedule_proposal_id,
+            rubric_json=excluded.rubric_json, status=excluded.status,
+            transcript_document_id=excluded.transcript_document_id,
+            transcript_sha256=excluded.transcript_sha256,
+            guide_json=excluded.guide_json, evidence_json=excluded.evidence_json,
+            summary_ai=excluded.summary_ai, summary_final=excluded.summary_final,
+            summary_confirmed_by=excluded.summary_confirmed_by,
+            summary_confirmed_at=excluded.summary_confirmed_at",
+        params![
+            session.id.to_string(),
+            session.application_id.to_string(),
+            session.schedule_proposal_id.map(|id| id.to_string()),
+            session.rubric_json,
+            session.status.as_str(),
+            session.transcript_document_id.map(|id| id.to_string()),
+            session.transcript_sha256,
+            session.guide_json,
+            session.evidence_json,
+            session.summary_ai,
+            session.summary_final,
+            session.summary_confirmed_by.map(|id| id.to_string()),
+            session.summary_confirmed_at.map(|instant| instant.millis()),
+            session.created_by.to_string(),
+            session.created_at.millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn interview_session_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<hragents_core::interview::InterviewSession> {
+    use hragents_core::interview::{InterviewSession, InterviewStatus};
+    let status = match row.get::<_, String>(4)?.as_str() {
+        "in_progress" => InterviewStatus::InProgress,
+        "awaiting_ratings" => InterviewStatus::AwaitingRatings,
+        "submitted" => InterviewStatus::Submitted,
+        "debrief_confirmed" => InterviewStatus::DebriefConfirmed,
+        _ => InterviewStatus::Scheduled,
+    };
+    Ok(InterviewSession {
+        id: parse_id(&row.get::<_, String>(0)?, "interview_session")?,
+        application_id: parse_id(&row.get::<_, String>(1)?, "application")?,
+        schedule_proposal_id: row
+            .get::<_, Option<String>>(2)?
+            .as_deref()
+            .map(|id| parse_id(id, "schedule"))
+            .transpose()?,
+        rubric_json: row.get(3)?,
+        status,
+        transcript_document_id: row
+            .get::<_, Option<String>>(5)?
+            .as_deref()
+            .map(|id| parse_id(id, "document"))
+            .transpose()?,
+        transcript_sha256: row.get(6)?,
+        guide_json: row.get(7)?,
+        evidence_json: row.get(8)?,
+        summary_ai: row.get(9)?,
+        summary_final: row.get(10)?,
+        summary_confirmed_by: row
+            .get::<_, Option<String>>(11)?
+            .as_deref()
+            .map(|id| parse_id(id, "operator"))
+            .transpose()?,
+        summary_confirmed_at: row.get::<_, Option<i64>>(12)?.map(instant).transpose()?,
+        created_by: parse_id(&row.get::<_, String>(13)?, "operator")?,
+        created_at: instant(row.get(14)?)?,
+    })
+}
+
+const INTERVIEW_SESSION_COLUMNS: &str = "id, application_id, schedule_proposal_id, rubric_json,
+    status, transcript_document_id, transcript_sha256, guide_json, evidence_json,
+    summary_ai, summary_final, summary_confirmed_by, summary_confirmed_at,
+    created_by, created_at";
+
+fn interview_session_on(
+    conn: &Connection,
+    id: hragents_core::ids::InterviewSessionId,
+) -> StoreResult<Option<hragents_core::interview::InterviewSession>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {INTERVIEW_SESSION_COLUMNS} FROM interview_sessions WHERE id = ?1"),
+            params![id.to_string()],
+            interview_session_from_row,
+        )
+        .optional()?)
+}
+
+fn list_interview_sessions_on(
+    conn: &Connection,
+    application_id: ApplicationId,
+) -> StoreResult<Vec<hragents_core::interview::InterviewSession>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {INTERVIEW_SESSION_COLUMNS} FROM interview_sessions
+         WHERE application_id = ?1 ORDER BY created_at DESC"
+    ))?;
+    let rows = statement.query_map(
+        params![application_id.to_string()],
+        interview_session_from_row,
+    )?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn save_interview_scorecard_on(
+    conn: &Connection,
+    scorecard: &hragents_core::interview::InterviewScorecard,
+) -> StoreResult<()> {
+    use hragents_core::interview::ScorecardStatus;
+    // Version is derived deterministically: one more than the highest
+    // existing version for this (session, operator). Amendments therefore
+    // always append a new row; the caller supersedes the prior submitted
+    // row in the same transaction.
+    let version: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) + 1 FROM interview_scorecards
+         WHERE session_id = ?1 AND operator_id = ?2",
+        params![
+            scorecard.session_id.to_string(),
+            scorecard.operator_id.to_string()
+        ],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO interview_scorecards
+         (id, session_id, operator_id, status, ratings_json, version, created_at, submitted_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            scorecard.id.to_string(),
+            scorecard.session_id.to_string(),
+            scorecard.operator_id.to_string(),
+            match scorecard.status {
+                ScorecardStatus::Draft => "draft",
+                ScorecardStatus::Submitted => "submitted",
+                ScorecardStatus::Superseded => "superseded",
+            },
+            serde_json::to_string(&scorecard.ratings)?,
+            version,
+            scorecard.created_at.millis(),
+            scorecard.submitted_at.map(|instant| instant.millis()),
+        ],
+    )?;
+    Ok(())
+}
+
+fn list_interview_scorecards_on(
+    conn: &Connection,
+    session_id: hragents_core::ids::InterviewSessionId,
+) -> StoreResult<Vec<hragents_core::interview::InterviewScorecard>> {
+    use hragents_core::interview::{InterviewScorecard, ScorecardStatus};
+    let mut statement = conn.prepare(
+        "SELECT id, session_id, operator_id, status, ratings_json, created_at, submitted_at
+         FROM interview_scorecards WHERE session_id = ?1 ORDER BY created_at DESC",
+    )?;
+    let rows = statement.query_map(params![session_id.to_string()], |row| {
+        let status = match row.get::<_, String>(3)?.as_str() {
+            "submitted" => ScorecardStatus::Submitted,
+            "superseded" => ScorecardStatus::Superseded,
+            _ => ScorecardStatus::Draft,
+        };
+        Ok(InterviewScorecard {
+            id: parse_id(&row.get::<_, String>(0)?, "interview_scorecard")?,
+            session_id: parse_id(&row.get::<_, String>(1)?, "interview_session")?,
+            operator_id: parse_id(&row.get::<_, String>(2)?, "operator")?,
+            status,
+            ratings: serde_json::from_str(&row.get::<_, String>(4)?).map_err(json_err)?,
+            created_at: instant(row.get(5)?)?,
+            submitted_at: row.get::<_, Option<i64>>(6)?.map(instant).transpose()?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 fn execute_erasure_on(
     conn: &Connection,
     request: &mut hragents_core::compliance::ErasureRequest,
@@ -6625,6 +7204,25 @@ fn execute_erasure_on(
             conn.execute(
                 "DELETE FROM feedback_reports WHERE application_id IN
                  (SELECT id FROM applications WHERE candidate_id = ?1)",
+                params![request.subject_id],
+            )?;
+            // Interview sessions/scorecards (incl. transcripts' metadata)
+            // are deleted explicitly before applications so nothing about
+            // the interview survives erasure; the encrypted transcript
+            // blob goes with candidate_documents above.
+            conn.execute(
+                "DELETE FROM interview_scorecards WHERE session_id IN
+                 (SELECT id FROM interview_sessions WHERE application_id IN
+                  (SELECT id FROM applications WHERE candidate_id = ?1))",
+                params![request.subject_id],
+            )?;
+            conn.execute(
+                "DELETE FROM interview_sessions WHERE application_id IN
+                 (SELECT id FROM applications WHERE candidate_id = ?1)",
+                params![request.subject_id],
+            )?;
+            conn.execute(
+                "DELETE FROM consents WHERE subject_type = 'candidate' AND subject_id = ?1",
                 params![request.subject_id],
             )?;
             conn.execute(
@@ -7489,7 +8087,7 @@ mod tests {
     #[test]
     fn schema_migrates_and_reports_version() {
         let store = store();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.query_count("employees").unwrap(), 0);
     }
@@ -7529,7 +8127,7 @@ mod tests {
     fn v15_upgrade_creates_review_and_archive_tables() {
         let mut store = store_at_version(15);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         let table_count: i64 = store
             .conn
             .query_row(
@@ -7658,7 +8256,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         let public_holidays: i64 = store
             .conn
             .query_row(
@@ -7720,7 +8318,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 5);
+        assert_eq!(store.verify_audit().unwrap().entries, 8);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -7788,7 +8386,7 @@ mod tests {
         let mut store = store_at_version(14);
         assert_eq!(store.schema_version().unwrap(), 14);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         let columns = |table: &str| {
             store
                 .conn
@@ -7830,9 +8428,9 @@ mod tests {
     #[test]
     fn v14_is_idempotent_on_a_fresh_database() {
         let mut store = store();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         let repairs = store
             .audit_entries()
             .unwrap()
@@ -7908,13 +8506,13 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
         assert_eq!(store.schema_version().unwrap(), 1);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         let evolved: Vec<String> = store
             .conn
             .prepare("PRAGMA table_info(import_runs)")

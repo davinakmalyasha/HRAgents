@@ -23,6 +23,11 @@ import type {
   Contract,
   FeedbackReport,
   InterviewSlot,
+  InterviewQuestion,
+  InterviewScorecard,
+  InterviewSession,
+  InterviewView,
+  ScorecardRating,
   MessageChannel,
   MessageKind,
   OffboardingPlan,
@@ -95,6 +100,9 @@ interface MockState {
   offboarding: Record<string, OffboardingPlan>;
   documentRequests: DocumentRequest[];
   schedules: ScheduleProposal[];
+  interviews: InterviewSession[];
+  interviewScorecards: InterviewScorecard[];
+  interviewTranscripts: Record<string, string>;
   offers: Offer[];
   messages: CandidateMessage[];
   feedback: FeedbackReport[];
@@ -447,6 +455,9 @@ const state: MockState = {
   ],
   offboarding: {},
   schedules: [],
+  interviews: [],
+  interviewScorecards: [],
+  interviewTranscripts: {},
   offers: [],
   messages: [
     {
@@ -632,6 +643,7 @@ function payrollFixture(): PayrollRun {
     computed_at: now(),
     approved_at: null,
     approved_by: null,
+        computed_by: null,
     supersede_reason: null,
   };
 }
@@ -772,6 +784,78 @@ function evaluate(input: {
   return { evaluation, policy, candidate_name: candidate?.full_name ?? "Candidate" };
 }
 
+
+function interviewRubricFor(applicationId: string) {
+  const application = state.applications.find((item) => item.id === applicationId);
+  const rubric = (application && state.jobRubrics[application.job_id]) || state.jobRubrics[jobId];
+  return rubric ?? {
+    id: "default-v1", name: "General", merit_floor_bp: 6000, sigma_limit_bp: 500,
+    dimensions: [{ key: "general", label: "General", weight_bp: 10000 }],
+  } as Rubric;
+}
+
+function interviewAggregate(session: InterviewSession): InterviewView["aggregate"] {
+  const rubric = JSON.parse(session.rubric_json) as Rubric;
+  const submitted = state.interviewScorecards.filter(
+    (card) => card.session_id === session.id && card.status === "submitted",
+  );
+  const flags: string[] = [];
+  if (submitted.length === 0) flags.push("no_submitted_scorecards");
+  if (submitted.length === 1) flags.push("single_rater");
+  const means: Record<string, number> = {};
+  let weighted = 0;
+  let weightTotal = 0;
+  for (const dimension of rubric.dimensions) {
+    const values = submitted.flatMap((card) =>
+      card.ratings.filter((r) => r.dimension_key === dimension.key).map((r) => r.rating),
+    );
+    if (values.length === 0) {
+      flags.push(`missing_dimension:${dimension.key}`);
+      continue;
+    }
+    if (Math.max(...values) - Math.min(...values) >= 3) flags.push(`disagreement:${dimension.key}`);
+    const hasEvidence = submitted.some((card) =>
+      card.ratings.some((r) => r.dimension_key === dimension.key && r.evidence.length > 0),
+    );
+    if (!hasEvidence) flags.push(`missing_evidence:${dimension.key}`);
+    const mean = Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 100);
+    means[dimension.key] = mean;
+    weighted += (mean / 100) * (dimension.weight_bp / 10000);
+    weightTotal += dimension.weight_bp;
+  }
+  return {
+    session_id: session.id,
+    submitted_scorecards: submitted.length,
+    dimension_mean_centi: means,
+    weighted_average_centi: weightTotal > 0 ? Math.round((weighted / (weightTotal / 10000)) * 100) : null,
+    flags,
+    computed_at: now(),
+  };
+}
+
+function interviewView(session: InterviewSession): InterviewView {
+  return {
+    session,
+    scorecards: state.interviewScorecards.filter((card) => card.session_id === session.id),
+    aggregate: interviewAggregate(session),
+  };
+}
+
+function requireInterviewSession(id: string): InterviewSession {
+  const session = state.interviews.find((item) => item.id === id);
+  if (!session) throw { code: "E_NOT_FOUND", message: "Interview session not found" };
+  return session;
+}
+
+function requireInterviewConsent(applicationId: string) {
+  const application = state.applications.find((item) => item.id === applicationId);
+  const candidate = application ? state.candidates.find((item) => item.id === application.candidate_id) : null;
+  if (!candidate || candidate.consent !== "granted") {
+    throw { code: "E_CONSENT_REQUIRED", message: "candidate consent is not granted; interview work is blocked" };
+  }
+  return candidate;
+}
+
 export async function mock<T>(name: string, args: Record<string, unknown>): Promise<T> {
   const sleep = () => new Promise((resolve) => setTimeout(resolve, 80));
   await sleep();
@@ -888,6 +972,34 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "list_employees":
       requireSession();
       return [...state.employees] as T;
+    case "list_employees_page": {
+      requireSession();
+      const limit = Number(args.limit ?? 500);
+      const offset = Number(args.offset ?? 0);
+      const sorted = [...state.employees].sort((a, b) => a.full_name.localeCompare(b.full_name));
+      return { items: sorted.slice(offset, offset + limit), total: sorted.length, limit, offset } as T;
+    }
+    case "list_candidates_page": {
+      requireSession();
+      const limit = Number(args.limit ?? 500);
+      const offset = Number(args.offset ?? 0);
+      return { items: [...state.candidates].slice(offset, offset + limit), total: state.candidates.length, limit, offset } as T;
+    }
+    case "list_applications_page": {
+      requireSession();
+      const limit = Number(args.limit ?? 500);
+      const offset = Number(args.offset ?? 0);
+      const job = args.job_id ? String(args.job_id) : null;
+      const filtered = state.applications.filter((item) => !job || item.job_id === job);
+      return { items: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset } as T;
+    }
+    case "payroll_run_summaries_page": {
+      requireSession();
+      const limit = Number(args.limit ?? 500);
+      const offset = Number(args.offset ?? 0);
+      const summaries = state.payroll.map(({ lines: _lines, rate_table_ids: _tables, operator_inputs: _inputs, ...rest }) => rest);
+      return { items: summaries.slice(offset, offset + limit), total: summaries.length, limit, offset } as T;
+    }
     case "list_contracts":
       return mockContracts.filter((contract) => !args.employee_id || contract.employee_id === args.employee_id) as T;
     case "create_contract": {
@@ -1200,6 +1312,178 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         ],
       }, String(args.document_text)) as T;
     }
+    case "create_interview_session": {
+      requireSession();
+      const application = state.applications.find((item) => item.id === String(args.application_id));
+      if (!application) throw { code: "E_NOT_FOUND", message: "Application not found" };
+      if (application.stage !== "interview" && application.stage !== "offer") {
+        throw { code: "E_INTERVIEW_STAGE", message: "move the application to the interview stage before starting an interview" };
+      }
+      requireInterviewConsent(application.id);
+      const rubric = interviewRubricFor(application.id);
+      const session: InterviewSession = {
+        id: uuid(), application_id: application.id,
+        schedule_proposal_id: (args.schedule_proposal_id as string | null) ?? null,
+        rubric_json: JSON.stringify(rubric), status: "scheduled",
+        transcript_document_id: null, transcript_sha256: null,
+        guide_json: "[]", evidence_json: "[]",
+        summary_ai: null, summary_final: null, summary_confirmed_by: null, summary_confirmed_at: null,
+        created_by: state.session?.operator_id ?? "mock-operator", created_at: now(),
+      };
+      state.interviews.unshift(session);
+      return session as T;
+    }
+    case "list_interview_sessions": {
+      requireSession();
+      return state.interviews
+        .filter((item) => item.application_id === String(args.application_id))
+        .map(interviewView) as T;
+    }
+    case "interview_session_view": {
+      requireSession();
+      return interviewView(requireInterviewSession(String(args.session_id))) as T;
+    }
+    case "generate_interview_guide": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      requireInterviewConsent(session.application_id);
+      if (session.status === "debrief_confirmed") throw { code: "E_INTERVIEW_CLOSED", message: "a confirmed debrief cannot be rewritten" };
+      const rubric = JSON.parse(session.rubric_json) as Rubric;
+      const evaluation = state.evaluations.find((item) => item.application_id === session.application_id);
+      const questions: InterviewQuestion[] = rubric.dimensions.map((dimension) => {
+        const evidence = evaluation?.evidence.find((item) => item.dimension === dimension.key);
+        const score = evaluation?.dimension_scores[dimension.key];
+        return {
+          key: `q-${dimension.key}`,
+          dimension_key: dimension.key,
+          question: evidence && score !== undefined && score < 6000
+            ? `Walk me through a time you demonstrated ${dimension.label} — your CV says: "${evidence.quote.slice(0, 140)}". What did you personally do?`
+            : `Give me a concrete example of your work in ${dimension.label.toLowerCase()} and how you handled the hard parts.`,
+          basis_quote: evidence ? evidence.quote : null,
+        };
+      });
+      session.guide_json = JSON.stringify(questions);
+      if (session.status === "scheduled") session.status = "in_progress";
+      return interviewView(session) as T;
+    }
+    case "confirm_interview_guide": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      const questions = args.questions as InterviewQuestion[];
+      if (!questions?.length) throw { code: "E_INTERVIEW_GUIDE_SIZE", message: "a guide needs at least one question" };
+      session.guide_json = JSON.stringify(questions);
+      if (session.status === "scheduled") session.status = "in_progress";
+      return interviewView(session) as T;
+    }
+    case "save_interview_transcript": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      requireInterviewConsent(session.application_id);
+      if (!args.consent_attested) throw { code: "E_INTERVIEW_RECORDING_CONSENT", message: "confirm the candidate consented to recording/notes first" };
+      const text = String(args.transcript ?? "").trim();
+      if (text.length < 20) throw { code: "E_INTERVIEW_TRANSCRIPT_SHORT", message: "a transcript needs at least 20 characters" };
+      session.transcript_document_id = uuid();
+      session.transcript_sha256 = "mock-hash";
+      state.interviewTranscripts[session.id] = text;
+      session.evidence_json = "[]";
+      if (session.status === "scheduled") session.status = "in_progress";
+      return interviewView(session) as T;
+    }
+    case "read_interview_transcript": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      const text = state.interviewTranscripts[session.id];
+      if (!text) throw { code: "E_INTERVIEW_NO_TRANSCRIPT", message: "no transcript saved yet" };
+      return text as T;
+    }
+    case "extract_interview_evidence": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      requireInterviewConsent(session.application_id);
+      const transcript = state.interviewTranscripts[session.id] ?? "";
+      if (!transcript) throw { code: "E_INTERVIEW_NO_TRANSCRIPT", message: "save a transcript before extracting evidence" };
+      if (!state.provider) throw { code: "E_PROVIDER_NOT_CONFIGURED", message: "configure a provider before AI evidence extraction, or paste quotes manually" };
+      const rubric = JSON.parse(session.rubric_json) as Rubric;
+      const items = rubric.dimensions.map((dimension) => {
+        const sentence = transcript.split(/[\n.]/).map((s) => s.trim()).find((s) => s.length >= 20);
+        return sentence ? { dimension_key: dimension.key, span_index: 0, quote: sentence, ai_extracted: true } : null;
+      }).filter(Boolean);
+      session.evidence_json = JSON.stringify(items);
+      return interviewView(session) as T;
+    }
+    case "save_interview_scorecard": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      requireInterviewConsent(session.application_id);
+      if (session.status === "debrief_confirmed") throw { code: "E_INTERVIEW_CLOSED", message: "a confirmed debrief cannot be rewritten" };
+      const ratings = args.ratings as ScorecardRating[];
+      const rubric = JSON.parse(session.rubric_json) as Rubric;
+      const transcript = state.interviewTranscripts[session.id] ?? "";
+      for (const rating of ratings) {
+        if (rating.rating < 1 || rating.rating > 5) throw { code: "E_SCORECARD_RATING", message: "ratings are 1 to 5" };
+        if (!rubric.dimensions.some((d) => d.key === rating.dimension_key)) throw { code: "E_SCORECARD_DIMENSION_UNKNOWN", message: `unknown dimension ${rating.dimension_key}` };
+        for (const item of rating.evidence ?? []) {
+          if (transcript && !transcript.includes(item.quote.trim())) {
+            throw { code: "E_INTERVIEW_EVIDENCE_QUOTE", message: "an evidence quote was not found verbatim in the transcript" };
+          }
+        }
+      }
+      if (args.submit) {
+        for (const dimension of rubric.dimensions) {
+          if (!ratings.some((r) => r.dimension_key === dimension.key)) {
+            throw { code: "E_SCORECARD_INCOMPLETE", message: `dimension ${dimension.key} has no rating` };
+          }
+        }
+      }
+      const operatorId = state.session?.operator_id ?? "mock-operator";
+      if (args.submit) {
+        for (const card of state.interviewScorecards) {
+          if (card.session_id === session.id && card.operator_id === operatorId && card.status === "submitted") card.status = "superseded";
+        }
+      }
+      const card: InterviewScorecard = {
+        id: uuid(), session_id: session.id, operator_id: operatorId,
+        status: args.submit ? "submitted" : "draft", ratings,
+        created_at: now(), submitted_at: args.submit ? now() : null,
+      };
+      state.interviewScorecards.unshift(card);
+      if (args.submit && session.status !== "submitted") session.status = "awaiting_ratings";
+      return interviewView(session) as T;
+    }
+    case "submit_interview": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      if (session.status !== "awaiting_ratings") throw { code: "E_INTERVIEW_STATE", message: "submit at least one scorecard first" };
+      session.status = "submitted";
+      return interviewView(session) as T;
+    }
+    case "draft_interview_summary": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      requireInterviewConsent(session.application_id);
+      if (session.status !== "submitted") throw { code: "E_INTERVIEW_STATE", message: "submit the interview before drafting a summary" };
+      const view = interviewView(session);
+      const rubric = JSON.parse(session.rubric_json) as Rubric;
+      const lines = rubric.dimensions.map((dimension) => {
+        const mean = view.aggregate.dimension_mean_centi[dimension.key];
+        return mean === undefined ? `- ${dimension.label}: not rated.` : `- ${dimension.label}: average ${(mean / 100).toFixed(2)}/5 across submitted scorecard(s).`;
+      });
+      if (view.aggregate.flags.length) lines.push(`Flags: ${view.aggregate.flags.join(", ")}.`);
+      session.summary_ai = lines.join("\n");
+      return interviewView(session) as T;
+    }
+    case "confirm_interview_summary": {
+      requireSession();
+      const session = requireInterviewSession(String(args.session_id));
+      const text = String(args.final_text ?? "").trim();
+      if (text.length < 20) throw { code: "E_INTERVIEW_SUMMARY", message: "the confirmed summary needs at least 20 characters" };
+      if (session.status !== "submitted") throw { code: "E_INTERVIEW_STATE", message: "only a submitted interview can be debrief-confirmed" };
+      session.summary_final = text;
+      session.summary_confirmed_by = state.session?.operator_id ?? "mock-operator";
+      session.summary_confirmed_at = now();
+      session.status = "debrief_confirmed";
+      return interviewView(session) as T;
+    }
     case "evaluation_for": {
       requireSession();
       return (state.evaluations.find((item) => item.application_id === String(args.application_id)) ??
@@ -1314,7 +1598,18 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         id: `mock-operator-${Date.now()}`,
         username: String(args.username ?? ""),
         display_name: String(args.display_name ?? ""),
-        role: "hr_operator",
+        role: String(args.role ?? "hr_operator"),
+        active: true,
+        created_at: now(),
+      } as T;
+    }
+    case "set_operator_role": {
+      requireSession();
+      return {
+        id: String(args.operator_id),
+        username: "operator",
+        display_name: "Operator",
+        role: String(args.role ?? "hr_operator"),
         active: true,
         created_at: now(),
       } as T;
@@ -1599,6 +1894,10 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         makeAudit(state.audit.length, "audit.exported", "system", `${state.audit.length} entries`),
       );
       return 4096 as T;
+    case "pick_open_file":
+      requireSession();
+      return String(args.default_name ?? "backup.hrbackup") as T;
+
     case "pick_save_file":
       requireSession();
       return String(args.default_name ?? "export") as T;
@@ -2460,6 +2759,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         computed_at: now(),
         approved_at: null,
         approved_by: null,
+        computed_by: null,
         supersede_reason: null,
       };
       state.payroll.unshift(run);
@@ -2471,6 +2771,15 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       return 4096 as T;
     case "cancel_operation":
       return undefined as T;
+    case "supersede_payroll": {
+      requireSession();
+      const run = state.payroll.find((item) => item.id === String(args.run_id));
+      if (!run) throw { code: "E_NOT_FOUND", message: "Payroll run not found" };
+      if (run.status === "superseded") throw { code: "E_ALREADY_SUPERSEDED", message: "this run has already been superseded" };
+      run.status = "superseded";
+      run.supersede_reason = String(args.reason ?? "");
+      return run as T;
+    }
     case "approve_payroll": {
       requireSession();
       const run = state.payroll.find((item) => item.id === String(args.run_id));
@@ -2929,6 +3238,25 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         citations: [],
       } as T;
     }
+    case "agent_execute_proposal": {
+      requireSession();
+      const kind = String(args.kind ?? "");
+      const payload = (args.payload ?? {}) as Record<string, unknown>;
+      const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+      if (kind === "record_leave") {
+        return `Leave recorded: ${str(payload.employee_name)} · ${str(payload.start_date)} → ${str(payload.end_date)}.` as T;
+      }
+      if (kind === "record_checkin") {
+        return `Check-in recorded: ${str(payload.employee_name)} · ${str(payload.date)}.` as T;
+      }
+      if (kind === "create_job") {
+        return `Job created: ${str(payload.title)} · ${str(payload.org_unit)}.` as T;
+      }
+      if (kind === "advance_application") {
+        return `Moved: ${str(payload.candidate_name)} → ${str(payload.to_stage)}.` as T;
+      }
+      return `Done: ${kind}` as T;
+    }
     case "ask_assistant": {
       requireSession();
       if (!state.provider) {
@@ -3034,6 +3362,8 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "setting_set":
       return undefined as T;
     case "set_idle_lock_minutes":
+      return undefined as T;
+    case "set_ask_retention_days":
       return undefined as T;
     case "begin_import_batch": {
       requireSession();

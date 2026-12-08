@@ -51,6 +51,7 @@ fn extract_docx(bytes: &[u8]) -> Result<String, AgentError> {
     archive
         .by_name("word/document.xml")
         .map_err(|_| AgentError::Unreadable("DOCX has no word/document.xml".into()))?
+        .take(MAX_BYTES as u64 + 1)
         .read_to_string(&mut xml)
         .map_err(|error| AgentError::Unreadable(format!("DOCX read failed: {error}")))?;
     let mut reader = quick_xml::Reader::from_str(&xml);
@@ -111,7 +112,13 @@ fn normalize(text: &str) -> String {
         out.push('\n');
     }
     if out.len() > MAX_CHARS {
-        out.truncate(MAX_CHARS);
+        // `String::truncate` panics when the byte limit splits a multi-byte
+        // character; back off to the nearest char boundary instead.
+        let mut end = MAX_CHARS;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
         out.push('…');
     }
     out
@@ -149,6 +156,16 @@ mod tests {
             extract_text("cv.txt", b"   \n  \n"),
             Err(AgentError::EmptyDocument)
         ));
+    }
+
+    #[test]
+    fn long_multibyte_text_truncates_without_panicking() {
+        // 200_000 bytes lands inside a 3-byte character; normalization must
+        // back off to a char boundary instead of panicking in truncate.
+        let text = "é".repeat(150_000);
+        let out = extract_text("cv.txt", text.as_bytes()).unwrap();
+        assert!(out.chars().count() <= MAX_CHARS + 1);
+        assert!(out.ends_with('…'));
     }
 
     #[test]

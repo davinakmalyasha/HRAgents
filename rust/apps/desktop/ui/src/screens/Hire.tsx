@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fetchAllPages } from "../paged";
 import {
   ArrowRight,
   Briefcase,
@@ -16,6 +17,8 @@ import { bytesToBase64, command, formatDate, shortRef } from "../api";
 import { DocumentVault } from "./Documents";
 import { ConsentLine } from "./Compliance";
 import { FeedbackSection, MessageSection, OfferSection, ScheduleSection } from "./HireWorkflow";
+import { InterviewSection } from "./InterviewSection";
+import { usePersistedState } from "../usePersistedState";
 import type {
   Application,
   Candidate,
@@ -24,6 +27,7 @@ import type {
   Job,
   Rubric,
   SessionView,
+  Page,
 } from "../types";
 import { ErrorBox, Field, Modal, QueryState, ScoreBar, StatusPill, PasswordField, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
@@ -84,16 +88,16 @@ function stageTone(stage: Application["stage"]): "neutral" | "ok" | "warn" | "ba
 export function Hire({ session, focusId }: { session: SessionView; focusId?: string }) {
   const t = useT();
   const queryClient = useQueryClient();
-  const [selectedApplication, setSelectedApplication] = useState<string | null>(null);
+  const [selectedApplication, setSelectedApplication] = usePersistedState<string | null>("hire:selected", null);
   const [importOpen, setImportOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [extractOpen, setExtractOpen] = useState(false);
   const [compareIds, setCompareIds] = useState<string[]>([]);
-  const [jobFilter, setJobFilter] = useState("");
-  const [textFilter, setTextFilter] = useState("");
-  const [stageFilter, setStageFilter] = useState("");
-  const [sortMode, setSortMode] = useState("newest");
+  const [jobFilter, setJobFilter] = usePersistedState("hire:job", "");
+  const [textFilter, setTextFilter] = usePersistedState("hire:text", "");
+  const [stageFilter, setStageFilter] = usePersistedState("hire:stage", "");
+  const [sortMode, setSortMode] = usePersistedState("hire:sort", "newest");
   const [scheduleSignal, setScheduleSignal] = useState(0);
   const [messageSignal, setMessageSignal] = useState(0);
   const [jobOpen, setJobOpen] = useState(false);
@@ -104,10 +108,10 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [error, setError] = useState<string | null>(null);
 
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => command<Job[]>("list_jobs") });
-  const candidates = useQuery({ queryKey: ["candidates"], queryFn: () => command<Candidate[]>("list_candidates") });
+  const candidates = useQuery({ queryKey: ["candidates"], queryFn: () => fetchAllPages<Candidate>((limit, offset) => command<Page<Candidate>>("list_candidates_page", { limit, offset })) });
   const applications = useQuery({
     queryKey: ["applications"],
-    queryFn: () => command<Application[]>("list_applications", { job_id: null }),
+    queryFn: () => fetchAllPages<Application>((limit, offset) => command<Page<Application>>("list_applications_page", { job_id: null, limit, offset })),
   });
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -515,6 +519,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
               </div>
               <div className="card-pad grid" id="hire-schedule" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
                 <ScheduleSection application={activeApplication} onError={setError} openSignal={scheduleSignal} />
+                <InterviewSection application={activeApplication} onError={setError} />
                 <OfferSection application={activeApplication} jobTitle={(jobs.data ?? []).find((job) => job.id === activeApplication.job_id)?.title ?? "Role"} onError={setError} />
               </div>
               <div className="card-pad grid" id="hire-messages" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>

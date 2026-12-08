@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Download, Eye, FileText, Plus, Upload } from "lucide-react";
 import { command, commandRaw, formatDateTime } from "../api";
 import type { Document, DocumentBytes, DocumentOwnerType, DocumentRequest } from "../types";
-import { ErrorBox, Field, Modal, StatusPill } from "../components/ui";
+import { ErrorBox, Field, Modal, ReasonDialog, StatusPill } from "../components/ui";
 import { useT } from "../i18n";
 
 function errorMessage(caught: unknown): string {
@@ -346,6 +346,7 @@ export function DocumentRequests({
   const [dueOn, setDueOn] = useState("");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [rejecting, setRejecting] = useState<DocumentRequest | null>(null);
 
   const requests = useQuery({
     queryKey: ["document-requests", employeeId],
@@ -425,20 +426,11 @@ export function DocumentRequests({
     }
   }
 
-  async function reject(request: DocumentRequest) {
-    const reason = window.prompt(t("document_request_reject_prompt"));
-    if (!reason || reason.trim().length < 5) return;
-    setBusy(true);
+  async function rejectWithReason(request: DocumentRequest, reason: string) {
     setLocalError(null);
     onError(null);
-    try {
-      await command("reject_document_request", { request_id: request.id, reason });
-      await refresh();
-    } catch (caught) {
-      fail(errorMessage(caught));
-    } finally {
-      setBusy(false);
-    }
+    await command("reject_document_request", { request_id: request.id, reason });
+    await refresh();
   }
 
   const list = requests.data ?? [];
@@ -524,7 +516,7 @@ export function DocumentRequests({
                 </button>
               ) : null}
               {request.status === "uploaded" ? (
-                <button className="btn ghost sm" disabled={busy} onClick={() => reject(request)}>
+                <button className="btn ghost sm" disabled={busy} onClick={() => setRejecting(request)}>
                   {t("common_reject")}
                 </button>
               ) : null}
@@ -532,6 +524,17 @@ export function DocumentRequests({
           ))}
         </div>
       )}
+      {rejecting ? (
+        <ReasonDialog
+          title={t("common_reject")}
+          body={t("document_request_reject_prompt")}
+          confirmLabel={t("common_reject")}
+          danger
+          minLength={5}
+          onSubmit={async (reason) => rejectWithReason(rejecting, reason)}
+          onClose={() => setRejecting(null)}
+        />
+      ) : null}
     </div>
   );
 }

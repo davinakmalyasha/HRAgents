@@ -95,3 +95,5 @@ id_type!(MessageId, "M");
 id_type!(FeedbackId, "F");
 id_type!(ShiftId, "SH");
 id_type!(CheckinId, "CI");
+id_type!(InterviewSessionId, "IN");
+id_type!(InterviewScorecardId, "IS");

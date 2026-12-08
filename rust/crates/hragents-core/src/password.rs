@@ -10,14 +10,36 @@ pub enum PasswordError {
     InvalidHash,
     #[error("password must be at least 12 characters")]
     TooShort,
+    #[error("password must be at most 256 characters")]
+    TooLong,
+}
+
+/// True when `hash` was produced with weaker Argon2 parameters than the
+/// current defaults and should be transparently upgraded on next login.
+pub fn needs_rehash(hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(hash) else {
+        return false;
+    };
+    let Ok(params) = argon2::Params::try_from(&parsed) else {
+        return false;
+    };
+    params.m_cost() < argon2::Params::DEFAULT_M_COST
+        || params.t_cost() < argon2::Params::DEFAULT_T_COST
+        || params.p_cost() < argon2::Params::DEFAULT_P_COST
 }
 
 /// Argon2id with the parameters fixed by ADR-0012. Parameters are encoded in
 /// the PHC string, so raising them later still verifies old hashes and rehashes
 /// on the next successful login.
 pub fn hash_password(password: &str) -> Result<String, PasswordError> {
-    if password.chars().count() < 12 {
+    let chars = password.chars().count();
+    if chars < 12 {
         return Err(PasswordError::TooShort);
+    }
+    // Cap length: Argon2 cost scales with input handling, and an unbounded
+    // IPC string must not become a CPU-DoS vector against the login path.
+    if chars > 256 {
+        return Err(PasswordError::TooLong);
     }
     let mut salt = [0_u8; 16];
     rand::rng().fill_bytes(&mut salt);

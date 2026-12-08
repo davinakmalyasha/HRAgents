@@ -35,7 +35,18 @@ impl AppService {
     ) -> AppResult<ScheduleProposal> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
-        self.store().application(application_id)?;
+        let application = self.store().application(application_id)?;
+        if !self
+            .store()
+            .candidate(application.candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; scheduling is blocked",
+            )));
+        }
         let proposal = ScheduleProposal::propose(application_id, slots, now)?;
         let subject_id = proposal.id.to_string();
         let slots_len = proposal.slots.len();
@@ -76,6 +87,18 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let mut proposal = self.schedule_proposal(id)?;
+        let application = self.store().application(proposal.application_id)?;
+        if !self
+            .store()
+            .candidate(application.candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; confirming a schedule is blocked",
+            )));
+        }
         proposal.confirm(index, now)?;
         let subject_id = proposal.id.to_string();
         self.transact_audit(
@@ -738,6 +761,17 @@ impl AppService {
     ) -> AppResult<CandidateMessage> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
+        if !self
+            .store()
+            .candidate(candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; recording a reply is blocked",
+            )));
+        }
         let message = CandidateMessage::inbound(candidate_id, application_id, body, now)?;
         let subject_id = message.id.to_string();
         self.transact_audit(
@@ -773,6 +807,12 @@ impl AppService {
         self.require_active_pub()?;
         let application = self.store().application(application_id)?;
         let candidate = self.store().candidate(application.candidate_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; generating candidate feedback is blocked",
+            )));
+        }
         let job = self.store().job(application.job_id)?;
         let evaluation = self
             .store()

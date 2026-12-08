@@ -81,6 +81,12 @@ pub(crate) struct AppStateInner {
     /// crash. Login stays blocked until the snapshot is repaired or the
     /// journal is cleared by `repair_interrupted_restore`.
     restore_interrupted: Mutex<Option<String>>,
+    /// Canonical paths the native file dialogs have approved for this
+    /// session (save dialogs for exports/backups, open dialogs for
+    /// restore/legacy import). Export commands refuse any other path, so
+    /// a compromised renderer cannot turn an export into an arbitrary
+    /// file overwrite. Entries are single-use.
+    approved_paths: Mutex<std::collections::HashSet<PathBuf>>,
 }
 
 impl std::ops::Deref for AppState {
@@ -98,6 +104,65 @@ impl AppState {
 }
 
 impl AppStateInner {
+    /// Canonicalise a dialog-approved path. `canonicalize` needs the file
+    /// to exist (save dialogs may name a new file), so for missing files
+    /// we canonicalise the parent and re-join the file name.
+    fn canonical_approved(path: &std::path::Path) -> CmdResult<PathBuf> {
+        if let Ok(found) = path.canonicalize() {
+            return Ok(found);
+        }
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        let name = path.file_name().ok_or_else(|| CommandError {
+            code: "E_PATH".into(),
+            message: "the chosen path has no file name".into(),
+        })?;
+        match parent {
+            Some(parent) => Ok(parent
+                .canonicalize()
+                .map_err(|error| CommandError {
+                    code: "E_PATH".into(),
+                    message: format!("cannot resolve the chosen folder: {error}"),
+                })?
+                .join(name)),
+            None => Ok(std::env::current_dir()
+                .map_err(|error| CommandError {
+                    code: "E_PATH".into(),
+                    message: format!("cannot resolve the current folder: {error}"),
+                })?
+                .join(name)),
+        }
+    }
+
+    fn approve_path(&self, path: &std::path::Path) -> CmdResult<PathBuf> {
+        let canonical = Self::canonical_approved(path)?;
+        let mut guard = self.approved_paths.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?;
+        guard.insert(canonical.clone());
+        Ok(canonical)
+    }
+
+    /// Consume a previously dialog-approved path. Single-use: an export
+    /// may write to the path exactly once per dialog approval.
+    fn take_approved_path(&self, raw: &str) -> CmdResult<PathBuf> {
+        let candidate = Self::canonical_approved(std::path::Path::new(raw))?;
+        let mut guard = self.approved_paths.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?;
+        if guard.remove(&candidate) {
+            Ok(candidate)
+        } else {
+            Err(CommandError {
+                code: "E_PATH_NOT_CHOSEN".into(),
+                message: "choose the destination with the file dialog first".into(),
+            })
+        }
+    }
+
     fn mode(&self) -> AppMode {
         *self.mode.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -591,18 +656,32 @@ pub(crate) struct CommandError {
 
 impl From<AppError> for CommandError {
     fn from(error: AppError) -> Self {
-        Self {
-            code: error.code().to_owned(),
-            message: error.to_string(),
-        }
+        let code = error.code().to_owned();
+        // Raw store/SQL messages leak paths, SQL text, and table names to
+        // the renderer. Log the detail locally; show a generic message.
+        let message = match &error {
+            AppError::Store(_) => {
+                hragents_core::logging::error(
+                    "store",
+                    &format!("store error (redacted for renderer): {error}"),
+                );
+                "the database operation failed; see the local log for details".to_owned()
+            }
+            _ => error.to_string(),
+        };
+        Self { code, message }
     }
 }
 
 impl From<hragents_store::StoreError> for CommandError {
     fn from(error: hragents_store::StoreError) -> Self {
+        hragents_core::logging::error(
+            "store",
+            &format!("store error (redacted for renderer): {error}"),
+        );
         Self {
             code: "E_KEY".into(),
-            message: error.to_string(),
+            message: "the database operation failed; see the local log for details".into(),
         }
     }
 }
@@ -744,7 +823,7 @@ fn restore_backup_set(
         });
     }
     let key = hragents_store::keyvault::normalize_recovery_key(&recovery_key);
-    let archive = std::path::PathBuf::from(archive);
+    let archive = state.take_approved_path(&archive)?;
     if !archive.is_file() {
         return Err(CommandError {
             code: "E_ARCHIVE".into(),
@@ -1764,6 +1843,15 @@ fn list_employees(state: State<'_, AppState>) -> CmdResult<Vec<Employee>> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn list_employees_page(
+    state: State<'_, AppState>,
+    limit: usize,
+    offset: usize,
+) -> CmdResult<hragents_ipc::Page<Employee>> {
+    with_service(&state, |service| service.list_employees_page(limit, offset))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn start_onboarding(
     state: State<'_, AppState>,
     employee_id: String,
@@ -2067,16 +2155,59 @@ async fn pick_save_file(
         code: "E_DIALOG".into(),
         message: format!("save dialog failed: {error}"),
     })?;
-    picked
-        .map(|path| {
-            path.into_path()
-                .map(|path| path.to_string_lossy().into_owned())
-                .map_err(|error| CommandError {
-                    code: "E_DIALOG".into(),
-                    message: format!("save dialog path: {error}"),
-                })
-        })
-        .transpose()
+    match picked {
+        None => Ok(None),
+        Some(path) => {
+            let path = path.into_path().map_err(|error| CommandError {
+                code: "E_DIALOG".into(),
+                message: format!("save dialog path: {error}"),
+            })?;
+            // Register the choice with the shell (single-use); export
+            // commands only write to paths approved here, never to a
+            // renderer-supplied string.
+            let canonical = state.approve_path(&path)?;
+            Ok(Some(canonical.to_string_lossy().into_owned()))
+        }
+    }
+}
+
+/// Native open dialog for restore archives: the user picks the file, the
+/// shell registers the canonical path as single-use approved, and
+/// `restore_backup_set` will only consume a path picked here.
+#[tauri::command(rename_all = "snake_case")]
+async fn pick_open_file(
+    state: State<'_, AppState>,
+    filter_name: String,
+    extension: String,
+) -> CmdResult<Option<String>> {
+    let Some(app) = state.app_handle.get().cloned() else {
+        return Err(CommandError {
+            code: "E_DIALOG".into(),
+            message: "the application window is not ready".into(),
+        });
+    };
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter(&filter_name, &[extension.as_str()])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_DIALOG".into(),
+        message: format!("open dialog failed: {error}"),
+    })?;
+    match picked {
+        None => Ok(None),
+        Some(path) => {
+            let path = path.into_path().map_err(|error| CommandError {
+                code: "E_DIALOG".into(),
+                message: format!("open dialog path: {error}"),
+            })?;
+            let canonical = state.approve_path(&path)?;
+            Ok(Some(canonical.to_string_lossy().into_owned()))
+        }
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2194,10 +2325,13 @@ fn setting_set(state: State<'_, AppState>, key: String, value: serde_json::Value
         "ui.language" => value
             .as_str()
             .is_some_and(|value| matches!(value, "en" | "id")),
-        "payroll.workweek_mask" => value.as_u64().is_some_and(|mask| (1..=127).contains(&mask)),
-        "ask.retention_days" => value
-            .as_u64()
-            .is_some_and(|days| (1..=3_650).contains(&days)),
+        // payroll.workweek_mask is intentionally NOT renderer-writable
+        // here: it shapes every prorated payroll line, so changing it is a
+        // consequential, audited service operation — never a silent
+        // page-level preference write.
+        // ask.retention_days is intentionally NOT renderer-writable
+        // here: retention is a compliance decision, so it goes through
+        // the audited `set_ask_retention_days` service (reauth + audit).
         _ => false,
     };
     if !valid {
@@ -2216,22 +2350,56 @@ fn setting_set(state: State<'_, AppState>, key: String, value: serde_json::Value
     })
 }
 
+/// Change the payroll workweek mask. Re-auth + audit live in the service;
+/// this command only forwards the validated mask.
 #[tauri::command(rename_all = "snake_case")]
-fn set_idle_lock_minutes(state: State<'_, AppState>, minutes: u64) -> CmdResult<()> {
+fn set_workweek_mask(state: State<'_, AppState>, mask: u64, password: String) -> CmdResult<()> {
+    if !(1..=127).contains(&mask) {
+        return Err(CommandError {
+            code: "E_WORKWEEK_MASK".into(),
+            message: "the workweek mask must mark at least one day (1..=127)".into(),
+        });
+    }
+    with_service(&state, |service| {
+        service.reauth(&password)?;
+        service.set_workweek_mask(mask as u8)
+    })
+}
+
+/// Set Ask-history retention. Re-auth + audit live in the service.
+#[tauri::command(rename_all = "snake_case")]
+fn set_ask_retention_days(
+    state: State<'_, AppState>,
+    days: u64,
+    password: String,
+) -> CmdResult<()> {
+    if !(1..=3_650).contains(&days) {
+        return Err(CommandError {
+            code: "E_RETENTION_DAYS".into(),
+            message: "ask retention must be between 1 and 3,650 days".into(),
+        });
+    }
+    with_service(&state, |service| {
+        service.reauth(&password)?;
+        service.set_ask_retention_days(days)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_idle_lock_minutes(
+    state: State<'_, AppState>,
+    minutes: u64,
+    password: String,
+) -> CmdResult<()> {
     if !(1..=120).contains(&minutes) {
         return Err(CommandError {
             code: "E_IDLE_LOCK".into(),
             message: "idle lock must be between 1 and 120 minutes".into(),
         });
     }
-    let now = hragents_core::time::UtcInstant::now();
-    let value = serde_json::json!(minutes);
     with_service(&state, |service| {
-        service.store_mut().transact(|tx| {
-            tx.set_setting("security.idle_lock_minutes", &value, now)?;
-            Ok(())
-        })?;
-        Ok(())
+        service.reauth(&password)?;
+        service.set_idle_lock_minutes(minutes)
     })?;
     state.idle_limit_minutes.store(minutes, Ordering::Relaxed);
     state.touch();
@@ -2345,6 +2513,142 @@ fn extract_with_provider(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn create_interview_session(
+    state: State<'_, AppState>,
+    application_id: String,
+    schedule_proposal_id: Option<String>,
+) -> CmdResult<hragents_core::interview::InterviewSession> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    let schedule_proposal_id = schedule_proposal_id
+        .as_deref()
+        .map(parse_id::<hragents_core::ids::ScheduleId>)
+        .transpose()?;
+    with_service(&state, |service| {
+        service.create_interview_session(application_id, schedule_proposal_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_interview_sessions(
+    state: State<'_, AppState>,
+    application_id: String,
+) -> CmdResult<Vec<hragents_ipc::interview_services::InterviewView>> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| {
+        service.list_interview_sessions(application_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn interview_session_view(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| service.interview_session_view(session_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn generate_interview_guide(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| {
+        service.generate_interview_guide(session_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn confirm_interview_guide(
+    state: State<'_, AppState>,
+    session_id: String,
+    questions: Vec<hragents_core::interview::InterviewQuestion>,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| {
+        service.confirm_interview_guide(session_id, questions)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_interview_transcript(
+    state: State<'_, AppState>,
+    session_id: String,
+    transcript: String,
+    consent_attested: bool,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| {
+        service.save_interview_transcript(session_id, &transcript, consent_attested)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn read_interview_transcript(state: State<'_, AppState>, session_id: String) -> CmdResult<String> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| {
+        service.read_interview_transcript(session_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn extract_interview_evidence(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| {
+        service.extract_interview_evidence(session_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_interview_scorecard(
+    state: State<'_, AppState>,
+    session_id: String,
+    ratings: Vec<hragents_core::interview::ScorecardRating>,
+    submit: bool,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| {
+        service.save_interview_scorecard(session_id, ratings, submit)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn submit_interview(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| service.submit_interview(session_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn draft_interview_summary(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| {
+        service.draft_interview_summary(session_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn confirm_interview_summary(
+    state: State<'_, AppState>,
+    session_id: String,
+    final_text: String,
+) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
+    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
+    with_service(&state, |service| {
+        service.confirm_interview_summary(session_id, &final_text)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn evaluation_for(
     state: State<'_, AppState>,
     application_id: String,
@@ -2395,6 +2699,17 @@ fn list_candidates(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::h
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn list_candidates_page(
+    state: State<'_, AppState>,
+    limit: usize,
+    offset: usize,
+) -> CmdResult<hragents_ipc::Page<hragents_core::hiring::Candidate>> {
+    with_service(&state, |service| {
+        service.list_candidates_page(limit, offset)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn candidate(
     state: State<'_, AppState>,
     candidate_id: String,
@@ -2410,6 +2725,19 @@ fn list_applications(
 ) -> CmdResult<Vec<Application>> {
     let job_id = job_id.as_deref().map(parse_id::<JobId>).transpose()?;
     with_service(&state, |service| service.list_applications(job_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_applications_page(
+    state: State<'_, AppState>,
+    job_id: Option<String>,
+    limit: usize,
+    offset: usize,
+) -> CmdResult<hragents_ipc::Page<Application>> {
+    let job_id = job_id.as_deref().map(parse_id::<JobId>).transpose()?;
+    with_service(&state, |service| {
+        service.list_applications_page(job_id, limit, offset)
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2465,6 +2793,33 @@ fn leave_calendar(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn set_operator_role(
+    state: State<'_, AppState>,
+    operator_id: String,
+    role: String,
+    current_password: String,
+) -> CmdResult<hragents_ipc::OperatorView> {
+    let operator_id: hragents_core::ids::OperatorId = parse_id(&operator_id)?;
+    let role = match role.as_str() {
+        "hr_operator" => hragents_core::Role::HrOperator,
+        "hr_admin" => hragents_core::Role::HrAdmin,
+        "payroll_preparer" => hragents_core::Role::PayrollPreparer,
+        "payroll_approver" => hragents_core::Role::PayrollApprover,
+        "read_only_auditor" => hragents_core::Role::ReadOnlyAuditor,
+        other => {
+            return Err(CommandError {
+                code: "E_ROLE".into(),
+                message: format!("unknown operator role {other}"),
+            });
+        }
+    };
+    with_service(&state, |service| {
+        service.reauth(&current_password)?;
+        service.set_operator_role(operator_id, role)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn list_operators(state: State<'_, AppState>) -> CmdResult<Vec<hragents_ipc::OperatorView>> {
     with_service(&state, |service| service.list_operators())
 }
@@ -2476,11 +2831,25 @@ fn create_operator(
     username: String,
     password: String,
     current_password: String,
+    role: Option<String>,
 ) -> CmdResult<hragents_ipc::OperatorView> {
+    let role = match role.as_deref() {
+        None | Some("hr_operator") => hragents_core::Role::HrOperator,
+        Some("hr_admin") => hragents_core::Role::HrAdmin,
+        Some("payroll_preparer") => hragents_core::Role::PayrollPreparer,
+        Some("payroll_approver") => hragents_core::Role::PayrollApprover,
+        Some("read_only_auditor") => hragents_core::Role::ReadOnlyAuditor,
+        Some(other) => {
+            return Err(CommandError {
+                code: "E_ROLE".into(),
+                message: format!("unknown operator role {other}"),
+            });
+        }
+    };
     let (view, current_username) = with_service(&state, |service| {
         service.reauth(&current_password)?;
         let current_username = service.session_username().unwrap_or_default().to_owned();
-        let view = service.create_operator(&display_name, &username, &password)?;
+        let view = service.create_operator(&display_name, &username, &password, role)?;
         Ok((view, current_username))
     })?;
     let mut vault =
@@ -2671,6 +3040,10 @@ fn export_statutory_packet(
     state: State<'_, AppState>,
     path: String,
 ) -> CmdResult<StatutoryPacketExport> {
+    let path = state
+        .take_approved_path(&path)?
+        .to_string_lossy()
+        .into_owned();
     with_service(&state, |service| {
         service.export_statutory_review_packet(path)
     })
@@ -2682,6 +3055,10 @@ fn export_annual_reconciliation(
     year: i32,
     path: String,
 ) -> CmdResult<AnnualReportExport> {
+    let path = state
+        .take_approved_path(&path)?
+        .to_string_lossy()
+        .into_owned();
     with_service(&state, |service| {
         service.export_annual_reconciliation(year, path)
     })
@@ -2901,6 +3278,8 @@ async fn export_payroll(
         }
         operations.insert(operation_id.clone(), Arc::clone(&cancel));
     }
+    let approved = state.take_approved_path(&path)?;
+    let path = approved.to_string_lossy().into_owned();
     let handle = state.handle();
     let app = state.app_handle.get().cloned();
     let progress_id = operation_id.clone();
@@ -2977,6 +3356,16 @@ fn approve_payroll(state: State<'_, AppState>, run_id: String) -> CmdResult<Payr
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn supersede_payroll(
+    state: State<'_, AppState>,
+    run_id: String,
+    reason: String,
+) -> CmdResult<PayrollRun> {
+    let run_id: PayrollRunId = parse_id(&run_id)?;
+    with_service(&state, |service| service.supersede_payroll(run_id, &reason))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn payroll_runs(state: State<'_, AppState>) -> CmdResult<Vec<PayrollRun>> {
     with_service(&state, |service| service.payroll_runs())
 }
@@ -2986,6 +3375,17 @@ fn payroll_run_summaries(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<hragents_ipc::PayrollRunSummary>> {
     with_service(&state, |service| service.payroll_run_summaries())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn payroll_run_summaries_page(
+    state: State<'_, AppState>,
+    limit: usize,
+    offset: usize,
+) -> CmdResult<hragents_ipc::Page<hragents_ipc::PayrollRunSummary>> {
+    with_service(&state, |service| {
+        service.payroll_run_summaries_page(limit, offset)
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3280,6 +3680,22 @@ fn agent_act(
     with_service(&state, |service| service.agent_act(&question))
 }
 
+/// Confirm-time execution of an agent proposal. The service re-validates the
+/// payload canonically and applies fresh-password gates for reauth kinds;
+/// the renderer only supplies the confirmed payload and (for those kinds) a
+/// locally-entered password. Returns the human-readable done line.
+#[tauri::command(rename_all = "snake_case")]
+fn agent_execute_proposal(
+    state: State<'_, AppState>,
+    kind: String,
+    payload: serde_json::Value,
+    password: Option<String>,
+) -> CmdResult<String> {
+    with_service(&state, |service| {
+        service.execute_agent_proposal(&kind, &payload, password.as_deref())
+    })
+}
+
 #[tauri::command(rename_all = "snake_case")]
 async fn audit_verify(
     state: State<'_, AppState>,
@@ -3379,21 +3795,18 @@ fn reanchor_audit_chain(
 
 #[tauri::command(rename_all = "snake_case")]
 fn export_diagnostics(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
+    let path = state
+        .take_approved_path(&path)?
+        .to_string_lossy()
+        .into_owned();
     with_service(&state, |service| {
         let mut bundle = AppService::diagnostic_bundle(service.store())?;
         if let Some(log_path) = hragents_core::logging::path() {
+            // Diagnostics must stay PII-free by contract: reference the
+            // log file (operator can attach it separately) instead of
+            // embedding a raw tail that may contain names/paths.
             bundle["log_file"] = serde_json::json!(log_path.display().to_string());
-            let tail = std::fs::read_to_string(&log_path)
-                .unwrap_or_default()
-                .lines()
-                .rev()
-                .take(200)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n");
-            bundle["log_tail"] = serde_json::json!(tail);
+            bundle["log_tail_included"] = serde_json::json!(false);
         }
         let path = std::path::PathBuf::from(path);
         if let Some(parent) = path.parent()
@@ -3585,6 +3998,10 @@ async fn export_audit(
     path: String,
     limit: Option<usize>,
 ) -> CmdResult<u64> {
+    let path = state
+        .take_approved_path(&path)?
+        .to_string_lossy()
+        .into_owned();
     let handle = state.handle();
     tauri::async_runtime::spawn_blocking(move || {
         handle.with_service_sync(|service| service.export_audit(path, limit))
@@ -3620,6 +4037,10 @@ async fn search_employees(
 
 #[tauri::command(rename_all = "snake_case")]
 async fn backup(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
+    let path = state
+        .take_approved_path(&path)?
+        .to_string_lossy()
+        .into_owned();
     let handle = state.handle();
     tauri::async_runtime::spawn_blocking(move || {
         handle.with_service_sync(|service| service.backup(path))
@@ -3633,6 +4054,10 @@ async fn backup(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
 
 #[tauri::command(rename_all = "snake_case")]
 async fn backup_set(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
+    let path = state
+        .take_approved_path(&path)?
+        .to_string_lossy()
+        .into_owned();
     let handle = state.handle();
     tauri::async_runtime::spawn_blocking(move || {
         handle.with_service_sync(|service| service.backup_set(path))
@@ -3751,6 +4176,7 @@ pub fn run() {
                     read_store: Mutex::new(None),
                     operations: Mutex::new(std::collections::HashMap::new()),
                     restore_interrupted: Mutex::new(restore_interrupted),
+                    approved_paths: Mutex::new(std::collections::HashSet::new()),
                 }),
             };
             let _ = state.app_handle.set(app.handle().clone());
@@ -3826,6 +4252,7 @@ pub fn run() {
             create_employee,
             update_employee,
             list_employees,
+            list_employees_page,
             search_employees,
             start_onboarding,
             onboarding_for,
@@ -3841,8 +4268,10 @@ pub fn run() {
             save_policy_document,
             delete_policy_document,
             list_candidates,
+            list_candidates_page,
             candidate,
             list_applications,
+            list_applications_page,
             import_candidate,
             import_candidates_batch,
             begin_import_batch,
@@ -3854,11 +4283,14 @@ pub fn run() {
             cancel_import_batch,
             legacy_import_pick,
             pick_save_file,
+            pick_open_file,
             legacy_import_commit,
             provider_config,
             setting_get,
             setting_set,
             set_idle_lock_minutes,
+            set_workweek_mask,
+            set_ask_retention_days,
             set_provider_config,
             provider_presets,
             list_provider_models,
@@ -3867,10 +4299,23 @@ pub fn run() {
             ask_history,
             ask_clear,
             agent_act,
+            agent_execute_proposal,
             evaluate_candidate,
             evaluate_from_text,
             extract_and_evaluate,
             extract_with_provider,
+            create_interview_session,
+            list_interview_sessions,
+            interview_session_view,
+            generate_interview_guide,
+            confirm_interview_guide,
+            save_interview_transcript,
+            read_interview_transcript,
+            extract_interview_evidence,
+            save_interview_scorecard,
+            submit_interview,
+            draft_interview_summary,
+            confirm_interview_summary,
             evaluation_for,
             request_rejection_override,
             decide_approval,
@@ -3954,6 +4399,7 @@ pub fn run() {
             leave_calendar,
             list_operators,
             create_operator,
+            set_operator_role,
             disable_operator,
             rate_tables,
             upsert_rate_table,
@@ -3984,10 +4430,12 @@ pub fn run() {
             compute_payroll,
             resolve_payroll_anomaly,
             approve_payroll,
+            supersede_payroll,
             export_payroll,
             cancel_operation,
             payroll_runs,
             payroll_run_summaries,
+            payroll_run_summaries_page,
             payroll_run,
             payslip,
             list_approvals,
@@ -4071,6 +4519,7 @@ mod tests {
             read_store: Mutex::new(None),
             operations: Mutex::new(std::collections::HashMap::new()),
             restore_interrupted: Mutex::new(None),
+            approved_paths: Mutex::new(std::collections::HashSet::new()),
         }
     }
 

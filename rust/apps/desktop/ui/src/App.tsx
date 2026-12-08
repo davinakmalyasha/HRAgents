@@ -19,14 +19,13 @@ import {
   RefreshCw,
   Search,
   Settings as SettingsIcon,
-  ShieldCheck,
   Square,
   Sun,
   Users,
   Wallet,
   X,
 } from "lucide-react";
-import { command, isDesktop, formatDate, formatDateTime } from "./api";
+import { command, isDesktop, formatDate } from "./api";
 import { useT, useTheme } from "./i18n";
 import { reminderDetail, reminderTitle } from "./localized-text";
 import type { StringKey } from "./i18n";
@@ -378,6 +377,8 @@ export function App() {
                 onMouseEnter={() => PRELOAD[id]?.()}
                 onFocus={() => PRELOAD[id]?.()}
                 aria-current={surface === id ? "page" : undefined}
+                aria-label={label}
+                title={label}
               >
                 <Icon size={17} strokeWidth={1.9} />
                 <span>{label}</span>
@@ -400,6 +401,8 @@ export function App() {
             <button
               className="btn ghost sm"
               style={{ flex: 1 }}
+              aria-label={t("lock")}
+              title={t("lock")}
               onClick={() => {
                 void command("lock")
                   .catch(() => undefined)
@@ -411,6 +414,8 @@ export function App() {
             <button
               className="btn ghost sm"
               style={{ flex: 1 }}
+              aria-label={t("sign_out")}
+              title={t("sign_out")}
               onClick={async () => {
                 // Sign-out must always land on login, even if the backend
                 // already considers the session dead.
@@ -431,7 +436,7 @@ export function App() {
       </aside>
 
       <main className="main" id="main-content" tabIndex={-1}>
-        <header className="topbar" data-tauri-drag-region={isDesktop || undefined}>
+        <header className={isDesktop ? "topbar topbar-desktop" : "topbar"} data-tauri-drag-region={isDesktop || undefined}>
           <div className="search">
             <Search size={15} className="search-icon" />
             <input
@@ -528,7 +533,6 @@ export function App() {
               <Bell size={15} />
               {unread > 0 ? <span className="count" style={{ position: "absolute", top: -6, right: -6 }}>{unread}</span> : null}
             </button>
-            <AuditButton />
             <button className="btn ghost sm" onClick={() => setShortcutsOpen(true)} aria-label={t("app_keyboard_shortcuts")}>
               <span className="kbd">?</span> {t("app_shortcuts")}
             </button>
@@ -770,48 +774,6 @@ function ThemeButton() {
   );
 }
 
-/** Audit status with a job: every write is SHA-256 hash-chained, and clicking
- *  re-verifies the whole chain right now. The tooltip always says what it
- *  means and when it was last checked. */
-function AuditButton() {
-  const t = useT();
-  const [busy, setBusy] = useState(false);
-  const [last, setLast] = useState<{ entries: number; at: string } | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-
-  async function verify() {
-    if (busy) return;
-    setBusy(true);
-    setFailed(null);
-    try {
-      const result = await command<{ entries: number; head_hash: string | null }>("audit_verify");
-      setLast({ entries: result.entries, at: new Date().toISOString() });
-    } catch (caught) {
-      setFailed(errorMessage(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const title = failed
-    ?? (last ? t("app_audited_checked", { count: last.entries, date: formatDateTime(last.at) }) : t("app_audited_hint"));
-  return (
-    <button
-      className={`btn ghost sm ${failed ? "danger" : ""}`}
-      type="button"
-      onClick={() => void verify()}
-      title={title}
-      disabled={busy}
-      style={{ position: "relative" }}
-    >
-      <ShieldCheck size={15} className={busy ? "spin" : undefined} />
-      {/* Name comes from content so the visible "audited" is part of it. */}
-      <span className="sr-only">{t("app_audited")}. {title}</span>
-      <span className={`pill ${failed ? "bad" : "ok"}`} aria-hidden="true" style={{ border: 0, background: "transparent", padding: "0 2px" }}>{t("app_audited")}</span>
-    </button>
-  );
-}
-
 /** Native window controls for the frameless window. Rendered only on desktop;
  *  the browser preview keeps the browser chrome. */
 function WindowControls() {
@@ -855,13 +817,13 @@ function WindowControls() {
   }
   return (
     <div className="window-controls" role="group" aria-label={t("app_window_controls")}>
-      <button className="btn ghost sm" type="button" onClick={() => void act("minimize")} aria-label={t("app_window_minimize")} title={t("app_window_minimize")}>
+      <button className="win-btn" type="button" onClick={() => void act("minimize")} aria-label={t("app_window_minimize")} title={t("app_window_minimize")}>
         <Minus size={15} />
       </button>
-      <button className="btn ghost sm" type="button" onClick={() => void act("toggle")} aria-label={maximized ? t("app_window_restore") : t("app_window_maximize")} title={maximized ? t("app_window_restore") : t("app_window_maximize")}>
+      <button className="win-btn" type="button" onClick={() => void act("toggle")} aria-label={maximized ? t("app_window_restore") : t("app_window_maximize")} title={maximized ? t("app_window_restore") : t("app_window_maximize")}>
         {maximized ? <Copy size={14} /> : <Square size={14} />}
       </button>
-      <button className="btn ghost sm window-close" type="button" onClick={() => void act("close")} aria-label={t("app_window_close")} title={t("app_window_close")}>
+      <button className="win-btn win-close" type="button" onClick={() => void act("close")} aria-label={t("app_window_close")} title={t("app_window_close")}>
         <X size={15} />
       </button>
     </div>

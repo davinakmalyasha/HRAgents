@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { usePersistedState } from "../usePersistedState";
+import { fetchAllPages } from "../paged";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -26,6 +28,7 @@ import type {
   LeaveType,
   LeaveView,
   OnboardingPlan,
+  Page,
 } from "../types";
 import { Avatar, ConfirmDialog, ErrorBox, Field, Modal, QueryState, ReasonDialog, StatusPill, errorMessage, useToast } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
@@ -40,15 +43,15 @@ export function People({ focusId }: { focusId?: string }) {
   const t = useT();
   const toast = useToast();
   const queryClient = useQueryClient();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = usePersistedState<string | null>("people:selected", null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
   const [error, setError] = useState<string | null>(null);
-  const [dirQuery, setDirQuery] = useState("");
-  const [dirStatus, setDirStatus] = useState("");
+  const [dirQuery, setDirQuery] = usePersistedState("people:query", "");
+  const [dirStatus, setDirStatus] = usePersistedState("people:status", "");
 
-  const employees = useQuery({ queryKey: ["employees"], queryFn: () => command<Employee[]>("list_employees") });
+  const employees = useQuery({ queryKey: ["employees"], queryFn: () => fetchAllPages<Employee>((limit, offset) => command<Page<Employee>>("list_employees_page", { limit, offset })) });
   const filteredEmployees = useMemo(() => {
     const needle = dirQuery.trim().toLowerCase();
     return (employees.data ?? []).filter((employee) => {
@@ -237,18 +240,51 @@ export function People({ focusId }: { focusId?: string }) {
                 </div>
               </div>
 
-              <div className="tabs">
-                <button className={`tab ${tab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>{t("people_tab_overview")}</button>
-                <button className={`tab ${tab === "onboarding" ? "active" : ""}`} onClick={() => setTab("onboarding")}>
-                  {t("today_onboarding")} {onboarding.data ? `(${onboarding.data.steps.filter((step) => step.status === "done").length}/${onboarding.data.steps.length})` : ""}
-                </button>
-                <button className={`tab ${tab === "leave" ? "active" : ""}`} onClick={() => setTab("leave")}>{t("reports_leave")}</button>
-                <button className={`tab ${tab === "growth" ? "active" : ""}`} onClick={() => setTab("growth")}>{t("people_tab_growth")}</button>
-                <button className={`tab ${tab === "offboarding" ? "active" : ""}`} onClick={() => setTab("offboarding")}>{t("people_tab_offboarding")}</button>
-                <button className={`tab ${tab === "documents" ? "active" : ""}`} onClick={() => setTab("documents")}>{t("nav_documents")}</button>
+              <div
+                className="tabs"
+                role="tablist"
+                aria-label={t("people_tab_overview")}
+                onKeyDown={(event) => {
+                  const order = ["overview", "onboarding", "leave", "growth", "offboarding", "documents"] as const;
+                  const current = order.indexOf(tab as (typeof order)[number]);
+                  if (current < 0) return;
+                  let next: number | null = null;
+                  if (event.key === "ArrowRight") next = (current + 1) % order.length;
+                  if (event.key === "ArrowLeft") next = (current - 1 + order.length) % order.length;
+                  if (event.key === "Home") next = 0;
+                  if (event.key === "End") next = order.length - 1;
+                  if (next === null) return;
+                  event.preventDefault();
+                  setTab(order[next]);
+                  document.getElementById(`people-tab-${order[next]}`)?.focus();
+                }}
+              >
+                {(
+                  [
+                    ["overview", t("people_tab_overview")],
+                    ["onboarding", `${t("today_onboarding")} ${onboarding.data ? `(${onboarding.data.steps.filter((step) => step.status === "done").length}/${onboarding.data.steps.length})` : ""}`],
+                    ["leave", t("reports_leave")],
+                    ["growth", t("people_tab_growth")],
+                    ["offboarding", t("people_tab_offboarding")],
+                    ["documents", t("nav_documents")],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    id={`people-tab-${key}`}
+                    role="tab"
+                    aria-selected={tab === key}
+                    aria-controls={`people-panel-${key}`}
+                    tabIndex={tab === key ? 0 : -1}
+                    className={`tab ${tab === key ? "active" : ""}`}
+                    onClick={() => setTab(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
-              <div className="card-pad">
+              <div className="card-pad" role="tabpanel" id={`people-panel-${tab}`} aria-labelledby={`people-tab-${tab}`}>
                 {tab === "overview" ? <Overview key={active.id} employee={active} /> : null}
                 {tab === "onboarding" ? (
                   <OnboardingTab

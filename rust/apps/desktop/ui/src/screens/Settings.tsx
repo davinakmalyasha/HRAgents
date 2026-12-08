@@ -81,6 +81,7 @@ export function Settings({ session }: { session: SessionView }) {
   const [companyBusy, setCompanyBusy] = useState(false);
   const [idleMinutes, setIdleMinutes] = useState(15);
   const [idleError, setIdleError] = useState<string | null>(null);
+  const [idlePassword, setIdlePassword] = useState("");
   const [idleBusy, setIdleBusy] = useState(false);
   const [disableFor, setDisableFor] = useState<OperatorView | null>(null);
 
@@ -155,7 +156,8 @@ export function Settings({ session }: { session: SessionView }) {
     setIdleBusy(true);
     setIdleError(null);
     try {
-      await command("set_idle_lock_minutes", { minutes: idleMinutes });
+      await command("set_idle_lock_minutes", { minutes: idleMinutes, password: idlePassword });
+      setIdlePassword("");
       await queryClient.invalidateQueries({ queryKey: ["idle-lock"] });
       toast.ok(t("ui_saved"));
     } catch (caught) {
@@ -169,7 +171,21 @@ export function Settings({ session }: { session: SessionView }) {
     setBusy(true);
     setBackupResult(null);
     try {
-      const size = await command<number>("backup_set", { path: backupPath });
+      let target = backupPath;
+      if (isDesktop) {
+        const picked = await command<string | null>("pick_save_file", {
+          default_name: backupPath,
+          filter_name: "HRAgents backup",
+          extension: "hrbackup",
+        });
+        if (!picked) {
+          setBusy(false);
+          return;
+        }
+        target = picked;
+        setBackupPath(picked);
+      }
+      const size = await command<number>("backup_set", { path: target });
       setBackupResult(t("settings_backup_written", { size: (size / 1024).toFixed(0) }));
       const now = new Date();
       const stamp = `${now.toISOString().slice(0, 10)}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
@@ -639,7 +655,10 @@ export function Settings({ session }: { session: SessionView }) {
                   onChange={(event) => setIdleMinutes(Number(event.target.value))}
                 />
               </Field>
-              <button className="btn sm" type="submit" disabled={idleBusy}>
+              <Field label={t("offboarding_confirm_password")}>
+                <PasswordField value={idlePassword} onChange={setIdlePassword} autoComplete="current-password" />
+              </Field>
+              <button className="btn sm" type="submit" disabled={idleBusy || !idlePassword}>
                 <Lock size={13} /> {t("common_save")}
               </button>
             </form>
@@ -894,6 +913,7 @@ function ProviderCard() {
   const queryClient = useQueryClient();
   const [presetId, setPresetId] = useState("opencode_go");
   const [apiKey, setApiKey] = useState("");
+  const [providerPassword, setProviderPassword] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [fallbackModels, setFallbackModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
@@ -1011,6 +1031,12 @@ function ProviderCard() {
     setBusy(true);
     setError(null);
     try {
+      // Changing where Ask prompts go needs a fresh sign-in. When the
+      // operator just signed in the backend window is still open and the
+      // password field can stay blank; otherwise it reauthenticates first.
+      if (providerPassword.trim()) {
+        await command("reauth", { password: providerPassword });
+      }
       await command("set_provider_config", {
         request: {
           provider: backendProvider,
@@ -1021,6 +1047,7 @@ function ProviderCard() {
         },
       });
       setApiKey("");
+      setProviderPassword("");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["provider-config"] }),
         queryClient.invalidateQueries({ queryKey: ["provider-last-check"] }),
@@ -1032,13 +1059,18 @@ function ProviderCard() {
     }
   }
 
+  const [confirmDisable, setConfirmDisable] = useState(false);
+
   async function clearProvider() {
-    if (!window.confirm(t("settings_disable_provider"))) return;
     setBusy(true);
     setError(null);
     try {
+      if (providerPassword.trim()) {
+        await command("reauth", { password: providerPassword });
+      }
       await command("set_provider_config", { request: null });
       setApiKey("");
+      setProviderPassword("");
       setModels([]);
       setFetched(false);
       await Promise.all([
@@ -1140,6 +1172,13 @@ function ProviderCard() {
                 placeholder={preset.key_hint}
               />
             </Field>
+            <Field label={t("settings_provider_reauth")} hint={t("settings_provider_reauth_hint")}>
+              <PasswordField
+                value={providerPassword}
+                onChange={(value) => setProviderPassword(value)}
+                placeholder=""
+              />
+            </Field>
             <label className="row small" style={{ gap: 8, alignItems: "flex-start", cursor: "pointer" }}>
               <input
                 type="checkbox"
@@ -1177,7 +1216,7 @@ function ProviderCard() {
                 {testing ? t("settings_testing") : t("settings_test_connection")}
               </button>
               {config.data ? (
-                <button className="btn ghost sm" type="button" onClick={clearProvider} disabled={busy}>
+                <button className="btn ghost sm" type="button" onClick={() => setConfirmDisable(true)} disabled={busy}>
                   {t("settings_disable_provider")}
                 </button>
               ) : null}
@@ -1185,6 +1224,17 @@ function ProviderCard() {
           </form>
         ) : null}
       </div>
+      {confirmDisable ? (
+        <ConfirmDialog
+          title={t("settings_disable_provider")}
+          body={t("settings_disable_provider_body")}
+          confirmLabel={t("settings_disable_provider")}
+          danger
+          busy={busy}
+          onConfirm={() => void clearProvider()}
+          onClose={() => setConfirmDisable(false)}
+        />
+      ) : null}
     </section>
   );
 }
@@ -1483,6 +1533,7 @@ function AddOperatorModal({
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [current, setCurrent] = useState("");
+  const [role, setRole] = useState("hr_operator");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1496,6 +1547,7 @@ function AddOperatorModal({
         username,
         password,
         current_password: current,
+        role,
       });
       await onCreated();
     } catch (caught) {
@@ -1513,6 +1565,15 @@ function AddOperatorModal({
       onClose={onClose}
     >
       <form className="grid" style={{ gap: 12 }} onSubmit={submit}>
+        <Field label={t("settings_role")}>
+          <select value={role} onChange={(event) => setRole(event.target.value)}>
+            <option value="hr_operator">{t("role_hr_operator")}</option>
+            <option value="hr_admin">{t("role_hr_admin")}</option>
+            <option value="payroll_preparer">{t("role_payroll_preparer")}</option>
+            <option value="payroll_approver">{t("role_payroll_approver")}</option>
+            <option value="read_only_auditor">{t("role_read_only_auditor")}</option>
+          </select>
+        </Field>
         <Field label={t("settings_display_name")}><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required autoFocus /></Field>
         <Field label={t("common_username")}><input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" required /></Field>
         <Field label={t("settings_their_password")} hint={t("settings_password_hint")}><PasswordField value={password} onChange={setPassword} autoComplete="new-password" required /></Field>

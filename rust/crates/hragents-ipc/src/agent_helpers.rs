@@ -99,6 +99,13 @@ pub struct AskTurn {
     pub answered_at: String,
 }
 
+/// One synchronous model call: `(system, user) -> reply text`. Production
+/// wraps the configured Rig client; tests inject a scripted sequence so the
+/// live agent loop (envelope parsing, tools, budget, validation) runs for
+/// real with no network.
+pub type AgentHandler =
+    std::sync::Arc<dyn Fn(&str, &str) -> Result<String, hragents_agents::AgentError> + Send + Sync>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfigView {
     pub provider: String,
@@ -388,7 +395,7 @@ impl AppService {
                 ))
             })?;
         let calendar = self.work_calendar()?;
-        let end = month_start.add_days(31);
+        let end = month_start.end_of_month();
         let checkins = self.store().list_checkins(&employee_id, month_start, end)?;
         let mut per_day: BTreeMap<BusinessDate, (i64, i64)> = BTreeMap::new();
         for checkin in checkins
@@ -690,6 +697,26 @@ impl AppService {
     /// proposes; writes, approvals, sends, and payments only happen through
     /// the existing gated commands after operator confirmation.
     pub fn ask_assistant(&mut self, question: &str) -> AppResult<AskResponse> {
+        self.ask_assistant_inner(question, None)
+    }
+
+    /// Test seam: drive the same Ask path with a scripted model handler
+    /// instead of the configured provider. Hidden from product callers.
+    #[doc(hidden)]
+    pub fn ask_assistant_with_handler(
+        &mut self,
+        question: &str,
+        handler: AgentHandler,
+    ) -> AppResult<AskResponse> {
+        self.ask_assistant_inner(question, Some(handler))
+    }
+
+    fn ask_assistant_inner(
+        &mut self,
+        question: &str,
+        handler: Option<AgentHandler>,
+    ) -> AppResult<AskResponse> {
+        use hragents_agents::provider::LlmClient;
         let now = hragents_core::time::UtcInstant::now();
         self.require_session_pub()?;
         if question.chars().count() > 4_000 {
@@ -709,10 +736,14 @@ impl AppService {
         let provider_name = config.provider.clone();
         let model_name = config.model.clone();
         let (context, citations) = self.build_ask_context(question, 10)?;
-        // Recorded-reply fixture: when HRAGENTS_ASK_REPLAY is set (tests, dev),
-        // the live call is replaced by the fixture — no network. Unset in
-        // production, where the provider is always called.
-        if let Ok(replay) = std::env::var("HRAGENTS_ASK_REPLAY") {
+        // Recorded-reply fixture: when HRAGENTS_ASK_REPLAY is set (tests, dev
+        // builds only — compiled out of release builds so a stray environment
+        // variable can never pose as a provider reply), the live call is
+        // replaced by the fixture — no network.
+        if handler.is_none()
+            && cfg!(debug_assertions)
+            && let Ok(replay) = std::env::var("HRAGENTS_ASK_REPLAY")
+        {
             let body = if replay.is_empty() {
                 format!("(test replay) {question}")
             } else {
@@ -723,6 +754,7 @@ impl AppService {
                 &body,
                 &citations,
                 Some((&provider_name, &model_name)),
+                None,
                 now,
             )?;
             return Ok(AskResponse {
@@ -732,13 +764,18 @@ impl AppService {
                 provider_used: true,
             });
         }
-        let client = self.provider_client(&config)?;
+        let handler: AgentHandler = match handler {
+            Some(handler) => handler,
+            None => {
+                let client = std::sync::Arc::new(self.provider_client(&config)?);
+                std::sync::Arc::new(move |system: &str, user: &str| client.complete(system, user))
+            }
+        };
         let redact_key = self.provider_api_key(&config).unwrap_or_default();
         let user = format!("Context:\n{context}");
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            use hragents_agents::provider::LlmClient;
-            let _ = sender.send(client.complete(ASK_SYSTEM, &user));
+            let _ = sender.send(handler(ASK_SYSTEM, &user));
         });
         let body = match receiver.recv_timeout(std::time::Duration::from_secs(90)) {
             Ok(Ok(reply)) => {
@@ -767,6 +804,7 @@ impl AppService {
             &body,
             &citations,
             Some((&provider_name, &model_name)),
+            None,
             now,
         )?;
         Ok(AskResponse {
@@ -782,6 +820,25 @@ impl AppService {
     /// Writes never happen here — the operator confirms a proposal card and
     /// the existing gated command executes. Requires Settings → Provider.
     pub fn agent_act(&mut self, question: &str) -> AppResult<crate::agent_loop::AgentResult> {
+        self.agent_act_inner(question, None)
+    }
+
+    /// Test seam: drive the same agent loop with a scripted model handler
+    /// instead of the configured provider. Hidden from product callers.
+    #[doc(hidden)]
+    pub fn agent_act_with_handler(
+        &mut self,
+        question: &str,
+        handler: AgentHandler,
+    ) -> AppResult<crate::agent_loop::AgentResult> {
+        self.agent_act_inner(question, Some(handler))
+    }
+
+    fn agent_act_inner(
+        &mut self,
+        question: &str,
+        handler: Option<AgentHandler>,
+    ) -> AppResult<crate::agent_loop::AgentResult> {
         use crate::agent_loop::{
             self, AgentEnvelope, AgentResult, CALL_TIMEOUT_SECS, MAX_TOOL_TURNS,
         };
@@ -805,51 +862,95 @@ impl AppService {
         let provider_name = config.provider.clone();
         let model_name = config.model.clone();
         let (context, mut citations) = self.build_ask_context(question, 10)?;
-        // Recorded-reply fixture (see ask_assistant): HRAGENTS_AGENT_REPLAY
-        // carries a serialized AgentResult; unset in production.
-        if let Ok(replay) = std::env::var("HRAGENTS_AGENT_REPLAY") {
+        // Recorded-reply fixture (see ask_assistant): debug builds only, and
+        // a replayed proposal is canonicalised through the same deterministic
+        // validator as a live one before it can reach a Confirm card.
+        if handler.is_none()
+            && cfg!(debug_assertions)
+            && let Ok(replay) = std::env::var("HRAGENTS_AGENT_REPLAY")
+        {
             let result: AgentResult = serde_json::from_str(&replay).map_err(|error| {
                 AppError::Domain(hragents_core::error::DomainError::validation(
                     "E_AGENT_REPLAY",
                     format!("bad HRAGENTS_AGENT_REPLAY fixture: {error}"),
                 ))
             })?;
-            match &result {
-                AgentResult::Reply { body, .. } => {
+            match result {
+                AgentResult::Reply {
+                    body,
+                    citations: replay_citations,
+                } => {
                     self.persist_ask_turn(
                         question,
-                        body,
+                        &body,
                         &citations,
                         Some((&provider_name, &model_name)),
+                        None,
                         now,
                     )?;
+                    return Ok(AgentResult::Reply {
+                        body,
+                        citations: if replay_citations.is_empty() {
+                            citations
+                        } else {
+                            replay_citations
+                        },
+                    });
                 }
                 AgentResult::Proposal { proposal } => {
-                    let message = format!("{} — {}", proposal.title, proposal.summary);
+                    let validated = agent_loop::validate_proposal(
+                        self,
+                        proposal.kind.trim(),
+                        &proposal.title,
+                        &proposal.summary,
+                        &proposal.payload,
+                    )?;
+                    let message = format!("{} — {}", validated.title, validated.summary);
+                    let payload_text =
+                        serde_json::to_string(&validated.payload).unwrap_or_default();
+                    let payload_hash = hragents_core::audit::hex_sha256(payload_text.as_bytes());
                     self.persist_ask_turn(
                         question,
                         &message,
                         &citations,
                         Some((&provider_name, &model_name)),
+                        Some((&validated.kind, &payload_hash)),
                         now,
                     )?;
+                    return Ok(AgentResult::Proposal {
+                        proposal: validated,
+                    });
                 }
             }
-            return Ok(result);
         }
+        let handler: AgentHandler = match handler {
+            Some(handler) => handler,
+            None => {
+                let client = std::sync::Arc::new(self.provider_client(&config)?);
+                std::sync::Arc::new(move |system: &str, user: &str| client.complete(system, user))
+            }
+        };
         let directory = agent_loop::agent_directory(self);
         let redact_key = self.provider_api_key(&config).unwrap_or_default();
         let mut transcript = format!(
             "Company context:\n{context}\n\nDirectory (copy exact IDs):\n{directory}\n\nOperator question: {question}"
         );
-        let mut tools_used = 0u8;
-        for _ in 0..=MAX_TOOL_TURNS as u8 {
-            let client = self.provider_client(&config)?;
+        // Budget: at most MAX_TOOL_TURNS tool calls, then one last model call
+        // that must answer or propose. The budget instruction is appended
+        // BEFORE that final call so it is actually delivered.
+        let mut tools_used = 0usize;
+        for _turn in 0..=MAX_TOOL_TURNS {
+            if tools_used >= MAX_TOOL_TURNS {
+                transcript.push_str(
+                    "\nTool budget spent. Answer now with {\"final\": \"...\"} or a proposal; do not call another tool.",
+                );
+            }
             let system = agent_loop::AGENT_SYSTEM.to_owned();
             let user = transcript.clone();
+            let call = handler.clone();
             let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = sender.send(client.complete(&system, &user));
+                let _ = sender.send(call(&system, &user));
             });
             let reply =
                 match receiver.recv_timeout(std::time::Duration::from_secs(CALL_TIMEOUT_SECS)) {
@@ -868,11 +969,15 @@ impl AppService {
                 };
             match agent_loop::parse_envelope(&reply) {
                 AgentEnvelope::Final(text) => {
-                    let body = text.trim().to_owned();
+                    let mut body = text.trim().to_owned();
                     if body.is_empty() {
                         return Err(AppError::Agent(
                             "the provider answered with empty text".into(),
                         ));
+                    }
+                    if body.chars().count() > 8_000 {
+                        body = body.chars().take(8_000).collect();
+                        body.push('…');
                     }
                     if tools_used > 0 {
                         citations.push(PolicyHit {
@@ -887,17 +992,18 @@ impl AppService {
                         &body,
                         &citations,
                         Some((&provider_name, &model_name)),
+                        None,
                         now,
                     )?;
                     return Ok(AgentResult::Reply { body, citations });
                 }
                 AgentEnvelope::Tool { name, args } => {
-                    tools_used += 1;
-                    if tools_used > MAX_TOOL_TURNS as u8 {
-                        transcript
-                            .push_str("\nTool budget spent. Answer now with {\"final\": \"...\"}.");
-                        continue;
+                    if tools_used >= MAX_TOOL_TURNS {
+                        return Err(AppError::Agent(
+                            "the agent could not finish; try a smaller question".into(),
+                        ));
                     }
+                    tools_used += 1;
                     match agent_loop::execute_read_tool(self, &name, &args) {
                         Ok(value) => {
                             let mut text = serde_json::to_string(&value).unwrap_or_default();
@@ -932,11 +1038,15 @@ impl AppService {
                             validated.missing.join(", ")
                         )
                     };
+                    let payload_text =
+                        serde_json::to_string(&validated.payload).unwrap_or_default();
+                    let payload_hash = hragents_core::audit::hex_sha256(payload_text.as_bytes());
                     self.persist_ask_turn(
                         question,
                         &message,
                         &citations,
                         Some((&provider_name, &model_name)),
+                        Some((&validated.kind, &payload_hash)),
                         now,
                     )?;
                     return Ok(AgentResult::Proposal {
@@ -956,6 +1066,7 @@ impl AppService {
         answer: &str,
         citations: &[PolicyHit],
         provider: Option<(&str, &str)>,
+        proposal: Option<(&str, &str)>,
         now: hragents_core::time::UtcInstant,
     ) -> AppResult<()> {
         let provider_used = provider.map(|(name, _)| name);
@@ -994,12 +1105,17 @@ impl AppService {
                 now,
             )?;
             if let Some((provider, model)) = provider {
+                let mut payload = serde_json::json!({"provider": provider, "model": model});
+                if let Some((kind, payload_sha256)) = proposal {
+                    payload["proposal_kind"] = serde_json::json!(kind);
+                    payload["proposal_payload_sha256"] = serde_json::json!(payload_sha256);
+                }
                 tx.append_audit(
                     &actor,
                     "ask.provider_used",
                     "policy_question",
                     &hragents_core::audit::hex_sha256(question.as_bytes()),
-                    serde_json::json!({"provider": provider, "model": model}),
+                    payload,
                     now,
                 )?;
             }
@@ -1129,15 +1245,18 @@ impl AppService {
         }))
     }
 
-    /// Change or clear the provider. Gate: active session + explicit consent
-    /// checkbox + audit (the old password field is gone per operator request;
-    /// the key itself is DPAPI-sealed and never stored in settings or audit).
+    /// Change or clear the provider. Gate: active session + fresh re-auth +
+    /// explicit consent checkbox + audit (an unattended unlocked session must
+    /// not be able to silently reroute every future Ask prompt — names,
+    /// directory, and chat history — to a new gateway). The key itself is
+    /// DPAPI-sealed and never stored in settings or audit.
     /// `None` is the offline state.
     pub fn set_provider_config(
         &mut self,
         request: Option<SetProviderRequest>,
     ) -> AppResult<Option<ProviderConfigView>> {
         self.require_active_pub()?;
+        self.require_reauth_pub()?;
         let now = hragents_core::time::UtcInstant::now();
         let operator_id = self.require_active_pub()?.operator_id.to_string();
         let actor = self.require_active_pub()?.actor();

@@ -200,9 +200,13 @@ impl Extractor for KeywordExtractor {
             let mut hits = 0_i64;
             let mut best: Option<(usize, usize)> = None;
             for (index, sentence) in lower_sentences.iter().enumerate() {
+                // Word-boundary match: "led" must not fire inside
+                // "handled", nor "rust" inside "trust".
+                let tokens: std::collections::BTreeSet<&str> =
+                    sentence.split(|c: char| !c.is_alphanumeric()).collect();
                 let sentence_hits = keywords
                     .iter()
-                    .filter(|keyword| sentence.contains(*keyword))
+                    .filter(|keyword| tokens.contains(keyword.as_str()))
                     .count();
                 if sentence_hits > 0 {
                     hits += sentence_hits as i64;

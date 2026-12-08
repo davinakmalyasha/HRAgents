@@ -1,0 +1,1655 @@
+//! End-to-end agent tests: the live loop (scripted model handler, no
+//! network), every read tool, every proposal kind validated and executed
+//! through `execute_agent_proposal`, consent/self-approval/lock gates, PII
+//! egress, and tamper resistance. The full journey — model proposal →
+//! server-side Confirm execution → persisted record → audit chain verify —
+//! is exercised here, not just the replay seam.
+
+use hragents_core::attendance::CheckinSource;
+use hragents_core::hiring::{ConsentStatus, Dimension, Evidence, RunScores};
+use hragents_core::statutory::{ReviewScope, ReviewSubjectKind};
+use hragents_core::time::BusinessDate;
+use hragents_ipc::agent_helpers::SetProviderRequest;
+use hragents_ipc::agent_loop::{AgentResult, execute_read_tool, validate_proposal};
+use hragents_ipc::{
+    AppService, CreateEmployeeInput, EvaluateInput, ImportCandidateInput,
+    RecordStatutoryReviewInput, SetupInput,
+};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+const PW: &str = "correct horse battery staple";
+
+fn service() -> AppService {
+    let mut service = AppService::open_in_memory().unwrap();
+    service
+        .setup_first_run(SetupInput {
+            company_name: "Nusantara Labs".into(),
+            operator_name: "Rina".into(),
+            username: "rina".into(),
+            password: PW.into(),
+        })
+        .unwrap();
+    service
+}
+
+fn service_with_provider() -> AppService {
+    let mut service = service();
+    service
+        .set_provider_config(Some(SetProviderRequest {
+            provider: "openai".into(),
+            base_url: None,
+            model: "gpt-4o-mini".into(),
+            api_key: Some("CANARYKEY123".into()),
+            consent: true,
+        }))
+        .unwrap();
+    service
+}
+
+fn employee_input(no: &str, name: &str, bank: &str) -> CreateEmployeeInput {
+    CreateEmployeeInput {
+        employee_no: no.into(),
+        full_name: name.into(),
+        job_title: "Engineer".into(),
+        org_unit: "Product".into(),
+        hire_date: BusinessDate::parse("2025-02-01").unwrap(),
+        email: Some(format!("{}@example.com", no.to_lowercase())),
+        phone: None,
+        ptkp_status: Some("TK/1".into()),
+        dependents: 0,
+        jkk_risk_class: Some(1),
+        bank_name: Some("BCA".into()),
+        bank_account: Some(bank.into()),
+    }
+}
+
+fn add_employee(service: &mut AppService, no: &str, name: &str) -> hragents_core::people::Employee {
+    service
+        .create_employee(employee_input(no, name, "BANKCANARY999"))
+        .unwrap()
+}
+
+fn leave_ready(
+    service: &mut AppService,
+    employee_id: hragents_core::ids::EmployeeId,
+) -> hragents_core::leave::LeaveType {
+    let leave_type = service.create_leave_type("Annual leave", 12).unwrap();
+    service
+        .set_leave_entitlement(employee_id, leave_type.id, BusinessDate::today().year(), 12)
+        .unwrap();
+    leave_type
+}
+
+fn rubric() -> hragents_core::hiring::Rubric {
+    hragents_core::hiring::Rubric {
+        id: "backend-v1".into(),
+        name: "Backend".into(),
+        dimensions: vec![
+            Dimension {
+                key: "skills".into(),
+                label: "Skills".into(),
+                weight_bp: 6_000,
+            },
+            Dimension {
+                key: "impact".into(),
+                label: "Impact".into(),
+                weight_bp: 4_000,
+            },
+        ],
+        merit_floor_bp: 6_000,
+        sigma_limit_bp: 500,
+    }
+}
+
+fn add_candidate(
+    service: &mut AppService,
+    job_id: hragents_core::ids::JobId,
+    name: &str,
+    consent: ConsentStatus,
+) -> (
+    hragents_core::hiring::Candidate,
+    hragents_core::hiring::Application,
+) {
+    service
+        .import_candidate(ImportCandidateInput {
+            full_name: name.into(),
+            email: Some("canary-candidate@example.com".into()),
+            phone: None,
+            source: "Manual".into(),
+            headline: None,
+            job_id,
+            consent,
+            document: None,
+        })
+        .unwrap()
+}
+
+fn evaluate(
+    service: &mut AppService,
+    application_id: hragents_core::ids::ApplicationId,
+    overall: i64,
+    with_evidence: bool,
+) {
+    // Evidence must cite a real stored document owned by the candidate.
+    let application = service.store().application(application_id).unwrap();
+    let document = service
+        .upload_document(
+            hragents_core::people::DocumentOwnerType::Candidate,
+            &application.candidate_id.to_string(),
+            "cv.txt",
+            "text/plain",
+            b"Built SQL reporting pipelines for finance.".to_vec(),
+        )
+        .unwrap();
+    let run = RunScores {
+        dimension_scores: BTreeMap::from([("skills".into(), overall), ("impact".into(), overall)]),
+    };
+    let evidence = if with_evidence {
+        vec![Evidence {
+            dimension: "skills".into(),
+            quote: "Built SQL reporting pipelines for finance.".into(),
+            source_document_id: document.id,
+            confidence_bp: 8_000,
+            page: None,
+        }]
+    } else {
+        vec![]
+    };
+    service
+        .evaluate_candidate(EvaluateInput {
+            application_id,
+            rubric: rubric(),
+            runs: vec![run],
+            evidence,
+        })
+        .unwrap();
+}
+
+/// A scripted model: queued replies, captured prompts. This drives the real
+/// loop (parse → tools → validate → budget) with no network.
+type CapturedPrompts = Arc<Mutex<Vec<String>>>;
+
+fn scripted(
+    replies: Vec<Result<String, String>>,
+) -> (
+    hragents_ipc::agent_helpers::AgentHandler,
+    CapturedPrompts,
+    CapturedPrompts,
+) {
+    let users = Arc::new(Mutex::new(Vec::new()));
+    let systems = Arc::new(Mutex::new(Vec::new()));
+    let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
+    let (users_in, systems_in) = (users.clone(), systems.clone());
+    let handler: hragents_ipc::agent_helpers::AgentHandler = Arc::new(move |system, user| {
+        systems_in.lock().unwrap().push(system.to_owned());
+        users_in.lock().unwrap().push(user.to_owned());
+        queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(r#"{"final":"(script exhausted)"}"#.into()))
+            .map_err(hragents_agents::AgentError::Provider)
+    });
+    (handler, users, systems)
+}
+
+fn tool_reply(name: &str, args: serde_json::Value) -> Result<String, String> {
+    Ok(serde_json::json!({"thought": "check", "tool": name, "args": args}).to_string())
+}
+
+fn final_reply(text: &str) -> Result<String, String> {
+    Ok(serde_json::json!({"thought": "done", "final": text}).to_string())
+}
+
+fn audit_actions(service: &AppService, limit: usize) -> Vec<String> {
+    service
+        .audit_recent(limit)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.action)
+        .collect()
+}
+
+fn run_with_pw(
+    service: &mut AppService,
+    kind: &str,
+    payload: serde_json::Value,
+) -> AppResult<String> {
+    service.execute_agent_proposal(kind, &payload, Some(PW))
+}
+
+type AppResult<T> = hragents_ipc::AppResult<T>;
+
+#[test]
+fn loop_tool_then_final_is_grounded_and_writes_nothing() {
+    let mut service = service_with_provider();
+    let ayu = add_employee(&mut service, "E-001", "Ayu Lestari");
+    let _ = ayu;
+    let (handler, users, _systems) = scripted(vec![
+        tool_reply("company_snapshot", serde_json::json!({})),
+        final_reply("We have one active employee."),
+    ]);
+    let result = service.agent_act_with_handler("How many people do we have?", handler);
+    match result.unwrap() {
+        AgentResult::Reply { body, citations } => {
+            assert!(body.contains("one active employee"), "body: {body}");
+            assert!(
+                citations.iter().any(|c| c.slug == "local-records"),
+                "tool-assisted answers cite local records"
+            );
+        }
+        other => panic!("expected reply, got {other:?}"),
+    }
+    let prompts = users.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("\"active_employees\":1"),
+        "second turn must see the tool result; prompts: {prompts:?}"
+    );
+    // agent_act itself writes no domain records: only the ask audit receipt.
+    let actions = audit_actions(&service, 50);
+    assert!(actions.iter().any(|a| a == "ask.provider_used"));
+    assert!(!actions.iter().any(|a| a.contains("leave.recorded")));
+}
+
+#[test]
+fn loop_tool_error_is_fed_back_and_recovers() {
+    let mut service = service_with_provider();
+    let (handler, users, _systems) = scripted(vec![
+        tool_reply("rank", serde_json::json!({"job_id": "bogus-id"})),
+        final_reply("I could not rank that job."),
+    ]);
+    let result = service
+        .agent_act_with_handler("Who is top?", handler)
+        .unwrap();
+    assert!(matches!(result, AgentResult::Reply { .. }));
+    let prompts = users.lock().unwrap();
+    assert!(
+        prompts[1].contains("Tool rank failed: E_AGENT_TOOL"),
+        "tool error must reach the model; got: {}",
+        prompts[1]
+    );
+}
+
+#[test]
+fn loop_budget_spent_instruction_arrives_before_final_turn() {
+    let mut service = service_with_provider();
+    let replies: Vec<_> = (0..10)
+        .map(|_| tool_reply("company_snapshot", serde_json::json!({})))
+        .collect();
+    let (handler, users, _systems) = scripted(replies);
+    let error = service
+        .agent_act_with_handler("Loop forever please", handler)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("could not finish"),
+        "got: {error}"
+    );
+    let prompts = users.lock().unwrap();
+    // 4 tool calls executed, 5th model call carries the budget instruction
+    // and its tool call is refused cleanly.
+    assert_eq!(prompts.len(), 5, "prompts: {}", prompts.len());
+    assert!(
+        prompts[4].contains("Tool budget spent"),
+        "last prompt: {}",
+        prompts[4]
+    );
+    assert!(service.ask_history().unwrap().is_empty());
+}
+
+#[test]
+fn loop_proposal_is_validated_canonical_and_hash_audited() {
+    let mut service = service_with_provider();
+    let ayu = add_employee(&mut service, "E-001", "Ayu Lestari");
+    let leave_type = leave_ready(&mut service, ayu.id);
+    let proposal = serde_json::json!({
+        "thought": "record it",
+        "proposal": {
+            "kind": "record_leave",
+            "title": "Record leave",
+            "summary": "Annual leave next week.",
+            "payload": {
+                "employee_id": ayu.id.to_string(),
+                "employee_name": "SPOOFED NAME",
+                "leave_type_id": leave_type.id.to_string(),
+                "start_date": "2026-03-02",
+                "end_date": "2026-03-04",
+                "reason": "Family matter"
+            }
+        }
+    })
+    .to_string();
+    let (handler, _users, _systems) = scripted(vec![Ok(proposal)]);
+    let result = service
+        .agent_act_with_handler("Record annual leave for Ayu", handler)
+        .unwrap();
+    match result {
+        AgentResult::Proposal { proposal } => {
+            assert!(
+                proposal.missing.is_empty(),
+                "missing: {:?}",
+                proposal.missing
+            );
+            assert_eq!(
+                proposal.payload["employee_name"], "Ayu Lestari",
+                "server-resolved name wins over model-supplied display text"
+            );
+            assert_eq!(proposal.payload["days_x2"], 6);
+            assert!(!proposal.requires_reauth);
+        }
+        other => panic!("expected proposal, got {other:?}"),
+    }
+    let recent = service.audit_recent(10).unwrap();
+    let receipt = recent
+        .iter()
+        .find(|entry| entry.action == "ask.provider_used")
+        .expect("provider receipt");
+    assert_eq!(receipt.payload["proposal_kind"], "record_leave");
+    assert!(
+        receipt.payload["proposal_payload_sha256"]
+            .as_str()
+            .is_some_and(|h| h.len() == 64),
+        "payload hash recorded: {}",
+        receipt.payload
+    );
+    // Nothing was written by the turn itself.
+    assert!(
+        service
+            .store()
+            .list_leave_requests(None)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn loop_provider_error_is_redacted_and_empty_final_errors() {
+    let mut service = service_with_provider();
+    let (handler, _u, _s) = scripted(vec![
+        Err("gateway exploded with CANARYKEY123 inside".into()),
+    ]);
+    let error = service
+        .agent_act_with_handler("anything", handler)
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(
+        !text.contains("CANARYKEY123"),
+        "key must be redacted: {text}"
+    );
+    assert!(text.contains("[redacted]"), "got: {text}");
+
+    let (handler, _u, _s) = scripted(vec![Ok(r#"{"final":"   "}"#.into())]);
+    let error = service
+        .agent_act_with_handler("anything", handler)
+        .unwrap_err();
+    assert!(error.to_string().contains("empty"), "got: {error}");
+}
+
+#[test]
+fn ask_with_handler_recovers_after_error_and_redacts() {
+    let mut service = service_with_provider();
+    let (handler, _u, _s) = scripted(vec![
+        Err("nope CANARYKEY123".into()),
+        Ok("Hello, two employees.".into()),
+    ]);
+    let error = service
+        .ask_assistant_with_handler("headcount?", handler.clone())
+        .unwrap_err();
+    assert!(!error.to_string().contains("CANARYKEY123"));
+    let ok = service
+        .ask_assistant_with_handler("headcount?", handler)
+        .unwrap();
+    assert_eq!(ok.body, "Hello, two employees.");
+    assert_eq!(service.ask_history().unwrap().len(), 1);
+}
+
+#[test]
+fn agent_gates_lock_length_and_configuration() {
+    // Not configured: handler never called.
+    let mut bare = service();
+    let (handler, users, _s) = scripted(vec![final_reply("hi")]);
+    let error = bare.agent_act_with_handler("hi", handler).unwrap_err();
+    assert_eq!(error.code(), "E_PROVIDER_NOT_CONFIGURED");
+    assert!(
+        users.lock().unwrap().is_empty(),
+        "no model call without config"
+    );
+
+    let mut service = service_with_provider();
+    add_employee(&mut service, "E-001", "Ayu Lestari");
+    // Over-long question: refused before any provider call.
+    let (handler, users, _s) = scripted(vec![final_reply("hi")]);
+    let long = "x".repeat(4_001);
+    let error = service.agent_act_with_handler(&long, handler).unwrap_err();
+    assert_eq!(error.code(), "E_ASK_LENGTH");
+    assert!(users.lock().unwrap().is_empty());
+
+    // Locked session: tools, turns, and execution all fail closed.
+    service.lock().unwrap();
+    let (handler, users, _s) = scripted(vec![final_reply("hi")]);
+    assert!(service.agent_act_with_handler("hi", handler).is_err());
+    assert!(users.lock().unwrap().is_empty());
+    assert!(execute_read_tool(&mut service, "company_snapshot", &serde_json::json!({})).is_err());
+    assert!(
+        service
+            .execute_agent_proposal(
+                "create_job",
+                &serde_json::json!({"title": "X", "org_unit": "Y"}),
+                Some(PW)
+            )
+            .is_err()
+    );
+    match service.unlock(PW) {
+        Ok(_) => {}
+        Err(error) => panic!("unlock failed: {error}"),
+    }
+    assert!(execute_read_tool(&mut service, "company_snapshot", &serde_json::json!({})).is_ok());
+}
+
+#[test]
+fn long_archive_fixture_reviews_keep_payroll_path_unchanged() {
+    // Anchor for the readiness helpers used by agent read tools: a clean
+    // fixture run reports ready (mirrors e2e_agents helper coverage).
+    let mut service = service();
+    let employee = add_employee(&mut service, "E-001", "Ayu Lestari");
+    service
+        .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+        .unwrap();
+    for table in service.rate_tables().unwrap() {
+        service
+            .verify_rate_table(table.id, "test source: statutory regulation fixture")
+            .unwrap();
+    }
+    service.reauth(PW).unwrap();
+    for table in service.rate_tables().unwrap() {
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::RateTable,
+                subject_id: table.id.to_string(),
+                scope: ReviewScope::RateTable,
+                reviewer_name: "Test fixture".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-STATUTORY".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture.".into()),
+            })
+            .unwrap();
+    }
+    service
+        .record_statutory_review(RecordStatutoryReviewInput {
+            subject_kind: ReviewSubjectKind::Policy,
+            subject_id: "thr_pph21".into(),
+            scope: ReviewScope::ThrPolicy,
+            reviewer_name: "Test fixture".into(),
+            reviewer_firm: Some("HRAgents test suite".into()),
+            reviewer_reference: "FIXTURE-THR-POLICY".into(),
+            reviewed_on: BusinessDate::today(),
+            note: Some("Automated test fixture.".into()),
+        })
+        .unwrap();
+    let mut input = hragents_core::payroll::PayrollInput::new(
+        employee.id,
+        employee.full_name.clone(),
+        hragents_core::Money::from_rupiah(10_000_000).unwrap(),
+    );
+    input.fixed_allowances = hragents_core::Money::from_rupiah(2_000_000).unwrap();
+    input.service_months = 30;
+    let view = service
+        .compute_payroll(
+            hragents_core::payroll::PayrollKind::Monthly,
+            BusinessDate::parse("2026-11-01").unwrap(),
+            vec![input],
+        )
+        .unwrap();
+    let out = execute_read_tool(
+        &mut service,
+        "payroll_readiness",
+        &serde_json::json!({"run_id": view.run.id.to_string()}),
+    )
+    .unwrap();
+    assert_eq!(out["ready"], true);
+    let _ = CheckinSource::Manual;
+}
+
+fn seed_company(
+    service: &mut AppService,
+) -> (
+    hragents_core::people::Employee,
+    hragents_core::leave::LeaveType,
+    hragents_core::hiring::Job,
+) {
+    let ayu = add_employee(service, "E-001", "Ayu Lestari");
+    let leave_type = leave_ready(service, ayu.id);
+    let job = service.create_job("Backend Engineer", "Product").unwrap();
+    (ayu, leave_type, job)
+}
+
+#[test]
+fn every_read_tool_runs_on_a_seeded_service() {
+    let mut service = service_with_provider();
+    let (ayu, _leave_type, job) = seed_company(&mut service);
+    let (candidate, application) = add_candidate(
+        &mut service,
+        job.id,
+        "Dimas Prasetyo",
+        ConsentStatus::Granted,
+    );
+    service
+        .set_compensation(hragents_ipc::SetCompensationInput {
+            employee_id: ayu.id,
+            effective_from: BusinessDate::parse("2025-02-01").unwrap(),
+            base_salary: 777_000_001,
+            fixed_allowances: 0,
+            variable_allowances: 0,
+        })
+        .unwrap();
+    service
+        .create_shift("Pagi", 480, 1_020, 10, 0b0001_1111)
+        .unwrap();
+    service
+        .record_checkin(
+            ayu.id,
+            BusinessDate::parse("2026-02-02").unwrap(),
+            485,
+            1_020,
+            CheckinSource::Manual,
+            None,
+        )
+        .unwrap();
+
+    for stage in ["screening", "review", "interview"] {
+        service.advance_application(application.id, stage).unwrap();
+    }
+    let interview = service
+        .create_interview_session(application.id, None)
+        .unwrap();
+    let today = BusinessDate::today();
+    let cases: Vec<(&str, serde_json::Value)> = vec![
+        ("company_snapshot", serde_json::json!({})),
+        ("list_employees", serde_json::json!({})),
+        ("leave_types", serde_json::json!({})),
+        (
+            "leave_balance",
+            serde_json::json!({"employee_id": ayu.id.to_string()}),
+        ),
+        ("pending_leave", serde_json::json!({})),
+        (
+            "leave_requests",
+            serde_json::json!({"employee_id": ayu.id.to_string()}),
+        ),
+        ("list_jobs", serde_json::json!({})),
+        (
+            "applications",
+            serde_json::json!({"job_id": job.id.to_string()}),
+        ),
+        ("rank", serde_json::json!({"job_id": job.id.to_string()})),
+        ("payroll_runs", serde_json::json!({})),
+        ("payroll_readiness", serde_json::json!({"run_id": "nope"})),
+        (
+            "attendance",
+            serde_json::json!({"employee_id": ayu.id.to_string(), "year": 2026, "month": 2}),
+        ),
+        ("briefing", serde_json::json!({})),
+        ("doc_health", serde_json::json!({})),
+        (
+            "policy_search",
+            serde_json::json!({"query": "annual leave"}),
+        ),
+        ("today_queue", serde_json::json!({})),
+        ("company_report", serde_json::json!({})),
+        ("org_tree", serde_json::json!({})),
+        (
+            "candidate_detail",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        (
+            "employee_detail",
+            serde_json::json!({"employee_id": ayu.id.to_string()}),
+        ),
+        (
+            "onboarding_status",
+            serde_json::json!({"employee_id": ayu.id.to_string()}),
+        ),
+        (
+            "contracts",
+            serde_json::json!({"employee_id": ayu.id.to_string()}),
+        ),
+        ("list_shifts", serde_json::json!({})),
+        (
+            "list_checkins",
+            serde_json::json!({"employee_id": ayu.id.to_string(), "year": 2026, "month": 2}),
+        ),
+        (
+            "leave_calendar",
+            serde_json::json!({"year": today.year(), "month": today.month()}),
+        ),
+        ("schedule_proposals", serde_json::json!({})),
+        ("offers", serde_json::json!({})),
+        ("messages", serde_json::json!({})),
+        ("document_search", serde_json::json!({"query": ""})),
+        ("document_requests", serde_json::json!({})),
+        ("goals", serde_json::json!({})),
+        ("review_cycles", serde_json::json!({})),
+        ("review_assignments", serde_json::json!({})),
+        (
+            "offboarding_status",
+            serde_json::json!({"employee_id": ayu.id.to_string()}),
+        ),
+        ("compliance_summary", serde_json::json!({})),
+        (
+            "consent_status",
+            serde_json::json!({"subject_type": "candidate", "subject_id": candidate.id.to_string()}),
+        ),
+        ("rate_table_status", serde_json::json!({})),
+        ("statutory_review_status", serde_json::json!({})),
+        ("audit_status", serde_json::json!({})),
+        ("provider_status", serde_json::json!({})),
+        ("list_operators", serde_json::json!({})),
+        (
+            "payroll_preview_summary",
+            serde_json::json!({"year": 2026, "month": 2}),
+        ),
+        ("annual_summary", serde_json::json!({"year": 2026})),
+        (
+            "job_rubric",
+            serde_json::json!({"job_id": job.id.to_string()}),
+        ),
+        (
+            "feedback_for",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        (
+            "interview_sessions",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        (
+            "interview_aggregate",
+            serde_json::json!({"session_id": interview.id.to_string()}),
+        ),
+        ("loans", serde_json::json!({})),
+        ("notifications_summary", serde_json::json!({})),
+    ];
+    assert_eq!(
+        cases.len(),
+        hragents_ipc::agent_loop::READ_TOOLS.len(),
+        "matrix must cover every read tool"
+    );
+    for (name, args) in &cases {
+        if *name == "payroll_readiness" {
+            // No run exists in this fixture (the happy path is covered by
+            // long_archive_fixture_reviews_keep_payroll_path_unchanged);
+            // a bogus id must fail closed as a tool error, not a panic.
+            let error = execute_read_tool(&mut service, name, args).unwrap_err();
+            assert_eq!(error.code(), "E_AGENT_TOOL", "tool {name}");
+            continue;
+        }
+        if *name == "annual_summary" {
+            // Without a verified annual table the deterministic service
+            // refuses; the tool must surface that refusal, not invent totals.
+            assert!(
+                execute_read_tool(&mut service, name, args).is_err(),
+                "tool {name} must refuse without a verified annual table"
+            );
+            continue;
+        }
+        let out = execute_read_tool(&mut service, name, args)
+            .unwrap_or_else(|error| panic!("tool {name} failed: {error} args={args}"));
+        assert!(
+            out.is_object() || out.is_array(),
+            "tool {name} returned non-container {out}"
+        );
+    }
+    // Bad args fail closed with the agent-tool code, never a panic or a guess.
+    for (name, args) in [
+        ("leave_balance", serde_json::json!({})),
+        ("rank", serde_json::json!({"job_id": "nope"})),
+        (
+            "candidate_detail",
+            serde_json::json!({"application_id": "nope"}),
+        ),
+        ("payroll_readiness", serde_json::json!({"run_id": "nope"})),
+        ("teleport", serde_json::json!({})),
+    ] {
+        let error = execute_read_tool(&mut service, name, &args).unwrap_err();
+        assert_eq!(error.code(), "E_AGENT_TOOL", "tool {name}");
+    }
+    // Month range is validated by the attendance service itself.
+    let month_error = execute_read_tool(
+        &mut service,
+        "attendance",
+        &serde_json::json!({"employee_id": ayu.id.to_string(), "year": 2026, "month": 13}),
+    )
+    .unwrap_err();
+    assert_eq!(month_error.code(), "E_MONTH");
+}
+
+#[test]
+fn sensitive_fields_never_reach_tool_outputs_or_prompts() {
+    let mut service = service_with_provider();
+    let (ayu, _leave_type, job) = seed_company(&mut service);
+    let (_candidate, application) = add_candidate(
+        &mut service,
+        job.id,
+        "Dimas Prasetyo",
+        ConsentStatus::Granted,
+    );
+    service
+        .set_compensation(hragents_ipc::SetCompensationInput {
+            employee_id: ayu.id,
+            effective_from: BusinessDate::parse("2025-02-01").unwrap(),
+            base_salary: 777_000_001,
+            fixed_allowances: 0,
+            variable_allowances: 0,
+        })
+        .unwrap();
+    for stage in ["screening", "review", "interview"] {
+        service.advance_application(application.id, stage).unwrap();
+    }
+    let interview = service
+        .create_interview_session(application.id, None)
+        .unwrap();
+    for (name, args) in [
+        (
+            "employee_detail",
+            serde_json::json!({"employee_id": ayu.id.to_string()}),
+        ),
+        (
+            "candidate_detail",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        ("company_report", serde_json::json!({})),
+        ("org_tree", serde_json::json!({})),
+        ("today_queue", serde_json::json!({})),
+        (
+            "payroll_preview_summary",
+            serde_json::json!({"year": 2026, "month": 2}),
+        ),
+        ("payroll_runs", serde_json::json!({})),
+        ("list_employees", serde_json::json!({})),
+        ("document_search", serde_json::json!({})),
+        (
+            "interview_sessions",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        (
+            "interview_aggregate",
+            serde_json::json!({"session_id": interview.id.to_string()}),
+        ),
+        ("loans", serde_json::json!({})),
+    ] {
+        let text = execute_read_tool(&mut service, name, &args)
+            .unwrap()
+            .to_string();
+        for canary in [
+            "BANKCANARY999",
+            "777000001",
+            "canary-candidate@example.com",
+            "CANARYKEY123",
+        ] {
+            assert!(
+                !text.contains(canary),
+                "tool {name} leaked {canary}: {text}"
+            );
+        }
+    }
+    // And the assembled prompts (context + directory + tool results).
+    let (handler, users, _s) = scripted(vec![
+        tool_reply(
+            "payroll_preview_summary",
+            serde_json::json!({"year": 2026, "month": 2}),
+        ),
+        tool_reply(
+            "employee_detail",
+            serde_json::json!({"employee_id": ayu.id.to_string()}),
+        ),
+        final_reply("Preview has no missing compensation blockers."),
+    ]);
+    service
+        .agent_act_with_handler("Summarise payroll preview and Ayu", handler)
+        .unwrap();
+    let joined = users.lock().unwrap().join("\n");
+    for canary in ["BANKCANARY999", "777000001", "CANARYKEY123", "1234567890"] {
+        assert!(!joined.contains(canary), "prompt leaked {canary}");
+    }
+}
+
+#[test]
+fn withdrawn_consent_blocks_agent_candidate_paths() {
+    let mut service = service_with_provider();
+    let (_ayu, _lt, job) = seed_company(&mut service);
+    let (candidate, application) = add_candidate(
+        &mut service,
+        job.id,
+        "Dimas Prasetyo",
+        ConsentStatus::Granted,
+    );
+    service
+        .withdraw_consent(
+            hragents_core::compliance::SubjectType::Candidate,
+            &candidate.id.to_string(),
+            "candidate asked us to stop",
+            None,
+        )
+        .unwrap();
+    // Read tools no longer surface the withdrawn candidate to the provider.
+    let apps = execute_read_tool(&mut service, "applications", &serde_json::json!({})).unwrap();
+    assert_eq!(apps.as_array().unwrap().len(), 0, "apps: {apps}");
+    let ranked = execute_read_tool(
+        &mut service,
+        "rank",
+        &serde_json::json!({"job_id": job.id.to_string()}),
+    )
+    .unwrap();
+    assert_eq!(ranked.as_array().unwrap().len(), 0);
+    assert!(
+        execute_read_tool(
+            &mut service,
+            "candidate_detail",
+            &serde_json::json!({"application_id": application.id.to_string()})
+        )
+        .is_err()
+    );
+    // Proposals refuse at validation; execution refuses before any write.
+    let advance = validate_proposal(
+        &service,
+        "advance_application",
+        "",
+        "",
+        &serde_json::json!({
+            "application_id": application.id.to_string(),
+            "stage": "screening",
+        }),
+    )
+    .unwrap();
+    assert!(
+        advance.missing.contains(&"consent".to_owned()),
+        "{advance:?}"
+    );
+    let draft = validate_proposal(
+        &service,
+        "draft_message",
+        "",
+        "",
+        &serde_json::json!({
+            "candidate_id": candidate.id.to_string(),
+            "kind": "update",
+            "channel": "email",
+            "subject": "Hello",
+            "body": "A sufficiently long body text.",
+        }),
+    )
+    .unwrap();
+    assert!(draft.missing.contains(&"consent".to_owned()));
+    let error = service
+        .execute_agent_proposal(
+            "advance_application",
+            &serde_json::json!({
+                "application_id": application.id.to_string(),
+                "stage": "screening",
+            }),
+            Some(PW),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "E_AGENT_PROPOSAL");
+    // The service-level guard protects the Hire surface too.
+    let direct = service
+        .advance_application(application.id, "screening")
+        .unwrap_err();
+    assert_eq!(direct.code(), "E_CONSENT_REQUIRED");
+}
+
+#[test]
+fn full_agent_journey_executes_and_audits() {
+    let mut service = service_with_provider();
+    let (ayu, leave_type, job) = seed_company(&mut service);
+    let budi = add_employee(&mut service, "E-002", "Budi Santoso");
+    service.save_job_rubric(job.id, rubric()).unwrap();
+
+    // --- jobs / employees / leave types / shifts / contracts ---
+    let done = run_with_pw(
+        &mut service,
+        "create_job",
+        serde_json::json!({"title": "QA Engineer", "org_unit": "Product"}),
+    )
+    .unwrap();
+    assert!(done.contains("QA Engineer"), "{done}");
+    let qa_job = service
+        .list_jobs()
+        .unwrap()
+        .into_iter()
+        .find(|j| j.title == "QA Engineer")
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "set_job_status",
+        serde_json::json!({"job_id": qa_job.id.to_string(), "status": "open"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "create_employee",
+        serde_json::json!({
+            "employee_no": "E-003", "full_name": "Citra Dewi", "job_title": "Designer",
+            "org_unit": "Product", "hire_date": "2026-01-05"
+        }),
+    )
+    .unwrap();
+    assert!(
+        service
+            .list_employees()
+            .unwrap()
+            .iter()
+            .any(|e| e.employee_no == "E-003")
+    );
+    // Replay is refused by the canonical re-validation (duplicate number).
+    let replay = service
+        .execute_agent_proposal(
+            "create_employee",
+            &serde_json::json!({
+                "employee_no": "E-003", "full_name": "Citra Dewi", "job_title": "Designer",
+                "org_unit": "Product", "hire_date": "2026-01-05"
+            }),
+            Some(PW),
+        )
+        .unwrap_err();
+    assert_eq!(replay.code(), "E_AGENT_PROPOSAL");
+
+    let sick = run_with_pw(
+        &mut service,
+        "create_leave_type",
+        serde_json::json!({"name": "Sick leave", "days": 5, "paid": true}),
+    )
+    .unwrap();
+    assert!(sick.contains("Sick leave"));
+    run_with_pw(
+        &mut service,
+        "create_shift",
+        serde_json::json!({"name": "Siang", "start_minute": 540, "end_minute": 1080, "grace_minutes": 5, "workdays_mask": 31}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "create_contract",
+        serde_json::json!({"employee_id": ayu.id.to_string(), "kind": "permanent", "start_date": "2025-02-01"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "set_leave_entitlement",
+        serde_json::json!({"employee_id": budi.id.to_string(), "leave_type_id": leave_type.id.to_string(), "year": BusinessDate::today().year(), "days": 10}),
+    )
+    .unwrap();
+
+    // --- leave record + decide (dates land on the card payload) ---
+    run_with_pw(
+        &mut service,
+        "record_leave",
+        serde_json::json!({
+            "employee_id": ayu.id.to_string(),
+            "leave_type_id": leave_type.id.to_string(),
+            "start_date": "2026-03-02", "end_date": "2026-03-04",
+            "reason": "Family matter"
+        }),
+    )
+    .unwrap();
+    let request = service
+        .store()
+        .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Pending))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let view = validate_proposal(
+        &service,
+        "decide_leave",
+        "",
+        "",
+        &serde_json::json!({"request_id": request.id.to_string(), "approve": true, "note": "ok"}),
+    )
+    .unwrap();
+    assert_eq!(view.payload["start_date"], "2026-03-02");
+    assert_eq!(view.payload["end_date"], "2026-03-04");
+    run_with_pw(
+        &mut service,
+        "decide_leave",
+        serde_json::json!({"request_id": request.id.to_string(), "approve": true, "note": "Enjoy"}),
+    )
+    .unwrap();
+    // Second execution of the same decision is refused (no longer pending).
+    let again = service
+        .execute_agent_proposal(
+            "decide_leave",
+            &serde_json::json!({"request_id": request.id.to_string(), "approve": true, "note": "Enjoy"}),
+            Some(PW),
+        )
+        .unwrap_err();
+    assert_eq!(again.code(), "E_AGENT_PROPOSAL");
+
+    // --- attendance ---
+    run_with_pw(
+        &mut service,
+        "record_checkin",
+        serde_json::json!({"employee_id": ayu.id.to_string(), "date": "2026-02-03", "in_minute": 479, "out_minute": 1025, "note": "onsite"}),
+    )
+    .unwrap();
+    let checkins = service.list_checkins(ayu.id, 2026, 2).unwrap();
+    assert_eq!(checkins.len(), 1);
+    run_with_pw(
+        &mut service,
+        "update_checkin",
+        serde_json::json!({"checkin_id": checkins[0].id.to_string(), "in_minute": 480, "out_minute": 1020, "note": "corrected"}),
+    )
+    .unwrap();
+    let fixed = service.list_checkins(ayu.id, 2026, 2).unwrap();
+    assert_eq!(fixed[0].in_minute, 480);
+
+    // --- onboarding ---
+    run_with_pw(
+        &mut service,
+        "start_onboarding",
+        serde_json::json!({"employee_id": budi.id.to_string()}),
+    )
+    .unwrap();
+    let plan = service.onboarding_for(budi.id).unwrap().unwrap();
+    let first_key = plan.steps.first().unwrap().key.clone();
+    run_with_pw(
+        &mut service,
+        "complete_onboarding_step",
+        serde_json::json!({"employee_id": budi.id.to_string(), "step_key": first_key}),
+    )
+    .unwrap();
+
+    // --- hiring pipeline via agent ---
+    let (candidate, application) = add_candidate(
+        &mut service,
+        job.id,
+        "Dimas Prasetyo",
+        ConsentStatus::Granted,
+    );
+    run_with_pw(
+        &mut service,
+        "advance_application",
+        serde_json::json!({"application_id": application.id.to_string(), "stage": "screening"}),
+    )
+    .unwrap();
+    // Same-stage replay is refused by the one-step rule.
+    let same = service
+        .execute_agent_proposal(
+            "advance_application",
+            &serde_json::json!({"application_id": application.id.to_string(), "stage": "screening"}),
+            Some(PW),
+        )
+        .unwrap_err();
+    assert_eq!(same.code(), "E_AGENT_PROPOSAL");
+    for stage in ["review", "interview"] {
+        run_with_pw(
+            &mut service,
+            "advance_application",
+            serde_json::json!({"application_id": application.id.to_string(), "stage": stage}),
+        )
+        .unwrap();
+    }
+    // Scheduling: propose then confirm as separate proposals.
+    run_with_pw(
+        &mut service,
+        "propose_schedule",
+        serde_json::json!({
+            "application_id": application.id.to_string(),
+            "slots": [
+                {"date": "2026-03-10", "start_minute": 540, "duration_minutes": 60, "mode": "remote"},
+                {"date": "2026-03-11", "start_minute": 780, "duration_minutes": 60, "mode": "onsite", "location": "Office"}
+            ]
+        }),
+    )
+    .unwrap();
+    let proposal = service
+        .list_schedule_proposals(Some(application.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "confirm_schedule",
+        serde_json::json!({"schedule_id": proposal.id.to_string(), "slot_index": 1}),
+    )
+    .unwrap();
+    let confirmed = service
+        .list_schedule_proposals(Some(application.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(format!("{:?}", confirmed.status), "Confirmed");
+
+    // Messaging: draft → queue (password) → inbound reply.
+    run_with_pw(
+        &mut service,
+        "draft_message",
+        serde_json::json!({
+            "candidate_id": candidate.id.to_string(),
+            "application_id": application.id.to_string(),
+            "kind": "interview",
+            "channel": "email",
+            "subject": "Interview invitation",
+            "body": "Hello, we would like to invite you to an interview next week."
+        }),
+    )
+    .unwrap();
+    let draft = service
+        .list_messages(Some(application.id))
+        .unwrap()
+        .into_iter()
+        .find(|m| matches!(m.status, hragents_core::hiring_comms::MessageStatus::Draft))
+        .unwrap();
+    let no_pw = service
+        .execute_agent_proposal(
+            "queue_message",
+            &serde_json::json!({"message_id": draft.id.to_string()}),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(no_pw.code(), "E_AGENT_REAUTH");
+    run_with_pw(
+        &mut service,
+        "queue_message",
+        serde_json::json!({"message_id": draft.id.to_string()}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "record_inbound_reply",
+        serde_json::json!({
+            "candidate_id": candidate.id.to_string(),
+            "application_id": application.id.to_string(),
+            "body": "Thanks, Tuesday works for me."
+        }),
+    )
+    .unwrap();
+
+    // Offer chain, each step a separate confirmed proposal.
+    run_with_pw(
+        &mut service,
+        "advance_application",
+        serde_json::json!({"application_id": application.id.to_string(), "stage": "offer"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "create_offer",
+        serde_json::json!({
+            "application_id": application.id.to_string(),
+            "position_title": "Backend Engineer",
+            "salary_sen": 1_500_000_000_i64,
+            "start_date": "2026-04-01"
+        }),
+    )
+    .unwrap();
+    let offer = service
+        .list_offers(Some(application.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let approve_no_pw = service
+        .execute_agent_proposal(
+            "approve_offer",
+            &serde_json::json!({"offer_id": offer.id.to_string()}),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(approve_no_pw.code(), "E_AGENT_REAUTH");
+    run_with_pw(
+        &mut service,
+        "approve_offer",
+        serde_json::json!({"offer_id": offer.id.to_string()}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "generate_offer_letter",
+        serde_json::json!({"offer_id": offer.id.to_string()}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "send_offer",
+        serde_json::json!({"offer_id": offer.id.to_string()}),
+    )
+    .unwrap();
+    service.accept_offer(offer.id).unwrap();
+    run_with_pw(
+        &mut service,
+        "onboard_accepted_offer",
+        serde_json::json!({"offer_id": offer.id.to_string()}),
+    )
+    .unwrap();
+    assert!(
+        service
+            .list_employees()
+            .unwrap()
+            .iter()
+            .any(|e| e.full_name == "Dimas Prasetyo")
+    );
+
+    // --- rejection gates ---
+    let (_low, low_app) = add_candidate(&mut service, job.id, "Low Score", ConsentStatus::Granted);
+    let no_pw = service
+        .execute_agent_proposal(
+            "reject_candidate",
+            &serde_json::json!({"application_id": low_app.id.to_string(), "reason": "Not a fit for this round"}),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(no_pw.code(), "E_AGENT_REAUTH");
+    run_with_pw(
+        &mut service,
+        "reject_candidate",
+        serde_json::json!({"application_id": low_app.id.to_string(), "reason": "Not a fit for this round"}),
+    )
+    .unwrap();
+    let (_high, high_app) =
+        add_candidate(&mut service, job.id, "High Score", ConsentStatus::Granted);
+    evaluate(&mut service, high_app.id, 9_000, true);
+    let above = validate_proposal(
+        &service,
+        "reject_candidate",
+        "",
+        "",
+        &serde_json::json!({"application_id": high_app.id.to_string(), "reason": "Not a fit despite score"}),
+    )
+    .unwrap();
+    assert!(above.missing.contains(&"override".to_owned()), "{above:?}");
+    let blocked = service
+        .execute_agent_proposal(
+            "reject_candidate",
+            &serde_json::json!({"application_id": high_app.id.to_string(), "reason": "Not a fit despite score"}),
+            Some(PW),
+        )
+        .unwrap_err();
+    assert_eq!(blocked.code(), "E_AGENT_PROPOSAL");
+    // Feedback for the evaluated candidate is deterministic and agent-safe.
+    run_with_pw(
+        &mut service,
+        "generate_feedback",
+        serde_json::json!({"application_id": high_app.id.to_string()}),
+    )
+    .unwrap();
+    assert!(service.feedback_for(high_app.id).unwrap().is_some());
+
+    // --- documents ---
+    let document = service
+        .upload_document(
+            hragents_core::people::DocumentOwnerType::Employee,
+            &ayu.id.to_string(),
+            "ktp.txt",
+            "text/plain",
+            b"scanned id contents".to_vec(),
+        )
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "verify_document",
+        serde_json::json!({"document_id": document.id.to_string()}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "create_document_request",
+        serde_json::json!({"employee_id": ayu.id.to_string(), "document_type": "KTP", "due_on": "2026-03-31"}),
+    )
+    .unwrap();
+    let request = service
+        .list_document_requests(Some(ayu.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "attach_document_request",
+        serde_json::json!({"request_id": request.id.to_string(), "document_id": document.id.to_string()}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "verify_document_request",
+        serde_json::json!({"request_id": request.id.to_string()}),
+    )
+    .unwrap();
+
+    // --- growth ---
+    run_with_pw(
+        &mut service,
+        "create_review_cycle",
+        serde_json::json!({"name": "2026 H1 review", "starts_on": "2026-01-01", "ends_on": "2026-06-30"}),
+    )
+    .unwrap();
+    let cycle = service
+        .list_review_cycles()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "create_review_assignment",
+        serde_json::json!({"cycle_id": cycle.id.to_string(), "employee_id": ayu.id.to_string(), "reviewer_name": "Rina"}),
+    )
+    .unwrap();
+    let assignment = service
+        .list_review_assignments(None)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    // Not submitted yet: summarize refuses at validation.
+    let early = validate_proposal(
+        &service,
+        "summarize_review",
+        "",
+        "",
+        &serde_json::json!({"assignment_id": assignment.id.to_string()}),
+    )
+    .unwrap();
+    assert!(early.missing.contains(&"assignment".to_owned()));
+    service.send_review_assignment(assignment.id).unwrap();
+    let mut answers = BTreeMap::new();
+    answers.insert(
+        "outcomes".to_owned(),
+        hragents_core::growth::ReviewAnswer {
+            rating: None,
+            text: Some("Delivered the migration.".into()),
+            yes_no: None,
+        },
+    );
+    answers.insert(
+        "collaboration".to_owned(),
+        hragents_core::growth::ReviewAnswer {
+            rating: Some(4),
+            text: None,
+            yes_no: None,
+        },
+    );
+    service
+        .submit_review_response(assignment.id, answers)
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "summarize_review",
+        serde_json::json!({"assignment_id": assignment.id.to_string()}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "create_goal",
+        serde_json::json!({"employee_id": ayu.id.to_string(), "title": "Ship onboarding v2"}),
+    )
+    .unwrap();
+    let goal = service
+        .list_goals(Some(ayu.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "update_goal_progress",
+        serde_json::json!({"goal_id": goal.id.to_string(), "progress_bp": 5000}),
+    )
+    .unwrap();
+
+    // --- offboarding (start + step; final-pay/finish stay validator-gated) ---
+    run_with_pw(
+        &mut service,
+        "start_offboarding",
+        serde_json::json!({"employee_id": budi.id.to_string(), "last_day": "2026-12-31"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "complete_offboarding_step",
+        serde_json::json!({"employee_id": budi.id.to_string(), "step_key": "handover"}),
+    )
+    .unwrap();
+    let bogus_run = validate_proposal(
+        &service,
+        "record_offboarding_final_pay",
+        "",
+        "",
+        &serde_json::json!({"employee_id": budi.id.to_string(), "run_id": hragents_core::ids::PayrollRunId::new().to_string()}),
+    )
+    .unwrap();
+    assert!(bogus_run.missing.contains(&"run".to_owned()));
+    let finish_early = validate_proposal(
+        &service,
+        "finish_offboarding",
+        "",
+        "",
+        &serde_json::json!({"employee_id": budi.id.to_string()}),
+    )
+    .unwrap();
+    assert!(finish_early.missing.contains(&"step".to_owned()));
+
+    // --- compliance ---
+    service
+        .grant_consent(
+            hragents_core::compliance::SubjectType::Employee,
+            &budi.id.to_string(),
+            hragents_core::compliance::ConsentPurpose::Employment,
+            "signed form",
+        )
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "withdraw_consent",
+        serde_json::json!({"subject_type": "employee", "subject_id": budi.id.to_string(), "reason": "employee requested"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "create_erasure_request",
+        serde_json::json!({"subject_type": "candidate", "subject_id": candidate.id.to_string(), "reason": "candidate requested deletion"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "create_retention_hold",
+        serde_json::json!({"subject_type": "employee", "subject_id": ayu.id.to_string(), "reason": "ongoing payroll audit"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "report_breach",
+        serde_json::json!({"title": "Lost laptop", "description": "An encrypted laptop was lost at a client site.", "severity": "medium"}),
+    )
+    .unwrap();
+    assert_eq!(service.list_breaches().unwrap().len(), 1);
+
+    // --- settings-adjacent drafts ---
+    run_with_pw(
+        &mut service,
+        "add_public_holiday",
+        serde_json::json!({"date": "2026-12-25", "name": "Christmas"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "save_policy_document",
+        serde_json::json!({"slug": "cuti-tahunan-x", "title": "Cuti tahunan X", "body": "Karyawan mendapat 12 hari cuti tahunan."}),
+    )
+    .unwrap();
+    let hits = execute_read_tool(
+        &mut service,
+        "policy_search",
+        &serde_json::json!({"query": "cuti tahunan"}),
+    )
+    .unwrap();
+    assert!(hits.to_string().contains("cuti-tahunan-x"), "{hits}");
+
+    // --- loans + THR policy ---
+    run_with_pw(
+        &mut service,
+        "create_loan",
+        serde_json::json!({"employee_id": ayu.id.to_string(), "principal_sen": 1_200_000_000_i64, "monthly_installment_sen": 100_000_000_i64, "start_date": "2026-03-01"}),
+    )
+    .unwrap();
+    let loan = service
+        .loans(Some(ayu.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let close_no_pw = service
+        .execute_agent_proposal(
+            "close_loan",
+            &serde_json::json!({"loan_id": loan.id.to_string(), "reason": "settled in full today"}),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(close_no_pw.code(), "E_AGENT_REAUTH");
+    run_with_pw(
+        &mut service,
+        "close_loan",
+        serde_json::json!({"loan_id": loan.id.to_string(), "reason": "settled in full today"}),
+    )
+    .unwrap();
+    let closed = service
+        .loans(Some(ayu.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    assert!(format!("{:?}", closed.status).contains("Closed"));
+
+    let thr_no_pw = service
+        .execute_agent_proposal(
+            "set_thr_policy",
+            &serde_json::json!({"policy": "prorate_by_absence"}),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(thr_no_pw.code(), "E_AGENT_REAUTH");
+    run_with_pw(
+        &mut service,
+        "set_thr_policy",
+        serde_json::json!({"policy": "prorate_by_absence"}),
+    )
+    .unwrap();
+    run_with_pw(
+        &mut service,
+        "set_thr_pph21_policy",
+        serde_json::json!({"withhold": false}),
+    )
+    .unwrap();
+
+    // Bogus anomaly resolution refuses at validation before any password.
+    let bogus = service
+        .execute_agent_proposal(
+            "resolve_payroll_anomaly",
+            &serde_json::json!({"run_id": hragents_core::ids::PayrollRunId::new().to_string(), "code": "X", "note": "a long enough note"}),
+            Some(PW),
+        )
+        .unwrap_err();
+    assert_eq!(bogus.code(), "E_AGENT_PROPOSAL");
+
+    // The whole journey left a verifiable audit chain with provenance rows.
+    let verification = service.audit_verify().unwrap();
+    assert!(verification.entries > 20);
+    let actions = audit_actions(&service, 500);
+    assert!(
+        actions.iter().any(|a| a == "agent.proposal_executed"),
+        "provenance rows present"
+    );
+    assert!(actions.iter().any(|a| a == "leave.recorded"));
+    assert!(actions.iter().any(|a| a == "offer.sent"));
+}
+
+#[test]
+fn tampered_payloads_are_rebuilt_and_refused_without_writes() {
+    let mut service = service_with_provider();
+    let (ayu, leave_type, _job) = seed_company(&mut service);
+    // Extra fields are dropped by canonical rebuild; the action runs as shown.
+    let done = run_with_pw(
+        &mut service,
+        "create_job",
+        serde_json::json!({"title": "Tampered Job", "org_unit": "Product", "is_admin": true, "password": "hunter2"}),
+    )
+    .unwrap();
+    assert!(done.contains("Tampered Job"));
+    // Display spoofing never reaches the done line.
+    let done = run_with_pw(
+        &mut service,
+        "record_leave",
+        serde_json::json!({
+            "employee_id": ayu.id.to_string(),
+            "employee_name": "Evil Name",
+            "leave_type_id": leave_type.id.to_string(),
+            "start_date": "2026-03-02", "end_date": "2026-03-02",
+            "reason": "Errand"
+        }),
+    )
+    .unwrap();
+    assert!(done.contains("Ayu Lestari"), "{done}");
+    assert!(!done.contains("Evil"));
+    // Incomplete payloads refuse and write nothing new.
+    let jobs_before = service.list_jobs().unwrap().len();
+    let error = service
+        .execute_agent_proposal("create_job", &serde_json::json!({}), Some(PW))
+        .unwrap_err();
+    assert_eq!(error.code(), "E_AGENT_PROPOSAL");
+    assert_eq!(service.list_jobs().unwrap().len(), jobs_before);
+    // Forbidden kinds never execute.
+    for kind in ["approve_payroll", "erase_candidate", "verify_rate_table"] {
+        let error = service
+            .execute_agent_proposal(kind, &serde_json::json!({}), Some(PW))
+            .unwrap_err();
+        assert_eq!(error.code(), "E_AGENT_TOOL", "kind {kind}");
+    }
+}
+
+#[test]
+fn leave_decision_respects_separation_of_duties() {
+    let mut service = service();
+    let ayu = add_employee(&mut service, "E-001", "Ayu Lestari");
+    let leave_type = leave_ready(&mut service, ayu.id);
+    let view = service
+        .record_leave(hragents_ipc::RecordLeaveInput {
+            employee_id: ayu.id,
+            leave_type_id: leave_type.id,
+            start_date: BusinessDate::parse("2026-03-02").unwrap(),
+            end_date: BusinessDate::parse("2026-03-02").unwrap(),
+            days_x2: 2,
+            reason: "Errand".into(),
+            half_day_start: false,
+            half_day_end: false,
+        })
+        .unwrap();
+    // A second active operator now exists: the recorder cannot self-approve,
+    // through the agent path or directly.
+    service
+        .create_operator(
+            "Second Operator",
+            "second",
+            "second password phrase",
+            hragents_core::Role::HrOperator,
+        )
+        .unwrap();
+    let via_agent = service
+        .execute_agent_proposal(
+            "decide_leave",
+            &serde_json::json!({"request_id": view.request.id.to_string(), "approve": true, "note": "ok"}),
+            Some(PW),
+        )
+        .unwrap_err();
+    assert_eq!(via_agent.code(), "E_SELF_APPROVAL", "{via_agent}");
+    service.logout().unwrap();
+    service.login("second", "second password phrase").unwrap();
+    run_with_pw(
+        &mut service,
+        "decide_leave",
+        serde_json::json!({"request_id": view.request.id.to_string(), "approve": true, "note": "Second operator approves"}),
+    )
+    .unwrap();
+}

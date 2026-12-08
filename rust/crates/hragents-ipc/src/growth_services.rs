@@ -406,18 +406,44 @@ impl AppService {
                 })
             })?;
         plan.finish(now)?;
+        // Finishing offboarding must actually exit the employee in the same
+        // transaction. Previously the plan completed but the employee stayed
+        // Active, so payroll preview kept including a leaver indefinitely.
+        let mut employee = self.store().employee(employee_id)?;
+        employee.exit(plan.last_day, now)?;
         let subject_id = plan.id.to_string();
-        self.transact_audit(
-            "offboarding.completed",
-            "offboarding_plan",
-            &subject_id,
-            serde_json::json!({"employee_id": employee_id.to_string(), "reauth": true}),
-            now,
-            |tx| {
-                tx.save_offboarding_plan(&plan)?;
-                Ok(plan.clone())
-            },
-        )
+        let employee_id_for_tx = employee.id;
+        let actor = self.require_active_pub()?.actor();
+        let plan_for_tx = plan.clone();
+        self.store_mut().transact(|tx| {
+            tx.save_offboarding_plan(&plan_for_tx)?;
+            tx.save_employee(&employee)?;
+            tx.append_audit(
+                &actor,
+                "offboarding.completed",
+                "offboarding_plan",
+                &subject_id,
+                serde_json::json!({
+                    "employee_id": employee_id_for_tx.to_string(),
+                    "last_day": plan.last_day.to_string(),
+                    "reauth": true,
+                }),
+                now,
+            )?;
+            tx.append_audit(
+                &actor,
+                "employee.exited",
+                "employee",
+                &employee_id_for_tx.to_string(),
+                serde_json::json!({
+                    "offboarding_plan_id": subject_id,
+                    "last_day": plan.last_day.to_string(),
+                }),
+                now,
+            )?;
+            Ok(plan_for_tx.clone())
+        })?;
+        Ok(plan)
     }
 
     // ------------------------------------------------------------------

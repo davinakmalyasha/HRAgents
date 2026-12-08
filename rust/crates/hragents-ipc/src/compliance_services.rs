@@ -4,6 +4,7 @@
 //! with the core AppService.
 
 use super::{AppError, AppResult, AppService};
+use hragents_core::Role;
 use hragents_core::compliance::{
     BreachIncident, BreachSeverity, ErasureRequest, RetentionHold, RetentionPolicy, SubjectType,
 };
@@ -31,6 +32,7 @@ impl AppService {
 
     pub fn seed_retention_policies(&mut self) -> AppResult<Vec<RetentionPolicy>> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active_pub()?;
         let defaults = vec![
             ("candidate", 24, "purge", "consent + legitimate interest"),
@@ -108,6 +110,7 @@ impl AppService {
         reason: &str,
         until: Option<BusinessDate>,
     ) -> AppResult<RetentionHold> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let now = UtcInstant::now();
         let operator = self.require_active_pub()?;
         let operator_id = operator.operator_id;
@@ -144,6 +147,7 @@ impl AppService {
 
     pub fn release_retention_hold(&mut self, hold_id: &str) -> AppResult<()> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active_pub()?;
         self.transact_audit(
             "retention.hold_released",
@@ -234,9 +238,27 @@ impl AppService {
     /// purged through the same erasure lifecycle (request → approve → execute)
     /// and audited individually; holds already block the sweep item.
     pub fn purge_retention_due(&mut self, today: BusinessDate) -> AppResult<Vec<String>> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let now = UtcInstant::now();
         let operator_id = self.require_reauth_pub()?.operator_id;
         let actor = self.actor()?;
+        // Bulk erasure is the most destructive operation in the product:
+        // the operator executing it must not be able to self-approve the
+        // whole sweep. With a second active operator present, refuse and
+        // point at the per-subject erasure lifecycle (request → approve →
+        // execute by a different named human). This matches the
+        // separation-of-duties rule on leave/payroll approvals.
+        let self_approved_sweep = self
+            .store()
+            .list_operators()?
+            .iter()
+            .any(|operator| operator.active && operator.id != operator_id);
+        if self_approved_sweep {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_SELF_APPROVAL",
+                "bulk retention purge cannot self-approve while a second operator exists; purge each subject through its own erasure request approved by another operator",
+            )));
+        }
         let due = self.retention_sweep(today)?;
         let mut seen = std::collections::BTreeSet::new();
         let mut purged = Vec::new();
@@ -300,8 +322,11 @@ impl AppService {
             purged.push(item.subject_name);
         }
         if !purged.is_empty() {
-            let _ = self.store().vacuum();
             let _ = self.drain_pending_effects(now);
+            // No inline VACUUM: at corporate scale it rewrites the whole
+            // file and blocks the UI thread for minutes. Freed pages are
+            // reused by later writes; operators can VACUUM from Settings
+            // maintenance when idle.
         }
         Ok(purged)
     }
@@ -317,6 +342,7 @@ impl AppService {
         reason: &str,
     ) -> AppResult<ErasureRequest> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active_pub()?;
         let request = ErasureRequest::new(subject_type, subject_id, reason, now)?;
         let subject_label = subject_id.to_owned();
@@ -356,6 +382,7 @@ impl AppService {
         &mut self,
         id: hragents_core::ids::ErasureRequestId,
     ) -> AppResult<ErasureRequest> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let now = UtcInstant::now();
         let (operator_id, actor) = {
             let session = self.require_reauth_pub()?;
@@ -384,6 +411,7 @@ impl AppService {
         id: hragents_core::ids::ErasureRequestId,
         reason: &str,
     ) -> AppResult<ErasureRequest> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let now = UtcInstant::now();
         let (operator_id, actor) = {
             let session = self.require_active_pub()?;
@@ -414,6 +442,7 @@ impl AppService {
         &mut self,
         id: hragents_core::ids::ErasureRequestId,
     ) -> AppResult<ErasureRequest> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let now = UtcInstant::now();
         let (operator_id, actor) = {
             let session = self.require_reauth_pub()?;
@@ -556,6 +585,7 @@ impl AppService {
         description: &str,
         severity: BreachSeverity,
     ) -> AppResult<BreachIncident> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let now = UtcInstant::now();
         let operator_id = self.require_active_pub()?.operator_id;
         if title.trim().len() < 5 {
@@ -612,6 +642,7 @@ impl AppService {
 
     pub fn contain_breach(&mut self, id: &str, step: &str) -> AppResult<BreachIncident> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active_pub()?;
         let mut incident = self.breach(id)?;
         incident.contain(now, step)?;
@@ -633,6 +664,7 @@ impl AppService {
     /// app). Notified is a status, not a transport: the app never sends it.
     pub fn mark_breach_notified(&mut self, id: &str) -> AppResult<BreachIncident> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active_pub()?;
         let mut incident = self.breach(id)?;
         if !matches!(
@@ -662,6 +694,7 @@ impl AppService {
 
     pub fn close_breach(&mut self, id: &str) -> AppResult<BreachIncident> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active_pub()?;
         let mut incident = self.breach(id)?;
         if !matches!(

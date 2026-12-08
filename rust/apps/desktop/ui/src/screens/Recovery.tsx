@@ -38,9 +38,22 @@ export function Recovery({
     setRestoreError(null);
     setRestoreNotice(null);
     try {
+      let target = archive;
+      if (isDesktop) {
+        const picked = await command<string | null>("pick_open_file", {
+          filter_name: "HRAgents backup",
+          extension: "hrbackup",
+        });
+        if (!picked) {
+          setRestoreBusy(false);
+          return;
+        }
+        target = picked;
+        setArchive(picked);
+      }
       const outcome = await command<{ snapshot_path: string; audit_entries: number; documents: number }>(
         "restore_backup_set",
-        { archive, recovery_key: normalizedKey },
+        { archive: target, recovery_key: normalizedKey },
       );
       setRestoreNotice(
         t("recovery_restore_notice", {

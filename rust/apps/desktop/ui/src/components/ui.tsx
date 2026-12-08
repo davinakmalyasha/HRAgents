@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Circle, Eye, EyeOff, Info, RotateCcw, X } from "lucide-react";
 import { useT } from "../i18n";
@@ -108,21 +108,51 @@ export function Field({
   hint,
   children,
   span = false,
+  error,
 }: {
   label: string;
   hint?: string;
   children: ReactNode;
   span?: boolean;
+  error?: string | null;
 }) {
+  const autoId = useId().replaceAll(":", "");
+  const hintId = hint ? `field-hint-${autoId}` : undefined;
+  const errorId = error ? `field-error-${autoId}` : undefined;
+  const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
   return (
     <div className={`field ${span ? "span-2" : ""}`}>
       <label>
         <span className="field-label">{label}</span>
-        {children}
+        {cloneWithId(children, autoId, describedBy, Boolean(error))}
       </label>
-      {hint ? <span className="hint">{hint}</span> : null}
+      {hint ? (
+        <span className="hint" id={hintId}>
+          {hint}
+        </span>
+      ) : null}
+      {error ? (
+        <span className="hint" id={errorId} role="alert" style={{ color: "var(--danger)" }}>
+          {error}
+        </span>
+      ) : null}
     </div>
   );
+}
+
+function cloneWithId(
+  children: ReactNode,
+  id: string,
+  describedBy: string | undefined,
+  invalid: boolean,
+): ReactNode {
+  if (!isValidElement(children)) return children;
+  const props = children.props as Record<string, unknown>;
+  return cloneElement(children, {
+    id: (props.id as string | undefined) ?? id,
+    "aria-describedby": (props["aria-describedby"] as string | undefined) ?? describedBy,
+    "aria-invalid": invalid || undefined,
+  } as Partial<unknown> & Record<string, unknown>);
 }
 
 export function Modal({
@@ -367,12 +397,12 @@ export function ConfirmDialog({
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} disabled={busy}>{t("cancel")}</button>
+          <button className="btn" onClick={onClose} disabled={busy} data-autofocus={danger ? true : undefined}>{t("cancel")}</button>
           <button
             className={`btn ${danger ? "danger" : "primary"}`}
             onClick={onConfirm}
             disabled={busy}
-            data-autofocus
+            data-autofocus={danger ? undefined : true}
           >
             {confirmLabel}
           </button>

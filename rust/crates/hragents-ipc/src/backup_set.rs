@@ -100,10 +100,6 @@ pub fn create(
         }
     }
 
-    let mut files = BTreeMap::new();
-    for (name, path) in &sources {
-        files.insert(name.clone(), sha256_file(path)?);
-    }
     let plaintext = keyfile::is_plaintext_sqlite(db)?;
     let key = match key_override {
         Some(key) => Some(key.to_owned()),
@@ -124,6 +120,13 @@ pub fn create(
         None => Store::open(db)?,
     };
     store.checkpoint()?;
+    // Hash AFTER the checkpoint and after opening the store (which may
+    // run migrations): hashing before could freeze pre-checkpoint bytes
+    // in the manifest while the archive carries post-checkpoint ones.
+    let mut files = BTreeMap::new();
+    for (name, path) in &sources {
+        files.insert(name.clone(), sha256_file(path)?);
+    }
     let manifest = Manifest {
         format: FORMAT.into(),
         created_at_ms: hragents_core::time::UtcInstant::now().millis(),
@@ -219,8 +222,18 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
             })?;
             security::protect_path(parent).map_err(AppError::Export)?;
         }
+        // Size caps before extraction: a restored archive must not be
+        // able to fill the staging disk (zip-bomb) — members are bounded
+        // well above any real company database/documents payload.
+        const MAX_MEMBER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+        if member.size() > MAX_MEMBER_BYTES {
+            return Err(AppError::Export(format!(
+                "backup member {name} exceeds the 2 GiB restore limit"
+            )));
+        }
         let mut handle = create_private_file(&output)?;
         let mut hasher = Sha256::new();
+        let mut written: u64 = 0;
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let read = member
@@ -228,6 +241,12 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
                 .map_err(|error| AppError::Export(format!("read {name}: {error}")))?;
             if read == 0 {
                 break;
+            }
+            written += read as u64;
+            if written > MAX_MEMBER_BYTES {
+                return Err(AppError::Export(format!(
+                    "backup member {name} exceeds the 2 GiB restore limit"
+                )));
             }
             hasher.update(&buffer[..read]);
             handle

@@ -178,6 +178,21 @@ impl Employee {
                 "dependents must be between 0 and 10",
             ));
         }
+        // PTKP status drives the monthly TER category. Accept only the PMK
+        // 168/2023 vocabulary (TK/0..TK/3, K/0..K/3, spaces tolerated) so a
+        // typo can never silently fall back to category A at compute time.
+        if let Some(status) = &self.ptkp_status {
+            let normalized = status.replace(' ', "").to_uppercase();
+            if !matches!(
+                normalized.as_str(),
+                "TK/0" | "TK/1" | "TK/2" | "TK/3" | "K/0" | "K/1" | "K/2" | "K/3"
+            ) {
+                return Err(DomainError::validation(
+                    "E_PTKP_STATUS",
+                    "PTKP status must be TK/0–TK/3 or K/0–K/3",
+                ));
+            }
+        }
         if let Some(class) = self.jkk_risk_class
             && !(1..=5).contains(&class)
         {

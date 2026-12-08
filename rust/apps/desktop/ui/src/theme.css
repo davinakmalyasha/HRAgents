@@ -21,6 +21,7 @@
   --warning-soft: #fff4d6;
   --danger: #b42318;
   --danger-soft: #fdecea;
+  --danger-solid: #d92d20;
   --shadow: 0 1px 2px rgb(28 26 23 / 0.05), 0 8px 24px rgb(28 26 23 / 0.04);
   --radius: 10px;
   --rail: 232px;
@@ -31,6 +32,10 @@
      gutter so switching between short and long pages never moves content. */
   --scrollbar-thumb: rgb(28 26 23 / 0.24);
   --scrollbar-thumb-hover: rgb(28 26 23 / 0.38);
+  --scrim: rgb(28 26 23 / 0.35);
+  --shadow-strong: 0 20px 60px rgb(28 26 23 / 0.22);
+  --shadow-medium: 0 18px 50px rgb(28 26 23 / 0.18);
+  --shadow-card: 0 10px 28px rgb(0 0 0 / 0.12);
   /* Always-dark surface paired with the --on-dark* text family. It must not
      follow --ink, which flips to light in the dark theme. */
   --brand-panel: #1c1a17;
@@ -50,15 +55,20 @@
   --accent: #7aa5ff;
   --accent-soft: #243152;
   --accent-ink: #c9d8ff;
-  --on-accent: #ffffff;
+  --on-accent: #141311;
   --success: #4cc38a;
   --success-soft: #123626;
   --warning: #e5a63d;
   --warning-soft: #3d2f10;
   --danger: #f08a7d;
   --danger-soft: #3d1d18;
+  --danger-solid: #d92d20;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.35);
   --brand-panel: #171614;
+  --scrim: rgb(0 0 0 / 0.55);
+  --shadow-strong: 0 20px 60px rgb(0 0 0 / 0.5);
+  --shadow-medium: 0 18px 50px rgb(0 0 0 / 0.45);
+  --shadow-card: 0 10px 28px rgb(0 0 0 / 0.4);
   --scrollbar-thumb: rgb(247 244 238 / 0.22);
   --scrollbar-thumb-hover: rgb(247 244 238 / 0.36);
 }

@@ -232,7 +232,7 @@ impl AppService {
         })?;
         Ok(self
             .store()
-            .list_checkins(&employee_id, start, start.add_days(31))?)
+            .list_checkins(&employee_id, start, start.end_of_month())?)
     }
 
     /// Import a month of check-ins from `employee_no,date,in,out`. Times are
@@ -241,6 +241,7 @@ impl AppService {
     pub fn import_attendance_csv(&mut self, csv: &str) -> AppResult<AttendanceCsvOutcome> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
+        Self::check_csv_bounds(csv)?;
         let mut lines = csv.lines().filter(|line| !line.trim().is_empty());
         let header = lines.next().ok_or_else(|| {
             AppError::Domain(DomainError::validation("E_CSV_EMPTY", "CSV is empty"))
@@ -398,7 +399,7 @@ impl AppService {
         let calendar = self.work_calendar()?;
         let workdays = calendar.working_days_in_month(month_start);
         let month_end = month_start.end_of_month();
-        let end = month_start.add_days(31);
+        let end = month_start.end_of_month();
         let checkins: Vec<_> = self
             .store()
             .list_checkins(&employee_id, month_start, end)?
@@ -483,6 +484,16 @@ impl AppService {
         self.require_active_pub()?;
         let to = stage_from_str(stage)?;
         let mut application = self.store().application(application_id)?;
+        // Withdrawing consent stops processing, offers included: advancing a
+        // withdrawn candidate (the agent path included) is refused here so
+        // every surface enforces the same rule.
+        let candidate = self.store().candidate(application.candidate_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; this application cannot be processed",
+            )));
+        }
         application.advance(to, now)?;
         let subject_id = application.id.to_string();
         self.transact_audit(

@@ -12,7 +12,7 @@ const reviewPath = path.join(uiRoot, "src/i18n.review.json");
 
 const identicalAllowlist = new Set([
   "NPWP", "KTP", "BPJS", "PPh 21", "THR", "LinkedIn", "Email", "Flat", "HR", "IT", "CV", "PDF", "XLSX", "JSON", "MAC", "PIN", "QRIS", "BCA",
-  "Keychain", "Slug", "Status", "Manual", "WhatsApp", "Bonus", "JHT + JP", "PTKP", "{kind} · {period}", "Bank", "TK/0, K/1, K/2, …", "{reason} · {start_date}", "Hash {hash}", "Mode", "ChaCha20-Poly1305", "Bahasa Indonesia", "Model", "info",
+  "Keychain", "Slug", "Status", "status", "Slot", "Manual", "WhatsApp", "Bonus", "JHT + JP", "PTKP", "{kind} · {period}", "Bank", "TK/0, K/1, K/2, …", "{reason} · {start_date}", "Hash {hash}", "Mode", "ChaCha20-Poly1305", "Bahasa Indonesia", "Model", "info",
 ]);
 
 function textOf(node) {

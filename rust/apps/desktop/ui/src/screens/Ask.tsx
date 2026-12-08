@@ -6,6 +6,7 @@ import type { AskTurn, PolicyDocument } from "../types";
 import type { Surface as NavSurface } from "../nav";
 import { ConfirmDialog, ErrorBox, Field } from "../components/ui";
 import { ProposalCard } from "../components/ProposalCard";
+import { MarkdownText } from "../components/MarkdownText";
 import { useAgent } from "../components/useAgent";
 import { useT } from "../i18n";
 import type { StringKey } from "../i18n";
@@ -63,13 +64,13 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                   <ProposalCard
                     item={item}
                     confirming={agent.confirming}
-                    onConfirm={(entry) => { void agent.confirm(entry).then(scrollDown); }}
+                    onConfirm={(entry, password) => { void agent.confirm(entry, password).then(scrollDown); }}
                     onCancel={(entry) => agent.cancel(entry.id)}
                   />
                 </div>
               ) : (
                 <div key={item.id}>
-                  <div className="bubble assistant">{item.body}</div>
+                  <div className="bubble assistant"><MarkdownText text={item.body ?? ""} /></div>
                   {(item.citations ?? []).length > 0 ? (
                     <div className="citation">{item.citations!.join(" · ")}</div>
                   ) : null}

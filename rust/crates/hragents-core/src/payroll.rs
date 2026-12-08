@@ -119,6 +119,51 @@ impl RateEntry {
                 "a wage cap cannot be negative",
             ));
         }
+        if let Some(flat) = self.flat_amount
+            && flat.is_negative()
+        {
+            return Err(DomainError::validation(
+                "E_RATE_FLAT",
+                "a flat amount cannot be negative",
+            ));
+        }
+        if let Some(multiplier) = self.multiplier_bp
+            && !(0..=100_000).contains(&multiplier)
+        {
+            return Err(DomainError::validation(
+                "E_RATE_MULTIPLIER",
+                "a multiplier must be between 0 and 100000 bp",
+            ));
+        }
+        if let Some(hours) = self.hours_per_month
+            && !(1..=744).contains(&hours)
+        {
+            return Err(DomainError::validation(
+                "E_RATE_HOURS",
+                "hours_per_month must be between 1 and 744",
+            ));
+        }
+        for (name, bound) in [
+            ("lower bound", self.lower_bound),
+            ("upper bound", self.upper_bound),
+        ] {
+            if let Some(bound) = bound
+                && bound.is_negative()
+            {
+                return Err(DomainError::validation(
+                    "E_RATE_BOUND",
+                    format!("a {name} cannot be negative"),
+                ));
+            }
+        }
+        if let (Some(lower), Some(upper)) = (self.lower_bound, self.upper_bound)
+            && upper < lower
+        {
+            return Err(DomainError::validation(
+                "E_RATE_BOUNDS",
+                "an upper bound cannot precede its lower bound",
+            ));
+        }
         Ok(())
     }
 }
@@ -440,6 +485,21 @@ impl PayrollInput {
                 "overtime minutes cannot be negative",
             ));
         }
+        // 31 days × 24h: anything beyond a full month of minutes is a data
+        // error, and capping here also keeps the premium multiplication far
+        // from i64 overflow (the computation uses i128 regardless).
+        if self.overtime_minutes > 44_640 {
+            return Err(DomainError::validation(
+                "E_OVERTIME",
+                "overtime minutes cannot exceed 44,640 (31 days) in one period",
+            ));
+        }
+        if self.unused_leave_days_x2 < 0 {
+            return Err(DomainError::validation(
+                "E_LEAVE_DAYS",
+                "unused leave days cannot be negative; a negative value would silently reduce gross pay",
+            ));
+        }
         if self.leave_payout_divisor_days == 0 {
             return Err(DomainError::validation(
                 "E_LEAVE_DIVISOR",
@@ -604,6 +664,12 @@ pub struct PayrollRun {
     pub computed_at: Option<UtcInstant>,
     pub approved_at: Option<UtcInstant>,
     pub approved_by: Option<OperatorId>,
+    /// Named operator who computed the run. Approval enforces maker–checker
+    /// separation of duties against this field when a second active
+    /// operator exists. `#[serde(default)]` keeps older serialized runs
+    /// readable; the store column is nullable for the same reason.
+    #[serde(default)]
+    pub computed_by: Option<OperatorId>,
     pub supersede_reason: Option<String>,
 }
 
@@ -623,6 +689,7 @@ impl PayrollRun {
             computed_at: None,
             approved_at: None,
             approved_by: None,
+            computed_by: None,
             supersede_reason: None,
         }
     }
@@ -1023,7 +1090,14 @@ pub fn compute_pph21(table: &RateTable, gross: Money, exemption: Money) -> Domai
         .collect();
     brackets.sort_by_key(|entry| entry.lower_bound.map(|value| value.sen()).unwrap_or(0));
     if brackets.is_empty() {
-        return Ok(Money::ZERO);
+        // No brackets at all: silently withholding zero would under-withhold
+        // tax with no signal. Fail closed instead.
+        return Err(DomainError::RateTableUnverified {
+            message: format!(
+                "the {} table has no income brackets to price PPh 21 from; complete and verify the rate table before paying",
+                table.kind.as_str()
+            ),
+        });
     }
     let mut tax = Money::ZERO;
     for entry in &brackets {
@@ -1157,8 +1231,11 @@ pub fn compute_monthly_line(
                     let rest_minutes = input.overtime_minutes - first_minutes;
                     // Round once at the end, like the Python oracle. Quantising
                     // the hourly rate first shifts multi-hour lines by a few sen.
-                    let weighted = first_bp * first_minutes + rest_bp * rest_minutes;
-                    wage.mul_ratio(weighted, hours * 10_000 * 60)?
+                    // i128: a hostile/huge (but validated) overtime value or
+                    // multiplier must never wrap into a smaller payment.
+                    let weighted = i128::from(first_bp) * i128::from(first_minutes)
+                        + i128::from(rest_bp) * i128::from(rest_minutes);
+                    wage.mul_ratio_i128(weighted, i128::from(hours) * 10_000 * 60)?
                 }
                 _ => {
                     anomalies.push(PayrollAnomaly::error(
@@ -1226,6 +1303,34 @@ pub fn compute_monthly_line(
     let jp = tables.get(RateTableKind::BpjsKetenagakerjaanJp);
     let jkk = tables.get(RateTableKind::BpjsJkk);
     let jkm = tables.get(RateTableKind::BpjsJkm);
+
+    // Missing BPJS entries must never price silently at zero. When a
+    // statutory table is usable but the specific entry the employee
+    // needs is absent, raise a blocking anomaly (same treatment as the
+    // JKK risk-class gap below) instead of withholding nothing.
+    let mut missing_bpjs: Vec<&str> = Vec::new();
+    if usable_on(kes, on).is_some_and(|table| table.entry(None).is_none()) {
+        missing_bpjs.push("bpjs_kesehatan entry");
+    }
+    if usable_on(jht, on).is_some_and(|table| table.entry(Some("normal")).is_none()) {
+        missing_bpjs.push("bpjs jht 'normal' entry");
+    }
+    if usable_on(jp, on).is_some_and(|table| table.entry(None).is_none()) {
+        missing_bpjs.push("bpjs_ketenagakerjaan_jp entry");
+    }
+    if usable_on(jkm, on).is_some_and(|table| table.entry(None).is_none()) {
+        missing_bpjs.push("bpjs_jkm entry");
+    }
+    if !missing_bpjs.is_empty() {
+        anomalies.push(PayrollAnomaly::error(
+            "bpjs_entry_missing",
+            Some(input.employee_id),
+            format!(
+                "usable BPJS rate table(s) are missing required entries: {}; contributions would silently price at zero — complete the rate tables before paying",
+                missing_bpjs.join(", ")
+            ),
+        ));
+    }
 
     let kes_employee = share(
         usable_on(kes, on).and_then(|t| t.entry(None)),
@@ -1297,6 +1402,18 @@ pub fn compute_monthly_line(
                 }
                 tax
             }
+        }
+        Some(table) => {
+            // Table exists but is not usable (unverified or not yet
+            // effective): withholding zero silently would under-withhold.
+            anomalies.push(PayrollAnomaly::error(
+                "pph21_table_unusable",
+                Some(input.employee_id),
+                "the pph21_ter table is not verified/effective for this period; PPh 21 would price at zero — verify the table before paying"
+                    .to_string(),
+            ));
+            let _ = table;
+            Money::ZERO
         }
         _ => Money::ZERO,
     };

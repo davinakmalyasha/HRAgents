@@ -18,6 +18,7 @@ pub mod growth;
 pub mod hiring;
 pub mod hiring_comms;
 pub mod ids;
+pub mod interview;
 pub mod leave;
 pub mod loans;
 pub mod logging;
@@ -37,8 +38,11 @@ pub use error::{DomainError, DomainResult};
 pub use money::Money;
 pub use time::{BusinessDate, UtcInstant};
 
-/// The only role this edition ships. Employee, manager, finance, recruiter,
-/// candidate, and admin roles are server-edition concepts, not desktop ones.
+/// Operator roles for the desktop edition. `HrOperator` is the legacy
+/// full-access role every pre-v19 install carries; new installs can issue
+/// narrower roles so payroll preparation, approval, and audit review can
+/// be separated between people (maker–checker at the account level, on
+/// top of the per-run separation of duties).
 #[derive(
     Debug,
     Clone,
@@ -52,14 +56,72 @@ pub use time::{BusinessDate, UtcInstant};
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    /// Full HR operator (legacy default). Can do everything.
     HrOperator,
+    /// HR administrator: operators, company, compliance, erasure.
+    HrAdmin,
+    /// Prepares payroll runs and rates; cannot sign off or verify rates.
+    PayrollPreparer,
+    /// Signs off computed payroll; cannot prepare runs or edit inputs.
+    PayrollApprover,
+    /// Reads everything, mutates nothing (audit/evidence review seat).
+    ReadOnlyAuditor,
 }
 
 impl Role {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::HrOperator => "hr_operator",
+            Self::HrAdmin => "hr_admin",
+            Self::PayrollPreparer => "payroll_preparer",
+            Self::PayrollApprover => "payroll_approver",
+            Self::ReadOnlyAuditor => "read_only_auditor",
         }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "hr_operator" => Self::HrOperator,
+            "hr_admin" => Self::HrAdmin,
+            "payroll_preparer" => Self::PayrollPreparer,
+            "payroll_approver" => Self::PayrollApprover,
+            "read_only_auditor" => Self::ReadOnlyAuditor,
+            _ => return None,
+        })
+    }
+
+    /// Full-access roles (legacy installs: everyone is `hr_operator`).
+    pub fn is_full_access(self) -> bool {
+        matches!(self, Self::HrOperator | Self::HrAdmin)
+    }
+
+    pub fn can_mutate(self) -> bool {
+        !matches!(self, Self::ReadOnlyAuditor)
+    }
+
+    pub fn can_prepare_payroll(self) -> bool {
+        matches!(
+            self,
+            Self::HrOperator | Self::HrAdmin | Self::PayrollPreparer
+        )
+    }
+
+    pub fn can_approve_payroll(self) -> bool {
+        matches!(
+            self,
+            Self::HrOperator | Self::HrAdmin | Self::PayrollApprover
+        )
+    }
+
+    pub fn can_administer(self) -> bool {
+        matches!(self, Self::HrOperator | Self::HrAdmin)
+    }
+
+    /// Compliance mutations (holds, erasure lifecycle, breach response):
+    /// full-access roles only. Auditors read compliance records but
+    /// never mutate them.
+    pub fn can_compliance(self) -> bool {
+        matches!(self, Self::HrOperator | Self::HrAdmin)
     }
 }
 

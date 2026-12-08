@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, FileCheck2, ShieldCheck } from "lucide-react";
-import { businessToday, command } from "../api";
+import { businessToday, command, isDesktop } from "../api";
 import type {
   RecordStatutoryReviewInput,
   ReviewScope,
@@ -177,7 +177,21 @@ export function StatutoryPacketDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const exported = await command<StatutoryPacketExport>("export_statutory_packet", { path });
+      let target = path;
+      if (isDesktop) {
+        const picked = await command<string | null>("pick_save_file", {
+          default_name: path,
+          filter_name: "Excel workbook",
+          extension: "xlsx",
+        });
+        if (!picked) {
+          setBusy(false);
+          return;
+        }
+        target = picked;
+        setPath(picked);
+      }
+      const exported = await command<StatutoryPacketExport>("export_statutory_packet", { path: target });
       setResult(exported);
     } catch (caught) {
       setError(errorMessage(caught));

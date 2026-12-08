@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { CornerDownLeft, MessageCircle, Sparkles, X } from "lucide-react";
 import { ErrorBox } from "./ui";
 import { ProposalCard } from "./ProposalCard";
+import { MarkdownText } from "./MarkdownText";
 import { useAgent } from "./useAgent";
 import { useT } from "../i18n";
 
@@ -56,13 +57,13 @@ export function AskBubble() {
                   <ProposalCard
                     item={item}
                     confirming={agent.confirming}
-                    onConfirm={(entry) => { void agent.confirm(entry).then(scrollDown); }}
+                    onConfirm={(entry, password) => { void agent.confirm(entry, password).then(scrollDown); }}
                     onCancel={(entry) => agent.cancel(entry.id)}
                   />
                 </div>
               ) : (
                 <div key={item.id}>
-                  <div className="bubble assistant">{item.body}</div>
+                  <div className="bubble assistant"><MarkdownText text={item.body ?? ""} /></div>
                   {(item.citations ?? []).length > 0 ? (
                     <div className="citation">{item.citations!.join(" · ")}</div>
                   ) : null}

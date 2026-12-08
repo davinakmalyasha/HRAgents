@@ -13,20 +13,6 @@ export interface AgentChatItem {
   cancelled?: boolean;
 }
 
-function str(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  return String(value);
-}
-
-function num(value: unknown): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function bool(value: unknown): boolean {
-  return value === true;
-}
-
 // Module-level store shared by the Ask page and the floating bubble: one
 // thread, one in-flight send, everywhere. Hydrates once from persisted ask
 // history so a reopened app (or a locked/unlocked session) shows the last
@@ -142,15 +128,14 @@ export function useAgent() {
     emit();
   }
 
-  async function confirm(item: AgentChatItem) {
+  async function confirm(item: AgentChatItem, password?: string) {
     const proposal = item.proposal;
     if (!proposal || shared.confirming) return;
     shared.confirming = true;
     shared.error = null;
     emit();
     try {
-      const payload = proposal.payload as Record<string, unknown>;
-      const done = await runConfirm(proposal.kind, payload);
+      const done = await executeProposal(proposal.kind, proposal.payload, password);
       shared.items = shared.items.map((entry) => (entry.id === item.id ? { ...entry, done } : entry));
       emit();
       await queryClient.invalidateQueries({ queryKey: ["ask-history"] });
@@ -182,82 +167,20 @@ export function useAgent() {
   };
 }
 
-async function runConfirm(kind: string, payload: Record<string, unknown>): Promise<string> {
-  switch (kind) {
-    case "record_leave": {
-      await command("record_leave", {
-        input: {
-          employee_id: str(payload.employee_id),
-          leave_type_id: str(payload.leave_type_id),
-          start_date: str(payload.start_date),
-          end_date: str(payload.end_date),
-          days_x2: num(payload.days_x2),
-          reason: str(payload.reason),
-          half_day_start: bool(payload.half_day_start),
-          half_day_end: bool(payload.half_day_end),
-        },
-      });
-      return `Leave recorded: ${str(payload.employee_name)} · ${str(payload.start_date)} → ${str(payload.end_date)}.`;
-    }
-    case "record_checkin": {
-      await command("record_checkin", {
-        employee_id: str(payload.employee_id),
-        date: str(payload.date),
-        in_minute: num(payload.in_minute),
-        out_minute: num(payload.out_minute),
-        source: "manual",
-        note: str(payload.note) || null,
-      });
-      return `Check-in recorded: ${str(payload.employee_name)} · ${str(payload.date)}.`;
-    }
-    case "advance_application": {
-      await command("advance_application", {
-        application_id: str(payload.application_id),
-        stage: str(payload.to_stage),
-      });
-      return `Moved: ${str(payload.candidate_name)} → ${str(payload.to_stage)}.`;
-    }
-    case "create_job": {
-      await command("create_job", { title: str(payload.title), org_unit: str(payload.org_unit) });
-      return `Job created: ${str(payload.title)} · ${str(payload.org_unit)}.`;
-    }
-    case "decide_leave": {
-      await command("decide_leave", {
-        request_id: str(payload.request_id),
-        approve: bool(payload.approve),
-        note: str(payload.note),
-      });
-      return bool(payload.approve)
-        ? `Leave approved: ${str(payload.employee_name)}.`
-        : `Leave rejected: ${str(payload.employee_name)}.`;
-    }
-    case "reject_candidate": {
-      await command("reject_candidate", {
-        application_id: str(payload.application_id),
-        reason: str(payload.reason),
-      });
-      return `Candidate rejected: ${str(payload.candidate_name) || str(payload.application_id)}.`;
-    }
-    case "create_employee": {
-      await command("create_employee", {
-        input: {
-          employee_no: str(payload.employee_no),
-          full_name: str(payload.full_name),
-          job_title: str(payload.job_title),
-          org_unit: str(payload.org_unit),
-          hire_date: str(payload.hire_date),
-          email: str(payload.email) || null,
-          phone: str(payload.phone) || null,
-          ptkp_status: null,
-          dependents: 0,
-          jkk_risk_class: null,
-          bank_name: null,
-          bank_account: null,
-        },
-      });
-      return `Employee created: ${str(payload.full_name)}.`;
-    }
-    default:
-      throw new Error(`Unsupported action: ${kind}`);
-  }
+/** Execute a confirmed proposal server-side. The backend re-validates the
+ *  canonical payload and runs the existing gated service method — the
+ *  renderer never maps proposal fields to commands itself, so a tampered
+ *  payload cannot reach a differently-shaped command. The password (when a
+ *  reauth kind needs one) is entered locally in the card and passed straight
+ *  to this command; it never transits the model. */
+export async function executeProposal(
+  kind: string,
+  payload: unknown,
+  password?: string,
+): Promise<string> {
+  return command<string>("agent_execute_proposal", {
+    kind,
+    payload,
+    password: password?.trim() ? password : null,
+  });
 }

@@ -1,4 +1,11 @@
-export type Role = "hr_operator";
+export type Role = "hr_operator" | "hr_admin" | "payroll_preparer" | "payroll_approver" | "read_only_auditor";
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
 export type Money = number; // integer sen (1/100 IDR), never a float
 
 export interface AppInfo {
@@ -392,6 +399,7 @@ export interface PayrollRun {
   computed_at: string | null;
   approved_at: string | null;
   approved_by: string | null;
+  computed_by: string | null;
   supersede_reason: string | null;
 }
 
@@ -695,6 +703,79 @@ export interface InterviewSlot {
   duration_minutes: number;
   mode: SlotMode;
   location: string | null;
+}
+
+export type InterviewStatus =
+  | "scheduled"
+  | "in_progress"
+  | "awaiting_ratings"
+  | "submitted"
+  | "debrief_confirmed";
+
+export interface InterviewQuestion {
+  key: string;
+  dimension_key: string;
+  question: string;
+  basis_quote?: string | null;
+}
+
+export interface TranscriptEvidence {
+  dimension_key: string;
+  span_index: number;
+  quote: string;
+  ai_extracted: boolean;
+}
+
+export interface ScorecardRating {
+  dimension_key: string;
+  rating: number;
+  rationale: string;
+  evidence: TranscriptEvidence[];
+}
+
+export type ScorecardStatus = "draft" | "submitted" | "superseded";
+
+export interface InterviewScorecard {
+  id: string;
+  session_id: string;
+  operator_id: string;
+  status: ScorecardStatus;
+  ratings: ScorecardRating[];
+  created_at: string;
+  submitted_at: string | null;
+}
+
+export interface InterviewSession {
+  id: string;
+  application_id: string;
+  schedule_proposal_id: string | null;
+  rubric_json: string;
+  status: InterviewStatus;
+  transcript_document_id: string | null;
+  transcript_sha256: string | null;
+  guide_json: string;
+  evidence_json: string;
+  summary_ai: string | null;
+  summary_final: string | null;
+  summary_confirmed_by: string | null;
+  summary_confirmed_at: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface InterviewAggregate {
+  session_id: string;
+  submitted_scorecards: number;
+  dimension_mean_centi: Record<string, number>;
+  weighted_average_centi: number | null;
+  flags: string[];
+  computed_at: string;
+}
+
+export interface InterviewView {
+  session: InterviewSession;
+  scorecards: InterviewScorecard[];
+  aggregate: InterviewAggregate;
 }
 
 export type ProposalStatus = "proposed" | "confirmed" | "declined" | "expired";
@@ -1077,6 +1158,7 @@ export interface AgentProposalView {
   summary: string;
   payload: Record<string, unknown>;
   missing: string[];
+  requires_reauth?: boolean;
 }
 
 export type AgentResult =

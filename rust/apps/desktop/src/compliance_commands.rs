@@ -154,6 +154,24 @@ pub fn approve_erasure(
     with_service(&state, |service| service.approve_erasure(request_id))
 }
 
+fn parse_consent_purpose(value: &str) -> CmdResult<hragents_core::compliance::ConsentPurpose> {
+    use hragents_core::compliance::ConsentPurpose;
+    Ok(match value {
+        "recruitment" => ConsentPurpose::Recruitment,
+        "employment" => ConsentPurpose::Employment,
+        "payroll" => ConsentPurpose::Payroll,
+        "background_check" => ConsentPurpose::BackgroundCheck,
+        "marketing" => ConsentPurpose::Marketing,
+        "interview_ai_processing" => ConsentPurpose::InterviewAiProcessing,
+        other => {
+            return Err(super::CommandError {
+                code: "E_PURPOSE".into(),
+                message: format!("unknown consent purpose {other}"),
+            });
+        }
+    })
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn grant_consent(
     state: State<'_, AppState>,
@@ -162,21 +180,8 @@ pub fn grant_consent(
     purpose: String,
     source: String,
 ) -> CmdResult<hragents_core::compliance::ConsentRecord> {
-    use hragents_core::compliance::ConsentPurpose;
     let subject_type = parse_subject_type(&subject_type)?;
-    let purpose = match purpose.as_str() {
-        "recruitment" => ConsentPurpose::Recruitment,
-        "employment" => ConsentPurpose::Employment,
-        "payroll" => ConsentPurpose::Payroll,
-        "background_check" => ConsentPurpose::BackgroundCheck,
-        "marketing" => ConsentPurpose::Marketing,
-        other => {
-            return Err(super::CommandError {
-                code: "E_PURPOSE".into(),
-                message: format!("unknown consent purpose {other}"),
-            });
-        }
-    };
+    let purpose = parse_consent_purpose(&purpose)?;
     with_service(&state, |service| {
         service.grant_consent(subject_type, &subject_id, purpose, &source)
     })
@@ -188,10 +193,12 @@ pub fn withdraw_consent(
     subject_type: String,
     subject_id: String,
     reason: String,
+    purpose: Option<String>,
 ) -> CmdResult<hragents_core::compliance::ConsentRecord> {
     let subject_type = parse_subject_type(&subject_type)?;
+    let purpose = purpose.as_deref().map(parse_consent_purpose).transpose()?;
     with_service(&state, |service| {
-        service.withdraw_consent(subject_type, &subject_id, &reason)
+        service.withdraw_consent(subject_type, &subject_id, &reason, purpose)
     })
 }
 

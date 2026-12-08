@@ -118,6 +118,8 @@ pub struct AuthService {
     policy: SessionPolicy,
     failed_attempts: u32,
     locked_until: Option<UtcInstant>,
+    reauth_failed_attempts: u32,
+    reauth_locked_until: Option<UtcInstant>,
 }
 
 impl Default for AuthService {
@@ -132,6 +134,8 @@ impl AuthService {
             policy,
             failed_attempts: 0,
             locked_until: None,
+            reauth_failed_attempts: 0,
+            reauth_locked_until: None,
         }
     }
 
@@ -196,9 +200,17 @@ impl AuthService {
             last_reauth_at: Some(now),
             locked: false,
         };
+        // Transparent parameter upgrade: if the stored hash predates the
+        // current Argon2 defaults, rehash with the just-verified password
+        // so the caller can persist the stronger hash in the same login.
+        let rehashed_password = if crate::password::needs_rehash(&operator.password_hash) {
+            crate::password::hash_password(password).ok()
+        } else {
+            None
+        };
         Ok(LoginOutcome {
             session,
-            rehashed_password: None,
+            rehashed_password,
         })
     }
 
@@ -227,7 +239,7 @@ impl AuthService {
     }
 
     pub fn mark_reauth(
-        &self,
+        &mut self,
         session: &mut Session,
         operator: &Operator,
         password: &str,
@@ -236,14 +248,34 @@ impl AuthService {
         if !session.is_active(now, self.policy) {
             return Err(DomainError::Unauthenticated);
         }
+        if let Some(until) = self.reauth_locked_until {
+            if now < until {
+                return Err(DomainError::validation(
+                    "E_REAUTH_LOCKED",
+                    "too many failed re-authentication attempts; wait before trying again",
+                ));
+            }
+            self.reauth_locked_until = None;
+        }
         let valid = verify_password(&operator.password_hash, password)
             .map_err(|_| DomainError::Unauthenticated)?;
         if !valid {
+            self.reauth_failed_attempts += 1;
+            if self.reauth_failed_attempts >= self.policy.max_failed_attempts {
+                self.reauth_locked_until = Some(now.plus_seconds(300));
+            }
             return Err(DomainError::Unauthenticated);
         }
+        self.reauth_failed_attempts = 0;
+        self.reauth_locked_until = None;
         session.last_reauth_at = Some(now);
         session.last_activity_at = now;
         Ok(())
+    }
+
+    /// Failed reauth attempts recorded since the last success (for audit).
+    pub fn reauth_failed_attempts(&self) -> u32 {
+        self.reauth_failed_attempts
     }
 
     /// The named-human gate. Consequential commands call this; read-only

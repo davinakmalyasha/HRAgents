@@ -19,6 +19,11 @@ pub enum ConsentPurpose {
     Payroll,
     BackgroundCheck,
     Marketing,
+    /// Candidate consents to an AI model processing the interview
+    /// transcript/notes (evidence extraction and summary drafting only).
+    /// Separate from recruitment consent so a candidate can interview
+    /// without agreeing to model processing of what they say.
+    InterviewAiProcessing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

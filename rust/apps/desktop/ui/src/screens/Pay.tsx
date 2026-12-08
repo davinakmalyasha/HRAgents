@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fetchAllPages } from "../paged";
 import {
   AlertTriangle,
   ArrowRight,
@@ -29,8 +30,9 @@ import type {
   SessionView,
   StatutoryReview,
   StatutoryReviewStatus,
+  Page,
 } from "../types";
-import { ConfirmDialog, ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field, Modal, ReasonDialog, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
 import { VirtualList, VirtualTable } from "../components/VirtualList";
 import { RateTablesModal } from "../components/RateTables";
 import { RecordReviewModal, ReviewIssues, StatutoryPacketDialog } from "../components/StatutoryReview";
@@ -46,6 +48,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   const [period, setPeriod] = useState(businessMonthStart());
   const [kind, setKind] = useState<PayrollRun["kind"]>("monthly");
   const [approveOpen, setApproveOpen] = useState(false);
+  const [supersedeOpen, setSupersedeOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [seedOpen, setSeedOpen] = useState(false);
   const [runQuery, setRunQuery] = useState("");
@@ -58,7 +61,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const runs = useQuery({ queryKey: ["payroll-runs"], queryFn: () => command<PayrollRunSummary[]>("payroll_run_summaries") });
+  const runs = useQuery({ queryKey: ["payroll-runs"], queryFn: () => fetchAllPages<PayrollRunSummary>((limit, offset) => command<Page<PayrollRunSummary>>("payroll_run_summaries_page", { limit, offset })) });
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
   const tableReviews = useQuery({
     queryKey: ["rate-table-review-status"],
@@ -289,6 +292,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
             <RunDetail
               run={activeDetail.data}
               onApprove={() => setApproveOpen(true)}
+              onSupersede={() => setSupersedeOpen(true)}
               onExport={() => setExportOpen(true)}
               busy={busy}
             />
@@ -359,6 +363,29 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
         />
       ) : null}
 
+      {supersedeOpen && activeDetail.data ? (
+        <ReasonDialog
+          title={t("pay_supersede")}
+          body={t("pay_supersede_body")}
+          confirmLabel={t("pay_supersede")}
+          danger
+          requirePassword
+          minLength={10}
+          onClose={() => setSupersedeOpen(false)}
+          onSubmit={async (reason, password) => {
+            await command("reauth", { password });
+            await command("supersede_payroll", { run_id: activeDetail.data!.id, reason });
+            setSupersedeOpen(false);
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ["payroll-runs"] }),
+              queryClient.invalidateQueries({ queryKey: ["payroll-run-detail", activeDetail.data?.id] }),
+              queryClient.invalidateQueries({ queryKey: ["today"] }),
+              queryClient.invalidateQueries({ queryKey: ["approvals"] }),
+            ]);
+          }}
+        />
+      ) : null}
+
       {approveOpen && activeDetail.data ? (
         <ApproveDialog
           run={activeDetail.data}
@@ -395,11 +422,13 @@ function useWideTable(): boolean {
 function RunDetail({
   run,
   onApprove,
+  onSupersede,
   onExport,
   busy,
 }: {
   run: PayrollRun;
   onApprove: () => void;
+  onSupersede: () => void;
   onExport: () => void;
   busy: boolean;
 }) {
@@ -476,6 +505,11 @@ function RunDetail({
           {run.kind === "final" && (readiness.data?.reviews.length ?? 0) > 0 ? (
             <button className="btn" onClick={() => setReviewOpen(true)} disabled={busy}>
               <ShieldCheck size={14} /> {t("review_record")}
+            </button>
+          ) : null}
+          {run.status === "computed" || run.status === "approved" ? (
+            <button className="btn ghost" onClick={onSupersede} disabled={busy}>
+              {t("pay_supersede")}
             </button>
           ) : null}
           <button className="btn" onClick={onExport} disabled={busy}>
@@ -1645,7 +1679,21 @@ function AnnualTaxModal({ onClose }: { onClose: () => void }) {
     setExportError(null);
     setExportResult(null);
     try {
-      const exported = await command<AnnualReportExport>("export_annual_reconciliation", { year, path: exportPath });
+      let targetPath = exportPath;
+      if (isDesktop) {
+        const picked = await command<string | null>("pick_save_file", {
+          default_name: exportPath,
+          filter_name: "Excel workbook",
+          extension: "xlsx",
+        });
+        if (!picked) {
+          setExportBusy(false);
+          return;
+        }
+        targetPath = picked;
+        setExportPath(picked);
+      }
+      const exported = await command<AnnualReportExport>("export_annual_reconciliation", { year, path: targetPath });
       setExportResult(t("review_annual_export_result", { path: exported.path, hash: exported.report_hash.slice(0, 16) }));
     } catch (caught) {
       setExportError(message(caught));
@@ -1807,6 +1855,19 @@ function ExportDialog({ run, onClose }: { run: PayrollRun; onClose: () => void }
     const id = crypto.randomUUID();
     setOperationId(id);
     try {
+      if (isDesktop) {
+        const picked = await command<string | null>("pick_save_file", {
+          default_name: path,
+          filter_name: "Excel workbook",
+          extension: "xlsx",
+        });
+        if (!picked) {
+          setBusy(false);
+          setOperationId(null);
+          return;
+        }
+        setPath(picked);
+      }
       const size = await command<number>("export_payroll", {
         run_id: run.id,
         path,
@@ -1857,7 +1918,28 @@ function ExportDialog({ run, onClose }: { run: PayrollRun; onClose: () => void }
           </div>
         </div>
         <Field label={t("pay_destination")} hint={t("pay_destination_hint")}>
-          <input value={path} onChange={(event) => setPath(event.target.value)} autoFocus />
+          <div className="row" style={{ gap: 8 }}>
+            <input value={path} onChange={(event) => setPath(event.target.value)} autoFocus style={{ flex: 1 }} />
+            <button
+              className="btn sm"
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                try {
+                  const picked = await command<string | null>("pick_save_file", {
+                    default_name: path,
+                    filter_name: "Excel workbook",
+                    extension: "xlsx",
+                  });
+                  if (picked) setPath(picked);
+                } catch (caught) {
+                  setError(message(caught));
+                }
+              }}
+            >
+              …
+            </button>
+          </div>
         </Field>
         {progress ? (
           <div className="small muted">
