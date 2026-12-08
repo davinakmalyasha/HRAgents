@@ -377,7 +377,6 @@ export function App() {
                 onMouseEnter={() => PRELOAD[id]?.()}
                 onFocus={() => PRELOAD[id]?.()}
                 aria-current={surface === id ? "page" : undefined}
-                aria-label={label}
                 title={label}
               >
                 <Icon size={17} strokeWidth={1.9} />
@@ -401,7 +400,6 @@ export function App() {
             <button
               className="btn ghost sm"
               style={{ flex: 1 }}
-              aria-label={t("lock")}
               title={t("lock")}
               onClick={() => {
                 void command("lock")
@@ -414,7 +412,6 @@ export function App() {
             <button
               className="btn ghost sm"
               style={{ flex: 1 }}
-              aria-label={t("sign_out")}
               title={t("sign_out")}
               onClick={async () => {
                 // Sign-out must always land on login, even if the backend

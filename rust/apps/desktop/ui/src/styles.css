@@ -1554,10 +1554,23 @@ input[type="file"]::file-selector-button:hover {
   .brand-name,
   .brand-sub,
   .rail-label,
-  .nav-item span,
-  .operator-chip .who,
-  .rail-footer .btn span {
+  .operator-chip .who {
     display: none;
+  }
+  /* Collapsed rail: labels stay in the accessibility tree (sr-only)
+     instead of display:none so icon buttons keep accessible names
+     without needing aria-label overrides. */
+  .nav-item > span,
+  .rail-footer .btn > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
   .nav-item {
     justify-content: center;
