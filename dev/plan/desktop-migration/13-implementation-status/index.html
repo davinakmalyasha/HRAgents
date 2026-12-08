@@ -1417,6 +1417,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6e-agent-production-pass-2026-12-06" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6e. Agent production pass (2026-12-06)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6f-window-chrome-pass-2026-12-06" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6f. Window chrome pass (2026-12-06)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1891,6 +1913,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6e-agent-production-pass-2026-12-06" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6e. Agent production pass (2026-12-06)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6f-window-chrome-pass-2026-12-06" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6f. Window chrome pass (2026-12-06)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1949,11 +1993,11 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Database schema</td>
-<td><strong>v16</strong> — hash-bound statutory reviews, employee archive records, structured notification fields, plus v15 payroll inputs/loans/offer terms</td>
+<td><strong>v19</strong> — operator RBAC roles, v18 payroll <code>computed_by</code> (maker–checker), v17 AI-interview sessions/scorecards</td>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>209 registered in <code>apps/desktop/src/</code></td>
+<td>254 registered in <code>apps/desktop/src/</code></td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2040,6 +2084,101 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 <td>Deterministic scoring, evidence, policy outcome</td>
 <td><strong>Yes</strong></td>
 <td><code>core/hiring.rs</code>, <code>Hire</code></td>
+</tr>
+<tr>
+<td>AI-assisted interview (guide → transcript → scorecard → aggregate → confirmed debrief)</td>
+<td><strong>Yes</strong> — model drafts questions/quotes/summary only; named humans rate 1–5; aggregation is deterministic; AI needs separate <code>interview_ai_processing</code> consent; agent read tools are consent-filtered and scorecard kinds are explicitly forbidden</td>
+<td><code>core/interview.rs</code>, <code>interview_services.rs</code>, <code>tests/e2e_interview.rs</code>, <code>InterviewSection.tsx</code></td>
+</tr>
+<tr>
+<td>Payroll maker–checker + supersede</td>
+<td><strong>Yes</strong> — <code>computed_by</code> stamped at compute; self-approval refused while a second active operator exists (flagged otherwise); <code>supersede_payroll</code> (reauth + reason) frees the period and reverses posted loan repayments</td>
+<td>migration <code>18</code>, <code>approve_payroll</code>, <code>supersede_payroll</code>, Pay UI</td>
+</tr>
+<tr>
+<td>Operator RBAC (hr_admin / payroll_preparer / payroll_approver / read_only_auditor)</td>
+<td><strong>Yes</strong> — legacy <code>hr_operator</code> keeps full access; auditors fail closed on every mutation; payroll prepare/approve seats are separated; role changes are admin + re-auth + audited</td>
+<td>migration <code>19</code>, <code>require_role</code>, <code>e2e_rbac</code></td>
+</tr>
+<tr>
+<td>Dialog-approved export/restore paths</td>
+<td><strong>Yes</strong> — exports/backups/restore consume single-use paths registered by native file dialogs; renderer-supplied paths are refused</td>
+<td><code>approved_paths</code>, <code>pick_open_file</code></td>
+</tr>
+<tr>
+<td>Renderer error redaction + diagnostics PII contract</td>
+<td><strong>Yes</strong> — store/SQL detail goes to the local log only; diagnostics reference the log file instead of embedding a raw tail</td>
+<td><code>CommandError</code>, <code>export_diagnostics</code></td>
+</tr>
+<tr>
+<td>CSV import bounds</td>
+<td><strong>Yes</strong> — 10 MB / 50k-row caps; invalid dependents/JKK numerics are hard errors, never silent zeroes</td>
+<td><code>check_csv_bounds</code></td>
+</tr>
+<tr>
+<td>Retention bulk purge separation of duties</td>
+<td><strong>Yes</strong> — bulk purge refuses to self-approve while a second operator exists; per-subject erasure lifecycle remains the multi-operator path; inline VACUUM removed</td>
+<td><code>purge_retention_due</code></td>
+</tr>
+<tr>
+<td>Streaming audit verification + backup manifest ordering</td>
+<td><strong>Yes</strong> — chain verified row-by-row; backup hashes taken after checkpoint/open; restore enforces 2 GiB member caps</td>
+<td><code>verify_audit</code>, <code>backup_set::create</code></td>
+</tr>
+<tr>
+<td>Pre-migration snapshots + atomic password change</td>
+<td><strong>Yes</strong> — existing DBs are snapshotted to <code>backups/pre-migration-v{n}-{ts}.db</code> (refusing to migrate on snapshot failure); password change + receipt commit in one transaction</td>
+<td><code>migrate_to</code>, <code>update_operator_password</code></td>
+</tr>
+<tr>
+<td>Security settings via audited re-auth services</td>
+<td><strong>Yes</strong> — idle-lock and Ask-retention changes require fresh re-auth and audit; renderer preference writes cannot move them</td>
+<td><code>set_idle_lock_minutes</code>, <code>set_ask_retention_days</code></td>
+</tr>
+<tr>
+<td>RBAC mutation chokepoints</td>
+<td><strong>Yes</strong> — <code>transact_audit</code>/<code>append_audit</code>/active/reauth gates refuse read-only auditors on every write; payroll-seat and compliance-seat gates on their lanes</td>
+<td><code>require_mutation_role</code>, <code>require_role</code></td>
+</tr>
+<tr>
+<td>Payroll fail-closed edges</td>
+<td><strong>Yes</strong> — empty PPh21 brackets error instead of zero; unusable TER table raises blocking anomaly; PTKP vocabulary validated at write</td>
+<td><code>compute_pph21</code>, <code>Employee::validate</code></td>
+</tr>
+<tr>
+<td>Audited sensitive reads</td>
+<td><strong>Yes</strong> — compensation views and payroll previews append receipts; notification sync moved to the scheduler (reads never write)</td>
+<td><code>compensation_for</code>, <code>payroll_preview</code></td>
+</tr>
+<tr>
+<td>Supply-chain CI</td>
+<td><strong>Yes</strong> — <code>cargo audit</code> (RustSec) + <code>npm audit --omit=dev --audit-level=high</code> for desktop UI and landing on every push/PR; releases publish <code>SHA256SUMS.txt</code> beside signed artifacts</td>
+<td><code>ci.yml</code> supply-chain job, <code>release-desktop.yml</code></td>
+</tr>
+<tr>
+<td>Audit anchor throttling</td>
+<td><strong>Yes</strong> — anchor writes refresh at most every 100 entries / 60s (<code>force_refresh_audit_anchor</code> for login/repair); keyword extraction uses word-boundary matching (no <code>led</code> in <code>handled</code> false positives)</td>
+<td><code>refresh_audit_anchor</code>, <code>KeywordExtractor</code></td>
+</tr>
+<tr>
+<td>Server-side pagination (employees/candidates/applications/payroll summaries)</td>
+<td><strong>Yes</strong> — bounded <code>Page&lt;T&gt;</code> queries with totals; People/Hire/Pay fetch via 500-row pages; legacy full-list APIs remain for internal callers</td>
+<td><code>*_paged</code>, <code>list_*_page</code>, <code>paged.ts</code></td>
+</tr>
+<tr>
+<td>Corporate-scale benchmarks</td>
+<td><strong>Yes</strong> — always-on 2,000-employee pagination/preview/search smoke (~3s debug); ignored release benchmark computes 10,000 payroll lines in ~0.16s (budget 10s)</td>
+<td><code>directory_pagination_and_preview_scale_to_thousands</code>, <code>payroll_10000_lines_under_ten_seconds</code></td>
+</tr>
+<tr>
+<td>Manager-chain integrity</td>
+<td><strong>Yes</strong> — self-manager refused in core; unknown managers and cycles refused at update (64-hop walk)</td>
+<td><code>Employee::validate</code>, <code>update_employee</code></td>
+</tr>
+<tr>
+<td>Two-operator leave separation flow</td>
+<td><strong>Yes</strong> — recorder cannot self-approve while a second operator exists; second operator approves; approved paid leave excluded from payroll absence (e2e)</td>
+<td><code>decide_leave</code>, <code>leave_recorded_by_one_operator_needs_a_different_approver</code></td>
 </tr>
 <tr>
 <td>Offline extraction TXT/PDF/DOCX</td>
@@ -2303,8 +2442,8 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Ask with citations</td>
-<td><strong>Yes</strong> — full-LLM agent (<code>agent_act</code>): the model drives read tools (max 4 turns), then answers or returns an action proposal; deterministic code only reads, validates, and executes via existing gated commands after operator Confirm. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the <code>useAgent</code> hook with the Ask page; CV scoring stays deterministic</td>
-<td><code>agent_loop.rs</code>, <code>agent_helpers.rs</code>, <code>Ask.tsx</code>, <code>AskBubble.tsx</code>, <code>useAgent.ts</code>, <code>ProposalCard.tsx</code></td>
+<td><strong>Yes</strong> — full-LLM agent (<code>agent_act</code>): the model drives <strong>47 read tools</strong> (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the <strong>52-kind catalogue</strong>; deterministic code reads, validates, and — on Confirm — <strong>re-validates and executes server-side</strong> (<code>agent_execute_proposal</code>, canonical payload rebuild, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the <code>useAgent</code> hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, <code>mark_message_sent</code>, provider/operator/credential changes, restore/key flows</td>
+<td><code>agent_loop.rs</code>, <code>agent_helpers.rs</code>, <code>Ask.tsx</code>, <code>AskBubble.tsx</code>, <code>useAgent.ts</code>, <code>ProposalCard.tsx</code>, <code>tests/e2e_agent_loop.rs</code></td>
 </tr>
 <tr>
 <td>Big-company UI pass (2026-12-06)</td>
@@ -2338,7 +2477,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Provider settings UI</td>
-<td><strong>Yes</strong> — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + session + audit gate (no password field)</td>
+<td><strong>Yes</strong> — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + fresh-password reauth gate + audit (confirm-password field may stay blank within minutes of sign-in)</td>
 <td><code>Settings.tsx</code>, <code>provider.rs</code>, <code>agent_helpers.rs</code></td>
 </tr>
 <tr>
@@ -2389,6 +2528,13 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
   payment; the operator must decide how an under/over-withholding is settled.</li>
 <li>Provider scoring is a transparent evidence-count policy, not a semantic
   judgment; it must not be marketed as a model score.</li>
+<li>Agent proposals execute server-side with canonical re-validation, but
+  identical <code>record_checkin</code>/<code>create_job</code> confirmations remain replayable at
+  the service level (the card's confirming-state guard prevents accidental
+  doubles; attendance merges per-day min/max so counts are unaffected).
+  Payroll compute and diff-based employee edits are deliberately not agent
+  proposals: per-employee money decisions stay in the local Pay/People
+  editors, and sensitive employee fields never transit the provider.</li>
 <li>The static UI, known status labels, mapped error codes, reminders, and
   briefings are localized in English and Bahasa Indonesia. Unknown server text,
   record data, and provider output remain as entered/English. <code>i18n:export</code>
@@ -2735,6 +2881,101 @@ also found a real defect on the live build: the employee picker called
 registered as a Tauri command, so searches silently returned nothing;
 <code>8f43cd7</code> registers it and a scripted audit now confirms all 215 commands
 invoked by the UI are present in the handler.</p>
+<h2 id="6e-agent-production-pass-2026-12-06">6e. Agent production pass (2026-12-06)<a class="headerlink" href="#6e-agent-production-pass-2026-12-06" title="Permanent link">&para;</a></h2>
+<p>Three read-only audits (agent loop safety, HR-task coverage, test coverage)
+drove this pass. The agent surface went from 14 read tools + 7 proposals
+executed by renderer-side field mapping to <strong>47 read tools + 52 proposal
+kinds executed server-side</strong>, with the live loop actually under test:</p>
+<ul>
+<li><strong>Server-side Confirm execution.</strong> New <code>agent_execute_proposal</code> command:
+  the backend re-validates and canonically rebuilds the payload, refuses
+  stale/invalid proposals (<code>E_AGENT_PROPOSAL</code>) before any write, demands a
+  fresh password for the 8 reauth kinds (reject, queue message, approve
+  offer, close loan, finish offboarding, resolve anomaly, THR policies —
+  collected locally in <code>ProposalCard</code>, never through the model), and records
+  an <code>agent.proposal_executed</code> provenance audit row (kind + payload SHA-256)
+  bound to the underlying command's own receipt. The renderer no longer maps
+  proposal fields to commands.</li>
+<li><strong>Consent enforced on agent paths.</strong> <code>advance_application</code> now refuses
+  consent-withdrawn candidates at the service layer (Hire surface included);
+  agent read tools filter to granted-consent candidates (<code>applications</code>,
+  <code>rank</code>, <code>messages</code>) and <code>candidate_detail</code>/<code>feedback_for</code> refuse otherwise.</li>
+<li><strong>Loop correctness.</strong> Turn budget fixed (budget instruction now precedes
+  the final model call instead of being appended to a dead turn); final
+  replies capped at 8,000 chars; replay env fixtures compiled out of release
+  builds and canonicalised through the validator in debug; proposal turns
+  persist kind+payload hash in the <code>ask.provider_used</code> audit. Provider calls
+  now time out inside the client (60s per call via <code>tokio::time::timeout</code>),
+  documents truncation is char-boundary safe, DOCX entry reads are bounded,
+  and attendance month windows use the real month end (the <code>+31 days</code> spill
+  corrupted findings at month boundaries).</li>
+<li><strong>Separation of duties + provider swap.</strong> <code>decide_leave</code> approvals by the
+  recorder are refused while a second active operator exists
+  (<code>E_SELF_APPROVAL</code>; single-operator flagged in audit, mirroring
+  <code>decide_approval</code>). <code>set_provider_config</code> (set and clear) now requires
+  fresh re-auth, with a confirm-password field in Settings that stays blank
+  right after sign-in.</li>
+<li><strong>Coverage.</strong> New read tools close the grounding gaps: <code>today_queue</code>,
+  <code>company_report</code>, <code>org_tree</code>, <code>candidate_detail</code>, <code>employee_detail</code>
+  (work fields only — never bank/NPWP/BPJS), <code>onboarding_status</code>, <code>contracts</code>,
+  <code>list_shifts</code>, <code>list_checkins</code>, <code>leave_calendar</code>, <code>schedule_proposals</code>,
+  <code>offers</code> (no salary amounts), <code>messages</code>, <code>document_search</code> (metadata
+  only), <code>document_requests</code>, <code>goals</code>, <code>review_cycles</code>/<code>review_assignments</code>
+  (no answer bodies), <code>offboarding_status</code>, <code>compliance_summary</code>,
+  <code>consent_status</code>, <code>rate_table_status</code>, <code>statutory_review_status</code>,
+  <code>audit_status</code>, <code>provider_status</code>, <code>list_operators</code>,
+  <code>payroll_preview_summary</code> (counts/codes only — no amounts),
+  <code>annual_summary</code> (aggregates only), <code>job_rubric</code>, <code>feedback_for</code>, <code>loans</code>,
+  <code>notifications_summary</code>. New proposals cover draft/reversible and gated
+  steps across hiring (messages draft→queue, offer draft→approve→letter→
+  send→onboard as separate proposals, schedule propose→confirm, feedback),
+  people (onboarding steps, contracts, shifts, check-in correction, leave
+  types/entitlements, job status), documents (request/attach/verify/reject,
+  hash verify), growth (cycles, assignments, goal progress, offboarding
+  steps), compliance create-side (erasure request, retention hold, breach
+  report, consent withdrawal), settings drafts (holiday, policy document),
+  and money-adjacent prep (loans, THR policy confirmations, one-at-a-time
+  anomaly resolution). Deliberately <strong>not</strong> proposals: payroll compute/
+  sign-off/export, erasure approve/execute, retention purge, employee
+  archive/anonymize, rate-table verification, statutory-review recording,
+  review-response submission, <code>mark_message_sent</code>, compensation reads/writes,
+  diff-based <code>update_employee</code> (sensitive fields stay on the People screen),
+  <code>save_job_rubric</code> (the agent drafts; the operator saves in Hire), and every
+  credential/key/path-bearing flow. Above-merit-floor rejection is refused at
+  validation (<code>override</code> missing) — the signed override flow on Hire remains
+  the only path.</li>
+<li><strong>Evidence.</strong> <code>tests/e2e_agent_loop.rs</code> (14 tests): scripted-handler loop
+  (tool→final grounding, tool-error recovery, budget exhaustion with calls
+  counted, canonical proposal + hash audit, key redaction, empty-final),
+  gates (lock/length/not-configured make zero model calls), all-47-tools
+  matrix, PII canaries absent from tool outputs and captured prompts,
+  consent gates, tamper resistance, leave separation of duties through the
+  agent path, and one full journey executing ~40 proposals end-to-end with
+  <code>audit_verify()</code> passing. UI: 10 new unit tests (<code>agent-ui.test.tsx</code> —
+  server-command dispatch, password collection/clearing, missing/done/card
+  states, leave-date rows, hook confirm), preview e2e (13/13 incl. the
+  provider+bubble agent journey through the new command), i18n verify
+  1,709 strings.</li>
+</ul>
+<p>Residual agent gaps, honestly: identical <code>record_checkin</code>/<code>create_job</code>
+confirmations remain replayable at the service level (the card's
+confirming-state guard prevents accidental doubles; attendance merges
+per-day min/max so counts are unaffected); there is no offline answer when
+no provider is configured (<code>E_PROVIDER_NOT_CONFIGURED</code> by design — the UI
+points at Settings); <code>compute_payroll</code> from the agent stays out because
+per-employee money decisions must be operator-entered locally in the Pay
+preview editor; and model-emitted free text in titles/summaries is
+operator-visible on the card but not sanitised beyond canonical payload
+rebuild — the Confirm click on server-resolved values remains the gate.</p>
+<h2 id="6f-window-chrome-pass-2026-12-06">6f. Window chrome pass (2026-12-06)<a class="headerlink" href="#6f-window-chrome-pass-2026-12-06" title="Permanent link">&para;</a></h2>
+<p>The frameless window controls are now native-style: minimize/maximize/close
+are full-height (46px wide) buttons flush against the top-right window
+edges with no corner radius, hover fills, and a solid-red close hover
+(<code>--danger-solid</code> token); the whole band is the click target, not just the
+glyph. The topbar “audited” pill was removed — chain verification stays in
+Settings (audit anchor card + Verify chain). Assistant replies now render
+as markdown (<code>react-markdown</code>, raw HTML dropped, link clicks contained in
+the webview) instead of showing literal <code>**bold**</code> markers.</p>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
