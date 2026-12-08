@@ -2492,6 +2492,35 @@ impl AppService {
                 })
             })
             .transpose()?;
+        // Manager must exist, not be the employee themselves, and the
+        // chain must stay acyclic (corporate org trees break reports
+        // otherwise). Walk at most 64 hops.
+        if let Some(manager_id) = employee.manager_id {
+            if manager_id == employee.id {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_MANAGER_SELF",
+                    "an employee cannot be their own manager",
+                )));
+            }
+            let mut cursor = Some(manager_id);
+            let mut hops = 0usize;
+            while let Some(current) = cursor {
+                hops += 1;
+                if hops > 64 || current == employee.id {
+                    return Err(AppError::Domain(DomainError::conflict(
+                        "E_MANAGER_CYCLE",
+                        "the manager chain would contain a cycle",
+                    )));
+                }
+                let manager = self.store.employee(current).map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_MANAGER_NOT_FOUND",
+                        "the selected manager does not exist",
+                    ))
+                })?;
+                cursor = manager.manager_id;
+            }
+        }
         employee.status = status;
         employee.hire_date = input.hire_date;
         employee.end_date = input.end_date;
@@ -9244,6 +9273,164 @@ mod tests {
             approval.status,
             hragents_core::approvals::ApprovalStatus::Approved
         );
+    }
+
+    /// Corporate two-operator leave flow: operator A records, A cannot
+    /// approve their own recording while B exists, B approves, and the
+    /// approved paid leave is excluded from payroll absence.
+    #[test]
+    fn leave_recorded_by_one_operator_needs_a_different_approver() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        let leave_type = service.create_leave_type("Annual", 12).unwrap();
+        service
+            .set_leave_entitlement(employee.id, leave_type.id, 2026, 12)
+            .unwrap();
+
+        // Second operator (approver seat).
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .create_operator(
+                "Approver",
+                "approver",
+                "second operator password",
+                Role::HrOperator,
+            )
+            .unwrap();
+
+        // Rina records the leave.
+        let request = service
+            .record_leave(RecordLeaveInput {
+                employee_id: employee.id,
+                leave_type_id: leave_type.id,
+                start_date: BusinessDate::parse("2026-11-25").unwrap(),
+                end_date: BusinessDate::parse("2026-11-25").unwrap(),
+                days_x2: 2,
+                reason: "Family appointment".into(),
+                half_day_start: false,
+                half_day_end: false,
+            })
+            .unwrap();
+
+        // Self-approval is refused while a second operator exists.
+        let err = service
+            .decide_leave(request.request.id, true, "self approval")
+            .unwrap_err();
+        assert_eq!(err.code(), "E_SELF_APPROVAL");
+
+        // The second operator approves.
+        service.logout().ok();
+        service
+            .login("approver", "second operator password")
+            .unwrap();
+        let decided = service
+            .decide_leave(request.request.id, true, "approved by second operator")
+            .unwrap();
+        assert_eq!(format!("{:?}", decided.request.status), "Approved");
+
+        // Payroll preview keeps the approved paid day out of absence.
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap();
+        let line = &preview.lines[0];
+        assert_eq!(line.paid_leave_x2, 2);
+        assert_eq!(line.input.absence_days, 0);
+
+        // Audit shows both the recorded and the second-operator approval.
+        let actions: Vec<String> = service
+            .audit_recent(50)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect();
+        assert!(actions.contains(&"leave.recorded".to_owned()));
+        assert!(actions.contains(&"leave.approved".to_owned()));
+    }
+
+    #[test]
+    fn manager_chain_rejects_self_and_cycles() {
+        let mut service = service();
+        let a = service.create_employee(employee_input()).unwrap();
+        let mut input_b = employee_input();
+        input_b.employee_no = "E-002".into();
+        input_b.full_name = "Budi Santoso".into();
+        let b = service.create_employee(input_b).unwrap();
+
+        let base = UpdateEmployeeInput {
+            employee_no: a.employee_no.clone(),
+            full_name: a.full_name.clone(),
+            preferred_name: a.preferred_name.clone(),
+            email: a.email.clone(),
+            phone: a.phone.clone(),
+            job_title: a.job_title.clone(),
+            org_unit: a.org_unit.clone(),
+            manager_id: Some(a.id.to_string()),
+            status: "active".into(),
+            hire_date: a.hire_date,
+            end_date: a.end_date,
+            birth_date: a.birth_date,
+            ptkp_status: a.ptkp_status.clone(),
+            dependents: a.dependents,
+            jkk_risk_class: a.jkk_risk_class,
+            npwp: a.npwp.clone(),
+            bank_name: a.bank_name.clone(),
+            bank_account: a.bank_account.clone(),
+            bpjs_kesehatan_no: a.bpjs_kesehatan_no.clone(),
+            bpjs_ketenagakerjaan_no: a.bpjs_ketenagakerjaan_no.clone(),
+            version: a.version,
+        };
+        // Self-manager refused.
+        let err = service.update_employee(a.id, base.clone()).unwrap_err();
+        assert_eq!(err.code(), "E_MANAGER_SELF");
+
+        // Unknown manager refused.
+        let mut unknown = base.clone();
+        unknown.manager_id = Some(hragents_core::ids::EmployeeId::new().to_string());
+        unknown.version = a.version;
+        let err = service.update_employee(a.id, unknown).unwrap_err();
+        assert_eq!(err.code(), "E_MANAGER_NOT_FOUND");
+
+        // b reports to a, then a -> b would cycle.
+        let b_current = service.employee(b.id).unwrap();
+        let mut b_input = UpdateEmployeeInput {
+            employee_no: b_current.employee_no.clone(),
+            full_name: b_current.full_name.clone(),
+            preferred_name: b_current.preferred_name.clone(),
+            email: b_current.email.clone(),
+            phone: b_current.phone.clone(),
+            job_title: b_current.job_title.clone(),
+            org_unit: b_current.org_unit.clone(),
+            manager_id: Some(a.id.to_string()),
+            status: "active".into(),
+            hire_date: b_current.hire_date,
+            end_date: b_current.end_date,
+            birth_date: b_current.birth_date,
+            ptkp_status: b_current.ptkp_status.clone(),
+            dependents: b_current.dependents,
+            jkk_risk_class: b_current.jkk_risk_class,
+            npwp: b_current.npwp.clone(),
+            bank_name: b_current.bank_name.clone(),
+            bank_account: b_current.bank_account.clone(),
+            bpjs_kesehatan_no: b_current.bpjs_kesehatan_no.clone(),
+            bpjs_ketenagakerjaan_no: b_current.bpjs_ketenagakerjaan_no.clone(),
+            version: b_current.version,
+        };
+        service.update_employee(b.id, b_input.clone()).unwrap();
+        b_input.version += 1;
+        let mut cycle = base.clone();
+        cycle.manager_id = Some(b.id.to_string());
+        cycle.version = a.version;
+        let err = service.update_employee(a.id, cycle).unwrap_err();
+        assert_eq!(err.code(), "E_MANAGER_CYCLE");
     }
 
     #[test]

@@ -172,6 +172,12 @@ impl Employee {
                 "employee number is required",
             ));
         }
+        if self.manager_id == Some(self.id) {
+            return Err(DomainError::validation(
+                "E_MANAGER_SELF",
+                "an employee cannot be their own manager",
+            ));
+        }
         if self.dependents > 10 {
             return Err(DomainError::validation(
                 "E_DEPENDENTS",

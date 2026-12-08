@@ -52,6 +52,11 @@ fn key_vault_gates_database_open_and_keeps_recovery_key() {
 
     let mut reopened = AppService::open_encrypted(&db, &unlocked.db_key).unwrap();
     reopened.login_verified("rina").unwrap();
+    // Vault-verified sign-in deliberately does NOT stamp fresh reauth:
+    // consequential gates demand a fresh password via the reauth flow so a
+    // remembered session cannot sail through payroll/erasure gates.
+    assert!(!reopened.current_session().unwrap().reauth_fresh);
+    reopened.reauth(PASSWORD).unwrap();
     assert!(reopened.current_session().unwrap().reauth_fresh);
 }
 
@@ -203,5 +208,9 @@ fn backup_set_is_portable_with_password_and_recovery_key() {
     let mut reopened =
         AppService::open_encrypted(&restored.join("hragents.db"), &unlocked.db_key).unwrap();
     reopened.login_verified("rina").unwrap();
+    // Same contract as above: vault sign-in is not fresh reauth until the
+    // operator re-enters the password through the reauth flow.
+    assert!(!reopened.current_session().unwrap().reauth_fresh);
+    reopened.reauth(PASSWORD).unwrap();
     assert!(reopened.current_session().unwrap().reauth_fresh);
 }
