@@ -2206,6 +2206,41 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 <td><code>auth.rs</code>, <code>rotation.rs</code>, <code>checkpoint</code>, desktop <code>change_password</code></td>
 </tr>
 <tr>
+<td>Approval expiry + supersede closure</td>
+<td><strong>Yes</strong> — approvals carry a 7-day due date; the scheduler sweeps past-due items to Expired hourly, deciding a stale item expires it on touch (<code>E_APPROVAL_EXPIRED</code>), and superseding a payroll run closes its sign-off queue item in the same transaction</td>
+<td><code>sweep_expired_approvals</code>, <code>decide_approval</code>, <code>supersede_payroll</code>, scheduler</td>
+</tr>
+<tr>
+<td>Skip-step flows</td>
+<td><strong>Yes</strong> — onboarding/offboarding steps can be skipped with a mandatory audited reason (core refuses retroactive skips of completed steps and skips on closed plans); wired through services, Tauri commands, People/Offboarding UI reason dialogs, agent proposal kinds, and the mock backend</td>
+<td><code>skip_onboarding_step</code>, <code>skip_offboarding_step</code>, agent kinds</td>
+</tr>
+<tr>
+<td>Per-employee shifts + workweek UI</td>
+<td><strong>Yes</strong> — employees carry an optional assigned shift (migration <code>21</code>, NULL = company default first shift); payroll preview overtime and attendance summaries resolve per-employee with default fallback; assignment validated in <code>update_employee</code> and editable in People; Settings now exposes the workweek-mask editor (reauth + audit) that previously had no UI</td>
+<td>migration <code>21</code>, <code>payroll_preview</code>, <code>attendance_summary</code>, Settings workweek section</td>
+</tr>
+<tr>
+<td>Manager picker + job terms</td>
+<td><strong>Yes</strong> — the employee edit dialog exposes the manager via the searchable <code>EmployeePicker</code> (chain/cycle validation in <code>update_employee</code>); job creation takes operator-entered location, employment type, and openings instead of hardcoded Jakarta/full-time/1</td>
+<td><code>EditEmployeeDialog</code>, <code>create_job_detailed</code></td>
+</tr>
+<tr>
+<td>Reauth-complete dialogs + export re-pick</td>
+<td><strong>Yes</strong> — check-in deletion, erasure approval, and loan closing now collect a fresh password before their reauth-gated commands (previously broken after the 5-minute reauth window); Settings diagnostics/audit exports re-pick a fresh single-use path on every desktop export click</td>
+<td>Attendance, Compliance, People, Settings</td>
+</tr>
+<tr>
+<td>Mock-backend parity</td>
+<td><strong>Yes</strong> — every UI-invoked command now has a browser-preview mock case (loans, shifts, approvals, offers, rate tables, skip steps, workweek, shell stubs); command-parity audit shows no UI call without a registered backend handler</td>
+<td><code>api.mock.ts</code></td>
+</tr>
+<tr>
+<td>Duplicate employee numbers</td>
+<td><strong>Yes</strong> — <code>create_employee</code> pre-checks and returns the named <code>E_EMPLOYEE_NO_EXISTS</code> conflict instead of a raw UNIQUE-constraint store failure</td>
+<td><code>create_employee</code></td>
+</tr>
+<tr>
 <td>Supply-chain CI</td>
 <td><strong>Yes</strong> — <code>cargo audit</code> (RustSec) + <code>npm audit --omit=dev --audit-level=high</code> for desktop UI and landing on every push/PR; releases publish <code>SHA256SUMS.txt</code> beside signed artifacts</td>
 <td><code>ci.yml</code> supply-chain job, <code>release-desktop.yml</code></td>
