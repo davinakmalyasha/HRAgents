@@ -2,6 +2,13 @@ import { useT, type StringKey } from "./i18n";
 
 const STATUS_KEYS: Record<string, StringKey> = {
   active: "status_active",
+  imported: "status_imported",
+  screening: "status_screening",
+  review: "status_review",
+  interview: "status_interview",
+  offer: "status_offer",
+  hired: "status_hired",
+  withdrawn: "status_withdrawn",
   probation: "status_probation",
   notice: "status_notice",
   exited: "status_exited",

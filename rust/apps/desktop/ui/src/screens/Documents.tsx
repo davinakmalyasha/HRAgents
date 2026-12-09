@@ -3,14 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Download, Eye, FileText, Plus, Upload } from "lucide-react";
 import { command, commandRaw, formatDateTime } from "../api";
 import type { Document, DocumentBytes, DocumentOwnerType, DocumentRequest } from "../types";
-import { ErrorBox, Field, Modal, ReasonDialog, StatusPill } from "../components/ui";
+import { ErrorBox, Field, Modal, ReasonDialog, StatusPill, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
-
-function errorMessage(caught: unknown): string {
-  return typeof caught === "object" && caught && "message" in caught
-    ? String((caught as { message: unknown }).message)
-    : String(caught);
-}
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

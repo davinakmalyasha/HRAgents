@@ -5,6 +5,15 @@ import { App } from "./App";
 import { UpdateHost } from "./components/UpdateHost";
 import { ToastProvider } from "./components/ui";
 import { LanguageProvider, ThemeProvider } from "./i18n";
+// Bundled fonts (the design system names Inter + JetBrains Mono; they
+// were referenced in styles.css but never actually loaded, so every
+// install silently fell back to system fonts).
+import "@fontsource/inter/400.css";
+import "@fontsource/inter/500.css";
+import "@fontsource/inter/600.css";
+import "@fontsource/inter/700.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/600.css";
 import "./styles.css";
 
 const queryClient = new QueryClient({

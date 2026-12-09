@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Building2,
@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { command, formatDateTime, isDesktop } from "../api";
+import { businessToday, command, formatDateTime, isDesktop } from "../api";
 import type {
   AppInfo,
   AuditAnchorStatus,
@@ -74,7 +74,7 @@ export function Settings({ session }: { session: SessionView }) {
   const [complianceError, setComplianceError] = useState<string | null>(null);
   const [backupPath, setBackupPath] = useState(() => {
     const now = new Date();
-    const stamp = `${now.toISOString().slice(0, 10)}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
+    const stamp = `${businessToday()}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
     return `hragents-backup-${stamp}.hrbackup`;
   });
   const [exportPath, setExportPath] = useState("audit-export.json");
@@ -247,7 +247,7 @@ export function Settings({ session }: { session: SessionView }) {
       const size = await command<number>("backup_set", { path: target });
       setBackupResult(t("settings_backup_written", { size: (size / 1024).toFixed(0) }));
       const now = new Date();
-      const stamp = `${now.toISOString().slice(0, 10)}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
+      const stamp = `${businessToday()}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
       setBackupPath(`hragents-backup-${stamp}.hrbackup`);
     } catch (caught) {
       setBackupResult(message(caught));
@@ -537,9 +537,7 @@ export function Settings({ session }: { session: SessionView }) {
                       setExportResult(t("settings_audit_export_wrote", { size: (size / 1024).toFixed(1), path: picked }));
                     } catch (caught) {
                       setExportResult(
-                        typeof caught === "object" && caught && "message" in caught
-                          ? String((caught as { message: unknown }).message)
-                          : String(caught),
+                        errorMessage(caught),
                       );
                     } finally {
                       setBusy(false);
@@ -1192,14 +1190,22 @@ function ProviderCard() {
     queryFn: () => command<ProviderPreset[]>("provider_presets"),
   });
 
-  const presetList = (presets.data ?? []).filter((item) => item.id !== "custom");
+  // The custom (OpenAI-compatible) preset is a real, supported backend
+  // path: it must be selectable, and a saved custom config must round-trip.
+  const presetList = useMemo(() => presets.data ?? [], [presets.data]);
   const preset = presetList.find((item) => item.id === presetId) ?? presetList[0];
   const backendProvider = preset?.provider ?? "opencode_go";
   const isCustom = backendProvider === "openai_compatible";
   const savedKey = config.data?.has_key ?? false;
 
-  // Adopt the saved configuration once it (and the preset list) arrives.
+  // Adopt the saved configuration exactly once, when it (and the preset
+  // list) first arrives. Re-adopting on every render reverted each edit
+  // back to the saved values, making existing configs uneditable.
+  // Consent is deliberately NOT adopted: sending HR data to a provider
+  // needs a fresh, explicit attestation on every save.
+  const adoptedConfig = useRef(false);
   useEffect(() => {
+    if (adoptedConfig.current) return;
     const value = config.data;
     if (!value || presetList.length === 0) return;
     const match =
@@ -1215,7 +1221,7 @@ function ProviderCard() {
     if (match) setPresetId(match.id);
     setModel(value.model);
     setBaseUrl(value.base_url ?? "");
-    setConsent(true);
+    adoptedConfig.current = true;
   }, [config.data, presetList]);
 
   function pickPreset(id: string) {

@@ -30,6 +30,7 @@ import type {
   Page,
 } from "../types";
 import { ErrorBox, Field, Modal, QueryState, ScoreBar, StatusPill, PasswordField, errorMessage } from "../components/ui";
+import { useStatusLabel } from "../status";
 import { useT } from "../i18n";
 
 const DEFAULT_RUBRIC: Rubric = {
@@ -75,7 +76,19 @@ function useJobRubric(jobId: string | null) {
     queryFn: () => command<Rubric | null>("job_rubric", { job_id: jobId }),
     enabled: Boolean(jobId),
   });
-  return { rubric: (query.data ?? DEFAULT_RUBRIC) as Rubric, isCustom: Boolean(query.data), refetch: query.refetch };
+  // `data === null` means the backend found no saved rubric (the
+  // standard rubric applies). `undefined` means loading or error —
+  // and the old code silently substituted DEFAULT_RUBRIC in both
+  // cases, displaying a merit floor that might not be this job's.
+  return {
+    rubric: (query.data ?? DEFAULT_RUBRIC) as Rubric,
+    hasSavedRubric: Boolean(query.data),
+    isCustom: Boolean(query.data),
+    isLoading: query.isLoading,
+    isError: query.isError,
+    error: query.error,
+    refetch: query.refetch,
+  };
 }
 
 function stageTone(stage: Application["stage"]): "neutral" | "ok" | "warn" | "bad" | "info" {
@@ -87,6 +100,7 @@ function stageTone(stage: Application["stage"]): "neutral" | "ok" | "warn" | "ba
 
 export function Hire({ session, focusId }: { session: SessionView; focusId?: string }) {
   const t = useT();
+  const statusLabel = useStatusLabel();
   const queryClient = useQueryClient();
   const [selectedApplication, setSelectedApplication] = usePersistedState<string | null>("hire:selected", null);
   const [importOpen, setImportOpen] = useState(false);
@@ -179,7 +193,8 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
     () => (jobs.data ?? []).find((j) => j.id === activeApplication?.job_id) ?? (jobs.data ?? [])[0] ?? null,
     [jobs.data, activeApplication],
   );
-  const { rubric: activeRubric } = useJobRubric(activeJob?.id ?? null);
+  const activeRubricQuery = useJobRubric(activeJob?.id ?? null);
+  const { rubric: activeRubric } = activeRubricQuery;
 
   const candidate = useMemo(
     () => (candidates.data ?? []).find((item) => item.id === activeApplication?.candidate_id) ?? null,
@@ -215,9 +230,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
       await refresh();
     } catch (caught) {
       setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setStageBusy(false);
@@ -230,7 +243,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
       await command("create_job", { title: "General application", org_unit: "Company" });
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -285,7 +298,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
             >
               <option value="">{t("hire_filter_all_stages")}</option>
               {["imported", "screening", "review", "interview", "offer", "hired", "rejected", "withdrawn"].map((stage) => (
-                <option key={stage} value={stage}>{stage}</option>
+                <option key={stage} value={stage}>{statusLabel(stage)}</option>
               ))}
             </select>
             <select
@@ -391,7 +404,20 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
             </div>
             {activeJob ? (
               <div className="row" style={{ marginTop: 8, gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                <span className="small faint">{t("hire_rubric_summary", { name: activeRubric.name, floor: (activeRubric.merit_floor_bp / 100).toFixed(0) })}</span>
+                {activeRubricQuery.isLoading ? (
+                  <span className="small faint">{t("common_loading")}</span>
+                ) : activeRubricQuery.isError ? (
+                  <span className="row small" style={{ gap: 6 }}>
+                    <span style={{ color: "var(--danger)" }}>{errorMessage(activeRubricQuery.error)}</span>
+                    <button className="btn ghost sm" type="button" onClick={() => void activeRubricQuery.refetch()}>
+                      {t("retry")}
+                    </button>
+                  </span>
+                ) : activeRubricQuery.hasSavedRubric ? (
+                  <span className="small faint">{t("hire_rubric_summary", { name: activeRubric.name, floor: (activeRubric.merit_floor_bp / 100).toFixed(0) })}</span>
+                ) : (
+                  <span className="small faint">{t("hire_rubric_none")}</span>
+                )}
                 <RubricEditor job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
                 <label className="row small" style={{ gap: 6, marginLeft: "auto" }}>
                   {t("hire_job_status_label")}
@@ -590,9 +616,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 await queryClient.invalidateQueries({ queryKey: ["jobs"] });
               } catch (caught) {
                 setError(
-                  typeof caught === "object" && caught && "message" in caught
-                    ? String((caught as { message: unknown }).message)
-                    : String(caught),
+                  errorMessage(caught),
                 );
               } finally {
                 setBusy(false);
@@ -902,7 +926,7 @@ function BatchDialog({
       if (currentBatch) {
         await command("cancel_import_batch", { batch_id: currentBatch }).catch(() => undefined);
       }
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setProgress(null);
       setBusy(false);
@@ -928,9 +952,7 @@ function BatchDialog({
       await onDone();
     } catch (caught) {
       setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setScoring(false);
@@ -1068,7 +1090,7 @@ function ImportDialog({
       });
       await onImported(result[1]);
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -1173,7 +1195,7 @@ function RejectDialog({
       });
       await onRejected();
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -1293,7 +1315,7 @@ function ExtractDialog({
             rubric: activeRubric,
           });
         } catch (caught) {
-          const msg = typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught);
+          const msg = errorMessage(caught);
           // Fall back to offline so a missing key or quota never blocks hiring.
           if (msg.includes("OPENCODE_API_KEY") || msg.includes("provider") || msg.includes("key")) {
             fellBack = true;
@@ -1319,7 +1341,7 @@ function ExtractDialog({
       // keep the dialog open so the operator actually sees that notice.
       if (!fellBack) onClose();
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -1417,7 +1439,7 @@ export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promis
       setMerit(String(base.merit_floor_bp / 100));
       setSigma(String(base.sigma_limit_bp / 100));
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     }
   }
 
@@ -1439,7 +1461,7 @@ export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promis
       await onSaved();
       setOpen(false);
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }

@@ -10,7 +10,7 @@ import type {
   ReviewAssignment,
   ReviewCycle,
 } from "../types";
-import { ErrorBox, Field, Modal, ReasonDialog, StatusPill, PasswordField, useToast } from "../components/ui";
+import { ErrorBox, Field, Modal, ReasonDialog, StatusPill, PasswordField, errorMessage, useToast } from "../components/ui";
 import { useT } from "../i18n";
 
 export function GrowthTab({
@@ -62,9 +62,7 @@ export function GrowthTab({
       await refresh();
     } catch (caught) {
       onError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setBusy(false);
@@ -314,7 +312,7 @@ export function OffboardingTab({
 }) {
   const t = useT();
   const queryClient = useQueryClient();
-  const [lastDay, setLastDay] = useState("2026-12-31");
+  const [lastDay, setLastDay] = useState(() => businessToday());
   const [busy, setBusy] = useState(false);
   const [finishOpen, setFinishOpen] = useState(false);
   const [skipFor, setSkipFor] = useState<{ key: string; title: string } | null>(null);
@@ -341,15 +339,28 @@ export function OffboardingTab({
       await refresh();
     } catch (caught) {
       onError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setBusy(false);
     }
   }
 
+  if (plan.isLoading) {
+    return <div className="empty">{t("common_loading")}</div>;
+  }
+  if (plan.isError) {
+    return (
+      <div className="grid" style={{ gap: 10 }}>
+        <ErrorBox>{errorMessage(plan.error)}</ErrorBox>
+        <div>
+          <button className="btn sm" type="button" onClick={() => void plan.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (!plan.data) {
     return (
       <div className="empty" style={{ padding: "34px 12px" }}>
@@ -516,9 +527,7 @@ function FinishOffboardingDialog({
       await onFinished();
     } catch (caught) {
       setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setBusy(false);
@@ -559,10 +568,12 @@ function ReviewResponseDialog({
   onSubmit: (answers: Record<string, { rating: number | null; text: string | null; yes_no: boolean | null }>) => Promise<void>;
 }) {
   const t = useT();
-  const [values, setValues] = useState<Record<string, { rating: string; text: string; yes_no: boolean }>>(() => {
-    const seed: Record<string, { rating: string; text: string; yes_no: boolean }> = {};
+  // Unanswered by default: pre-seeding 4★/"yes" fabricated review
+  // answers for anyone who submitted without touching a control.
+  const [values, setValues] = useState<Record<string, { rating: string; text: string; yes_no: boolean | null }>>(() => {
+    const seed: Record<string, { rating: string; text: string; yes_no: boolean | null }> = {};
     for (const question of assignment.form.questions) {
-      seed[question.key] = { rating: "4", text: "", yes_no: true };
+      seed[question.key] = { rating: "", text: "", yes_no: null };
     }
     return seed;
   });
@@ -578,10 +589,11 @@ function ReviewResponseDialog({
       const rating = Number(value.rating);
       return !Number.isInteger(rating) || rating < 1 || rating > 5;
     }
+    if (question.kind === "yes_no") return value.yes_no === null;
     return false;
   });
 
-  function update(key: string, patch: Partial<{ rating: string; text: string; yes_no: boolean }>) {
+  function update(key: string, patch: Partial<{ rating: string; text: string; yes_no: boolean | null }>) {
     setValues((current) => ({ ...current, [key]: { ...current[key], ...patch } }));
   }
 
@@ -597,8 +609,12 @@ function ReviewResponseDialog({
       const answers: Record<string, { rating: number | null; text: string | null; yes_no: boolean | null }> = {};
       for (const question of assignment.form.questions) {
         const value = values[question.key];
+        const ratingValue = Number(value.rating);
         answers[question.key] = {
-          rating: question.kind === "rating" ? Number(value.rating) : null,
+          rating:
+            question.kind === "rating" && Number.isInteger(ratingValue) && ratingValue >= 1 && ratingValue <= 5
+              ? ratingValue
+              : null,
           text: question.kind === "text" ? value.text.trim() : null,
           yes_no: question.kind === "yes_no" ? value.yes_no : null,
         };
@@ -606,9 +622,7 @@ function ReviewResponseDialog({
       await onSubmit(answers);
     } catch (caught) {
       setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setBusy(false);
@@ -718,9 +732,7 @@ function GoalProgressDialog({
       await onSubmit(parsed);
     } catch (caught) {
       setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setBusy(false);

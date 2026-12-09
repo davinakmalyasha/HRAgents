@@ -22,10 +22,6 @@ function fmtBp(bp: unknown): string {
   return Number.isFinite(n) ? `${Math.round(n / 100)}%` : "—";
 }
 
-function trunc(text: string, limit = 240): string {
-  return text.length > limit ? `${text.slice(0, limit)}…` : text;
-}
-
 const MISSING_KEYS = [
   "employee",
   "leave_type",
@@ -180,7 +176,10 @@ const HIDDEN_KEYS = new Set([
 function rowsFor(item: AgentChatItem, t: (key: StringKey) => string): [string, string][] {
   const p = (item.proposal?.payload ?? {}) as Record<string, unknown>;
   const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
-  const body = trunc(s(p.body) || s(p.description));
+  // Full text, never truncated: the operator authorises exactly what
+  // the rows show. Long bodies render in a scrollable block (and need
+  // an explicit review acknowledgement) in the card below.
+  const body = s(p.body) || s(p.description);
   switch (item.proposal?.kind) {
     case "record_leave":
       return [
@@ -488,7 +487,7 @@ function rowsFor(item: AgentChatItem, t: (key: StringKey) => string): [string, s
           let display: string;
           if (key.endsWith("_sen")) display = fmtMoneySen(value);
           else if (typeof value === "boolean") display = value ? t("agent_yes") : t("agent_no");
-          else if (key === "body" || key === "description") display = trunc(s(value));
+          else if (key === "body" || key === "description") display = s(value);
           else display = s(value);
           return [labelKey ? t(labelKey) : key, display] as [string, string];
         });
@@ -511,6 +510,7 @@ export function ProposalCard({
 }) {
   const t = useT() as (key: StringKey) => string;
   const [password, setPassword] = useState("");
+  const [reviewedLong, setReviewedLong] = useState(false);
   const proposal = item.proposal;
   if (!proposal) return null;
   if (item.cancelled) {
@@ -525,20 +525,37 @@ export function ProposalCard({
   }
   const missing = proposal.missing ?? [];
   const needsPassword = Boolean(proposal.requires_reauth);
-  const canConfirm = missing.length === 0 && (!needsPassword || password.trim() !== "");
+  const rows = rowsFor(item, t);
+  const longBody = rows.some(([, value]) => value.length > 1200);
+  const canConfirm =
+    missing.length === 0 &&
+    (!needsPassword || password.trim() !== "") &&
+    (!longBody || reviewedLong);
   return (
     <div className="card" style={{ margin: "8px 0 0" }}>
       <div className="card-pad grid" style={{ gap: 8 }}>
         <div style={{ fontWeight: 650 }}>{proposal.title}</div>
         <div className="small">{proposal.summary}</div>
         <dl className="small" style={{ margin: 0, display: "grid", gap: 4 }}>
-          {rowsFor(item, t).map(([label, value]) => (
+          {rows.map(([label, value]) => (
             <div key={label} className="row" style={{ gap: 8 }}>
               <dt className="faint" style={{ minWidth: 92 }}>{label}</dt>
-              <dd style={{ margin: 0, fontWeight: 550 }}>{value || "—"}</dd>
+              <dd style={{ margin: 0, fontWeight: 550, minWidth: 0, flex: 1 }}>
+                {value.length > 240 ? (
+                  <pre className="proposal-body">{value}</pre>
+                ) : (
+                  value || "—"
+                )}
+              </dd>
             </div>
           ))}
         </dl>
+        {longBody ? (
+          <label className="row small" style={{ gap: 8, alignItems: "flex-start" }}>
+            <input type="checkbox" checked={reviewedLong} onChange={(event) => setReviewedLong(event.target.checked)} />
+            <span>{t("agent_review_long_body")}</span>
+          </label>
+        ) : null}
         {missing.length > 0 ? (
           <div className="small">
             <span className="faint">{t("agent_still_needed")}: </span>
@@ -565,8 +582,10 @@ export function ProposalCard({
               type="button"
               disabled={confirming || !canConfirm}
               onClick={() => {
+                // Keep the password until the outcome is known: clearing
+                // it here forced a retype whenever execution failed
+                // (e.g. a typo'd password). The card unmounts on success.
                 onConfirm(item, password.trim() ? password : undefined);
-                setPassword("");
               }}
             >
               {confirming ? t("agent_working") : t("agent_confirm")}

@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { command } from "../api";
 import type { Employee } from "../types";
 import { useT } from "../i18n";
+import { errorMessage } from "./ui";
 
 /**
  * Search-as-you-type employee picker backed by the server-side
@@ -26,7 +27,11 @@ export function EmployeePicker({
   const [results, setResults] = useState<Employee[]>([]);
   const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
   const timer = useRef<number | null>(null);
+  const seq = useRef(0);
+  const listId = useRef(`emp-picker-${Math.random().toString(36).slice(2, 8)}`).current;
 
   useEffect(() => {
     if (value) {
@@ -38,8 +43,11 @@ export function EmployeePicker({
   function onType(next: string) {
     setText(next);
     setOpen(true);
+    setSearchError(null);
+    setActiveIndex(0);
     if (timer.current) window.clearTimeout(timer.current);
     const query = next.trim();
+    const mine = ++seq.current;
     if (query.length < 2) {
       setResults([]);
       setSearching(false);
@@ -49,12 +57,16 @@ export function EmployeePicker({
     timer.current = window.setTimeout(() => {
       void command<Employee[]>("search_employees", { query, limit: 8 })
         .then((hits) => {
+          if (seq.current !== mine) return; // stale response: a newer query won
           setResults(hits);
           setSearching(false);
         })
-        .catch(() => {
+        .catch((caught) => {
+          if (seq.current !== mine) return;
+          // Surface failures instead of collapsing them into "no matches".
           setResults([]);
           setSearching(false);
+          setSearchError(errorMessage(caught));
         });
     }, 250);
   }
@@ -92,10 +104,19 @@ export function EmployeePicker({
         onChange={(event) => onType(event.target.value)}
         onFocus={() => setOpen(true)}
         onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        aria-expanded={open}
+        aria-controls={listId}
+        aria-activedescendant={open && results[activeIndex] ? `${listId}-opt-${results[activeIndex].id}` : undefined}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && results.length > 0) {
+          if (event.key === "ArrowDown") {
             event.preventDefault();
-            onChange(results[0]);
+            setActiveIndex((current) => Math.min(current + 1, Math.max(results.length - 1, 0)));
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setActiveIndex((current) => Math.max(current - 1, 0));
+          } else if (event.key === "Enter" && results.length > 0) {
+            event.preventDefault();
+            onChange(results[activeIndex] ?? results[0]);
           }
           if (event.key === "Escape") setOpen(false);
         }}
@@ -105,6 +126,8 @@ export function EmployeePicker({
         <div
           className="card"
           role="listbox"
+          id={listId}
+          aria-label={placeholder ?? t("people_picker_placeholder")}
           style={{
             position: "absolute",
             top: "calc(100% + 4px)",
@@ -118,15 +141,18 @@ export function EmployeePicker({
         >
           {searching ? (
             <div className="card-pad small faint">{t("loading")}</div>
+          ) : searchError ? (
+            <div className="card-pad small" style={{ color: "var(--danger)" }}>{searchError}</div>
           ) : results.length === 0 ? (
             <div className="card-pad small muted">{t("people_picker_none")}</div>
           ) : (
-            results.map((employee) => (
+            results.map((employee, index) => (
               <button
                 key={employee.id}
+                id={`${listId}-opt-${employee.id}`}
                 type="button"
                 role="option"
-                aria-selected={false}
+                aria-selected={index === activeIndex}
                 className="list-row"
                 style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer" }}
                 onMouseDown={(event) => event.preventDefault()}

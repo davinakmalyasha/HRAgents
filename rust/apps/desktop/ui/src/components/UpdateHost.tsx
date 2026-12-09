@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, RefreshCw, ShieldCheck } from "lucide-react";
 import { command, isDesktop } from "../api";
+import { errorMessage, useToast } from "./ui";
 import { useT } from "../i18n";
 import type { AppInfo, SessionView } from "../types";
 import {
@@ -20,6 +21,7 @@ const AUTO_INSTALL_DELAY_MS = 8_000;
 
 export function UpdateHost() {
   const t = useT();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
   const session = useQuery({
@@ -82,8 +84,11 @@ export function UpdateHost() {
       try {
         await command("lock");
         queryClient.setQueryData<SessionView | null>(["session"], null);
-      } catch {
-        // Continue: the updater itself will exit the process.
+      } catch (caught) {
+        // Never install over an unlocked session: if locking failed the
+        // database may be mid-write. Abort and tell the operator.
+        toast.error(errorMessage(caught));
+        return;
       }
     }
     await installUpdate();

@@ -48,7 +48,8 @@ const Today = lazy(() => import("./screens/Today").then((module) => ({ default: 
 const Recovery = lazy(() =>
   import("./screens/Recovery").then((module) => ({ default: module.Recovery })),
 );
-import { Avatar, ErrorBox, Field, Modal, errorMessage, PasswordField } from "./components/ui";
+import { Avatar, ErrorBox, Field, Modal, errorMessage, PasswordField, useToast } from "./components/ui";
+import { resetAgentStore } from "./components/useAgent";
 import { VirtualList } from "./components/VirtualList";
 
 // Landing screens stay in the main bundle; the rest load on first visit.
@@ -87,6 +88,7 @@ const NAV: { id: Surface; labelKey: StringKey; icon: typeof Sun }[] = [
 
 export function App() {
   const queryClient = useQueryClient();
+  const toast = useToast();
   const t = useT();  const [surface, setSurface] = useState<Surface>("today");
   const [showRecovery, setShowRecovery] = useState(false);
   const [focus, setFocus] = useState<{ surface: Surface; id: string } | null>(null);
@@ -117,6 +119,7 @@ export function App() {
       if (disposed) return;
       // Drop cached payroll, people, and documents before showing the lock
       // screen; otherwise a frozen webview can still paint old data.
+      resetAgentStore();
       queryClient.removeQueries({
         predicate: (query) =>
           query.queryKey[0] !== "session" && query.queryKey[0] !== "app-info",
@@ -214,9 +217,11 @@ export function App() {
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "l") {
         event.preventDefault();
         if (session.data && !session.data.locked) {
-          void command("lock").then(() => {
-            void queryClient.invalidateQueries({ queryKey: ["session"] });
-          });
+          void command("lock")
+            .then(() => {
+              void queryClient.invalidateQueries({ queryKey: ["session"] });
+            })
+            .catch((caught) => toast.error(errorMessage(caught)));
         }
         return;
       }
@@ -403,7 +408,7 @@ export function App() {
               title={t("lock")}
               onClick={() => {
                 void command("lock")
-                  .catch(() => undefined)
+                  .catch((caught) => toast.error(errorMessage(caught)))
                   .then(() => queryClient.invalidateQueries({ queryKey: ["session"] }));
               }}
             >
@@ -421,6 +426,7 @@ export function App() {
                 } catch {
                   // Ignore: clearing the cache below is what signs out the UI.
                 } finally {
+                  resetAgentStore();
                   queryClient.setQueryData<SessionView | null>(["session"], null);
                   await queryClient.invalidateQueries();
                 }
@@ -574,7 +580,7 @@ export function App() {
                         await notifications.refetch();
                         await queryClient.invalidateQueries({ queryKey: ["unread-notifications"] });
                       } catch (caught) {
-                        console.error(caught);
+                        toast.error(errorMessage(caught));
                       }
                     }}
                   >
@@ -626,7 +632,7 @@ export function App() {
                             await notifications.refetch();
                             await queryClient.invalidateQueries({ queryKey: ["unread-notifications"] });
                           } catch (caught) {
-                            console.error(caught);
+                            toast.error(errorMessage(caught));
                           }
                         }}
                       >
@@ -641,7 +647,7 @@ export function App() {
                           await notifications.refetch();
                           await queryClient.invalidateQueries({ queryKey: ["unread-notifications"] });
                         } catch (caught) {
-                          console.error(caught);
+                          toast.error(errorMessage(caught));
                         }
                       }}
                       aria-label={t("app_dismiss_item", { title: reminderTitle(item, t) })}

@@ -32,6 +32,7 @@ export function Login({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
+  const [recoveryFetchFailed, setRecoveryFetchFailed] = useState(false);
   const [pendingSession, setPendingSession] = useState<SessionView | null>(null);
   const [keyFiled, setKeyFiled] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
@@ -74,11 +75,14 @@ export function Login({
           setRecoveryKey(key);
           setPendingSession(session);
         } catch (caught) {
+          // Setup already succeeded server-side: retrying the whole form
+          // would rerun setup against E_ALREADY_SETUP. Keep the session
+          // and offer a dedicated recovery-key retry instead.
+          setPendingSession(session);
+          setRecoveryFetchFailed(true);
           setError(
             `${t("login_recovery_error")} ${
-              typeof caught === "object" && caught && "message" in caught
-                ? String((caught as { message: unknown }).message)
-                : String(caught)
+              errorMessage(caught)
             }`,
           );
         }
@@ -318,6 +322,30 @@ export function Login({
           ) : null}
 
           {error ? <ErrorBox>{error}</ErrorBox> : null}
+
+          {recoveryFetchFailed ? (
+            <button
+              className="btn"
+              type="button"
+              style={{ width: "100%", marginTop: 12 }}
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                try {
+                  const key = await command<string>("recovery_key", { password });
+                  setRecoveryKey(key);
+                  setRecoveryFetchFailed(false);
+                } catch (caught) {
+                  setError(errorMessage(caught));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <KeyRound size={15} /> {t("login_recovery_retry")}
+            </button>
+          ) : null}
 
           <button
             className="btn primary"

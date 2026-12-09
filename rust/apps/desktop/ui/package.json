@@ -19,6 +19,8 @@
     "a11y": "playwright test --grep @a11y"
   },
   "dependencies": {
+    "@fontsource/inter": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@tanstack/react-query": "^5.102.8",
     "@tanstack/react-virtual": "^3.14.28",
     "@tauri-apps/api": "^2.13.0",

@@ -33,27 +33,31 @@ export function Recovery({
   const validKey = normalizedKey.length === 64;
   const mismatch = confirm.length > 0 && confirm !== password;
 
+  async function browse() {
+    // Desktop restores consume a dialog-approved, single-use path: the
+    // operator picks the archive here, the path is displayed read-only,
+    // and Restore then uses exactly that approved path. (Previously the
+    // button required typed text, then silently discarded it and opened
+    // the picker behind the disabled-looking form.)
+    try {
+      const picked = await command<string | null>("pick_open_file", {
+        filter_name: "HRAgents backup",
+        extension: "hrbackup",
+      });
+      if (picked) setArchive(picked);
+    } catch (caught) {
+      setRestoreError(errorMessage(caught));
+    }
+  }
+
   async function restore(event: React.FormEvent) {    event.preventDefault();
     setRestoreBusy(true);
     setRestoreError(null);
     setRestoreNotice(null);
     try {
-      let target = archive;
-      if (isDesktop) {
-        const picked = await command<string | null>("pick_open_file", {
-          filter_name: "HRAgents backup",
-          extension: "hrbackup",
-        });
-        if (!picked) {
-          setRestoreBusy(false);
-          return;
-        }
-        target = picked;
-        setArchive(picked);
-      }
       const outcome = await command<{ snapshot_path: string; audit_entries: number; documents: number }>(
         "restore_backup_set",
-        { archive: target, recovery_key: normalizedKey },
+        { archive, recovery_key: normalizedKey },
       );
       setRestoreNotice(
         t("recovery_restore_notice", {
@@ -243,9 +247,21 @@ export function Recovery({
               {t("recovery_restore_body")}
             </div>
             <form className="grid" style={{ gap: 8, marginTop: 10 }} onSubmit={restore}>
-              <Field label={t("recovery_backup_path")}>
-                <input value={archive} onChange={(event) => setArchive(event.target.value)} placeholder="D:\Backups\hragents-auto-2026-11-24.hrbackup" />
+              <Field label={t("recovery_backup_path")} hint={isDesktop ? t("recovery_backup_path_hint") : undefined}>
+                <input
+                  value={archive}
+                  onChange={(event) => setArchive(event.target.value)}
+                  readOnly={isDesktop}
+                  placeholder="D:\Backups\hragents-auto-2026-11-24.hrbackup"
+                />
               </Field>
+              {isDesktop ? (
+                <div>
+                  <button className="btn sm" type="button" onClick={() => void browse()} disabled={restoreBusy}>
+                    {t("recovery_browse_backup")}
+                  </button>
+                </div>
+              ) : null}
               <button className="btn sm" type="submit" disabled={restoreBusy || !archive.trim() || !validKey}>
                 {restoreBusy ? t("recovery_restoring") : t("recovery_restore_button")}
               </button>

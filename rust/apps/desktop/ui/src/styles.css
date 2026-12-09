@@ -396,7 +396,7 @@ a {
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: var(--surface);
+  color: var(--on-accent);
 }
 
 .btn.primary:hover {
@@ -1735,4 +1735,18 @@ input[type="file"]::file-selector-button:hover {
   100% {
     background-position: -200% 0;
   }
+}
+
+/* Full proposal payload text: scrollable, wraps, token colours only. */
+.proposal-body {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
 }

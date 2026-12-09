@@ -141,7 +141,7 @@ describe("ProposalCard", () => {
     expect(screen.getByText(/2026-03-02/)).toBeTruthy();
   });
 
-  it("collects a fresh password locally for reauth kinds and clears it after click", () => {
+  it("collects a fresh password locally for reauth kinds and keeps it until the outcome is known", () => {
     const onConfirm = vi.fn();
     wrap(
       <ProposalCard
@@ -166,7 +166,9 @@ describe("ProposalCard", () => {
     fireEvent.click(button);
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onConfirm.mock.calls[0][1]).toBe("secret phrase");
-    expect(input.value).toBe("");
+    // Retained on failure paths so a typo does not force a full retype;
+    // the card unmounts (state dies with it) once execution succeeds.
+    expect(input.value).toBe("secret phrase");
   });
 
   it("renders the done state without buttons", () => {

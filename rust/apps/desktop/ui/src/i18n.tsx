@@ -37,6 +37,13 @@ const STRINGS = {
   close: { en: "Close", id: "Tutup" },
 
   status_active: { en: "active", id: "aktif" },
+  status_imported: { en: "imported", id: "diimpor" },
+  status_screening: { en: "screening", id: "penyaringan" },
+  status_review: { en: "review", id: "tinjauan" },
+  status_interview: { en: "interview", id: "wawancara" },
+  status_offer: { en: "offer", id: "penawaran" },
+  status_hired: { en: "hired", id: "direkrut" },
+  status_withdrawn: { en: "withdrawn", id: "mengundurkan diri" },
   status_probation: { en: "probation", id: "masa percobaan" },
   status_notice: { en: "notice", id: "pemberitahuan" },
   status_exited: { en: "exited", id: "keluar" },
@@ -296,6 +303,7 @@ const STRINGS = {
     en: "Setup completed, but the recovery key could not be read. Do not continue until you can file it:",
     id: "Penyiapan selesai, tetapi kunci pemulihan tidak dapat dibaca. Jangan lanjutkan sebelum Anda dapat menyimpannya:",
   },
+  login_recovery_retry: { en: "Retry showing the recovery key", id: "Coba tampilkan lagi kunci pemulihan" },
   login_company_name: { en: "Company name", id: "Nama perusahaan" },
   login_your_name: { en: "Your name", id: "Nama Anda" },
   login_password_hint: {
@@ -436,6 +444,8 @@ const STRINGS = {
     id: "Mengganti instalasi ini dengan `.hrbackup` yang terverifikasi. Berkas saat ini dicadangkan di samping direktori data terlebih dahulu.",
   },
   recovery_backup_path: { en: "Backup archive path", id: "Lokasi arsip cadangan" },
+  recovery_backup_path_hint: { en: "Pick the archive with Browse; the path is approved for this one restore.", id: "Pilih arsip dengan Telusuri; lokasi disetujui untuk pemulihan ini saja." },
+  recovery_browse_backup: { en: "Browse for backup archive…", id: "Telusuri arsip cadangan…" },
   recovery_restoring: { en: "Verifying and restoring…", id: "Memverifikasi dan memulihkan…" },
   recovery_restore_button: { en: "Restore backup set", id: "Pulihkan set cadangan" },
   recovery_restore_notice: {
@@ -768,6 +778,7 @@ const STRINGS = {
   agent_m_full_name: { en: "full name", id: "nama lengkap" },
   agent_m_job_title: { en: "job title", id: "jabatan" },
   agent_password: { en: "Your password", id: "Kata sandi Anda" },
+  agent_review_long_body: { en: "I have read the full text above and authorise it exactly as shown.", id: "Saya telah membaca seluruh teks di atas dan menyetujuinya persis seperti ditampilkan." },
   agent_password_hint: {
     en: "This action needs a fresh password. It is checked locally and never sent to the AI provider.",
     id: "Tindakan ini perlu kata sandi terkini. Dicek secara lokal dan tidak pernah dikirim ke penyedia AI.",
@@ -1259,6 +1270,7 @@ const STRINGS = {
   people_jkk_risk_class: { en: "JKK risk class", id: "Kelas risiko JKK" },
   people_npwp: { en: "NPWP", id: "NPWP" },
   people_bank: { en: "Bank", id: "Bank" },
+  people_unit_placeholder: { en: "e.g. Product, Finance, Operations", id: "mis. Produk, Keuangan, Operasional" },
   people_bank_account: { en: "Bank account", id: "Rekening bank" },
   people_jkk_hint: {
     en: "Required before payroll can compute the employer share.",
@@ -1392,6 +1404,7 @@ const STRINGS = {
     en: "Rubric: {name} · {floor}% floor",
     id: "Rubrik: {name} · ambang {floor}%",
   },
+  hire_rubric_none: { en: "No saved rubric — the standard rubric is adopted at first evaluation.", id: "Belum ada rubrik tersimpan — rubrik standar dipakai pada evaluasi pertama." },
   hire_application: { en: "Application", id: "Lamaran" },
   hire_applied: { en: "Applied {date}", id: "Melamar {date}" },
   hire_candidate_fallback: { en: "Candidate", id: "Kandidat" },
@@ -2951,7 +2964,8 @@ function interpolate(template: string, vars?: TranslateVars): string {
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [language, setLanguage] = useState<Language>(() => {
     try {
-      return (localStorage.getItem("hragents.language") as Language) || "en";
+      const saved = localStorage.getItem("hragents.language");
+      return saved === "id" || saved === "en" ? saved : "en";
     } catch {
       return "en";
     }
@@ -2971,11 +2985,26 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, [language]);
 
   useEffect(() => {
-    command<string | null>("setting_get", { key: "ui.language" })
-      .then((value) => {
-        if (value === "id" || value === "en") setLanguage(value);
-      })
-      .catch(() => undefined);
+    // The provider mounts before login, when setting_get legitimately
+    // fails (locked). Retry until the session unlocks instead of giving
+    // up and ignoring the DB-persisted preference forever.
+    let cancelled = false;
+    let tries = 0;
+    let timer: number | undefined;
+    const attempt = () => {
+      command<string | null>("setting_get", { key: "ui.language" })
+        .then((value) => {
+          if (!cancelled && (value === "id" || value === "en")) setLanguage(value);
+        })
+        .catch(() => {
+          if (!cancelled && ++tries < 60) timer = window.setTimeout(attempt, 2_000);
+        });
+    };
+    attempt();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
   }, []);
 
   const value = useMemo<LanguageContextValue>(
@@ -3017,7 +3046,8 @@ export function useT(): Translate {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>(() => {
     try {
-      return (localStorage.getItem("hragents.theme") as Theme) || "system";
+      const saved = localStorage.getItem("hragents.theme");
+      return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
     } catch {
       return "system";
     }
@@ -3048,11 +3078,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   useEffect(() => {
-    command<string | null>("setting_get", { key: "ui.theme" })
-      .then((value) => {
-        if (value === "light" || value === "dark" || value === "system") setTheme(value);
-      })
-      .catch(() => undefined);
+    // Same retry-until-unlocked pattern as the language provider above.
+    let cancelled = false;
+    let tries = 0;
+    let timer: number | undefined;
+    const attempt = () => {
+      command<string | null>("setting_get", { key: "ui.theme" })
+        .then((value) => {
+          if (!cancelled && (value === "light" || value === "dark" || value === "system")) setTheme(value);
+        })
+        .catch(() => {
+          if (!cancelled && ++tries < 60) timer = window.setTimeout(attempt, 2_000);
+        });
+    };
+    attempt();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
   }, []);
 
   const value = useMemo<ThemeContextValue>(

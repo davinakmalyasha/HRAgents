@@ -8,7 +8,7 @@ import {
   Send,
   Wallet as WalletIcon,
 } from "lucide-react";
-import { command, downloadText, formatDate, formatDateTime, formatIdr } from "../api";
+import { businessToday, command, downloadText, formatDate, formatDateTime, formatIdr } from "../api";
 import type {
   Application,
   Candidate,
@@ -206,9 +206,10 @@ function ScheduleDialog({
 }) {
   const t = useT();
   const defaultStart = (offsetDays: number) => {
-    const date = new Date();
-    date.setDate(date.getDate() + offsetDays);
-    date.setHours(10, 0, 0, 0);
+    // Anchor to the business calendar (Asia/Jakarta), not the host
+    // clock: a UTC host would otherwise propose yesterday-evening slots.
+    const [year, month, day] = businessToday().split("-").map(Number);
+    const date = new Date(year, month - 1, day + offsetDays, 10, 0, 0);
     return toLocalInput(date.toISOString());
   };
   type SlotDraft = { startsAt: string; duration: string; mode: InterviewSlot["mode"]; location: string };

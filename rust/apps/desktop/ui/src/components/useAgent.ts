@@ -41,6 +41,19 @@ function errorText(caught: unknown): string {
     : String(caught);
 }
 
+/** Drop the whole in-memory thread. Called on lock/logout so one
+ *  operator's Ask conversation (including proposal cards with HR
+ *  payloads) can never bleed into the next operator's session. The
+ *  next mount re-hydrates from persisted history for whoever signed in. */
+export function resetAgentStore(): void {
+  shared.items = [];
+  shared.busy = false;
+  shared.confirming = false;
+  shared.error = null;
+  hydrated = false;
+  emit();
+}
+
 /** Shared agent conversation for the Ask page and the floating bubble, so
  *  memory (persisted history) is identical on every surface. Restoring a
  *  history turn replays the stored exchange locally — it never re-bills a

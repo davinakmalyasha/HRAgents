@@ -10,7 +10,8 @@ import {
   Wallet,
 } from "lucide-react";
 import { businessToday, command, formatDate, formatDateTime, formatDays } from "../api";
-import type { ApprovalRequest, CandidateMessage, DailyBriefing, Employee, LeaveBalance, Reminder, SessionView, TodayView } from "../types";
+import { fetchAllPages } from "../paged";
+import type { ApprovalRequest, CandidateMessage, DailyBriefing, Employee, LeaveBalance, Page, Reminder, SessionView, TodayView } from "../types";
 import type { Surface } from "../nav";
 import { Avatar, EmptyState, ErrorBox, StatusPill, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
@@ -350,7 +351,7 @@ export function Today({
 function LeaveSnapshot({ onNavigate }: { onNavigate: (surface: Surface, id?: string) => void }) {
   const t = useT();
   const year = Number(businessToday().slice(0, 4));
-  const employees = useQuery({ queryKey: ["employees"], queryFn: () => command<Employee[]>("list_employees") });
+  const employees = useQuery({ queryKey: ["employees"], queryFn: () => fetchAllPages<Employee>((limit, offset) => command<Page<Employee>>("list_employees_page", { limit, offset })) });
   const balances = useQuery({ queryKey: ["leave-balances", year], queryFn: () => command<LeaveBalance[]>("leave_balances", { year }) });
   const [pickedId, setPickedId] = useState<string>("");
   const anyEmployee = pickedId && (employees.data ?? []).some((item) => item.id === pickedId) ? pickedId : ((employees.data ?? [])[0]?.id ?? "");

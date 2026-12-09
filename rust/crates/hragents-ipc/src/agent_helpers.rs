@@ -1348,6 +1348,12 @@ impl AppService {
                             "provider": view.provider,
                             "model": view.model,
                             "base_url": view.base_url,
+                            // The operator attested (fresh checkbox, never
+                            // pre-ticked) that HR text may leave this
+                            // device for this provider. Versioned so a
+                            // future consent-text change re-prompts.
+                            "consent_attested": request.consent,
+                            "consent_text_version": "provider-consent-v1",
                         }),
                         now,
                     )?;

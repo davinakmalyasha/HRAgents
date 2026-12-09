@@ -158,10 +158,10 @@ export function People({ focusId }: { focusId?: string }) {
             />
             <select value={dirStatus} onChange={(event) => setDirStatus(event.target.value)} aria-label={t("people_filter_status")}>
               <option value="">{t("people_filter_all_status")}</option>
-              <option value="active">active</option>
-              <option value="probation">probation</option>
-              <option value="notice">notice</option>
-              <option value="exited">exited</option>
+              <option value="active">{t("status_active")}</option>
+              <option value="probation">{t("status_probation")}</option>
+              <option value="notice">{t("status_notice")}</option>
+              <option value="exited">{t("status_exited")}</option>
             </select>
           </div>
           <QueryState
@@ -699,7 +699,7 @@ function OnboardingTab({
       await command("start_onboarding", { employee_id: employee.id, template: null });
       await onChange();
     } catch (caught) {
-      onError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      onError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -712,7 +712,7 @@ function OnboardingTab({
       await command("complete_onboarding_step", { employee_id: employee.id, step_key: stepKey });
       await onChange();
     } catch (caught) {
-      onError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      onError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -924,7 +924,7 @@ function LeaveTab({
       setReason("");
       await refresh();
     } catch (caught) {
-      onError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      onError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -1487,15 +1487,15 @@ function CreateEmployeeDialog({
   onCreated: (employee: Employee) => Promise<void>;
 }) {
   const t = useT();
-  const [employeeNo, setEmployeeNo] = useState("E-003");
+  const [employeeNo, setEmployeeNo] = useState("");
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
-  const [unit, setUnit] = useState("Product");
+  const [unit, setUnit] = useState("");
   const [email, setEmail] = useState("");
   const [hireDate, setHireDate] = useState(businessToday());
   const [dependents, setDependents] = useState("0");
   const [jkk, setJkk] = useState("1");
-  const [bankName, setBankName] = useState("BCA");
+  const [bankName, setBankName] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1523,7 +1523,7 @@ function CreateEmployeeDialog({
       });
       await onCreated(employee);
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -1547,7 +1547,7 @@ function CreateEmployeeDialog({
     >
       <form id="employee-form" className="form-grid" onSubmit={submit}>
         <Field label={t("common_employee_number")}>
-          <input value={employeeNo} onChange={(event) => setEmployeeNo(event.target.value)} required />
+          <input value={employeeNo} onChange={(event) => setEmployeeNo(event.target.value)} required placeholder="E-001" />
         </Field>
         <Field label={t("people_full_name")}>
           <input value={name} onChange={(event) => setName(event.target.value)} required autoFocus />
@@ -1556,7 +1556,7 @@ function CreateEmployeeDialog({
           <input value={title} onChange={(event) => setTitle(event.target.value)} required />
         </Field>
         <Field label={t("common_department")}>
-          <input value={unit} onChange={(event) => setUnit(event.target.value)} required />
+          <input value={unit} onChange={(event) => setUnit(event.target.value)} required placeholder={t("people_unit_placeholder")} />
         </Field>
         <Field label={t("people_email")}>
           <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} />

@@ -106,7 +106,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
     setBusy(true);
     setError(null);
     try {
-      await command("seed_demo_rate_tables", { effective_from: "2026-01-01" });
+      await command("seed_demo_rate_tables", { effective_from: businessMonthStart() });
       toast.ok(t("ui_created"));
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["rate-tables"] }),
@@ -141,16 +141,30 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
           <button className="btn sm" onClick={() => setReviewPacketOpen(true)}>
             <ShieldCheck size={13} /> {t("review_export_packet")}
           </button>
-          <span className={`pill ${reviewedTables >= 7 ? "ok" : "warn"}`}>
-            {reviewedTables >= 7 ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
-            {reviewedTables >= 7 ? t("review_ready") : t("review_blocked", { count: 7 - reviewedTables })}
-          </span>
+          {tables.isLoading || tableReviews.isLoading ? (
+            <span className="pill warn">{t("common_loading")}</span>
+          ) : (
+            <span className={`pill ${reviewedTables >= 7 ? "ok" : "warn"}`}>
+              {reviewedTables >= 7 ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
+              {reviewedTables >= 7 ? t("review_ready") : t("review_blocked", { count: 7 - reviewedTables })}
+            </span>
+          )}
         </div>
       </div>
 
       {error ? <ErrorBox>{error}</ErrorBox> : null}
 
-      {verifiedTables < 7 ? (
+      {tables.isError ? (
+        <div className="notice" style={{ marginBottom: 16 }}>
+          <AlertTriangle size={15} />
+          <div style={{ flex: 1 }}>{message(tables.error)}</div>
+          <button className="btn sm" type="button" onClick={() => void tables.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : null}
+
+      {tables.isSuccess && verifiedTables < 7 ? (
         <div className="notice" style={{ marginBottom: 16 }}>
           <Database size={15} />
           <div style={{ flex: 1 }}>
@@ -165,7 +179,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
             </button>
           </div>
         </div>
-      ) : reviewedTables < 7 ? (
+      ) : tables.isSuccess && reviewedTables < 7 ? (
         <div className="notice" style={{ marginBottom: 16 }}>
           <ShieldCheck size={15} />
           <div style={{ flex: 1 }}>{t("review_attestation")}</div>
@@ -240,13 +254,22 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
               </select>
               <select value={runStatus} onChange={(event) => setRunStatus(event.target.value)} aria-label={t("status_active")}>
                 <option value="">{t("pay_run_all_statuses")}</option>
-                <option value="computed">computed</option>
-                <option value="approved">approved</option>
-                <option value="cancelled">cancelled</option>
-                <option value="superseded">superseded</option>
+                <option value="computed">{t("status_computed")}</option>
+                <option value="approved">{t("status_approved")}</option>
+                <option value="cancelled">{t("status_cancelled")}</option>
+                <option value="superseded">{t("status_superseded")}</option>
               </select>
             </div>
-            {(runs.data ?? []).length === 0 ? (
+            {runs.isLoading ? (
+              <div className="empty"><div className="small">{t("common_loading")}</div></div>
+            ) : runs.isError ? (
+              <div className="empty">
+                <ErrorBox>{message(runs.error)}</ErrorBox>
+                <button className="btn sm" type="button" style={{ marginTop: 8 }} onClick={() => void runs.refetch()}>
+                  {t("retry")}
+                </button>
+              </div>
+            ) : (runs.data ?? []).length === 0 ? (
               <div className="empty"><div className="small">{t("pay_no_runs")}</div></div>
             ) : filteredRuns.length === 0 ? (
               <div className="empty"><div className="small">{t("hire_filter_nomatch")}</div></div>

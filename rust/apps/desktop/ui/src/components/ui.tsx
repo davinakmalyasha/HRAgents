@@ -155,6 +155,10 @@ function cloneWithId(
   } as Partial<unknown> & Record<string, unknown>);
 }
 
+// Stack of mounted Modal instances (last = topmost). Only the topmost
+// dialog responds to Escape/Tab so nested dialogs close one at a time.
+const modalStack: object[] = [];
+
 export function Modal({
   title,
   subtitle,
@@ -173,12 +177,18 @@ export function Modal({
   const titleId = useId();
   const t = useT();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const stackIdRef = useRef<object>({});
   // Captured during render, before the effect moves focus into the dialog.
   const restoreRef = useRef<Element | null>(document.activeElement);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
+    // Nested dialogs (a modal opened from another modal): only the
+    // topmost instance handles Escape/Tab, otherwise one Escape closed
+    // every layer at once.
+    modalStack.push(stackIdRef.current);
+    const isTopmost = () => modalStack[modalStack.length - 1] === stackIdRef.current;
     const dialog = dialogRef.current;
     const initial =
       dialog?.querySelector<HTMLElement>("[data-autofocus]") ??
@@ -189,6 +199,7 @@ export function Modal({
     (initial ?? dialog)?.focus();
 
     function onKey(event: KeyboardEvent) {
+      if (!isTopmost()) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCloseRef.current();
@@ -213,6 +224,8 @@ export function Modal({
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
+      const at = modalStack.indexOf(stackIdRef.current);
+      if (at >= 0) modalStack.splice(at, 1);
       const target = restoreRef.current as HTMLElement | null;
       if (target?.isConnected) target.focus();
     };

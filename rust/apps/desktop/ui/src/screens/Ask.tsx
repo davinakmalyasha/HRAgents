@@ -4,7 +4,7 @@ import { ArrowRight, BookOpen, CornerDownLeft, MessageSquare } from "lucide-reac
 import { command } from "../api";
 import type { AskTurn, PolicyDocument } from "../types";
 import type { Surface as NavSurface } from "../nav";
-import { ConfirmDialog, ErrorBox, Field } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field, errorMessage } from "../components/ui";
 import { ProposalCard } from "../components/ProposalCard";
 import { MarkdownText } from "../components/MarkdownText";
 import { useAgent } from "../components/useAgent";
@@ -160,10 +160,18 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                 onClose={() => setClearOpen(false)}
                 onConfirm={() => {
                   setClearing(true);
-                  void agent.clear().finally(() => {
-                    setClearing(false);
-                    setClearOpen(false);
-                  });
+                  void agent
+                    .clear()
+                    .then(() => {
+                      setClearing(false);
+                      setClearOpen(false);
+                    })
+                    .catch((caught) => {
+                      // Stay open and surface the failure: closing as if
+                      // it worked while history survived is a lie.
+                      setClearing(false);
+                      agent.setError(errorMessage(caught));
+                    });
                 }}
               />
             ) : null}
@@ -224,7 +232,6 @@ function PolicyLibrary() {
   const [error, setError] = useState<string | null>(null);
   const [deleteFor, setDeleteFor] = useState<PolicyDocument | null>(null);
   const docs = useQuery({ queryKey: ["policy-docs"], queryFn: () => command<PolicyDocument[]>("list_policy_documents") });
-  void error;
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -234,7 +241,7 @@ function PolicyLibrary() {
       setSlug(""); setTitle(""); setBody("");
       await docs.refetch();
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     }
   }
 
@@ -243,7 +250,7 @@ function PolicyLibrary() {
       await command("delete_policy_document", { slug: existing });
       await docs.refetch();
     } catch (caught) {
-      setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+      setError(errorMessage(caught));
     }
   }
 

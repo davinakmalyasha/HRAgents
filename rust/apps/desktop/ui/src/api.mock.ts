@@ -999,9 +999,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         headcount: state.employees.filter((employee) => employee.status !== "exited").length,
       } satisfies TodayView as T;
     }
-    case "list_employees":
-      requireSession();
-      return [...state.employees] as T;
     case "employee": {
       requireSession();
       const employee = state.employees.find((item) => item.id === String(args.employee_id));

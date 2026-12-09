@@ -113,10 +113,10 @@ export function DocumentsVault({ onNavigate }: { onNavigate: (surface: Surface, 
             </select>
             <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label={t("vault_status_filter")}>
               <option value="">{t("vault_status_all")}</option>
-              <option value="pending">pending</option>
-              <option value="verified">verified</option>
-              <option value="rejected">rejected</option>
-              <option value="expired">expired</option>
+              <option value="pending">{t("status_pending")}</option>
+              <option value="verified">{t("status_verified")}</option>
+              <option value="rejected">{t("status_rejected")}</option>
+              <option value="expired">{t("status_expired")}</option>
             </select>
             <label className="row small" style={{ gap: 6 }}>
               <input type="checkbox" checked={expiringOnly} onChange={(event) => setExpiringOnly(event.target.checked)} />

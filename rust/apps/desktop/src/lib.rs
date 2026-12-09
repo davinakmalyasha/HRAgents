@@ -1900,11 +1900,6 @@ fn update_employee(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn list_employees(state: State<'_, AppState>) -> CmdResult<Vec<Employee>> {
-    with_service(&state, |service| service.list_employees())
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn list_employees_page(
     state: State<'_, AppState>,
     limit: usize,
@@ -4221,7 +4216,6 @@ pub fn run() {
             today,
             create_employee,
             update_employee,
-            list_employees,
             list_employees_page,
             search_employees,
             start_onboarding,

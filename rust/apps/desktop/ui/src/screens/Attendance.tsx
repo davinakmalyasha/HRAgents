@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Clock, Download, Pencil, Trash2 } from "lucide-react";
 import { businessToday, command, csvCell, downloadText } from "../api";
 import type { AttendanceCsvOutcome, AttendanceFinding, AttendanceSummary, Checkin, Employee, Shift } from "../types";
-import { ErrorBox, Field, Modal, PasswordField, QueryState, useToast } from "../components/ui";
+import { ErrorBox, Field, Modal, PasswordField, QueryState, errorMessage, useToast } from "../components/ui";
 import { EmployeePicker } from "../components/EmployeePicker";
 import { formatMonthYear } from "../api";
 import { useT } from "../i18n";
@@ -135,9 +135,7 @@ export function Attendance() {
       await shifts.refetch();
     } catch (caught) {
       setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setShiftBusy(false);
@@ -173,9 +171,7 @@ export function Attendance() {
       await refresh();
     } catch (caught) {
       setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setBusy(false);
@@ -197,9 +193,7 @@ export function Attendance() {
       }
     } catch (caught) {
       setError(
-        typeof caught === "object" && caught && "message" in caught
-          ? String((caught as { message: unknown }).message)
-          : String(caught),
+        errorMessage(caught),
       );
     } finally {
       setCsvBusy(false);
@@ -397,7 +391,11 @@ export function Attendance() {
               event.target.value = "";
               if (!file) return;
               setCsvResult(null);
-              setCsvText(await file.text());
+              try {
+                setCsvText(await file.text());
+              } catch (caught) {
+                setError(errorMessage(caught));
+              }
             }}
           />
           <button
@@ -486,7 +484,7 @@ export function Attendance() {
                   toast.ok(t("ui_deleted"));
                   await refresh();
                 })
-                .catch((caught) => setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught)))
+                .catch((caught) => setError(errorMessage(caught)))
                 .finally(() => setBusy(false));
             }}
           >
@@ -541,7 +539,7 @@ function EditCheckinDialog({
       });
       await onSaved();
     } catch (caught) {
-      const text = typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught);
+      const text = errorMessage(caught);
       setDialogError(text);
       onError(text);
     } finally {
