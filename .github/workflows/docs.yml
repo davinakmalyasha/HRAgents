@@ -32,7 +32,7 @@ jobs:
           # do not persist it through the pip-install step. The deploy
           # configure step re-attaches it to the remote URL explicitly.
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
       # Post-cut: no pyproject remains, so docs tooling installs straight from
