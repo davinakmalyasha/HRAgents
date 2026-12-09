@@ -55,8 +55,14 @@ impl JobBackend for AppService {
     }
 
     fn run_offer_sweep(&mut self) -> Result<usize, String> {
-        self.sweep_expired_offers(BusinessDate::today())
-            .map_err(|error| error.to_string())
+        // Hourly housekeeping tick: expire offers and past-due approvals.
+        let offers = self
+            .sweep_expired_offers(BusinessDate::today())
+            .map_err(|error| error.to_string())?;
+        let approvals = self
+            .sweep_expired_approvals(BusinessDate::today())
+            .map_err(|error| error.to_string())?;
+        Ok(offers + approvals)
     }
 
     fn run_backup(&mut self) -> Result<u64, String> {

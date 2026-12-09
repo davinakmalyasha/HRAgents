@@ -134,6 +134,12 @@ impl OffboardingPlan {
                 "skipping an offboarding step needs a reason",
             ));
         }
+        if self.status != OffboardingStatus::InProgress {
+            return Err(DomainError::conflict(
+                "E_OFFBOARDING_CLOSED",
+                "this offboarding plan is no longer in progress",
+            ));
+        }
         let step = self
             .steps
             .iter_mut()
@@ -142,6 +148,12 @@ impl OffboardingPlan {
                 entity: "offboarding_step",
                 id: key.to_owned(),
             })?;
+        if step.status == OffboardingStepStatus::Done {
+            return Err(DomainError::conflict(
+                "E_STEP_DONE",
+                "this step is already complete; it cannot be skipped retroactively",
+            ));
+        }
         step.status = OffboardingStepStatus::Skipped;
         step.notes = Some(reason.to_owned());
         Ok(())

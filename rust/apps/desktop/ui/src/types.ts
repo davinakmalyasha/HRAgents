@@ -40,6 +40,7 @@ export interface Employee {
   job_title: string;
   org_unit: string;
   manager_id: string | null;
+  shift_id?: string | null;
   status: EmploymentStatus;
   hire_date: string;
   end_date: string | null;

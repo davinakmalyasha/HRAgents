@@ -97,6 +97,7 @@ pub const PROPOSAL_KINDS: &[&str] = &[
     "confirm_schedule",
     "start_onboarding",
     "complete_onboarding_step",
+    "skip_onboarding_step",
     "create_contract",
     "create_shift",
     "update_checkin",
@@ -115,6 +116,7 @@ pub const PROPOSAL_KINDS: &[&str] = &[
     "update_goal_progress",
     "start_offboarding",
     "complete_offboarding_step",
+    "skip_offboarding_step",
     "record_offboarding_final_pay",
     "finish_offboarding",
     "create_erasure_request",
@@ -177,7 +179,7 @@ approve_offer {offer_id}; send_offer {offer_id}; generate_offer_letter {offer_id
 generate_feedback {application_id}; \
 propose_schedule {application_id, slots:[{date, start_minute, duration_minutes, mode, location?}]} (mode onsite/remote/phone); \
 confirm_schedule {schedule_id, slot_index}; start_onboarding {employee_id, template?}; \
-complete_onboarding_step {employee_id, step_key}; create_contract {employee_id, kind, start_date, end_date?} \
+complete_onboarding_step {employee_id, step_key}; skip_onboarding_step {employee_id, step_key, reason}; create_contract {employee_id, kind, start_date, end_date?} \
 (kind permanent/fixed_term/probation/intern); create_shift {name, start_minute, end_minute, grace_minutes, workdays_mask}; \
 create_leave_type {name, days, paid}; set_leave_entitlement {employee_id, leave_type_id, year, days}; \
 create_document_request {employee_id, document_type, due_on?}; verify_document {document_id}; \
@@ -185,7 +187,7 @@ attach_document_request {request_id, document_id}; verify_document_request {requ
 reject_document_request {request_id, reason}; create_review_cycle {name, starts_on, ends_on}; \
 create_review_assignment {cycle_id, employee_id, reviewer_name}; summarize_review {assignment_id}; \
 create_goal {employee_id, title}; update_goal_progress {goal_id, progress_bp}; \
-start_offboarding {employee_id, last_day}; complete_offboarding_step {employee_id, step_key}; \
+start_offboarding {employee_id, last_day}; complete_offboarding_step {employee_id, step_key}; skip_offboarding_step {employee_id, step_key, reason}; \
 record_offboarding_final_pay {employee_id, run_id}; finish_offboarding {employee_id}; \
 create_erasure_request {subject_type, subject_id, reason}; create_retention_hold {subject_type, subject_id, reason, until?}; \
 report_breach {title, description, severity} (low/medium/high/critical); \
@@ -2583,6 +2585,40 @@ pub fn validate_proposal(
                 missing,
             ))
         }
+        "skip_onboarding_step" => {
+            let mut missing = Vec::new();
+            let employee_id = p("employee_id");
+            let employee = lookup_employee(service, &employee_id);
+            let step_key = p("step_key");
+            let reason = p("reason");
+            if reason.chars().count() < 5 {
+                missing.push(miss("reason"));
+            }
+            let plan = employee
+                .as_ref()
+                .and_then(|e| service.onboarding_for(e.id).ok().flatten());
+            let step = plan
+                .as_ref()
+                .and_then(|plan| plan.steps.iter().find(|s| s.key == step_key));
+            match step {
+                Some(s)
+                    if s.status != hragents_core::people::StepStatus::Done
+                        && s.status != hragents_core::people::StepStatus::Skipped => {}
+                _ => missing.push(miss("step")),
+            }
+            Ok(view(
+                "Skip onboarding step",
+                "Skips this step with the recorded reason; required steps still count as handled.",
+                serde_json::json!({
+                    "employee_id": employee_id,
+                    "employee_name": employee.map(|e| e.full_name).unwrap_or_default(),
+                    "step_key": step_key,
+                    "step_title": step.map(|s| s.title.clone()).unwrap_or_default(),
+                    "reason": reason,
+                }),
+                missing,
+            ))
+        }
         "create_contract" => {
             let mut missing = Vec::new();
             let employee_id = p("employee_id");
@@ -3057,6 +3093,41 @@ pub fn validate_proposal(
                     "employee_name": employee.map(|e| e.full_name).unwrap_or_default(),
                     "step_key": step_key,
                     "step_title": step.map(|s| s.title.clone()).unwrap_or_default(),
+                }),
+                missing,
+            ))
+        }
+        "skip_offboarding_step" => {
+            let mut missing = Vec::new();
+            let employee_id = p("employee_id");
+            let employee = lookup_employee(service, &employee_id);
+            let step_key = p("step_key");
+            let reason = p("reason");
+            if reason.chars().count() < 5 {
+                missing.push(miss("reason"));
+            }
+            let plan = employee
+                .as_ref()
+                .and_then(|e| service.offboarding_for(e.id).ok().flatten());
+            let step = plan
+                .as_ref()
+                .and_then(|plan| plan.steps.iter().find(|s| s.key == step_key));
+            match step {
+                Some(s)
+                    if s.status != hragents_core::offboarding::OffboardingStepStatus::Done
+                        && s.status
+                            != hragents_core::offboarding::OffboardingStepStatus::Skipped => {}
+                _ => missing.push(miss("step")),
+            }
+            Ok(view(
+                "Skip offboarding step",
+                "Skips this step with the recorded reason; required steps still count as handled.",
+                serde_json::json!({
+                    "employee_id": employee_id,
+                    "employee_name": employee.map(|e| e.full_name).unwrap_or_default(),
+                    "step_key": step_key,
+                    "step_title": step.map(|s| s.title.clone()).unwrap_or_default(),
+                    "reason": reason,
                 }),
                 missing,
             ))
@@ -3821,6 +3892,14 @@ impl AppService {
                 )?;
                 Ok(format!("Onboarding step recorded: {}.", s("step_title")))
             }
+            "skip_onboarding_step" => {
+                self.skip_onboarding_step(
+                    parse_id(&s("employee_id"), "employee")?,
+                    &s("step_key"),
+                    &s("reason"),
+                )?;
+                Ok(format!("Onboarding step skipped: {}.", s("step_title")))
+            }
             "create_contract" => {
                 self.create_contract(super::CreateContractInput {
                     employee_id: parse_id(&s("employee_id"), "employee")?,
@@ -3943,6 +4022,14 @@ impl AppService {
                     &s("step_key"),
                 )?;
                 Ok(format!("Offboarding step recorded: {}.", s("step_title")))
+            }
+            "skip_offboarding_step" => {
+                self.skip_offboarding_step(
+                    parse_id(&s("employee_id"), "employee")?,
+                    &s("step_key"),
+                    &s("reason"),
+                )?;
+                Ok(format!("Offboarding step skipped: {}.", s("step_title")))
             }
             "record_offboarding_final_pay" => {
                 self.record_offboarding_final_pay(

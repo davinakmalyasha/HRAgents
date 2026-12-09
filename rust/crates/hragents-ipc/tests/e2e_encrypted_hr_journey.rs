@@ -162,6 +162,7 @@ fn encrypted_hr_journey_builds_an_employee_and_pays_them() {
                 job_title: employee.job_title.clone(),
                 org_unit: employee.org_unit.clone(),
                 manager_id: None,
+                shift_id: None,
                 status: "active".into(),
                 hire_date: employee.hire_date,
                 end_date: None,

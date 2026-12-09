@@ -55,6 +55,9 @@ import type {
   SearchHit,
   SessionView,
   TodayView,
+  EmployeeLoan,
+  RateTable,
+  Shift,
 } from "./types";
 
 const mockContracts: Contract[] = [];
@@ -110,6 +113,9 @@ interface MockState {
   retentionHolds: RetentionHold[];
   erasureRequests: ErasureRequest[];
   breaches: BreachIncident[];
+  loans: EmployeeLoan[];
+  shifts: Shift[];
+  rateTables: RateTable[];
 }
 
 const ayuId = uuid();
@@ -138,6 +144,7 @@ function makeEmployee(
     job_title: title,
     org_unit: unit,
     manager_id: null,
+    shift_id: null,
     status: "active",
     hire_date: "2025-02-01",
     end_date: null,
@@ -496,6 +503,9 @@ const state: MockState = {
       owner: "mock-operator",
     },
   ],
+  loans: [],
+  shifts: [{ id: "shift-1", name: "Pagi", start_minute: 480, end_minute: 1020, grace_minutes: 10, workdays_mask: 31 }],
+  rateTables: [],
   documentRequests: [
     {
       id: "docreq-1",
@@ -1093,7 +1103,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       step.status = "done";
       step.completed_at = now();
       step.completed_by = "Rina";
-      if (plan.steps.every((item) => item.status === "done")) {
+      if (plan.steps.every((item) => item.status === "done" || item.status === "skipped")) {
         plan.status = "completed";
         plan.completed_at = now();
       }
@@ -1108,10 +1118,10 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         id: uuid(),
         title: String(args.title),
         org_unit: String(args.org_unit),
-        location: "Jakarta",
-        employment_type: "full_time",
+        location: args.location ? String(args.location) : "Jakarta",
+        employment_type: args.employment_type ? String(args.employment_type) : "full_time",
         status: "open",
-        openings: 1,
+        openings: args.openings ? Number(args.openings) : 1,
         rubric_id: null,
         created_at: now(),
       };
@@ -1491,30 +1501,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     }
     case "rate_tables":
       requireSession();
-      return (state.ratesSeeded
-        ? [
-            "bpjs_kesehatan",
-            "bpjs_ketenagakerjaan_jht",
-            "bpjs_ketenagakerjaan_jp",
-            "bpjs_jkk",
-            "bpjs_jkm",
-            "pph21_ter",
-            "pph21_ptkp",
-            "overtime_premium",
-            "thr_formula",
-            "minimum_wage",
-          ].map((kind, index) => ({
-            id: `rate-${index}`,
-            kind,
-            effective_from: "2026-01-01",
-            effective_to: null,
-            verified: true,
-            verified_by: "Demo fixture",
-            verified_at: now(),
-            source_note: "demo fixture — verify before production",
-            entries: [],
-          }))
-        : []) as T;
+      return state.rateTables as T;
     case "statutory_reviews":
       requireSession();
       return [] as T;
@@ -2634,6 +2621,30 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "seed_demo_rate_tables":
       requireSession();
       state.ratesSeeded = true;
+      if (state.rateTables.length === 0) {
+        state.rateTables = [
+          "bpjs_kesehatan",
+          "bpjs_ketenagakerjaan_jht",
+          "bpjs_ketenagakerjaan_jp",
+          "bpjs_jkk",
+          "bpjs_jkm",
+          "pph21_ter",
+          "pph21_ptkp",
+          "overtime_premium",
+          "thr_formula",
+          "minimum_wage",
+        ].map((kind, index) => ({
+          id: `rate-${index}`,
+          kind,
+          effective_from: "2026-01-01",
+          effective_to: null,
+          verified: true,
+          verified_by: "Demo fixture",
+          verified_at: now(),
+          source_note: "demo fixture — verify before production",
+          entries: [],
+        }));
+      }
       return undefined as T;
     case "list_compensations":
       return mockCompensations.filter((item) => item.employee_id === args.employee_id) as T;
@@ -2864,7 +2875,9 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     }
     case "loans":
       requireSession();
-      return [] as T;
+      return state.loans.filter(
+        (loan) => !args.employee_id || loan.employee_id === String(args.employee_id),
+      ) as T;
     case "annual_tax_reconciliation":
       requireSession();
       return { year: Number(args.year), lines: [], gross: 0, withheld: 0, tax_due: 0, over_withheld: 0 } as T;
@@ -3026,7 +3039,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       return {} as T;
     case "list_shifts":
       requireSession();
-      return [{ id: "shift-1", name: "Pagi", start_minute: 480, end_minute: 1020, grace_minutes: 10, workdays_mask: 31 }] as T;
+      return state.shifts as T;
     case "search_employees": {
       requireSession();
       const needle = String(args.query ?? "").trim().toLowerCase();
@@ -3440,6 +3453,222 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         })),
       } as T;
     }
+    case "create_loan": {
+      requireSession();
+      const loan: EmployeeLoan = {
+        id: uuid(),
+        employee_id: String(args.employee_id),
+        principal: Number(args.principal_sen),
+        monthly_installment: Number(args.monthly_installment_sen),
+        outstanding: Number(args.principal_sen),
+        start_date: String(args.start_date),
+        status: "active",
+        note: args.note ? String(args.note) : null,
+        created_at: now(),
+        updated_at: now(),
+      };
+      state.loans.push(loan);
+      state.audit.push(makeAudit(state.audit.length, "loan.created", "loan", loan.id));
+      return loan as T;
+    }
+    case "close_loan": {
+      requireSession();
+      const loan = state.loans.find((item) => item.id === String(args.loan_id));
+      if (!loan) throw { code: "E_NOT_FOUND", message: "Loan not found" };
+      loan.status = "closed";
+      loan.updated_at = now();
+      state.audit.push(makeAudit(state.audit.length, "loan.closed", "loan", String(args.reason ?? "")));
+      return loan as T;
+    }
+    case "create_shift": {
+      requireSession();
+      const shift: Shift = {
+        id: uuid(),
+        name: String(args.name),
+        start_minute: Number(args.start_minute),
+        end_minute: Number(args.end_minute),
+        grace_minutes: Number(args.grace_minutes),
+        workdays_mask: Number(args.workdays_mask),
+      };
+      state.shifts.push(shift);
+      return shift as T;
+    }
+    case "decide_approval": {
+      requireSession();
+      const approval = state.approvals.find((item) => item.id === String(args.approval_id));
+      if (!approval) throw { code: "E_NOT_FOUND", message: "Approval not found" };
+      approval.status = args.approve ? "approved" : "rejected";
+      approval.decided_by = "mock-operator";
+      approval.decided_at = now();
+      approval.decision_note = String(args.note ?? "");
+      state.audit.push(makeAudit(state.audit.length, `approval.${approval.status}`, "approval", approval.title));
+      return approval as T;
+    }
+    case "request_rejection_override": {
+      requireSession();
+      const application = state.applications.find((item) => item.id === String(args.application_id));
+      if (!application) throw { code: "E_NOT_FOUND", message: "Application not found" };
+      const evaluation = state.evaluations.find((item) => item.application_id === application.id);
+      if (!evaluation || evaluation.overall_bp < 6000) return null as T;
+      const existing = state.approvals.find(
+        (item) => item.kind === "rejection_override" && item.subject_id === application.id && item.status === "open",
+      );
+      if (existing) return existing as T;
+      const candidate = state.candidates.find((item) => item.id === application.candidate_id);
+      const approval: ApprovalRequest = {
+        id: `AP-${uuid().slice(0, 8)}`,
+        kind: "rejection_override",
+        title: `Reject ${candidate?.full_name ?? "candidate"} above the merit floor`,
+        summary: String(args.reason ?? ""),
+        subject_type: "application",
+        subject_id: application.id,
+        status: "open",
+        priority: "high",
+        due_on: null,
+        requested_by: "mock-operator",
+        created_at: now(),
+        decided_by: null,
+        decided_at: null,
+        decision_note: null,
+      };
+      state.approvals.unshift(approval);
+      return approval as T;
+    }
+    case "resolve_payroll_anomaly": {
+      requireSession();
+      const run = state.payroll.find((item) => item.id === String(args.run_id));
+      if (!run) throw { code: "E_NOT_FOUND", message: "Payroll run not found" };
+      state.audit.push(makeAudit(state.audit.length, "payroll.anomaly_resolved", "payroll_run", String(args.code ?? "")));
+      return run as T;
+    }
+    case "generate_offer_letter": {
+      requireSession();
+      const offer = state.offers.find((item) => item.id === String(args.offer_id));
+      if (!offer) throw { code: "E_NOT_FOUND", message: "Offer not found" };
+      const application = state.applications.find((item) => item.id === offer.application_id);
+      const document: Document = {
+        id: uuid(),
+        owner_type: "candidate",
+        owner_id: application?.candidate_id ?? "",
+        filename: `offer-${offer.id.slice(0, 8)}.pdf`,
+        mime_type: "application/pdf",
+        sha256: "e".repeat(64),
+        size_bytes: 1024,
+        status: "pending",
+        expires_on: null,
+        uploaded_at: now(),
+        verified_at: null,
+        verified_by: null,
+        rejection_reason: null,
+        tags: ["offer-letter"],
+      };
+      state.documents.unshift(document);
+      offer.letter_document_id = document.id;
+      return document as T;
+    }
+    case "sign_and_accept_offer": {
+      requireSession();
+      const offer = state.offers.find((item) => item.id === String(args.offer_id));
+      if (!offer) throw { code: "E_NOT_FOUND", message: "Offer not found" };
+      if (!args.consent) throw { code: "E_SIGNATURE_CONSENT", message: "The candidate must confirm acceptance" };
+      const application = state.applications.find((item) => item.id === offer.application_id);
+      const candidate = application ? state.candidates.find((item) => item.id === application.candidate_id) : undefined;
+      const normalize = (value: string) => value.split(/\s+/).join(" ").trim().toLowerCase();
+      if (!candidate || normalize(String(args.signer_name ?? "")) !== normalize(candidate.full_name)) {
+        throw { code: "E_SIGNATURE_NAME", message: "The typed name must match the candidate's full name exactly" };
+      }
+      offer.status = "accepted";
+      offer.signature_name = String(args.signer_name);
+      offer.signature_hash = "e".repeat(64);
+      offer.signed_at = now();
+      offer.decided_at = now();
+      if (application) application.stage = "hired";
+      state.audit.push(makeAudit(state.audit.length, "offer.signed_accepted", "offer", offer.id));
+      return offer as T;
+    }
+    case "update_employee": {
+      requireSession();
+      const employee = state.employees.find((item) => item.id === String(args.employee_id));
+      if (!employee) throw { code: "E_NOT_FOUND", message: "Employee not found" };
+      Object.assign(employee, (args.input ?? {}) as Partial<Employee>);
+      employee.version = (employee.version ?? 1) + 1;
+      employee.updated_at = now();
+      return employee as T;
+    }
+    case "upsert_rate_table": {
+      requireSession();
+      const incoming = args.table as RateTable;
+      const table: RateTable = { ...incoming, verified: false, verified_by: null, verified_at: null, source_note: null };
+      const index = state.rateTables.findIndex((item) => item.id === table.id);
+      if (index >= 0) state.rateTables[index] = table;
+      else state.rateTables.push(table);
+      return table as T;
+    }
+    case "verify_rate_table": {
+      requireSession();
+      const table = state.rateTables.find((item) => item.id === String(args.table_id));
+      if (!table) throw { code: "E_NOT_FOUND", message: "Rate table not found" };
+      table.verified = true;
+      table.verified_by = "Rina";
+      table.verified_at = now();
+      table.source_note = String(args.source_note ?? "");
+      return table as T;
+    }
+    case "skip_onboarding_step": {
+      requireSession();
+      const plan = state.onboarding[String(args.employee_id)];
+      if (!plan) throw { code: "E_NOT_FOUND", message: "Onboarding plan not found" };
+      const step = plan.steps.find((item) => item.key === String(args.step_key));
+      if (!step) throw { code: "E_NOT_FOUND", message: "Step not found" };
+      step.status = "skipped";
+      step.notes = String(args.reason ?? "");
+      if (plan.steps.every((item) => item.status === "done" || item.status === "skipped")) {
+        plan.status = "completed";
+        plan.completed_at = now();
+      }
+      state.audit.push(makeAudit(state.audit.length, "onboarding.step_skipped", "onboarding_plan", step.title));
+      return plan as T;
+    }
+    case "skip_offboarding_step": {
+      requireSession();
+      const plan = state.offboarding[String(args.employee_id)];
+      if (!plan) throw { code: "E_NOT_FOUND", message: "Offboarding plan not found" };
+      const step = plan.steps.find((item) => item.key === String(args.step_key));
+      if (!step) throw { code: "E_NOT_FOUND", message: "Step not found" };
+      step.status = "skipped";
+      step.notes = String(args.reason ?? "");
+      state.audit.push(makeAudit(state.audit.length, "offboarding.step_skipped", "offboarding_plan", step.title));
+      return plan as T;
+    }
+    case "sweep_expired_approvals": {
+      requireSession();
+      const today = now().slice(0, 10);
+      let count = 0;
+      for (const approval of state.approvals) {
+        if (approval.status === "open" && approval.due_on && approval.due_on < today) {
+          approval.status = "expired";
+          count += 1;
+        }
+      }
+      return count as T;
+    }
+    case "workweek_mask":
+      requireSession();
+      return 31 as T;
+    case "set_workweek_mask":
+      requireSession();
+      return undefined as T;
+    case "legacy_import_pick":
+      requireSession();
+      return null as T;
+    case "legacy_import_commit":
+      requireSession();
+      return { source_hash: "", committed: true, tables: [], skipped_tables: [], managers_linked: 0, managers_unresolved: 0, drafts_skipped: 0, non_final_skipped: 0, already_imported: false } as T;
+    case "restart_app":
+      return undefined as T;
+    case "restore_backup_set":
+      requireSession();
+      return { snapshot_path: String(args.archive ?? "mock-backup"), audit_entries: state.audit.length, documents: state.documents.length } as T;
     default:
       if (name === "repair_interrupted_restore") return [] as T;
       if (name === "stay_signed_in") {

@@ -99,7 +99,7 @@ impl AppService {
     ) -> AppResult<ReviewAssignment> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
-        let employee = self.store().employee(employee_id)?;
+        let employee = self.require_not_exited(employee_id)?;
         let assignment = ReviewAssignment::new(
             cycle_id,
             employee.id,
@@ -212,6 +212,7 @@ impl AppService {
     pub fn create_goal(&mut self, employee_id: EmployeeId, title: &str) -> AppResult<Goal> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
+        self.require_not_exited(employee_id)?;
         let mut goal = Goal::new(employee_id, title, now)?;
         goal.activate()?;
         let subject = goal.id.to_string();
@@ -333,6 +334,45 @@ impl AppService {
             "offboarding_plan",
             &subject_id,
             serde_json::json!({"employee_id": employee_id.to_string(), "step": step_key}),
+            now,
+            |tx| {
+                tx.save_offboarding_plan(&plan)?;
+                Ok(plan.clone())
+            },
+        )
+    }
+
+    /// Skip one offboarding step with a mandatory reason (e.g. no company
+    /// laptop was ever issued). Skipped required steps satisfy `finish`
+    /// exactly like completed ones; the reason is the audit trail.
+    pub fn skip_offboarding_step(
+        &mut self,
+        employee_id: EmployeeId,
+        step_key: &str,
+        reason: &str,
+    ) -> AppResult<OffboardingPlan> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let mut plan = self
+            .store()
+            .offboarding_plan_for(employee_id)?
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "offboarding_plan",
+                    id: employee_id.to_string(),
+                })
+            })?;
+        plan.skip_step(step_key, reason)?;
+        let subject_id = plan.id.to_string();
+        self.transact_audit(
+            "offboarding.step_skipped",
+            "offboarding_plan",
+            &subject_id,
+            serde_json::json!({
+                "employee_id": employee_id.to_string(),
+                "step": step_key,
+                "reason": reason.trim(),
+            }),
             now,
             |tx| {
                 tx.save_offboarding_plan(&plan)?;

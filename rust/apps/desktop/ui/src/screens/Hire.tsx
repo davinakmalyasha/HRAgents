@@ -103,6 +103,9 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [jobOpen, setJobOpen] = useState(false);
   const [jobTitle, setJobTitle] = useState("");
   const [jobUnit, setJobUnit] = useState("Company");
+  const [jobLocation, setJobLocation] = useState("Jakarta");
+  const [jobEmploymentType, setJobEmploymentType] = useState("full_time");
+  const [jobOpenings, setJobOpenings] = useState("1");
   const [stageBusy, setStageBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -578,6 +581,9 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 await command("create_job", {
                   title: jobTitle.trim(),
                   org_unit: jobUnit.trim() || "Company",
+                  location: jobLocation.trim(),
+                  employment_type: jobEmploymentType,
+                  openings: Math.max(1, Number(jobOpenings) || 1),
                 });
                 setJobOpen(false);
                 setJobTitle("");
@@ -598,6 +604,20 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
             </Field>
             <Field label={t("hire_org_unit")}>
               <input value={jobUnit} onChange={(event) => setJobUnit(event.target.value)} />
+            </Field>
+            <Field label={t("hire_job_location")}>
+              <input value={jobLocation} onChange={(event) => setJobLocation(event.target.value)} required />
+            </Field>
+            <Field label={t("hire_job_employment_type")}>
+              <select value={jobEmploymentType} onChange={(event) => setJobEmploymentType(event.target.value)}>
+                <option value="full_time">{t("hire_emp_full_time")}</option>
+                <option value="part_time">{t("hire_emp_part_time")}</option>
+                <option value="contract">{t("hire_emp_contract")}</option>
+                <option value="internship">{t("hire_emp_internship")}</option>
+              </select>
+            </Field>
+            <Field label={t("hire_job_openings")}>
+              <input type="number" min="1" step="1" value={jobOpenings} onChange={(event) => setJobOpenings(event.target.value)} required />
             </Field>
           </form>
         </Modal>

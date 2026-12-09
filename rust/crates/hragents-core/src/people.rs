@@ -1,5 +1,5 @@
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{ContractId, DocumentId, EmployeeId, OnboardingPlanId};
+use crate::ids::{ContractId, DocumentId, EmployeeId, OnboardingPlanId, ShiftId};
 use crate::time::{BusinessDate, UtcInstant};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -101,6 +101,10 @@ pub struct Employee {
     pub job_title: String,
     pub org_unit: String,
     pub manager_id: Option<EmployeeId>,
+    /// Assigned shift. `None` means the company default (first defined
+    /// shift), preserving single-shift installs.
+    #[serde(default)]
+    pub shift_id: Option<ShiftId>,
     pub status: EmploymentStatus,
     pub hire_date: BusinessDate,
     pub end_date: Option<BusinessDate>,
@@ -137,6 +141,7 @@ impl Employee {
             job_title: job_title.into(),
             org_unit: org_unit.into(),
             manager_id: None,
+            shift_id: None,
             status: EmploymentStatus::Active,
             hire_date,
             end_date: None,
@@ -377,6 +382,12 @@ impl OnboardingPlan {
                 "skipping a step needs a reason",
             ));
         }
+        if self.status != OnboardingStatus::InProgress {
+            return Err(DomainError::conflict(
+                "E_ONBOARDING_CLOSED",
+                "this onboarding plan is no longer in progress",
+            ));
+        }
         let step = self
             .steps
             .iter_mut()
@@ -385,6 +396,12 @@ impl OnboardingPlan {
                 entity: "onboarding_step",
                 id: key.to_owned(),
             })?;
+        if step.status == StepStatus::Done {
+            return Err(DomainError::conflict(
+                "E_STEP_DONE",
+                "this onboarding step is already complete; it cannot be skipped retroactively",
+            ));
+        }
         step.status = StepStatus::Skipped;
         step.notes = Some(reason.to_owned());
         if self.required_steps_done() {

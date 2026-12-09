@@ -34,6 +34,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
   const [retentionFor, setRetentionFor] = useState<RetentionDueItem | null>(null);
   const [releaseHoldFor, setReleaseHoldFor] = useState<RetentionHold | null>(null);
   const [approveErasureFor, setApproveErasureFor] = useState<ErasureRequest | null>(null);
+  const [approvePassword, setApprovePassword] = useState("");
   const [rejectErasureFor, setRejectErasureFor] = useState<ErasureRequest | null>(null);
   const [containBreachFor, setContainBreachFor] = useState<BreachIncident | null>(null);
   const [closeBreachFor, setCloseBreachFor] = useState<BreachIncident | null>(null);
@@ -407,18 +408,39 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         />
       ) : null}
       {approveErasureFor ? (
-        <ConfirmDialog
+        <Modal
           title={t("compliance_erasure_approve_title")}
-          body={t("compliance_erasure_approve_body", { reason: approveErasureFor.reason })}
-          confirmLabel={t("common_approve")}
-          busy={busy}
-          onClose={() => setApproveErasureFor(null)}
-          onConfirm={() => {
-            const request = approveErasureFor;
-            setApproveErasureFor(null);
-            void act(() => command("approve_erasure", { request_id: request.id }));
-          }}
-        />
+          subtitle={t("compliance_erasure_approve_body", { reason: approveErasureFor.reason })}
+          onClose={() => { setApproveErasureFor(null); setApprovePassword(""); }}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={() => { setApproveErasureFor(null); setApprovePassword(""); }}>{t("cancel")}</button>
+              <button className="btn primary" form="approve-erasure-form" type="submit" disabled={busy || !approvePassword}>
+                {t("common_approve")}
+              </button>
+            </>
+          }
+        >
+          <form
+            id="approve-erasure-form"
+            className="grid"
+            style={{ gap: 12 }}
+            onSubmit={(event) => {
+              event.preventDefault();
+              const request = approveErasureFor;
+              void act(async () => {
+                await command("reauth", { password: approvePassword });
+                setApprovePassword("");
+                await command("approve_erasure", { request_id: request.id });
+              });
+              setApproveErasureFor(null);
+            }}
+          >
+            <Field label={t("offboarding_confirm_password")}>
+              <PasswordField value={approvePassword} onChange={setApprovePassword} autoComplete="current-password" autoFocus />
+            </Field>
+          </form>
+        </Modal>
       ) : null}
       {rejectErasureFor ? (
         <ReasonDialog

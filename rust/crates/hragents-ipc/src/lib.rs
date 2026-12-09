@@ -172,6 +172,8 @@ pub struct UpdateEmployeeInput {
     pub job_title: String,
     pub org_unit: String,
     pub manager_id: Option<String>,
+    #[serde(default)]
+    pub shift_id: Option<String>,
     pub status: String,
     pub hire_date: BusinessDate,
     pub end_date: Option<BusinessDate>,
@@ -1728,6 +1730,18 @@ impl AppService {
         employee.bank_name = input.bank_name;
         employee.bank_account = input.bank_account;
         employee.validate()?;
+        // Named error instead of the raw UNIQUE-constraint store failure:
+        // the UI maps codes to operator guidance, and a constraint
+        // violation reads like data corruption.
+        if self.store.employee_by_no(&employee.employee_no)?.is_some() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_EMPLOYEE_NO_EXISTS",
+                format!(
+                    "employee number {} already exists; choose a different number",
+                    employee.employee_no
+                ),
+            )));
+        }
         let actor = self.actor()?;
         self.store.transact(|tx| {
             tx.save_employee(&employee)?;
@@ -2583,6 +2597,31 @@ impl AppService {
                 cursor = manager.manager_id;
             }
         }
+        // Assigned shift must exist; empty clears back to the company default.
+        employee.shift_id = match input
+            .shift_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            None => None,
+            Some(raw) => {
+                let shift_id: ShiftId = raw.parse().map_err(|_| {
+                    AppError::Domain(DomainError::validation("E_SHIFT", "invalid shift id"))
+                })?;
+                if !self
+                    .store
+                    .list_shifts()?
+                    .iter()
+                    .any(|shift| shift.id == shift_id)
+                {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_SHIFT_NOT_FOUND",
+                        "the selected shift does not exist",
+                    )));
+                }
+                Some(shift_id)
+            }
+        };
         employee.status = status;
         employee.hire_date = input.hire_date;
         employee.end_date = input.end_date;
@@ -2720,6 +2759,47 @@ impl AppService {
                 "onboarding_plan",
                 &plan.id.to_string(),
                 serde_json::json!({"employee_id": employee_id.to_string(), "step": step_key}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(plan)
+    }
+
+    /// Skip one onboarding step with a mandatory reason. Skipped required
+    /// steps count toward completion exactly like the completion path —
+    /// the reason is the audit trail for why the step did not happen.
+    pub fn skip_onboarding_step(
+        &mut self,
+        employee_id: EmployeeId,
+        step_key: &str,
+        reason: &str,
+    ) -> AppResult<OnboardingPlan> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let mut plan = self
+            .store
+            .onboarding_plan_for(employee_id)?
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "onboarding_plan",
+                    id: employee_id.to_string(),
+                })
+            })?;
+        plan.skip_step(step_key, reason, now)?;
+        let actor = self.actor()?;
+        self.store.transact(|tx| {
+            tx.save_onboarding_plan(&plan)?;
+            tx.append_audit(
+                &actor,
+                "onboarding.step_skipped",
+                "onboarding_plan",
+                &plan.id.to_string(),
+                serde_json::json!({
+                    "employee_id": employee_id.to_string(),
+                    "step": step_key,
+                    "reason": reason.trim(),
+                }),
                 now,
             )?;
             Ok(())
@@ -2958,16 +3038,42 @@ impl AppService {
     // ------------------------------------------------------------------
 
     pub fn create_job(&mut self, title: &str, org_unit: &str) -> AppResult<Job> {
+        self.create_job_detailed(title, org_unit, "Jakarta", "full_time", 1)
+    }
+
+    /// Create a job with the operator-entered terms (location, employment
+    /// type, openings) instead of silent hardcoded defaults. The simple
+    /// `create_job` above remains for agent/CLI/test callers.
+    pub fn create_job_detailed(
+        &mut self,
+        title: &str,
+        org_unit: &str,
+        location: &str,
+        employment_type: &str,
+        openings: u16,
+    ) -> AppResult<Job> {
         let now = UtcInstant::now();
         self.require_active()?;
+        if title.trim().is_empty() || org_unit.trim().is_empty() || location.trim().is_empty() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_JOB_TERMS",
+                "job title, org unit, and location are required",
+            )));
+        }
+        if openings == 0 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_JOB_OPENINGS",
+                "a job needs at least one opening",
+            )));
+        }
         let job = Job {
             id: JobId::new(),
-            title: title.to_owned(),
-            org_unit: org_unit.to_owned(),
-            location: "Jakarta".into(),
-            employment_type: "full_time".into(),
+            title: title.trim().to_owned(),
+            org_unit: org_unit.trim().to_owned(),
+            location: location.trim().to_owned(),
+            employment_type: employment_type.trim().to_owned(),
             status: JobStatus::Open,
-            openings: 1,
+            openings,
             rubric_id: None,
             created_at: now,
         };
@@ -4596,6 +4702,12 @@ impl AppService {
     /// future run, so it is a consequential, audited write behind fresh
     /// re-auth — the renderer preference path (`setting_set`) must never
     /// be able to move payroll silently.
+    /// Current payroll workweek mask (bit 0 = Monday … bit 6 = Sunday).
+    pub fn workweek_mask(&self) -> AppResult<u8> {
+        self.require_read()?;
+        Ok(self.work_calendar()?.workweek_mask())
+    }
+
     pub fn set_workweek_mask(&mut self, mask: u8) -> AppResult<()> {
         if !(1..=127).contains(&mask) {
             return Err(AppError::Domain(DomainError::validation(
@@ -4736,7 +4848,6 @@ impl AppService {
         let month_end = period.end_of_month();
         let working_days = calendar.working_days_in_month(month_start);
         let shifts = self.store.list_shifts()?;
-        let shift = shifts.first();
         let leave_types: HashMap<LeaveTypeId, LeaveType> = self
             .store
             .list_leave_types()?
@@ -4790,7 +4901,14 @@ impl AppService {
                     .or_insert((checkin.in_minute, checkin.out_minute));
             }
             let present_days = per_day.len() as u32;
-            let proposed_overtime_minutes = match shift {
+            // Per-employee shift when assigned, otherwise the company
+            // default (first defined shift) — single-shift installs are
+            // unchanged.
+            let employee_shift = employee
+                .shift_id
+                .and_then(|sid| shifts.iter().find(|s| s.id == sid))
+                .or_else(|| shifts.first());
+            let proposed_overtime_minutes = match employee_shift {
                 Some(shift) => per_day
                     .values()
                     .map(|(_, out_minute)| shift.overtime_minutes(*out_minute))
@@ -4884,7 +5002,7 @@ impl AppService {
                     proposed_overtime_minutes
                 ));
             }
-            if shift.is_none() {
+            if employee_shift.is_none() {
                 anomalies.push(
                     "no shift is defined; lateness and overtime cannot be measured".to_owned(),
                 );
@@ -5496,6 +5614,23 @@ impl AppService {
                 }
             }
             tx.save_payroll_run(&run_for_tx)?;
+            // Close the sign-off queue item in the same transaction: a
+            // superseded run must never remain decidable from Today.
+            close_approval_in(
+                tx,
+                &actor,
+                ApprovalTarget {
+                    kind: hragents_core::approvals::ApprovalKind::PayrollSignOff,
+                    subject_type: "payroll_run",
+                    subject_id: &subject_id,
+                },
+                ApprovalDecision {
+                    approve: false,
+                    note: &format!("run superseded: {}", reason.trim()),
+                    operator_id,
+                },
+                now,
+            )?;
             tx.append_audit(
                 &actor,
                 "payroll.superseded",
@@ -6906,6 +7041,37 @@ impl AppService {
         Ok(approval)
     }
 
+    /// Expire every open approval past its due date (default created + 7
+    /// days). Expired items leave the Today queue and can no longer be
+    /// decided — the underlying action must be re-requested fresh, so a
+    /// stale sign-off never resurrects an old payroll run or rejection.
+    pub fn sweep_expired_approvals(&mut self, today: BusinessDate) -> AppResult<usize> {
+        self.require_active()?;
+        let actor = self.actor()?;
+        let now = UtcInstant::now();
+        let mut expired = 0_usize;
+        for mut approval in self.store.list_approvals(false)? {
+            if approval.expire_if_due(today) {
+                let subject_id = approval.id.clone();
+                let due_on = approval.due_on.map(|due| due.to_string());
+                self.store.transact(|tx| {
+                    tx.save_approval(&approval)?;
+                    tx.append_audit(
+                        &actor,
+                        "approval.expired",
+                        "approval",
+                        &subject_id,
+                        serde_json::json!({"due_on": due_on}),
+                        now,
+                    )?;
+                    Ok(())
+                })?;
+                expired += 1;
+            }
+        }
+        Ok(expired)
+    }
+
     pub fn decide_approval(
         &mut self,
         approval_id: &str,
@@ -6925,6 +7091,29 @@ impl AppService {
                     id: approval_id.to_owned(),
                 })
             })?;
+        // An approval past its due date is dead: expire it on touch so a
+        // stale queue item can never be decided (the scheduler sweep does
+        // the bulk version; this keeps the direct-decide path honest).
+        if approval.expire_if_due(now.business_date()) {
+            let actor = self.actor()?;
+            let subject_id = approval.id.clone();
+            self.store.transact(|tx| {
+                tx.save_approval(&approval)?;
+                tx.append_audit(
+                    &actor,
+                    "approval.expired",
+                    "approval",
+                    &subject_id,
+                    serde_json::json!({"due_on": approval.due_on.map(|due| due.to_string())}),
+                    now,
+                )?;
+                Ok(())
+            })?;
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPROVAL_EXPIRED",
+                "this approval passed its due date and has expired; request it again instead of deciding the stale item",
+            )));
+        }
         // Separation of duties: when a second active operator exists, the
         // requester may not sign off their own request. Single-operator
         // installs remain usable, but the self-sign-off is flagged in the
@@ -8601,6 +8790,7 @@ mod tests {
                     job_title: "Senior Engineer".into(),
                     org_unit: "Product".into(),
                     manager_id: None,
+                    shift_id: None,
                     status: "active".into(),
                     hire_date: employee.hire_date,
                     end_date: None,
@@ -8632,6 +8822,7 @@ mod tests {
                         job_title: employee.job_title,
                         org_unit: employee.org_unit,
                         manager_id: None,
+                        shift_id: None,
                         status: "active".into(),
                         hire_date: employee.hire_date,
                         end_date: None,
@@ -8666,6 +8857,7 @@ mod tests {
                 job_title: employee.job_title.clone(),
                 org_unit: employee.org_unit.clone(),
                 manager_id: None,
+                shift_id: None,
                 status: "exited".into(),
                 hire_date: employee.hire_date,
                 end_date: Some(BusinessDate::parse("2026-12-01").unwrap()),
@@ -9621,6 +9813,7 @@ mod tests {
             job_title: a.job_title.clone(),
             org_unit: a.org_unit.clone(),
             manager_id: Some(a.id.to_string()),
+            shift_id: None,
             status: "active".into(),
             hire_date: a.hire_date,
             end_date: a.end_date,
@@ -9657,6 +9850,7 @@ mod tests {
             job_title: b_current.job_title.clone(),
             org_unit: b_current.org_unit.clone(),
             manager_id: Some(a.id.to_string()),
+            shift_id: None,
             status: "active".into(),
             hire_date: b_current.hire_date,
             end_date: b_current.end_date,
@@ -12642,7 +12836,7 @@ mod tests {
             assert!(!text.contains(secret), "bundle leaks {secret:?}");
         }
         assert_eq!(bundle["tables"]["employees"], serde_json::Value::from(1));
-        assert_eq!(bundle["schema_version"], serde_json::Value::from(20));
+        assert_eq!(bundle["schema_version"], serde_json::Value::from(21));
         assert_eq!(bundle["integrity"], serde_json::Value::from("ok"));
         assert!(bundle["audit"]["entries"].as_u64().unwrap() >= 2);
     }
@@ -13032,7 +13226,7 @@ mod tests {
             service.company_name().unwrap().as_deref(),
             Some("Nusantara Labs")
         );
-        assert_eq!(service.store().schema_version().unwrap(), 20);
+        assert_eq!(service.store().schema_version().unwrap(), 21);
         assert!(AppService::open_encrypted(&db, "wrong key").is_err());
 
         assert!(service.recovery_key("wrong password").is_err());

@@ -10,7 +10,7 @@ import type {
   ReviewAssignment,
   ReviewCycle,
 } from "../types";
-import { ErrorBox, Field, Modal, StatusPill, PasswordField, useToast } from "../components/ui";
+import { ErrorBox, Field, Modal, ReasonDialog, StatusPill, PasswordField, useToast } from "../components/ui";
 import { useT } from "../i18n";
 
 export function GrowthTab({
@@ -317,6 +317,7 @@ export function OffboardingTab({
   const [lastDay, setLastDay] = useState("2026-12-31");
   const [busy, setBusy] = useState(false);
   const [finishOpen, setFinishOpen] = useState(false);
+  const [skipFor, setSkipFor] = useState<{ key: string; title: string } | null>(null);
 
   const plan = useQuery({
     queryKey: ["offboarding", employee.id],
@@ -418,9 +419,31 @@ export function OffboardingTab({
             <div style={{ fontWeight: 550 }}>{step.title}</div>
             <div className="small muted">{t("offboarding_owner", { name: step.owner })}</div>
           </div>
-          <StatusPill tone={step.status === "done" ? "ok" : "neutral"} label={step.status} />
+          <StatusPill tone={step.status === "done" ? "ok" : step.status === "skipped" ? "warn" : "neutral"} label={step.status} />
+          {step.status !== "done" && step.status !== "skipped" && value.status !== "completed" ? (
+            <button className="btn sm" onClick={() => setSkipFor({ key: step.key, title: step.title })} disabled={busy}>
+              {t("skip_step")}
+            </button>
+          ) : null}
         </div>
       ))}
+      {skipFor ? (
+        <ReasonDialog
+          title={t("skip_step_title", { title: skipFor.title })}
+          body={t("skip_step_body")}
+          confirmLabel={t("skip_step")}
+          onClose={() => setSkipFor(null)}
+          onSubmit={async (reason) => {
+            await run(() =>
+              command("skip_offboarding_step", {
+                employee_id: employee.id,
+                step_key: skipFor.key,
+                reason,
+              }),
+            );
+          }}
+        />
+      ) : null}
       <div className="row" style={{ gap: 8 }}>
         <select
           value={value.final_pay_run_id ?? ""}

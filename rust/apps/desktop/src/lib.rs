@@ -473,9 +473,14 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
 
     fn run_offer_sweep(&mut self) -> Result<usize, String> {
         self.with(|service| {
-            service
-                .sweep_expired_offers(hragents_core::time::BusinessDate::today())
-                .map_err(|error| error.to_string())
+            let today = hragents_core::time::BusinessDate::today();
+            let offers = service
+                .sweep_expired_offers(today)
+                .map_err(|error| error.to_string())?;
+            let approvals = service
+                .sweep_expired_approvals(today)
+                .map_err(|error| error.to_string())?;
+            Ok(offers + approvals)
         })
     }
 
@@ -1913,6 +1918,26 @@ fn complete_onboarding_step(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn skip_onboarding_step(
+    state: State<'_, AppState>,
+    employee_id: String,
+    step_key: String,
+    reason: String,
+) -> CmdResult<OnboardingPlan> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    with_service(&state, |service| {
+        service.skip_onboarding_step(employee_id, &step_key, &reason)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn sweep_expired_approvals(state: State<'_, AppState>) -> CmdResult<usize> {
+    with_service(&state, |service| {
+        service.sweep_expired_approvals(BusinessDate::today())
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn create_contract(
     state: State<'_, AppState>,
     input: CreateContractInput,
@@ -1953,8 +1978,19 @@ fn create_job(
     state: State<'_, AppState>,
     title: String,
     org_unit: String,
+    location: Option<String>,
+    employment_type: Option<String>,
+    openings: Option<u16>,
 ) -> CmdResult<hragents_core::hiring::Job> {
-    with_service(&state, |service| service.create_job(&title, &org_unit))
+    with_service(&state, |service| {
+        service.create_job_detailed(
+            &title,
+            &org_unit,
+            location.as_deref().unwrap_or("Jakarta"),
+            employment_type.as_deref().unwrap_or("full_time"),
+            openings.unwrap_or(1),
+        )
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2392,6 +2428,11 @@ fn set_workweek_mask(state: State<'_, AppState>, mask: u64, password: String) ->
         service.reauth(&password)?;
         service.set_workweek_mask(mask as u8)
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn workweek_mask(state: State<'_, AppState>) -> CmdResult<u8> {
+    with_service(&state, |service| service.workweek_mask())
 }
 
 /// Set Ask-history retention. Re-auth + audit live in the service.
@@ -4295,6 +4336,8 @@ pub fn run() {
             start_onboarding,
             onboarding_for,
             complete_onboarding_step,
+            skip_onboarding_step,
+            sweep_expired_approvals,
             create_job,
             create_contract,
             list_contracts,
@@ -4328,6 +4371,7 @@ pub fn run() {
             setting_set,
             set_idle_lock_minutes,
             set_workweek_mask,
+            workweek_mask,
             set_ask_retention_days,
             set_provider_config,
             provider_presets,
@@ -4378,6 +4422,7 @@ pub fn run() {
             start_offboarding,
             offboarding_for,
             complete_offboarding_step,
+            skip_offboarding_step,
             record_offboarding_final_pay,
             finish_offboarding,
             propose_schedule,

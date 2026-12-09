@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -1972,6 +1972,41 @@ impl Store {
             tx.pragma_update(None, "user_version", 20)?;
             tx.commit()?;
         }
+        if version < 21 && target >= 21 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Per-employee shift assignment. Nullable: NULL keeps the
+            // company-default first shift, so existing installs and
+            // single-shift companies are unchanged.
+            if !column_exists(&tx, "employees", "shift_id")? {
+                tx.execute_batch(
+                    "ALTER TABLE employees ADD COLUMN shift_id TEXT REFERENCES attendance_shifts(id) ON DELETE SET NULL;",
+                )?;
+            }
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "21",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 21,
+                        "employee_shift_id": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (21, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 21)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -2192,8 +2227,8 @@ impl Store {
                  (id, employee_no, full_name, preferred_name, email, phone, job_title, org_unit,
                   manager_id, status, hire_date, end_date, birth_date, ptkp_status, dependents,
                   jkk_risk_class, npwp, bank_name, bank_account, bpjs_kesehatan_no,
-                  bpjs_ketenagakerjaan_no, created_at, updated_at, version)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,1)
+                  bpjs_ketenagakerjaan_no, created_at, updated_at, version, shift_id)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,1,?24)
                  ON CONFLICT(employee_no) DO NOTHING",
                 params![
                     employee.id.to_string(),
@@ -2219,6 +2254,7 @@ impl Store {
                     employee.bpjs_ketenagakerjaan_no,
                     employee.created_at.millis(),
                     employee.updated_at.millis(),
+                    employee.shift_id.map(|id| id.to_string()),
                 ],
             )?;
             if changed == 1 {
@@ -2977,7 +3013,7 @@ impl Store {
                 "SELECT id, employee_no, full_name, preferred_name, email, phone, job_title,
                         org_unit, manager_id, status, hire_date, end_date, birth_date, ptkp_status,
                         dependents, jkk_risk_class, npwp, bank_name, bank_account,
-                        bpjs_kesehatan_no, bpjs_ketenagakerjaan_no, created_at, updated_at, version
+                        bpjs_kesehatan_no, bpjs_ketenagakerjaan_no, created_at, updated_at, version, shift_id
                  FROM employees WHERE id = ?1",
                 params![id.to_string()],
                 employee_row,
@@ -2995,7 +3031,7 @@ impl Store {
                 "SELECT id, employee_no, full_name, preferred_name, email, phone, job_title,
                         org_unit, manager_id, status, hire_date, end_date, birth_date, ptkp_status,
                         dependents, jkk_risk_class, npwp, bank_name, bank_account,
-                        bpjs_kesehatan_no, bpjs_ketenagakerjaan_no, created_at, updated_at, version
+                        bpjs_kesehatan_no, bpjs_ketenagakerjaan_no, created_at, updated_at, version, shift_id
                  FROM employees WHERE employee_no = ?1",
                 params![employee_no],
                 employee_row,
@@ -3023,7 +3059,7 @@ impl Store {
             })?
             .max(0) as usize;
         let mut statement = self.conn.prepare(
-            "SELECT id, employee_no, full_name, preferred_name, email, phone, job_title, org_unit, manager_id, status, hire_date, end_date, birth_date, ptkp_status, dependents, jkk_risk_class, npwp, bank_name, bank_account, bpjs_kesehatan_no, bpjs_ketenagakerjaan_no, created_at, updated_at, version FROM employees ORDER BY full_name LIMIT ?1 OFFSET ?2",
+            "SELECT id, employee_no, full_name, preferred_name, email, phone, job_title, org_unit, manager_id, status, hire_date, end_date, birth_date, ptkp_status, dependents, jkk_risk_class, npwp, bank_name, bank_account, bpjs_kesehatan_no, bpjs_ketenagakerjaan_no, created_at, updated_at, version, shift_id FROM employees ORDER BY full_name LIMIT ?1 OFFSET ?2",
         )?;
         let rows = statement.query_map(
             params![
@@ -3045,7 +3081,7 @@ impl Store {
                     e.job_title, e.org_unit, e.manager_id, e.status, e.hire_date, e.end_date,
                     e.birth_date, e.ptkp_status, e.dependents, e.jkk_risk_class, e.npwp,
                     e.bank_name, e.bank_account, e.bpjs_kesehatan_no, e.bpjs_ketenagakerjaan_no,
-                    e.created_at, e.updated_at, e.version
+                    e.created_at, e.updated_at, e.version, e.shift_id
              FROM employees_fts f JOIN employees e ON e.rowid = f.rowid
              WHERE employees_fts MATCH ?1
              ORDER BY bm25(employees_fts) LIMIT ?2",
@@ -6390,6 +6426,7 @@ fn employee_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
         created_at: instant(row.get(21)?)?,
         updated_at: instant(row.get(22)?)?,
         version: row.get(23)?,
+        shift_id: optional_id::<ShiftId>(row.get::<_, Option<String>>(24)?.as_deref(), "shift")?,
     })
 }
 
@@ -7431,8 +7468,8 @@ fn save_employee_on(conn: &Connection, employee: &Employee) -> StoreResult<()> {
          (id, employee_no, full_name, preferred_name, email, phone, job_title, org_unit,
           manager_id, status, hire_date, end_date, birth_date, ptkp_status, dependents,
           jkk_risk_class, npwp, bank_name, bank_account, bpjs_kesehatan_no,
-          bpjs_ketenagakerjaan_no, created_at, updated_at, version)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)
+          bpjs_ketenagakerjaan_no, created_at, updated_at, version, shift_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)
          ON CONFLICT(id) DO UPDATE SET
             employee_no=excluded.employee_no, full_name=excluded.full_name,
             preferred_name=excluded.preferred_name, email=excluded.email, phone=excluded.phone,
@@ -7443,6 +7480,7 @@ fn save_employee_on(conn: &Connection, employee: &Employee) -> StoreResult<()> {
             npwp=excluded.npwp, bank_name=excluded.bank_name, bank_account=excluded.bank_account,
             bpjs_kesehatan_no=excluded.bpjs_kesehatan_no,
             bpjs_ketenagakerjaan_no=excluded.bpjs_ketenagakerjaan_no,
+            shift_id=excluded.shift_id,
             updated_at=excluded.updated_at, version=excluded.version
          WHERE employees.version + 1 = excluded.version",
         params![
@@ -7470,6 +7508,7 @@ fn save_employee_on(conn: &Connection, employee: &Employee) -> StoreResult<()> {
             employee.created_at.millis(),
             employee.updated_at.millis(),
             employee.version,
+            employee.shift_id.map(|id| id.to_string()),
         ],
     )?;
     if changed == 0 {
@@ -8138,7 +8177,7 @@ mod tests {
     #[test]
     fn schema_migrates_and_reports_version() {
         let store = store();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.query_count("employees").unwrap(), 0);
     }
@@ -8178,7 +8217,7 @@ mod tests {
     fn v15_upgrade_creates_review_and_archive_tables() {
         let mut store = store_at_version(15);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         let table_count: i64 = store
             .conn
             .query_row(
@@ -8307,7 +8346,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         let public_holidays: i64 = store
             .conn
             .query_row(
@@ -8369,7 +8408,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 9);
+        assert_eq!(store.verify_audit().unwrap().entries, 10);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -8437,7 +8476,7 @@ mod tests {
         let mut store = store_at_version(14);
         assert_eq!(store.schema_version().unwrap(), 14);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         let columns = |table: &str| {
             store
                 .conn
@@ -8479,9 +8518,9 @@ mod tests {
     #[test]
     fn v14_is_idempotent_on_a_fresh_database() {
         let mut store = store();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         let repairs = store
             .audit_entries()
             .unwrap()
@@ -8557,13 +8596,13 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
         assert_eq!(store.schema_version().unwrap(), 1);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         let evolved: Vec<String> = store
             .conn
             .prepare("PRAGMA table_info(import_runs)")

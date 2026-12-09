@@ -49,6 +49,16 @@ interface PublicHoliday {
   name: string;
 }
 
+const WEEKDAY_OPTIONS = [
+  { bit: 0, key: "people_weekday_mon" },
+  { bit: 1, key: "people_weekday_tue" },
+  { bit: 2, key: "people_weekday_wed" },
+  { bit: 3, key: "people_weekday_thu" },
+  { bit: 4, key: "people_weekday_fri" },
+  { bit: 5, key: "people_weekday_sat" },
+  { bit: 6, key: "people_weekday_sun" },
+] as const;
+
 export function Settings({ session }: { session: SessionView }) {
   const t = useT();
   const toast = useToast();
@@ -83,6 +93,11 @@ export function Settings({ session }: { session: SessionView }) {
   const [idleError, setIdleError] = useState<string | null>(null);
   const [idlePassword, setIdlePassword] = useState("");
   const [idleBusy, setIdleBusy] = useState(false);
+  const [workweekMask, setWorkweekMask] = useState<number | null>(null);
+  const [workweekPassword, setWorkweekPassword] = useState("");
+  const [workweekBusy, setWorkweekBusy] = useState(false);
+  const [workweekError, setWorkweekError] = useState<string | null>(null);
+  const [workweekSaved, setWorkweekSaved] = useState(false);
   const [disableFor, setDisableFor] = useState<OperatorView | null>(null);
 
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
@@ -108,6 +123,10 @@ export function Settings({ session }: { session: SessionView }) {
     queryKey: ["idle-lock"],
     queryFn: () => command<number | null>("setting_get", { key: "security.idle_lock_minutes" }),
   });
+  const workweek = useQuery({
+    queryKey: ["workweek-mask"],
+    queryFn: () => command<number>("workweek_mask"),
+  });
   const required = new Set(["bpjs_kesehatan", "bpjs_ketenagakerjaan_jht", "bpjs_ketenagakerjaan_jp", "bpjs_jkk", "bpjs_jkm", "pph21_ter", "pph21_ptkp"]);
   const verifiedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind)).length;
   const reviewedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind) && tableReviews.data?.find((item) => item.subject_id === table.id)?.reviewed).length;
@@ -120,6 +139,45 @@ export function Settings({ session }: { session: SessionView }) {
   useEffect(() => {
     if (typeof idle.data === "number") setIdleMinutes(idle.data);
   }, [idle.data]);
+
+  useEffect(() => {
+    if (typeof workweek.data === "number") setWorkweekMask(workweek.data);
+  }, [workweek.data]);
+
+  async function saveWorkweek(event: React.FormEvent) {
+    event.preventDefault();
+    if (workweekMask == null) return;
+    setWorkweekBusy(true);
+    setWorkweekError(null);
+    setWorkweekSaved(false);
+    try {
+      await command("set_workweek_mask", { mask: workweekMask, password: workweekPassword });
+      setWorkweekPassword("");
+      setWorkweekSaved(true);
+      await queryClient.invalidateQueries({ queryKey: ["workweek-mask"] });
+      toast.ok(t("ui_saved"));
+    } catch (caught) {
+      setWorkweekError(message(caught));
+    } finally {
+      setWorkweekBusy(false);
+    }
+  }
+
+  // Desktop paths are single-use dialog approvals: an export click must
+  // consume a freshly picked path, never a stale field value (which the
+  // shell rightly refuses on the second click). Returns null on cancel.
+  async function pickFreshPath(
+    current: string,
+    extension: string,
+    filterName: string,
+  ): Promise<string | null> {
+    if (!isDesktop) return current;
+    return command<string | null>("pick_save_file", {
+      default_name: current,
+      filter_name: filterName,
+      extension,
+    });
+  }
 
   async function browseForPath(
     current: string,
@@ -411,8 +469,11 @@ export function Settings({ session }: { session: SessionView }) {
                     setBusy(true);
                     setDiagnosticResult(null);
                     try {
-                      const size = await command<number>("export_diagnostics", { path: diagnosticPath });
-                      setDiagnosticResult(t("settings_diagnostics_wrote", { size: (size / 1024).toFixed(1), path: diagnosticPath }));
+                      const picked = await pickFreshPath(diagnosticPath, "json", "JSON");
+                      if (!picked) return;
+                      setDiagnosticPath(picked);
+                      const size = await command<number>("export_diagnostics", { path: picked });
+                      setDiagnosticResult(t("settings_diagnostics_wrote", { size: (size / 1024).toFixed(1), path: picked }));
                     } catch (caught) {
                       setDiagnosticResult(message(caught));
                     } finally {
@@ -447,8 +508,11 @@ export function Settings({ session }: { session: SessionView }) {
                     setBusy(true);
                     setExportResult(null);
                     try {
-                      const size = await command<number>("export_audit", { path: exportPath, limit: null });
-                      setExportResult(t("settings_audit_export_wrote", { size: (size / 1024).toFixed(1), path: exportPath }));
+                      const picked = await pickFreshPath(exportPath, "json", "JSON");
+                      if (!picked) return;
+                      setExportPath(picked);
+                      const size = await command<number>("export_audit", { path: picked, limit: null });
+                      setExportResult(t("settings_audit_export_wrote", { size: (size / 1024).toFixed(1), path: picked }));
                     } catch (caught) {
                       setExportResult(
                         typeof caught === "object" && caught && "message" in caught
@@ -665,6 +729,38 @@ export function Settings({ session }: { session: SessionView }) {
             {idleError ? <ErrorBox>{idleError}</ErrorBox> : null}
             <div className="small faint" style={{ marginTop: 6 }}>
               {t("settings_auto_lock_note")}
+            </div>
+            <div style={{ marginTop: 16 }}>
+              <div style={{ fontWeight: 620 }}>{t("settings_workweek")}</div>
+              <div className="small muted" style={{ marginTop: 4 }}>
+                {t("settings_workweek_hint")}
+              </div>
+              <form onSubmit={saveWorkweek} className="row" style={{ marginTop: 8, gap: 8, alignItems: "end", flexWrap: "wrap" }}>
+                <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+                  {WEEKDAY_OPTIONS.map((day) => (
+                    <label className="row small" style={{ gap: 5 }} key={day.key}>
+                      <input
+                        type="checkbox"
+                        checked={workweekMask != null && (workweekMask & (1 << day.bit)) !== 0}
+                        disabled={workweekBusy || workweekMask == null}
+                        onChange={() => {
+                          setWorkweekMask((current) => (current == null ? current : current ^ (1 << day.bit)));
+                          setWorkweekSaved(false);
+                        }}
+                      />
+                      {t(day.key)}
+                    </label>
+                  ))}
+                </div>
+                <Field label={t("offboarding_confirm_password")}>
+                  <PasswordField value={workweekPassword} onChange={setWorkweekPassword} autoComplete="current-password" />
+                </Field>
+                <button className="btn sm" type="submit" disabled={workweekBusy || !workweekPassword || workweekMask == null || workweekMask === 0}>
+                  <Lock size={13} /> {t("common_save")}
+                </button>
+              </form>
+              {workweekError ? <ErrorBox>{workweekError}</ErrorBox> : null}
+              {workweekSaved ? <div className="small muted" style={{ marginTop: 6 }}>{t("ui_saved")}</div> : null}
             </div>
             <StaySignedIn />
           </section>

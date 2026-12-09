@@ -514,11 +514,12 @@ impl FeedbackReport {
             .collect();
         growth_areas.sort();
         growth_areas.truncate(3);
+        let job_title = job_title.into();
         let summary = format!(
             "Thank you for interviewing for the {job} role. Our review recognised {strong} while \
              noting {growth} as areas to develop. We encourage you to apply again as you grow in \
              those areas.",
-            job = job_title.into(),
+            job = job_title,
             strong = if strengths.is_empty() {
                 "your experience".to_owned()
             } else {
@@ -534,7 +535,7 @@ impl FeedbackReport {
             id: FeedbackId::new(),
             application_id,
             candidate_name: candidate_name.into(),
-            job_title: String::new(),
+            job_title,
             summary,
             strengths,
             growth_areas,

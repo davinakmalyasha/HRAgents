@@ -410,7 +410,15 @@ impl AppService {
     ) -> AppResult<hragents_core::attendance::AttendanceSummary> {
         self.require_session_pub()?;
         let shifts = self.store().list_shifts()?;
-        let shift = match shift_id {
+        // Explicit override wins; otherwise the employee's assigned
+        // shift; otherwise the company default (first defined).
+        let requested = shift_id.or_else(|| {
+            self.store()
+                .employee(employee_id)
+                .ok()
+                .and_then(|employee| employee.shift_id)
+        });
+        let shift = match requested {
             Some(id) => shifts
                 .into_iter()
                 .find(|shift| shift.id == id)

@@ -29,9 +29,11 @@ import type {
   LeaveView,
   OnboardingPlan,
   Page,
+  Shift,
 } from "../types";
 import { Avatar, ConfirmDialog, ErrorBox, Field, Modal, QueryState, ReasonDialog, StatusPill, errorMessage, useToast } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
+import { EmployeePicker } from "../components/EmployeePicker";
 import { useT } from "../i18n";
 import { useStatusLabel } from "../status";
 import { GrowthTab, OffboardingTab } from "./PeopleGrowth";
@@ -428,7 +430,8 @@ function Overview({ employee }: { employee: Employee }) {
     }
   }
 
-  async function closeLoan(loan: EmployeeLoan, reason: string) {
+  async function closeLoan(loan: EmployeeLoan, reason: string, password: string) {
+    await command("reauth", { password });
     await command("close_loan", { loan_id: loan.id, reason });
     await queryClient.invalidateQueries({ queryKey: ["loans", employee.id] });
   }
@@ -629,9 +632,10 @@ function Overview({ employee }: { employee: Employee }) {
           body={t("people_close_loan_body", { name: employee.full_name, outstanding: formatIdr(closeLoanFor.outstanding) })}
           confirmLabel={t("people_close_loan")}
           danger
+          requirePassword
           onClose={() => setCloseLoanFor(null)}
-          onSubmit={async (reason) => {
-            await closeLoan(closeLoanFor, reason);
+          onSubmit={async (reason, password) => {
+            await closeLoan(closeLoanFor, reason, password);
           }}
         />
       ) : null}
@@ -667,6 +671,7 @@ function OnboardingTab({
 }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
+  const [skipFor, setSkipFor] = useState<{ key: string; title: string } | null>(null);
 
   async function start() {
     setBusy(true);
@@ -689,6 +694,19 @@ function OnboardingTab({
       await onChange();
     } catch (caught) {
       onError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function skip(stepKey: string, reason: string) {
+    setBusy(true);
+    onError(null);
+    try {
+      await command("skip_onboarding_step", { employee_id: employee.id, step_key: stepKey, reason });
+      await onChange();
+    } catch (caught) {
+      onError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -743,8 +761,24 @@ function OnboardingTab({
             </div>
           </div>
           <StatusPill tone={step.status === "done" ? "ok" : step.status === "skipped" ? "warn" : "neutral"} label={step.status} />
+          {step.status !== "done" && step.status !== "skipped" && plan.status !== "completed" ? (
+            <button className="btn sm" onClick={() => setSkipFor({ key: step.key, title: step.title })} disabled={busy}>
+              {t("skip_step")}
+            </button>
+          ) : null}
         </div>
       ))}
+      {skipFor ? (
+        <ReasonDialog
+          title={t("skip_step_title", { title: skipFor.title })}
+          body={t("skip_step_body")}
+          confirmLabel={t("skip_step")}
+          onClose={() => setSkipFor(null)}
+          onSubmit={async (reason) => {
+            await skip(skipFor.key, reason);
+          }}
+        />
+      ) : null}
       {plan.status === "completed" ? (
         <div className="notice" style={{ marginTop: 12 }}>
           <Check size={15} />
@@ -1262,6 +1296,29 @@ function EditEmployeeDialog({
   onSaved: () => Promise<void>;
 }) {
   const t = useT();
+  const [manager, setManager] = useState<Employee | null>(null);
+  useEffect(() => {
+    if (!employee.manager_id) {
+      setManager(null);
+      return;
+    }
+    let cancelled = false;
+    void command<Employee>("employee", { employee_id: employee.manager_id })
+      .then((found) => {
+        if (!cancelled) setManager(found);
+      })
+      .catch(() => {
+        if (!cancelled) setManager(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [employee.manager_id]);
+  const [shiftId, setShiftId] = useState(employee.shift_id ?? "");
+  const shifts = useQuery({
+    queryKey: ["shifts"],
+    queryFn: () => command<Shift[]>("list_shifts"),
+  });
   const [fullName, setFullName] = useState(employee.full_name);
   const [employeeNo, setEmployeeNo] = useState(employee.employee_no);
   const [title, setTitle] = useState(employee.job_title);
@@ -1299,7 +1356,8 @@ function EditEmployeeDialog({
           phone: phone || null,
           job_title: title,
           org_unit: unit,
-          manager_id: employee.manager_id,
+          manager_id: manager?.id ?? null,
+          shift_id: shiftId || null,
           status,
           hire_date: hireDate,
           end_date: endDate || null,
@@ -1342,6 +1400,17 @@ function EditEmployeeDialog({
         <Field label={t("people_full_name")}><input value={fullName} onChange={(event) => setFullName(event.target.value)} required /></Field>
         <Field label={t("people_job_title")}><input value={title} onChange={(event) => setTitle(event.target.value)} required /></Field>
         <Field label={t("common_department")}><input value={unit} onChange={(event) => setUnit(event.target.value)} required /></Field>
+        <Field label={t("people_manager")} hint={t("people_manager_hint")}>
+          <EmployeePicker value={manager} onChange={setManager} />
+        </Field>
+        <Field label={t("people_shift")}>
+          <select value={shiftId} onChange={(event) => setShiftId(event.target.value)}>
+            <option value="">{t("people_shift_default")}</option>
+            {(shifts.data ?? []).map((shift) => (
+              <option key={shift.id} value={shift.id}>{shift.name}</option>
+            ))}
+          </select>
+        </Field>
         <Field label={t("people_email")}><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></Field>
         <Field label={t("people_phone")}><input value={phone} onChange={(event) => setPhone(event.target.value)} /></Field>
         <Field label={t("people_status")} hint={employee.status === "exited" ? t("people_status_exited_note") : undefined}>

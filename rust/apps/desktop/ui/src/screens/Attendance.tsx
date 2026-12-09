@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Clock, Download, Pencil, Trash2 } from "lucide-react";
 import { businessToday, command, csvCell, downloadText } from "../api";
 import type { AttendanceCsvOutcome, AttendanceFinding, AttendanceSummary, Checkin, Employee, Shift } from "../types";
-import { ConfirmDialog, ErrorBox, Modal, QueryState, useToast } from "../components/ui";
+import { ErrorBox, Field, Modal, PasswordField, QueryState, useToast } from "../components/ui";
 import { EmployeePicker } from "../components/EmployeePicker";
 import { formatMonthYear } from "../api";
 import { useT } from "../i18n";
@@ -46,6 +46,7 @@ export function Attendance() {
   const [error, setError] = useState<string | null>(null);
   const [editFor, setEditFor] = useState<Checkin | null>(null);
   const [deleteFor, setDeleteFor] = useState<Checkin | null>(null);
+  const [deletePassword, setDeletePassword] = useState("");
   const [csvText, setCsvText] = useState<string | null>(null);
   const [csvResult, setCsvResult] = useState<AttendanceCsvOutcome | null>(null);
   const [csvBusy, setCsvBusy] = useState(false);
@@ -454,26 +455,46 @@ export function Attendance() {
         />
       ) : null}
       {deleteFor ? (
-        <ConfirmDialog
+        <Modal
           title={t("attendance_delete_title")}
-          body={t("attendance_delete_body", { date: deleteFor.date, name: employee?.full_name ?? "" })}
-          confirmLabel={t("common_delete")}
-          danger
-          busy={busy}
-          onClose={() => setDeleteFor(null)}
-          onConfirm={() => {
-            const target = deleteFor;
-            setDeleteFor(null);
-            setBusy(true);
-            void command("delete_checkin", { checkin_id: target.id })
-              .then(async () => {
-                toast.ok(t("ui_deleted"));
-                await refresh();
-              })
-              .catch((caught) => setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught)))
-              .finally(() => setBusy(false));
-          }}
-        />
+          subtitle={t("attendance_delete_body", { date: deleteFor.date, name: employee?.full_name ?? "" })}
+          onClose={() => { setDeleteFor(null); setDeletePassword(""); }}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={() => { setDeleteFor(null); setDeletePassword(""); }}>{t("cancel")}</button>
+              <button className="btn primary" form="delete-checkin-form" type="submit" disabled={busy || !deletePassword}>
+                {t("common_delete")}
+              </button>
+            </>
+          }
+        >
+          <form
+            id="delete-checkin-form"
+            className="grid"
+            style={{ gap: 12 }}
+            onSubmit={(event) => {
+              event.preventDefault();
+              const target = deleteFor;
+              setDeleteFor(null);
+              setBusy(true);
+              void command("reauth", { password: deletePassword })
+                .then(() => {
+                  setDeletePassword("");
+                  return command("delete_checkin", { checkin_id: target.id });
+                })
+                .then(async () => {
+                  toast.ok(t("ui_deleted"));
+                  await refresh();
+                })
+                .catch((caught) => setError(typeof caught === "object" && caught && "message" in caught ? String((caught as { message: unknown }).message) : String(caught)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            <Field label={t("offboarding_confirm_password")}>
+              <PasswordField value={deletePassword} onChange={setDeletePassword} autoComplete="current-password" autoFocus />
+            </Field>
+          </form>
+        </Modal>
       ) : null}
     </>
   );

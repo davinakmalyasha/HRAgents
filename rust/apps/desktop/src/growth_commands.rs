@@ -165,6 +165,19 @@ pub fn complete_offboarding_step(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn skip_offboarding_step(
+    state: State<'_, AppState>,
+    employee_id: String,
+    step_key: String,
+    reason: String,
+) -> CmdResult<OffboardingPlan> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    with_service(&state, |service| {
+        service.skip_offboarding_step(employee_id, &step_key, &reason)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn record_offboarding_final_pay(
     state: State<'_, AppState>,
     employee_id: String,

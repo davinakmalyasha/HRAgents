@@ -558,3 +558,270 @@ fn onboarding_refuses_a_colliding_employee_number() {
         "E_EMPLOYEE_NO_COLLISION"
     );
 }
+
+#[test]
+fn duplicate_employee_number_has_a_named_error() {
+    let mut service = service();
+    service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    let err = service
+        .create_employee(employee_input("E-001", "Second Person"))
+        .unwrap_err();
+    assert_eq!(err.code(), "E_EMPLOYEE_NO_EXISTS");
+}
+
+fn backdate_approval(service: &mut AppService, approval_id: &str) {
+    let mut approvals = service.list_approvals(false).unwrap();
+    let approval = approvals
+        .iter_mut()
+        .find(|item| item.id == approval_id)
+        .unwrap();
+    approval.due_on = Some(BusinessDate::today().add_days(-1));
+    service.store_mut().save_approval(approval).unwrap();
+}
+
+#[test]
+fn expired_approval_cannot_be_decided_and_sweep_expires_it() {
+    let mut service = service();
+    let employee = service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    let leave_type = service.create_leave_type("Annual", 12).unwrap();
+    service
+        .set_leave_entitlement(employee.id, leave_type.id, 2026, 12)
+        .unwrap();
+    let recorded = service
+        .record_leave(RecordLeaveInput {
+            employee_id: employee.id,
+            leave_type_id: leave_type.id,
+            start_date: date("2026-03-02"),
+            end_date: date("2026-03-03"),
+            days_x2: 4,
+            reason: "Family appointment".into(),
+            half_day_start: false,
+            half_day_end: false,
+        })
+        .unwrap();
+    let approval = service
+        .list_approvals(true)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.subject_id == recorded.request.id.to_string())
+        .unwrap();
+    backdate_approval(&mut service, &approval.id);
+
+    service.reauth(PW).unwrap();
+    let err = service
+        .decide_approval(&approval.id, true, "late approval")
+        .unwrap_err();
+    assert_eq!(err.code(), "E_APPROVAL_EXPIRED");
+    let after = service
+        .list_approvals(false)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == approval.id)
+        .unwrap();
+    assert_eq!(format!("{:?}", after.status), "Expired");
+
+    // The sweep expires a second stale item in bulk.
+    let second = service
+        .record_leave(RecordLeaveInput {
+            employee_id: employee.id,
+            leave_type_id: leave_type.id,
+            start_date: date("2026-03-09"),
+            end_date: date("2026-03-10"),
+            days_x2: 4,
+            reason: "Second appointment".into(),
+            half_day_start: false,
+            half_day_end: false,
+        })
+        .unwrap();
+    let second_approval = service
+        .list_approvals(true)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.subject_id == second.request.id.to_string())
+        .unwrap();
+    backdate_approval(&mut service, &second_approval.id);
+    let swept = service
+        .sweep_expired_approvals(BusinessDate::today())
+        .unwrap();
+    assert_eq!(swept, 1);
+}
+
+#[test]
+fn supersede_closes_the_signoff_approval() {
+    let mut service = service();
+    let employee = service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    seed_compensation(&mut service, employee.id);
+    verify_all_rates(&mut service);
+    let mut input = PayrollInput::new(
+        employee.id,
+        employee.full_name.clone(),
+        hragents_core::money::Money::from_rupiah(12_000_000).unwrap(),
+    );
+    input.fixed_allowances = hragents_core::money::Money::ZERO;
+    input.working_days = 22;
+    input.service_months = 12;
+    let view = service
+        .compute_payroll(PayrollKind::Monthly, date("2026-03-01"), vec![input])
+        .unwrap();
+    let open_before = service
+        .list_approvals(true)
+        .unwrap()
+        .into_iter()
+        .any(|item| {
+            item.subject_id == view.run.id.to_string() && format!("{:?}", item.status) == "Open"
+        });
+    assert!(open_before, "compute should open a sign-off approval");
+
+    service.reauth(PW).unwrap();
+    service
+        .supersede_payroll(view.run.id, "correcting the period inputs")
+        .unwrap();
+    let still_open = service
+        .list_approvals(true)
+        .unwrap()
+        .into_iter()
+        .any(|item| {
+            item.subject_id == view.run.id.to_string() && format!("{:?}", item.status) == "Open"
+        });
+    assert!(!still_open, "superseded run must not remain decidable");
+}
+
+#[test]
+fn skip_onboarding_and_offboarding_steps_require_reason_and_open_step() {
+    let mut service = service();
+    let employee = service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    let plan = service.start_onboarding(employee.id, None).unwrap();
+    let first_key = plan.steps[0].key.clone();
+    let skipped = service
+        .skip_onboarding_step(employee.id, &first_key, "no equipment issued")
+        .unwrap();
+    assert_eq!(
+        skipped
+            .steps
+            .iter()
+            .find(|s| s.key == first_key)
+            .unwrap()
+            .status,
+        hragents_core::people::StepStatus::Skipped
+    );
+
+    // Complete the next step, then prove it cannot be skipped retroactively.
+    let second_key = plan.steps[1].key.clone();
+    service
+        .complete_onboarding_step(employee.id, &second_key)
+        .unwrap();
+    let err = service
+        .skip_onboarding_step(employee.id, &second_key, "changed my mind")
+        .unwrap_err();
+    assert_eq!(err.code(), "E_STEP_DONE");
+    // Short reasons are refused by the core gate.
+    let third_key = plan.steps[2].key.clone();
+    let err = service
+        .skip_onboarding_step(employee.id, &third_key, "no")
+        .unwrap_err();
+    assert_eq!(err.code(), "E_SKIP_REASON");
+
+    let offboarding = service
+        .start_offboarding(employee.id, date("2026-12-31"))
+        .unwrap();
+    let off_key = offboarding.steps[0].key.clone();
+    let skipped_off = service
+        .skip_offboarding_step(employee.id, &off_key, "no company laptop")
+        .unwrap();
+    assert_eq!(
+        skipped_off
+            .steps
+            .iter()
+            .find(|s| s.key == off_key)
+            .unwrap()
+            .status,
+        hragents_core::offboarding::OffboardingStepStatus::Skipped
+    );
+}
+
+#[test]
+fn employee_shift_assignment_validates_and_persists() {
+    let mut service = service();
+    let employee = service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    let shift = service
+        .create_shift("Day", 8 * 60, 17 * 60, 10, 31)
+        .unwrap();
+
+    let mut input = update_input(&employee);
+    input.shift_id = Some(shift.id.to_string());
+    let updated = service.update_employee(employee.id, input).unwrap();
+    assert_eq!(updated.shift_id, Some(shift.id));
+
+    let mut bogus = update_input(&updated);
+    bogus.shift_id = Some(hragents_core::ids::ShiftId::new().to_string());
+    let err = service.update_employee(employee.id, bogus).unwrap_err();
+    assert_eq!(err.code(), "E_SHIFT_NOT_FOUND");
+}
+
+fn update_input(employee: &hragents_core::people::Employee) -> hragents_ipc::UpdateEmployeeInput {
+    hragents_ipc::UpdateEmployeeInput {
+        version: employee.version,
+        employee_no: employee.employee_no.clone(),
+        full_name: employee.full_name.clone(),
+        preferred_name: employee.preferred_name.clone(),
+        email: employee.email.clone(),
+        phone: employee.phone.clone(),
+        job_title: employee.job_title.clone(),
+        org_unit: employee.org_unit.clone(),
+        manager_id: employee.manager_id.map(|id| id.to_string()),
+        shift_id: employee.shift_id.map(|id| id.to_string()),
+        status: employee.status.as_str().into(),
+        hire_date: employee.hire_date,
+        end_date: employee.end_date,
+        birth_date: employee.birth_date,
+        ptkp_status: employee.ptkp_status.clone(),
+        dependents: employee.dependents,
+        jkk_risk_class: employee.jkk_risk_class,
+        npwp: employee.npwp.clone(),
+        bank_name: employee.bank_name.clone(),
+        bank_account: employee.bank_account.clone(),
+        bpjs_kesehatan_no: employee.bpjs_kesehatan_no.clone(),
+        bpjs_ketenagakerjaan_no: employee.bpjs_ketenagakerjaan_no.clone(),
+    }
+}
+
+#[test]
+fn exited_employee_cannot_receive_goals_or_review_assignments() {
+    let mut service = service();
+    let employee = service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    let mut exited = service.employee(employee.id).unwrap();
+    exited
+        .exit(date("2026-01-31"), hragents_core::time::UtcInstant::now())
+        .unwrap();
+    service.store_mut().save_employee(&exited).unwrap();
+
+    assert_eq!(
+        service
+            .create_goal(employee.id, "New goal")
+            .unwrap_err()
+            .code(),
+        "E_EMPLOYEE_EXITED"
+    );
+    let cycle = service
+        .create_review_cycle("2026 review", date("2026-01-01"), date("2026-12-31"))
+        .unwrap();
+    assert_eq!(
+        service
+            .create_review_assignment(cycle.id, employee.id, "Manager", None)
+            .unwrap_err()
+            .code(),
+        "E_EMPLOYEE_EXITED"
+    );
+}
