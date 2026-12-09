@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, FileCheck2, KeyRound, Plus, RefreshCw, ShieldCheck } from "lucide-react";
-import { command } from "../api";
+import { businessMonthStart, command } from "../api";
 import type { RateEntry, RateTable, StatutoryReviewStatus } from "../types";
 import { ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField } from "./ui";
 import { RecordReviewModal, StatutoryPacketDialog } from "./StatutoryReview";
@@ -132,7 +132,7 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
     setDraft({
       id: crypto.randomUUID(),
       kind,
-      effective_from: "2026-01-01",
+      effective_from: businessMonthStart(),
       effective_to: "",
       entries: shape(kind),
     });

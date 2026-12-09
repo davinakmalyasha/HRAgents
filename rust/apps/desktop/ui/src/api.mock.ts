@@ -51,6 +51,8 @@ import type {
   PayrollRun,
   Rubric,
   SearchHit,
+  AskTurn,
+  PersistedAskProposal,
   SessionView,
   TodayView,
   EmployeeLoan,
@@ -94,6 +96,8 @@ interface MockState {
   payroll: PayrollRun[];
   ratesSeeded: boolean;
   thrPolicyReviewed: boolean;
+  askTurns: AskTurn[];
+  askProposals: PersistedAskProposal[];
   provider: ProviderConfigView | null;
   providerCheck: ProviderCheckView | null;
   reviewCycles: ReviewCycle[];
@@ -417,6 +421,8 @@ const state: MockState = {
   payroll: [],
   ratesSeeded: false,
   thrPolicyReviewed: false,
+  askTurns: [],
+  askProposals: [],
   provider: null,
   providerCheck: null,
   reviewCycles: [
@@ -876,7 +882,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         version: "0.1.0-preview",
         company: state.company,
         setup_required: state.setupRequired,
-        role: "hr_operator",
+        role: state.session ? "hr_operator" : null,
         recovery_required: state.recoveryRequired,
         restore_interrupted: null,
       } satisfies AppInfo as T;
@@ -3100,8 +3106,52 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       const q = String(args.question ?? "").toLowerCase();
       const has = (...words: string[]) => words.some((w) => q.includes(w));
       const ayu = state.employees[0];
+      type MockProposal = {
+        kind: string;
+        title: string;
+        summary: string;
+        payload: Record<string, unknown>;
+        missing: string[];
+        requires_reauth?: boolean;
+        proposal_id?: string | null;
+      };
+      const finish = (result: { type: "proposal"; proposal: MockProposal } | { type: "reply"; body: string; citations: unknown[] }): T => {
+        if (result.type === "proposal") {
+          const record: PersistedAskProposal = {
+            id: `AP-mock-${state.askProposals.length + 1}`,
+            status: "pending",
+            resolution: null,
+            kind: result.proposal.kind,
+            title: result.proposal.title,
+            summary: result.proposal.summary,
+            payload: result.proposal.payload,
+            missing: result.proposal.missing,
+            requires_reauth: Boolean(result.proposal.requires_reauth),
+          };
+          state.askProposals.push(record);
+          result.proposal.proposal_id = record.id;
+          state.askTurns.push({
+            question: String(args.question ?? ""),
+            answer: `${record.title} — ${record.summary}`,
+            citations: [],
+            asked_at: now(),
+            answered_at: now(),
+            proposal: record,
+          });
+        } else {
+          state.askTurns.push({
+            question: String(args.question ?? ""),
+            answer: result.body,
+            citations: [],
+            asked_at: now(),
+            answered_at: now(),
+            proposal: null,
+          });
+        }
+        return result as T;
+      };
       if (has("leave", "cuti") && has("record", "catat", "request", "minta", "apply", "ajuan", "days", "hari")) {
-        return {
+        return finish({
           type: "proposal",
           proposal: {
             kind: "record_leave",
@@ -3121,10 +3171,10 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
             },
             missing: [],
           },
-        } as T;
+        });
       }
       if (has("check", "hadir", "masuk", "checkin", "check-in")) {
-        return {
+        return finish({
           type: "proposal",
           proposal: {
             kind: "record_checkin",
@@ -3140,10 +3190,10 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
             },
             missing: [],
           },
-        } as T;
+        });
       }
       if (has("job", "loker", "role", "lowongan", "position", "open")) {
-        return {
+        return finish({
           type: "proposal",
           proposal: {
             kind: "create_job",
@@ -3152,12 +3202,12 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
             payload: { title: "Backend Engineer", org_unit: "Product" },
             missing: [],
           },
-        } as T;
+        });
       }
       if (has("advance", "move", "stage", "tahap", "interview")) {
         const app = state.applications[0];
         const candidate = state.candidates.find((c) => c.id === app.candidate_id);
-        return {
+        return finish({
           type: "proposal",
           proposal: {
             kind: "advance_application",
@@ -3171,39 +3221,62 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
             },
             missing: [],
           },
-        } as T;
+        });
       }
-      return {
+      return finish({
         type: "reply",
         body: `Preview agent reply: ${String(args.question ?? "").slice(0, 140)}`,
         citations: [],
-      } as T;
+      });
     }
     case "agent_execute_proposal": {
       requireSession();
       const kind = String(args.kind ?? "");
       const payload = (args.payload ?? {}) as Record<string, unknown>;
       const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+      let done: string;
       if (kind === "record_leave") {
-        return `Leave recorded: ${str(payload.employee_name)} · ${str(payload.start_date)} → ${str(payload.end_date)}.` as T;
+        done = `Leave recorded: ${str(payload.employee_name)} · ${str(payload.start_date)} → ${str(payload.end_date)}.`;
+      } else if (kind === "record_checkin") {
+        done = `Check-in recorded: ${str(payload.employee_name)} · ${str(payload.date)}.`;
+      } else if (kind === "create_job") {
+        done = `Job created: ${str(payload.title)} · ${str(payload.org_unit)}.`;
+      } else if (kind === "advance_application") {
+        done = `Moved: ${str(payload.candidate_name)} → ${str(payload.to_stage)}.`;
+      } else {
+        done = `Done: ${kind}`;
       }
-      if (kind === "record_checkin") {
-        return `Check-in recorded: ${str(payload.employee_name)} · ${str(payload.date)}.` as T;
+      const pending = state.askProposals.find(
+        (record) =>
+          record.status === "pending" &&
+          record.kind === kind &&
+          JSON.stringify(record.payload) === JSON.stringify(payload),
+      );
+      if (pending) {
+        pending.status = "executed";
+        pending.resolution = done;
       }
-      if (kind === "create_job") {
-        return `Job created: ${str(payload.title)} · ${str(payload.org_unit)}.` as T;
+      return done as T;
+    }
+    case "ask_proposal_cancel": {
+      requireSession();
+      const record = state.askProposals.find((item) => item.id === String(args.proposal_id));
+      if (!record || record.status !== "pending") {
+        throw { code: "E_ASK_PROPOSAL_STATE", message: "this proposal is no longer pending" };
       }
-      if (kind === "advance_application") {
-        return `Moved: ${str(payload.candidate_name)} → ${str(payload.to_stage)}.` as T;
-      }
-      return `Done: ${kind}` as T;
+      record.status = "cancelled";
+      return undefined as T;
     }
     case "ask_history":
       requireSession();
-      return [] as T;
-    case "ask_clear":
+      return [...state.askTurns] as T;
+    case "ask_clear": {
       requireSession();
-      return 0 as T;
+      const removed = state.askTurns.length;
+      state.askTurns = [];
+      state.askProposals = [];
+      return removed as T;
+    }
     case "provider_config":
       requireSession();
       return state.provider as T;

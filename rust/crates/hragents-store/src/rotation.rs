@@ -35,7 +35,12 @@ fn backup_path(data_dir: &Path) -> PathBuf {
 /// the only way back from a torn rekey, so it must survive power loss,
 /// not just process exit.
 fn sync_file(path: &Path) -> StoreResult<()> {
-    let file = fs::File::open(path)
+    // Read+write handle: sync_all on a read-only handle is E_ACCESSDENIED
+    // on Windows.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
         .map_err(|error| StoreError::Key(format!("open {} for sync: {error}", path.display())))?;
     file.sync_all()
         .map_err(|error| StoreError::Key(format!("sync {}: {error}", path.display())))?;

@@ -750,7 +750,9 @@ struct AppInfo {
     version: String,
     company: Option<String>,
     setup_required: bool,
-    role: &'static str,
+    /// Signed-in operator's role, or null before sign-in / while locked.
+    /// (Previously hardcoded "hr_operator" — a false claim pre-auth.)
+    role: Option<String>,
     recovery_required: bool,
     /// Snapshot directory of an interrupted backup restore, if one was found
     /// at startup. The UI routes to recovery/repair while this is set.
@@ -1180,7 +1182,23 @@ fn app_info(app: AppHandle, state: State<'_, AppState>) -> CmdResult<AppInfo> {
         version: app.package_info().version.to_string(),
         company: state.company(),
         setup_required: state.mode() == AppMode::Setup,
-        role: "hr_operator",
+        role: state
+            .handle()
+            .with_service_sync(|service| {
+                Ok(service
+                    .current_session()
+                    .ok()
+                    .and_then(|session| {
+                        if session.locked {
+                            None
+                        } else {
+                            Some(session.role)
+                        }
+                    })
+                    .map(|role| role.as_str().to_owned()))
+            })
+            .ok()
+            .flatten(),
         recovery_required: state.mode() == AppMode::Recovery,
         restore_interrupted: state
             .restore_interrupted
@@ -2556,6 +2574,11 @@ fn test_provider_connection(
 #[tauri::command(rename_all = "snake_case")]
 fn ask_history(state: State<'_, AppState>) -> CmdResult<Vec<hragents_ipc::agent_helpers::AskTurn>> {
     with_service(&state, |service| service.ask_history())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn ask_proposal_cancel(state: State<'_, AppState>, proposal_id: String) -> CmdResult<()> {
+    with_service(&state, |service| service.ask_proposal_cancel(&proposal_id))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -4286,6 +4309,7 @@ pub fn run() {
             provider_last_check,
             test_provider_connection,
             ask_history,
+            ask_proposal_cancel,
             ask_clear,
             agent_act,
             agent_execute_proposal,

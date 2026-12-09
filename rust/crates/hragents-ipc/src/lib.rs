@@ -28,7 +28,7 @@ use hragents_core::people::{
     Contract, ContractKind, ContractStatus, Document, DocumentOwnerType, DocumentStatus, Employee,
     OnboardingPlan, OnboardingStep,
 };
-use hragents_core::policy::{PolicyCorpus, PolicyDocument};
+use hragents_core::policy::PolicyDocument;
 use hragents_core::statutory::{
     ReviewScope, ReviewSubjectKind, StatutoryReview, StatutoryReviewStatus,
 };
@@ -591,40 +591,35 @@ pub fn search_store(store: &Store, query: &str) -> AppResult<Vec<SearchHit>> {
             parent_id: Some(owner_id),
         });
     }
-    // Jobs and policy docs make search useful beyond names.
-    let q = query.to_lowercase();
-    if q.len() >= 2 {
-        for job in store.list_jobs()? {
-            if job.title.to_lowercase().contains(&q) || job.org_unit.to_lowercase().contains(&q) {
-                hits.push(SearchHit {
-                    kind: "job".into(),
-                    id: job.id.to_string(),
-                    title: job.title.clone(),
-                    subtitle: format!("{} · {:?}", job.org_unit, job.status),
-                    parent_kind: None,
-                    parent_id: None,
-                });
-            }
+    // Jobs and policy docs make search useful beyond names. Both are
+    // bounded SQL substring searches — never whole-table loads.
+    if query.trim().chars().count() >= 2 && hits.len() < 30 {
+        for job in store.search_jobs(query, 30 - hits.len())? {
+            hits.push(SearchHit {
+                kind: "job".into(),
+                id: job.id.to_string(),
+                title: job.title.clone(),
+                subtitle: format!("{} · {:?}", job.org_unit, job.status),
+                parent_kind: None,
+                parent_id: None,
+            });
             if hits.len() >= 30 {
                 break;
             }
         }
-        if hits.len() < 30 {
-            for doc in store.list_policy_documents()? {
-                let hay = format!("{} {}", doc.title, doc.body).to_lowercase();
-                if hay.contains(&q) {
-                    hits.push(SearchHit {
-                        kind: "policy".into(),
-                        id: doc.slug.clone(),
-                        title: doc.title.clone(),
-                        subtitle: doc.body.chars().take(80).collect(),
-                        parent_kind: None,
-                        parent_id: None,
-                    });
-                }
-                if hits.len() >= 30 {
-                    break;
-                }
+    }
+    if query.trim().chars().count() >= 2 && hits.len() < 30 {
+        for doc in store.search_policy_documents(query, 30 - hits.len())? {
+            hits.push(SearchHit {
+                kind: "policy".into(),
+                id: doc.slug.clone(),
+                title: doc.title.clone(),
+                subtitle: doc.body.chars().take(80).collect(),
+                parent_kind: None,
+                parent_id: None,
+            });
+            if hits.len() >= 30 {
+                break;
             }
         }
     }
@@ -780,44 +775,6 @@ pub fn unlock_encrypted_database(data_dir: &Path, db_path: &Path) -> AppResult<S
         }
     }
     Ok(key)
-}
-
-/// True when a database exists and is encrypted. Used by the shell to show the
-/// recovery screen instead of aborting when the key file is missing or wrong.
-#[cfg(feature = "sqlcipher")]
-pub fn database_needs_recovery(db_path: &Path) -> AppResult<bool> {
-    if !db_path.exists() {
-        return Ok(false);
-    }
-    Ok(!hragents_store::keyfile::is_plaintext_sqlite(db_path)?)
-}
-
-/// Open an existing encrypted database with a recovery key, verify the
-/// operator password, rewrap the key for the current OS user, and audit the
-/// recovery. Returns a logged-in service.
-#[cfg(feature = "sqlcipher")]
-pub fn recover_encrypted_database(
-    data_dir: &Path,
-    db_path: &Path,
-    key: &str,
-    username: &str,
-    password: &str,
-) -> AppResult<AppService> {
-    if !hragents_store::keyfile::is_valid_key(key) {
-        return Err(AppError::Setup {
-            code: "E_RECOVERY_KEY",
-            message: "the recovery key must be 64 hexadecimal characters".into(),
-        });
-    }
-    // A sealed rotation journal is authoritative and must be finished before
-    // normal recovery; it may span two key generations.
-    let key =
-        hragents_store::rotation::resume(data_dir, db_path)?.unwrap_or_else(|| key.to_owned());
-    let mut service = AppService::open_encrypted(db_path, &key)?;
-    service.login(username, password)?;
-    hragents_store::keyfile::write_key(data_dir, &key)?;
-    service.record_recovery_event()?;
-    Ok(service)
 }
 
 fn encrypt_legacy_documents(dir: &Path, key: &[u8; 32]) -> AppResult<()> {
@@ -1544,31 +1501,6 @@ impl AppService {
             UtcInstant::now(),
         )?;
         Ok(key)
-    }
-
-    /// Re-protect the existing key with the current OS user's wrapper. The
-    /// database key itself does not change, so no data is re-encrypted.
-    pub fn rewrap_install_key(&mut self, password: &str) -> AppResult<()> {
-        self.reauth(password)?;
-        let key = self.database_key.clone().ok_or(AppError::Setup {
-            code: "E_NOT_ENCRYPTED",
-            message: "this database is not encrypted".into(),
-        })?;
-        let data_dir = self
-            .documents_dir
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        hragents_store::keyfile::write_key(data_dir, &key)?;
-        let operator_id = self.require_active()?.operator_id.to_string();
-        self.append_audit(
-            "security.key_rewrapped",
-            "operator",
-            &operator_id,
-            serde_json::json!({"wrapper": "os-user"}),
-            UtcInstant::now(),
-        )?;
-        Ok(())
     }
 
     /// Persist the outcome of an automatic backup so Settings can show
@@ -7778,37 +7710,83 @@ impl AppService {
         {
             std::fs::create_dir_all(parent).map_err(|error| AppError::Export(error.to_string()))?;
         }
-        let mut entries = self.store.audit_entries()?;
-        if let Some(limit) = limit {
-            // Keep the NEWEST `limit` entries (entries are id-ascending);
-            // truncating the front exported the oldest rows instead.
-            let keep = limit.clamp(1, 1_000_000);
-            if entries.len() > keep {
-                entries.drain(..entries.len() - keep);
+        let verification = self.store.verify_audit()?;
+        // Streamed export: entries are paged from the store and written
+        // incrementally, so a multi-year chain never materialises in
+        // memory (or as one giant String). `limit` keeps the NEWEST N.
+        let write_error =
+            |error: std::io::Error| AppError::Export(format!("write audit export: {error}"));
+        let mut file = std::io::BufWriter::new(
+            std::fs::File::create(path)
+                .map_err(|error| AppError::Export(format!("write audit export: {error}")))?,
+        );
+        use std::io::Write;
+        let header = format!(
+            "{{\"exported_at\": {}, \"verification\": {}, \"chain\": [",
+            serde_json::to_string(&now.to_string())
+                .map_err(|error| AppError::Export(error.to_string()))?,
+            serde_json::to_string(&verification)
+                .map_err(|error| AppError::Export(error.to_string()))?,
+        );
+        file.write_all(header.as_bytes()).map_err(write_error)?;
+        let mut written: usize = 0;
+        let mut write_entry = |file: &mut std::io::BufWriter<std::fs::File>,
+                               entry: &hragents_core::audit::AuditEntry|
+         -> Result<(), AppError> {
+            if written > 0 {
+                file.write_all(b",").map_err(write_error)?;
+            }
+            file.write_all(
+                serde_json::to_string(entry)
+                    .map_err(|error| AppError::Export(error.to_string()))?
+                    .as_bytes(),
+            )
+            .map_err(write_error)?;
+            written += 1;
+            Ok(())
+        };
+        match limit {
+            Some(limit) => {
+                let keep = limit.clamp(1, 1_000_000);
+                for entry in &self.store.audit_recent(keep)? {
+                    write_entry(&mut file, entry)?;
+                }
+            }
+            None => {
+                let mut offset = 0usize;
+                loop {
+                    let page = self.store.audit_entries_page(offset, 500)?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    offset += page.len();
+                    for entry in &page {
+                        write_entry(&mut file, entry)?;
+                    }
+                    if page.len() < 500 {
+                        break;
+                    }
+                }
             }
         }
-        let verification = self.store.verify_audit()?;
-        let document = serde_json::json!({
-            "exported_at": now.to_string(),
-            "entries": entries.len(),
-            "verification": verification,
-            "chain": entries,
-        });
-        let bytes = serde_json::to_string_pretty(&document)
-            .map_err(|error| AppError::Export(error.to_string()))?;
-        std::fs::write(path, &bytes)
-            .map_err(|error| AppError::Export(format!("write audit export: {error}")))?;
+        file.write_all(format!("], \"entries\": {written}}}").as_bytes())
+            .map_err(write_error)?;
+        file.flush().map_err(write_error)?;
+        drop(file);
         // The audit export is the most PII-dense file the app writes. Lock it
         // down like the backup archives: the diagnostics path already does.
         hragents_store::security::protect_path(path).map_err(AppError::Export)?;
-        let size = bytes.len() as u64;
+        let size = std::fs::metadata(path)
+            .map_err(|error| AppError::Export(error.to_string()))?
+            .len();
+        let entries_len = written;
         // Same pattern as `backup_set`: an export without its receipt is
         // removed, never left behind unaudited.
         if let Err(error) = self.append_audit(
             "audit.exported",
             "system",
             &path.display().to_string(),
-            serde_json::json!({"entries": entries.len(), "size_bytes": size}),
+            serde_json::json!({"entries": entries_len, "size_bytes": size}),
             now,
         ) {
             let _ = std::fs::remove_file(path);
@@ -7892,10 +7870,6 @@ impl AppService {
             return Err(error);
         }
         Ok(size)
-    }
-
-    pub fn policy_corpus(&self) -> PolicyCorpus {
-        PolicyCorpus::new(self.store.list_policy_documents().unwrap_or_default())
     }
 
     /// Seed demo/verification fixture rate tables. They are deliberately saved
@@ -13094,7 +13068,7 @@ mod tests {
             assert!(!text.contains(secret), "bundle leaks {secret:?}");
         }
         assert_eq!(bundle["tables"]["employees"], serde_json::Value::from(1));
-        assert_eq!(bundle["schema_version"], serde_json::Value::from(21));
+        assert_eq!(bundle["schema_version"], serde_json::Value::from(22));
         assert_eq!(bundle["integrity"], serde_json::Value::from("ok"));
         assert!(bundle["audit"]["entries"].as_u64().unwrap() >= 2);
     }
@@ -13396,68 +13370,6 @@ mod tests {
 
     #[cfg(feature = "sqlcipher")]
     #[test]
-    fn recovery_key_reopens_rewraps_and_audits() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("hragents.db");
-        {
-            let mut plain = AppService::open(&db).unwrap();
-            plain
-                .setup_first_run(SetupInput {
-                    company_name: "Nusantara Labs".into(),
-                    operator_name: "Rina".into(),
-                    username: "rina".into(),
-                    password: "correct horse battery staple".into(),
-                })
-                .unwrap();
-        }
-        assert!(
-            !database_needs_recovery(&db).unwrap(),
-            "plaintext is not a recovery case"
-        );
-        let key = unlock_encrypted_database(dir.path(), &db).unwrap();
-        assert!(database_needs_recovery(&db).unwrap());
-        let key_file = dir.path().join("hragents.key");
-        std::fs::remove_file(&key_file).unwrap();
-        assert!(!key_file.exists());
-
-        let recovered = recover_encrypted_database(
-            dir.path(),
-            &db,
-            &key,
-            "rina",
-            "correct horse battery staple",
-        )
-        .unwrap();
-        assert_eq!(recovered.current_session().unwrap().display_name, "Rina");
-        assert_eq!(hragents_store::keyfile::read_key(&key_file).unwrap(), key);
-        assert!(
-            recovered
-                .audit_recent(50)
-                .unwrap()
-                .iter()
-                .any(|entry| entry.action == "security.recovered")
-        );
-
-        std::fs::remove_file(&key_file).unwrap();
-        assert!(
-            recover_encrypted_database(
-                dir.path(),
-                &db,
-                &"0".repeat(64),
-                "rina",
-                "correct horse battery staple",
-            )
-            .is_err()
-        );
-        assert!(!key_file.exists(), "a wrong key must not be persisted");
-        assert!(
-            recover_encrypted_database(dir.path(), &db, "short", "rina", "x").is_err(),
-            "a malformed recovery key must be rejected"
-        );
-    }
-
-    #[cfg(feature = "sqlcipher")]
-    #[test]
     fn encrypted_app_database_migrates_and_reopens() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("hragents.db");
@@ -13500,7 +13412,7 @@ mod tests {
             service.company_name().unwrap().as_deref(),
             Some("Nusantara Labs")
         );
-        assert_eq!(service.store().schema_version().unwrap(), 21);
+        assert_eq!(service.store().schema_version().unwrap(), 22);
         assert!(AppService::open_encrypted(&db, "wrong key").is_err());
 
         assert!(service.recovery_key("wrong password").is_err());
@@ -13514,21 +13426,6 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|entry| entry.action == "security.recovery_key_exported")
-        );
-        let key_file = dir.path().join("hragents.key");
-        let before_rewrap = hragents_store::keyfile::read_key(&key_file).unwrap();
-        service
-            .rewrap_install_key("correct horse battery staple")
-            .unwrap();
-        let after_rewrap = hragents_store::keyfile::read_key(&key_file).unwrap();
-        assert_eq!(before_rewrap, after_rewrap);
-        assert_eq!(after_rewrap, key);
-        assert!(
-            service
-                .audit_recent(50)
-                .unwrap()
-                .iter()
-                .any(|entry| entry.action == "security.key_rewrapped")
         );
 
         let document_path = service.store().document_path(document_id).unwrap();

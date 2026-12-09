@@ -98,31 +98,6 @@ impl Role {
     pub fn can_mutate(self) -> bool {
         !matches!(self, Self::ReadOnlyAuditor)
     }
-
-    pub fn can_prepare_payroll(self) -> bool {
-        matches!(
-            self,
-            Self::HrOperator | Self::HrAdmin | Self::PayrollPreparer
-        )
-    }
-
-    pub fn can_approve_payroll(self) -> bool {
-        matches!(
-            self,
-            Self::HrOperator | Self::HrAdmin | Self::PayrollApprover
-        )
-    }
-
-    pub fn can_administer(self) -> bool {
-        matches!(self, Self::HrOperator | Self::HrAdmin)
-    }
-
-    /// Compliance mutations (holds, erasure lifecycle, breach response):
-    /// full-access roles only. Auditors read compliance records but
-    /// never mutate them.
-    pub fn can_compliance(self) -> bool {
-        matches!(self, Self::HrOperator | Self::HrAdmin)
-    }
 }
 
 impl std::fmt::Display for Role {

@@ -459,17 +459,6 @@ impl AppService {
         Ok(offer)
     }
 
-    /// Retired: unsigned acceptance bypassed the letter-hash attestation
-    /// in `sign_and_accept_offer`. Kept as a service method only so old
-    /// callers fail loudly with guidance instead of silently accepting.
-    pub fn accept_offer(&mut self, id: OfferId) -> AppResult<Offer> {
-        let _ = self.offer(id)?;
-        Err(AppError::Domain(DomainError::conflict(
-            "E_OFFER_SIGNATURE_REQUIRED",
-            "acceptance must be recorded with sign_and_accept_offer against the stored offer letter",
-        )))
-    }
-
     /// Turn an accepted offer into a People record and an onboarding plan.
     /// Idempotent on the derived employee number: re-running returns the same
     /// record instead of creating a duplicate.

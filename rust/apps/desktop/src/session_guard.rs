@@ -66,7 +66,10 @@ mod power {
             PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, recipient, &mut handle)
         };
         if result != 0 {
-            eprintln!("HRAgents: power suspend notification unavailable ({result})");
+            hragents_core::logging::error(
+                "session-guard",
+                &format!("power suspend notification unavailable ({result})"),
+            );
         }
         // The recipient struct and registration handle intentionally live for
         // the process lifetime; the OS owns the callback registration.
@@ -101,12 +104,18 @@ mod wts {
         let hwnd = hwnd as HWND;
         let registered = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) };
         if registered == 0 {
-            eprintln!("HRAgents: WTS session-lock notification unavailable");
+            hragents_core::logging::error(
+                "session-guard",
+                "WTS session-lock notification unavailable",
+            );
             return;
         }
         let installed = unsafe { SetWindowSubclass(hwnd, Some(subclass), 1, 0) };
         if installed == 0 {
-            eprintln!("HRAgents: could not subclass the window for session lock");
+            hragents_core::logging::error(
+                "session-guard",
+                "could not subclass the window for session lock",
+            );
         }
     }
 }

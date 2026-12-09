@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -668,10 +668,6 @@ impl StoreTx<'_> {
         Ok(())
     }
 
-    pub fn list_loans(&self, employee_id: Option<EmployeeId>) -> StoreResult<Vec<EmployeeLoan>> {
-        loans_on(self.conn, employee_id)
-    }
-
     pub fn save_rate_table(&mut self, table: &RateTable) -> StoreResult<()> {
         save_rate_table_on(self.conn, table)
     }
@@ -856,6 +852,26 @@ impl StoreTx<'_> {
 
     pub fn purge_chat_before(&mut self, cutoff_ms: i64) -> StoreResult<u64> {
         purge_chat_before_on(self.conn, cutoff_ms)
+    }
+
+    pub fn save_ask_proposal(
+        &mut self,
+        conversation_id: &str,
+        message_id: &str,
+        proposal_json: &str,
+        now: UtcInstant,
+    ) -> StoreResult<String> {
+        save_ask_proposal_on(self.conn, conversation_id, message_id, proposal_json, now)
+    }
+
+    pub fn set_ask_proposal_status(
+        &mut self,
+        id: &str,
+        status: &str,
+        resolution: Option<&str>,
+        now: UtcInstant,
+    ) -> StoreResult<()> {
+        set_ask_proposal_status_on(self.conn, id, status, resolution, now)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2017,6 +2033,51 @@ impl Store {
             tx.pragma_update(None, "user_version", 21)?;
             tx.commit()?;
         }
+        if version < 22 && target >= 22 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Persisted Ask proposals: a proposal card must survive a
+            // restart so the operator can still confirm (or cancel) it.
+            // One row per assistant message that carried a proposal;
+            // status moves pending -> executed/cancelled exactly once.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS ask_proposals (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    proposal_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    resolution TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS ask_proposals_conversation_idx
+                    ON ask_proposals(conversation_id, created_at);",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "22",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 22,
+                        "ask_proposals": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (22, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 22)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -2931,6 +2992,73 @@ impl Store {
         Ok(entries)
     }
 
+    /// Page through the audit chain oldest-first (for streaming export
+    /// without materialising the whole log).
+    pub fn audit_entries_page(&self, offset: usize, limit: usize) -> StoreResult<Vec<AuditEntry>> {
+        let mut statement = self.conn.prepare(
+            "SELECT seq, entry_id, created_at, actor_json, action, subject_type, subject_id,
+                    payload_json, prev_hash, entry_hash
+             FROM audit_log ORDER BY seq LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = statement.query_map(params![limit as i64, offset as i64], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let row = row?;
+            entries.push(AuditEntry {
+                seq: row.0,
+                entry_id: parse_id(&row.1, "audit_entry")?,
+                created_at: instant(row.2)?,
+                actor: serde_json::from_str(&row.3).map_err(json_err)?,
+                action: row.4,
+                subject_type: row.5,
+                subject_id: row.6,
+                payload: serde_json::from_str(&row.7).map_err(json_err)?,
+                prev_hash: row.8,
+                entry_hash: row.9,
+            });
+        }
+        Ok(entries)
+    }
+
+    pub fn audit_count(&self) -> StoreResult<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))?)
+    }
+
+    /// Audit entries naming this subject (subject_id match or payload
+    /// mention) — counted in SQL, not by loading the whole chain.
+    pub fn count_audit_entries_for_subject(&self, subject_id: &str) -> StoreResult<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM audit_log
+             WHERE subject_id = ?1 OR payload_json LIKE '%' || ?1 || '%'",
+            params![subject_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Distinct payroll runs containing a line for this employee.
+    pub fn count_payroll_runs_for_employee(&self, employee_id: EmployeeId) -> StoreResult<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(DISTINCT run_id) FROM payroll_lines WHERE employee_id = ?1",
+            params![employee_id.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn verify_audit(&self) -> StoreResult<AuditVerification> {
         // Streaming verification: walk the chain one row at a time so a
         // multi-year audit log never has to fit in memory at once.
@@ -3618,43 +3746,6 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_import_batch_item(
-        &self,
-        batch_id: &str,
-        filename: &str,
-        sha256: Option<&str>,
-        status: &str,
-        error_code: Option<&str>,
-        error_detail: Option<&str>,
-        document_id: Option<&str>,
-        candidate_id: Option<&str>,
-        application_id: Option<&str>,
-        position: i64,
-    ) -> StoreResult<String> {
-        let id = format!("IBI-{}", uuid::Uuid::new_v4().simple());
-        self.conn.execute(
-            "INSERT INTO import_batch_items
-             (id, batch_id, filename, sha256, status, error_code, error_detail,
-              document_id, candidate_id, application_id, position)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                id,
-                batch_id,
-                filename,
-                sha256,
-                status,
-                error_code,
-                error_detail,
-                document_id,
-                candidate_id,
-                application_id,
-                position,
-            ],
-        )?;
-        Ok(id)
-    }
-
     pub fn complete_import_batch(
         &mut self,
         batch_id: &str,
@@ -3737,13 +3828,14 @@ impl Store {
         &self,
         conversation_id: &str,
         limit: usize,
-    ) -> StoreResult<Vec<(String, String, String, String)>> {
+    ) -> StoreResult<Vec<ChatMessageRow>> {
         // Bounded fetch: newest `limit` messages, returned oldest-first.
         // Callers (Ask history/context) never need the entire transcript;
         // an unbounded load grew with every question ever asked.
+        // Tuple: (id, role, body, citations_json, created_at_millis).
         let limit = i64::try_from(limit.clamp(1, 10_000)).unwrap_or(200);
         let mut statement = self.conn.prepare(
-            "SELECT role, body, citations_json, created_at FROM chat_messages
+            "SELECT id, role, body, citations_json, created_at FROM chat_messages
              WHERE conversation_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2",
         )?;
         let rows = statement.query_map(params![conversation_id, limit], |row| {
@@ -3751,12 +3843,33 @@ impl Store {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?.to_string(),
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?.to_string(),
             ))
         })?;
         let mut messages: Vec<_> = rows.collect::<Result<Vec<_>, _>>()?;
         messages.reverse();
         Ok(messages)
+    }
+
+    pub fn list_ask_proposals(&self, conversation_id: &str) -> StoreResult<Vec<AskProposalRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, conversation_id, message_id, proposal_json, status, resolution, created_at, updated_at
+             FROM ask_proposals WHERE conversation_id = ?1 ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map(params![conversation_id], |row| {
+            Ok(AskProposalRecord {
+                id: row.get(0)?,
+                conversation_id: row.get(1)?,
+                message_id: row.get(2)?,
+                proposal_json: row.get(3)?,
+                status: row.get(4)?,
+                resolution: row.get(5)?,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn clear_conversations(&mut self, operator_id: &str) -> StoreResult<u64> {
@@ -3908,6 +4021,79 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Bounded substring search over jobs (global search keystrokes must
+    /// not hydrate the whole table per query).
+    pub fn search_jobs(&self, query: &str, limit: usize) -> StoreResult<Vec<Job>> {
+        let pattern = like_pattern(query);
+        let mut statement = self.conn.prepare(
+            "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at
+             FROM jobs
+             WHERE lower(title) LIKE ?1 ESCAPE '\\' OR lower(org_unit) LIKE ?1 ESCAPE '\\'
+             ORDER BY created_at DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![pattern, limit as i64], |row| {
+            let raw: Option<String> = row.get(7)?;
+            Ok(Job {
+                id: parse_id(&row.get::<_, String>(0)?, "job")?,
+                title: row.get(1)?,
+                org_unit: row.get(2)?,
+                location: row.get(3)?,
+                employment_type: row.get(4)?,
+                status: parse_job_status(&row.get::<_, String>(5)?)?,
+                openings: row.get::<_, i64>(6)? as u16,
+                rubric_id: Self::decode_job_rubric_id(raw),
+                created_at: instant(row.get(8)?)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Bounded substring search over policy documents (title or body).
+    pub fn search_policy_documents(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> StoreResult<Vec<PolicyDocument>> {
+        let pattern = like_pattern(query);
+        let mut statement = self.conn.prepare(
+            "SELECT slug, title, body, effective_from, owner FROM policy_documents
+             WHERE lower(title) LIKE ?1 ESCAPE '\\' OR lower(body) LIKE ?1 ESCAPE '\\'
+             ORDER BY slug LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![pattern, limit as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let row = row?;
+            out.push(PolicyDocument {
+                slug: row.0,
+                title: row.1,
+                body: row.2,
+                effective_from: row
+                    .3
+                    .map(|s| {
+                        s.parse::<BusinessDate>().map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                3,
+                                rusqlite::types::Type::Text,
+                                Box::new(e),
+                            )
+                        })
+                    })
+                    .transpose()?,
+                owner: row.4,
+            });
+        }
+        Ok(out)
     }
 
     pub fn save_candidate(&mut self, candidate: &Candidate) -> StoreResult<()> {
@@ -6488,6 +6674,17 @@ fn leave_request_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LeaveRequest> 
     })
 }
 
+/// Case-insensitive LIKE pattern for substring search (wildcards in the
+/// operator's query are escaped, then matched literally).
+fn like_pattern(query: &str) -> String {
+    let escaped = query
+        .to_lowercase()
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
 fn fts_query(input: &str) -> String {
     let terms: Vec<String> = input
         .split(|ch: char| !ch.is_alphanumeric())
@@ -7975,6 +8172,63 @@ fn save_public_holiday_on(
     Ok(())
 }
 
+/// (id, role, body, citations_json, created_at_millis) for one chat message.
+pub type ChatMessageRow = (String, String, String, String, String);
+
+/// One persisted Ask proposal, linked to the assistant chat message
+/// that carried it. `proposal_json` is the validated proposal view
+/// (kind/title/summary/payload/missing/requires_reauth) so the card can
+/// be rehydrated after a restart without re-running the model.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AskProposalRecord {
+    pub id: String,
+    pub conversation_id: String,
+    pub message_id: String,
+    pub proposal_json: String,
+    pub status: String,
+    pub resolution: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn save_ask_proposal_on(
+    conn: &Connection,
+    conversation_id: &str,
+    message_id: &str,
+    proposal_json: &str,
+    now: UtcInstant,
+) -> StoreResult<String> {
+    let id = format!("AP-{}", uuid::Uuid::new_v4().simple());
+    conn.execute(
+        "INSERT INTO ask_proposals
+         (id, conversation_id, message_id, proposal_json, status, resolution, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 'pending', NULL, ?5, ?5)",
+        params![id, conversation_id, message_id, proposal_json, now.millis()],
+    )?;
+    Ok(id)
+}
+
+fn set_ask_proposal_status_on(
+    conn: &Connection,
+    id: &str,
+    status: &str,
+    resolution: Option<&str>,
+    now: UtcInstant,
+) -> StoreResult<()> {
+    let changed = conn.execute(
+        "UPDATE ask_proposals SET status = ?2, resolution = ?3, updated_at = ?4
+         WHERE id = ?1 AND status = 'pending'",
+        params![id, status, resolution, now.millis()],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound {
+            entity: "ask_proposal",
+            id: id.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 fn create_conversation_on(
     conn: &Connection,
     title: &str,
@@ -8194,7 +8448,7 @@ mod tests {
     #[test]
     fn schema_migrates_and_reports_version() {
         let store = store();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.query_count("employees").unwrap(), 0);
     }
@@ -8234,7 +8488,7 @@ mod tests {
     fn v15_upgrade_creates_review_and_archive_tables() {
         let mut store = store_at_version(15);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         let table_count: i64 = store
             .conn
             .query_row(
@@ -8363,7 +8617,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         let public_holidays: i64 = store
             .conn
             .query_row(
@@ -8425,7 +8679,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 10);
+        assert_eq!(store.verify_audit().unwrap().entries, 11);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -8493,7 +8747,7 @@ mod tests {
         let mut store = store_at_version(14);
         assert_eq!(store.schema_version().unwrap(), 14);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         let columns = |table: &str| {
             store
                 .conn
@@ -8535,9 +8789,9 @@ mod tests {
     #[test]
     fn v14_is_idempotent_on_a_fresh_database() {
         let mut store = store();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         let repairs = store
             .audit_entries()
             .unwrap()
@@ -8613,13 +8867,13 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
         assert_eq!(store.schema_version().unwrap(), 1);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         let evolved: Vec<String> = store
             .conn
             .prepare("PRAGMA table_info(import_runs)")

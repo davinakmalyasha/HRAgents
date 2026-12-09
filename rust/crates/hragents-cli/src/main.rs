@@ -19,7 +19,7 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("demo") => demo(args.get(1).map(PathBuf::from)),
+        Some("demo") => demo(&args[1..]),
         Some("verify") => verify(&args[1..]),
         Some("backup") => backup(&args[1..]),
         Some("restore") => restore(&args[1..]),
@@ -79,6 +79,9 @@ fn parse_key(args: &[String]) -> Result<Option<String>, Box<dyn std::error::Erro
     while index < args.len() {
         match args[index].as_str() {
             "--key" => {
+                eprintln!(
+                    "warning: --key puts the recovery key in shell history and the process list; prefer --key-file"
+                );
                 return args
                     .get(index + 1)
                     .cloned()
@@ -107,9 +110,21 @@ fn open_store(
     })
 }
 
-fn demo(path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let path = path.unwrap_or_else(|| PathBuf::from("hragents-demo.db"));
+fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let force = args.iter().any(|arg| arg == "--force");
+    let path = args
+        .iter()
+        .find(|arg| !arg.starts_with("--"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("hragents-demo.db"));
     if path.exists() {
+        if !force {
+            return Err(format!(
+                "{} already exists; demo would delete it. Pass --force to overwrite a DEMO database.",
+                path.display()
+            )
+            .into());
+        }
         std::fs::remove_file(&path)?;
     }
     let mut service = AppService::open(&path)?;
@@ -450,7 +465,26 @@ fn import(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Some(key) => key,
         // Same rule as the desktop shell: create the install key when the
         // database is new or plaintext, fail closed otherwise.
-        None => hragents_store::keyfile::unlock_key_for(data_dir, &db)?,
+        None if commit => hragents_store::keyfile::unlock_key_for(data_dir, &db)?,
+        None => {
+            // Dry-run must not create install state as a side effect:
+            // require an existing install key file (or explicit --key-file).
+            if !db.exists() {
+                return Err(format!(
+                    "dry-run target {} does not exist; a preview creates nothing (pass --commit to bootstrap)",
+                    db.display()
+                )
+                .into());
+            }
+            let key_path = hragents_store::keyfile::key_path(data_dir);
+            if !key_path.exists() {
+                return Err(
+                    "dry-run needs --key-file (or an existing install key); refusing to create one for a preview"
+                        .into(),
+                );
+            }
+            hragents_store::keyfile::read_key(&key_path)?
+        }
     };
     let mut store = open_store(&db, Some(&key))?;
     if commit {

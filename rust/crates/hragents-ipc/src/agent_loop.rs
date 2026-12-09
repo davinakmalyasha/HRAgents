@@ -227,6 +227,11 @@ pub struct AgentProposalView {
     /// Confirmation needs a fresh password (collected locally in the card).
     #[serde(default)]
     pub requires_reauth: bool,
+    /// Persisted proposal id, filled in after the turn is stored so the
+    /// card can resolve (cancel) its durable record. Null until persisted
+    /// (only the live response path sets it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<String>,
 }
 
 /// What the model asked for in one turn.
@@ -610,7 +615,19 @@ pub fn execute_read_tool(
                 arg_str(args, "run_id").ok_or_else(|| invalid("payroll_readiness needs run_id"))?;
             let run_id: hragents_core::ids::PayrollRunId = parse_id(&run_id, "payroll run")?;
             let readiness = service.payroll_readiness(run_id)?;
-            Ok(serde_json::to_value(&readiness).unwrap_or(serde_json::Value::Null))
+            // Sentences are dropped: they embed per-line amounts. The
+            // counts + ready flag + review states carry the answer.
+            Ok(serde_json::json!({
+                "run_id": readiness.run_id,
+                "blocking": readiness.blocking,
+                "warnings": readiness.warnings,
+                "lines": readiness.lines,
+                "ready": readiness.ready,
+                "reviews": readiness.reviews.iter().map(|review| serde_json::json!({
+                    "subject_id": review.subject_id,
+                    "reviewed": review.reviewed,
+                })).collect::<Vec<_>>(),
+            }))
         }
         "attendance" => {
             let employee_id = arg_str(args, "employee_id")
@@ -716,7 +733,19 @@ pub fn execute_read_tool(
         }
         "company_report" => {
             let report = service.company_report()?;
-            Ok(serde_json::to_value(&report).unwrap_or(serde_json::Value::Null))
+            // Explicit projection: monthly net-pay sen never leaves the
+            // device through the agent (Reports surface keeps amounts).
+            Ok(serde_json::json!({
+                "headcount": report.headcount,
+                "total_active": report.total_active,
+                "payroll_cost": report.payroll_cost.iter().map(|row| serde_json::json!({
+                    "year": row.year,
+                    "month": row.month,
+                    "employees": row.employees,
+                })).collect::<Vec<_>>(),
+                "leave_recap": report.leave_recap,
+                "hiring_funnel": report.hiring_funnel,
+            }))
         }
         "org_tree" => {
             let rows = service.org_tree()?;
@@ -1345,14 +1374,12 @@ pub fn execute_read_tool(
                 .map(|y| y as i32)
                 .unwrap_or_else(today_year);
             let report = service.annual_tax_reconciliation(year)?;
+            // Money minimisation: sen totals never leave the device via
+            // the agent. The operator sees them in Pay → Annual review.
             Ok(serde_json::json!({
                 "year": report.year,
                 "employees": report.lines.len(),
-                "gross_sen": report.gross.sen(),
-                "withheld_sen": report.withheld.sen(),
-                "tax_due_sen": report.tax_due.sen(),
-                "over_withheld_sen": report.over_withheld.sen(),
-                "note": "Aggregate reconciliation totals only; per-employee lines stay in Pay.",
+                "note": "Aggregate sen totals are withheld from the provider; open Pay → Annual PPh 21 review for amounts.",
             }))
         }
         "job_rubric" => {
@@ -1475,12 +1502,11 @@ pub fn execute_read_tool(
                 .into_iter()
                 .take(50)
                 .map(|l| {
+                    // Amounts withheld by design: loan sen figures stay
+                    // in People/Pay, never in provider-bound tool output.
                     serde_json::json!({
                         "id": l.id.to_string(),
                         "employee_id": l.employee_id.to_string(),
-                        "principal_sen": l.principal.sen(),
-                        "monthly_installment_sen": l.monthly_installment.sen(),
-                        "outstanding_sen": l.outstanding.sen(),
                         "start_date": l.start_date.to_string(),
                         "status": format!("{:?}", l.status).to_lowercase(),
                     })
@@ -1679,6 +1705,7 @@ pub fn validate_proposal(
             payload,
             missing,
             requires_reauth: REAUTH_KINDS.contains(&kind),
+            proposal_id: None,
         }
     };
     let miss = |code: &str| code.to_owned();
@@ -3566,6 +3593,71 @@ impl AppService {
     /// by the renderer), and the existing gated service method performs the
     /// action with its own audit receipt. Returns a human-readable done line.
     pub fn execute_agent_proposal(
+        &mut self,
+        kind: &str,
+        payload: &serde_json::Value,
+        password: Option<&str>,
+    ) -> AppResult<String> {
+        let done = self.execute_agent_proposal_inner(kind, payload, password)?;
+        // The action committed with its own audit receipt; mark the
+        // persisted proposal executed so a restart shows it as done,
+        // not as a fresh confirmable card. Best-effort: a marking
+        // failure must not report a successful execution as failed.
+        if let Err(error) = self.mark_persisted_proposal_executed(kind, payload, &done) {
+            hragents_core::logging::warn(
+                "agent",
+                &format!("persisted proposal marking failed (action itself succeeded): {error:?}"),
+            );
+        }
+        Ok(done)
+    }
+
+    fn mark_persisted_proposal_executed(
+        &mut self,
+        kind: &str,
+        payload: &serde_json::Value,
+        done: &str,
+    ) -> AppResult<()> {
+        let operator_id = self.require_session_pub()?.operator_id.to_string();
+        let Some((conversation_id, _, _, _)) = self
+            .store()
+            .list_conversations(&operator_id)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(());
+        };
+        let pending = self.store().list_ask_proposals(&conversation_id)?;
+        let target = pending.into_iter().find(|record| {
+            record.status == "pending" && {
+                let view: serde_json::Value =
+                    serde_json::from_str(&record.proposal_json).unwrap_or(serde_json::Value::Null);
+                view.get("kind").and_then(serde_json::Value::as_str) == Some(kind)
+                    && view.get("payload") == Some(payload)
+            }
+        });
+        let Some(record) = target else {
+            return Ok(());
+        };
+        let now = hragents_core::time::UtcInstant::now();
+        let actor = self.require_active_pub()?.actor();
+        let id = record.id.clone();
+        self.store_mut().transact(|tx| {
+            tx.set_ask_proposal_status(&id, "executed", Some(done), now)?;
+            tx.append_audit(
+                &actor,
+                "ask.proposal_resolved",
+                "ask_proposal",
+                &id,
+                serde_json::json!({"status": "executed", "kind": kind}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn execute_agent_proposal_inner(
         &mut self,
         kind: &str,
         payload: &serde_json::Value,

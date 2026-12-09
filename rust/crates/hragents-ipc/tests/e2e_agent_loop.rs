@@ -364,6 +364,88 @@ fn loop_proposal_is_validated_canonical_and_hash_audited() {
 }
 
 #[test]
+fn proposals_persist_pending_execute_and_cancel_across_history() {
+    let mut service = service_with_provider();
+    let ayu = add_employee(&mut service, "E-001", "Ayu Lestari");
+    let leave_type = leave_ready(&mut service, ayu.id);
+    let envelope = || {
+        serde_json::json!({
+            "proposal": {
+                "kind": "record_leave",
+                "title": "ignored",
+                "summary": "ignored",
+                "payload": {
+                    "employee_id": ayu.id.to_string(),
+                    "leave_type_id": leave_type.id.to_string(),
+                    "start_date": "2026-03-02",
+                    "end_date": "2026-03-04",
+                    "reason": "Family matter"
+                }
+            }
+        })
+        .to_string()
+    };
+
+    // 1) Propose: the turn returns a durable proposal id and history
+    //    rehydrates the identical pending card.
+    let (handler, _u, _s) = scripted(vec![Ok(envelope())]);
+    let (kind, payload, proposal_id) = match service
+        .agent_act_with_handler("Record annual leave for Ayu", handler)
+        .unwrap()
+    {
+        AgentResult::Proposal { proposal } => {
+            assert!(proposal.missing.is_empty());
+            (
+                proposal.kind.clone(),
+                proposal.payload.clone(),
+                proposal.proposal_id.clone().expect("persisted id"),
+            )
+        }
+        other => panic!("expected proposal, got {other:?}"),
+    };
+    let history = service.ask_history().unwrap();
+    assert_eq!(history.len(), 1);
+    let persisted = history[0].proposal.as_ref().expect("proposal persisted");
+    assert_eq!(persisted.id, proposal_id);
+    assert_eq!(persisted.status, "pending");
+    assert_eq!(persisted.kind, "record_leave");
+    assert_eq!(persisted.payload, payload);
+
+    // 2) Execute: history now shows the same proposal as executed with
+    //    the provider-free done line as its resolution.
+    let done = service
+        .execute_agent_proposal(&kind, &payload, None)
+        .unwrap();
+    let history = service.ask_history().unwrap();
+    let persisted = history[0].proposal.as_ref().unwrap();
+    assert_eq!(persisted.status, "executed");
+    assert_eq!(persisted.resolution.as_deref(), Some(done.as_str()));
+
+    // 3) A fresh proposal can be cancelled durably; a second cancel is
+    //    a named state error, not a silent no-op.
+    let (handler, _u, _s) = scripted(vec![Ok(envelope())]);
+    let second_id = match service
+        .agent_act_with_handler("Record annual leave for Ayu again", handler)
+        .unwrap()
+    {
+        AgentResult::Proposal { proposal } => proposal.proposal_id.expect("persisted id"),
+        other => panic!("expected proposal, got {other:?}"),
+    };
+    service.ask_proposal_cancel(&second_id).unwrap();
+    let history = service.ask_history().unwrap();
+    let cancelled = history
+        .iter()
+        .filter_map(|turn| turn.proposal.as_ref())
+        .find(|proposal| proposal.id == second_id)
+        .expect("cancelled proposal in history");
+    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(
+        service.ask_proposal_cancel(&second_id).unwrap_err().code(),
+        "E_ASK_PROPOSAL_STATE"
+    );
+}
+
+#[test]
 fn loop_provider_error_is_redacted_and_empty_final_errors() {
     let mut service = service_with_provider();
     let (handler, _u, _s) = scripted(vec![

@@ -78,12 +78,54 @@ export function useAgent() {
           const restored: AgentChatItem[] = [];
           for (const turn of turns.slice(-10)) {
             restored.push({ role: "operator", body: turn.question, id: nextId() });
-            restored.push({
-              role: "assistant",
-              body: turn.answer,
-              citations: turn.citations?.map((hit) => hit.title),
-              id: nextId(),
-            });
+            const persisted = turn.proposal ?? null;
+            if (persisted && persisted.status === "pending") {
+              // Rehydrate the confirmable card exactly as first shown.
+              restored.push({
+                role: "assistant",
+                proposal: {
+                  kind: persisted.kind,
+                  title: persisted.title,
+                  summary: persisted.summary,
+                  payload: persisted.payload,
+                  missing: persisted.missing,
+                  requires_reauth: persisted.requires_reauth,
+                  proposal_id: persisted.id,
+                },
+                id: nextId(),
+              });
+            } else if (persisted && persisted.status === "executed") {
+              restored.push({
+                role: "assistant",
+                body: turn.answer,
+                citations: turn.citations?.map((hit) => hit.title),
+                done: persisted.resolution ?? persisted.title,
+                id: nextId(),
+              });
+            } else if (persisted && persisted.status === "cancelled") {
+              restored.push({
+                role: "assistant",
+                body: turn.answer,
+                proposal: {
+                  kind: persisted.kind,
+                  title: persisted.title,
+                  summary: persisted.summary,
+                  payload: persisted.payload,
+                  missing: persisted.missing,
+                  requires_reauth: persisted.requires_reauth,
+                  proposal_id: persisted.id,
+                },
+                cancelled: true,
+                id: nextId(),
+              });
+            } else {
+              restored.push({
+                role: "assistant",
+                body: turn.answer,
+                citations: turn.citations?.map((hit) => hit.title),
+                id: nextId(),
+              });
+            }
           }
           shared.items = restored;
           emit();
@@ -137,8 +179,18 @@ export function useAgent() {
   }
 
   function cancel(id: number) {
-    shared.items = shared.items.map((item) => (item.id === id ? { ...item, cancelled: true } : item));
+    const item = shared.items.find((entry) => entry.id === id);
+    shared.items = shared.items.map((entry) => (entry.id === id ? { ...entry, cancelled: true } : entry));
     emit();
+    // Persist the dismissal when the proposal has a durable record, so
+    // the card does not resurrect as pending after a restart.
+    const proposalId = item?.proposal?.proposal_id;
+    if (proposalId) {
+      void command("ask_proposal_cancel", { proposal_id: proposalId }).catch((caught) => {
+        shared.error = errorText(caught);
+        emit();
+      });
+    }
   }
 
   async function confirm(item: AgentChatItem, password?: string) {

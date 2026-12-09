@@ -97,6 +97,26 @@ pub struct AskTurn {
     pub citations: Vec<PolicyHit>,
     pub asked_at: String,
     pub answered_at: String,
+    /// The persisted proposal this assistant turn carried, if any, so
+    /// its card (pending/executed/cancelled) survives a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<PersistedAskProposal>,
+}
+
+/// A proposal as persisted at proposal time, plus its resolution state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedAskProposal {
+    pub id: String,
+    pub status: String,
+    pub resolution: Option<String>,
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    pub payload: serde_json::Value,
+    #[serde(default)]
+    pub missing: Vec<String>,
+    #[serde(default)]
+    pub requires_reauth: bool,
 }
 
 /// One synchronous model call: `(system, user) -> reply text`. Production
@@ -794,7 +814,7 @@ impl AppService {
             } else {
                 replay
             };
-            self.persist_ask_turn(
+            let _ = self.persist_ask_turn(
                 question,
                 &body,
                 &citations,
@@ -857,7 +877,7 @@ impl AppService {
                 ));
             }
         };
-        self.persist_ask_turn(
+        let _ = self.persist_ask_turn(
             question,
             &body,
             &citations,
@@ -946,7 +966,7 @@ impl AppService {
                     body,
                     citations: replay_citations,
                 } => {
-                    self.persist_ask_turn(
+                    let _ = self.persist_ask_turn(
                         question,
                         &body,
                         &citations,
@@ -977,16 +997,27 @@ impl AppService {
                     let payload_text =
                         serde_json::to_string(&validated.payload).unwrap_or_default();
                     let payload_hash = hragents_core::audit::hex_sha256(payload_text.as_bytes());
-                    self.persist_ask_turn(
+                    let proposal_json = serde_json::to_string(&serde_json::json!({
+                        "kind": validated.kind,
+                        "title": validated.title,
+                        "summary": validated.summary,
+                        "payload": validated.payload,
+                        "missing": validated.missing,
+                        "requires_reauth": validated.requires_reauth,
+                    }))
+                    .unwrap_or_default();
+                    let proposal_id = self.persist_ask_turn(
                         question,
                         &message,
                         &citations,
                         Some((&provider_name, &model_name)),
-                        Some((&validated.kind, &payload_hash)),
+                        Some((&validated.kind, &payload_hash, &proposal_json)),
                         None,
                         None,
                         now,
                     )?;
+                    let mut validated = validated;
+                    validated.proposal_id = proposal_id;
                     return Ok(AgentResult::Proposal {
                         proposal: validated,
                     });
@@ -1085,7 +1116,7 @@ impl AppService {
                             score: 1,
                         });
                     }
-                    self.persist_ask_turn(
+                    let _ = self.persist_ask_turn(
                         question,
                         &body,
                         &citations,
@@ -1148,16 +1179,27 @@ impl AppService {
                     let payload_text =
                         serde_json::to_string(&validated.payload).unwrap_or_default();
                     let payload_hash = hragents_core::audit::hex_sha256(payload_text.as_bytes());
-                    self.persist_ask_turn(
+                    let proposal_json = serde_json::to_string(&serde_json::json!({
+                        "kind": validated.kind,
+                        "title": validated.title,
+                        "summary": validated.summary,
+                        "payload": validated.payload,
+                        "missing": validated.missing,
+                        "requires_reauth": validated.requires_reauth,
+                    }))
+                    .unwrap_or_default();
+                    let proposal_id = self.persist_ask_turn(
                         question,
                         &message,
                         &citations,
                         Some((&provider_name, &model_name)),
-                        Some((&validated.kind, &payload_hash)),
+                        Some((&validated.kind, &payload_hash, &proposal_json)),
                         usage_cell.lock().ok().and_then(|slot| *slot),
                         Some(started.elapsed().as_millis() as u64),
                         now,
                     )?;
+                    let mut validated = validated;
+                    validated.proposal_id = proposal_id;
                     return Ok(AgentResult::Proposal {
                         proposal: validated,
                     });
@@ -1176,11 +1218,11 @@ impl AppService {
         answer: &str,
         citations: &[PolicyHit],
         provider: Option<(&str, &str)>,
-        proposal: Option<(&str, &str)>,
+        proposal: Option<(&str, &str, &str)>,
         usage: Option<(u64, u64)>,
         elapsed_ms: Option<u64>,
         now: hragents_core::time::UtcInstant,
-    ) -> AppResult<()> {
+    ) -> AppResult<Option<String>> {
         let provider_used = provider.map(|(name, _)| name);
         let model_used = provider.map(|(_, model)| model);
         let operator_id = self.require_session_pub()?.operator_id.to_string();
@@ -1193,6 +1235,7 @@ impl AppService {
             .into_iter()
             .next()
             .map(|(id, _, _, _)| id);
+        let mut saved_proposal_id: Option<String> = None;
         self.store_mut().transact(|tx| {
             let conversation_id = match existing {
                 Some(id) => id,
@@ -1207,7 +1250,7 @@ impl AppService {
                 None,
                 now,
             )?;
-            tx.save_chat_message(
+            let assistant_message_id = tx.save_chat_message(
                 &conversation_id,
                 "assistant",
                 answer,
@@ -1216,6 +1259,14 @@ impl AppService {
                 model_used,
                 now,
             )?;
+            if let Some((_, _, proposal_json)) = proposal {
+                saved_proposal_id = Some(tx.save_ask_proposal(
+                    &conversation_id,
+                    &assistant_message_id,
+                    proposal_json,
+                    now,
+                )?);
+            }
             if let Some((provider, model)) = provider {
                 let mut payload = serde_json::json!({"provider": provider, "model": model});
                 if let Some((input_tokens, output_tokens)) = usage {
@@ -1225,7 +1276,7 @@ impl AppService {
                 if let Some(elapsed_ms) = elapsed_ms {
                     payload["latency_ms"] = serde_json::json!(elapsed_ms);
                 }
-                if let Some((kind, payload_sha256)) = proposal {
+                if let Some((kind, payload_sha256, _)) = proposal {
                     payload["proposal_kind"] = serde_json::json!(kind);
                     payload["proposal_payload_sha256"] = serde_json::json!(payload_sha256);
                 }
@@ -1240,7 +1291,7 @@ impl AppService {
             }
             Ok(())
         })?;
-        Ok(())
+        Ok(saved_proposal_id)
     }
 
     pub fn ask_history(&mut self) -> AppResult<Vec<AskTurn>> {
@@ -1264,9 +1315,58 @@ impl AppService {
         else {
             return Ok(Vec::new());
         };
+        let proposals_by_message: std::collections::BTreeMap<String, PersistedAskProposal> = self
+            .store()
+            .list_ask_proposals(&conversation_id)?
+            .into_iter()
+            .filter_map(|record| {
+                let view: serde_json::Value = serde_json::from_str(&record.proposal_json).ok()?;
+                Some((
+                    record.message_id.clone(),
+                    PersistedAskProposal {
+                        id: record.id,
+                        status: record.status,
+                        resolution: record.resolution,
+                        kind: view
+                            .get("kind")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        title: view
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        summary: view
+                            .get("summary")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        payload: view
+                            .get("payload")
+                            .cloned()
+                            .unwrap_or(serde_json::json!({})),
+                        missing: view
+                            .get("missing")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|item| item.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        requires_reauth: view
+                            .get("requires_reauth")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                    },
+                ))
+            })
+            .collect();
         let mut turns = Vec::new();
         let mut pending_question: Option<(String, String)> = None;
-        for (role, body, citations, created_at) in
+        for (message_id, role, body, citations, created_at) in
             self.store().list_chat_messages(&conversation_id, 200)?
         {
             if role == "operator" {
@@ -1280,10 +1380,42 @@ impl AppService {
                     citations: serde_json::from_str(&citations).unwrap_or_default(),
                     asked_at,
                     answered_at: created_at,
+                    proposal: proposals_by_message.get(&message_id).cloned(),
                 });
             }
         }
         Ok(turns)
+    }
+
+    /// Cancel a persisted proposal the operator dismissed. Only a
+    /// pending proposal can be cancelled; executed ones are history.
+    pub fn ask_proposal_cancel(&mut self, proposal_id: &str) -> AppResult<()> {
+        self.require_active_pub()?;
+        let now = hragents_core::time::UtcInstant::now();
+        let actor = self.require_active_pub()?.actor();
+        let id = proposal_id.to_owned();
+        let result = self.store_mut().transact(|tx| {
+            tx.set_ask_proposal_status(&id, "cancelled", None, now)?;
+            tx.append_audit(
+                &actor,
+                "ask.proposal_resolved",
+                "ask_proposal",
+                &id,
+                serde_json::json!({"status": "cancelled"}),
+                now,
+            )?;
+            Ok(())
+        });
+        match result {
+            Ok(()) => Ok(()),
+            Err(hragents_store::StoreError::NotFound { .. }) => Err(AppError::Domain(
+                hragents_core::error::DomainError::conflict(
+                    "E_ASK_PROPOSAL_STATE",
+                    "this proposal is no longer pending",
+                ),
+            )),
+            Err(error) => Err(AppError::Store(error)),
+        }
     }
 
     pub fn ask_clear(&mut self) -> AppResult<u64> {

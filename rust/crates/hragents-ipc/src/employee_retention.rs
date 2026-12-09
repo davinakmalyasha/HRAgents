@@ -213,22 +213,16 @@ impl AppService {
         let documents = self
             .store()
             .list_documents(DocumentOwnerType::Employee, &employee_id.to_string())?;
-        let payroll_runs = self
-            .store()
-            .list_payroll_runs()?
-            .into_iter()
-            .filter(|run| run.lines.iter().any(|line| line.employee_id == employee_id))
-            .count();
-        let employee_ref = employee_id.to_string();
-        let audit_entries = self
-            .store()
-            .audit_entries()?
-            .into_iter()
-            .filter(|entry| {
-                entry.subject_id == employee_ref
-                    || entry.payload.to_string().contains(&employee_ref)
-            })
-            .count();
+        // Counted in SQL: loading every run/line and the whole audit
+        // chain per preview does not scale with company history.
+        let payroll_runs =
+            usize::try_from(self.store().count_payroll_runs_for_employee(employee_id)?)
+                .unwrap_or(usize::MAX);
+        let audit_entries = usize::try_from(
+            self.store()
+                .count_audit_entries_for_subject(&employee_id.to_string())?,
+        )
+        .unwrap_or(usize::MAX);
         Ok(EmployeeRetentionPreview {
             employee_id: employee_id.to_string(),
             employee_no: employee.employee_no,

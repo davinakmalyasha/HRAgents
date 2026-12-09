@@ -13,7 +13,7 @@ export interface AppInfo {
   version: string;
   company: string | null;
   setup_required: boolean;
-  role: Role;
+  role: Role | null;
   recovery_required: boolean;
   restore_interrupted: string | null;
 }
@@ -1145,12 +1145,25 @@ export interface AskResponse {
   provider_used: boolean;
 }
 
+export interface PersistedAskProposal {
+  id: string;
+  status: string;
+  resolution: string | null;
+  kind: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  missing: string[];
+  requires_reauth: boolean;
+}
+
 export interface AskTurn {
   question: string;
   answer: string;
   citations: PolicyHit[];
   asked_at: string;
   answered_at: string;
+  proposal?: PersistedAskProposal | null;
 }
 
 export interface AgentProposalView {
@@ -1160,6 +1173,8 @@ export interface AgentProposalView {
   payload: Record<string, unknown>;
   missing: string[];
   requires_reauth?: boolean;
+  /** Persisted proposal id (survives restart; null for in-flight turns). */
+  proposal_id?: string | null;
 }
 
 export type AgentResult =
