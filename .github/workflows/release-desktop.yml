@@ -45,6 +45,10 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
+          # This workflow holds contents:write and the signing secret;
+          # never leave the token persisted in .git/config for build
+          # scripts (npm ci / tauri build) to run with.
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -86,7 +90,9 @@ jobs:
           (github.event_name == 'workflow_dispatch' &&
            inputs.publish &&
            github.ref == 'refs/heads/main')
-        uses: tauri-apps/tauri-action@v0
+        # Pinned by full SHA: this action runs with the updater signing
+        # key in env, so a mutable tag must never be able to move it.
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -125,13 +131,57 @@ jobs:
         run: |
           find rust/target/release/bundle/nsis -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
 
-      - name: Publish SHA256SUMS for release artifacts
+      - name: Verify version stamp and updater signature
+        if: >-
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.head_branch == 'main') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.publish &&
+           github.ref == 'refs/heads/main')
         shell: bash
         run: |
+          set -euo pipefail
+          cd rust/target/release/bundle/nsis
+          # latest.json must carry the stamped version, or installed
+          # apps will never see this release as an upgrade.
+          node -e '
+            const fs = require("fs");
+            const latest = JSON.parse(fs.readFileSync("latest.json", "utf8"));
+            if (latest.version !== process.env.RELEASE_VERSION) {
+              console.error(`latest.json version ${latest.version} != RELEASE_VERSION ${process.env.RELEASE_VERSION}`);
+              process.exit(1);
+            }
+            console.log(`latest.json version OK: ${latest.version}`);
+          '
+          # The .sig must verify against the pubkey embedded in
+          # tauri.conf.json — a rotated/mismatched signing secret would
+          # otherwise ship silently and strand every installed app.
+          node -e '
+            const fs = require("fs");
+            const conf = JSON.parse(fs.readFileSync(`${process.env.GITHUB_WORKSPACE}/rust/apps/desktop/tauri.conf.json`, "utf8"));
+            const pubkey = conf.plugins?.updater?.pubkey;
+            if (!pubkey) { console.error("no updater pubkey in tauri.conf.json"); process.exit(1); }
+            fs.writeFileSync("updater.pubkey", pubkey + "\n");
+          '
+          cargo install minisign --locked --quiet
+          EXE=$(ls *.exe | head -n1)
+          minisign -V -p updater.pubkey -m "$EXE" -x "$EXE.sig"
+          echo "Updater signature verifies against embedded pubkey: $EXE"
+
+      - name: Publish SHA256SUMS for release artifacts
+        if: >-
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.head_branch == 'main') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.publish &&
+           github.ref == 'refs/heads/main')
+        shell: bash
+        run: |
+          set -euo pipefail
           cd rust/target/release/bundle/nsis
           sha256sum *.exe *.sig > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "desktop-v${RELEASE_VERSION}" SHA256SUMS.txt --clobber || true
+          gh release upload "desktop-v${RELEASE_VERSION}" SHA256SUMS.txt --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

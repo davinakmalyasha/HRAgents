@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rust:
     name: Rust core, store, IPC, shell
@@ -43,6 +47,10 @@ jobs:
         run: cargo test --workspace --exclude hragents-desktop
       - name: Tauri shell compiles
         run: cargo build -p hragents-desktop
+      - name: Tauri shell lints
+        run: cargo clippy -p hragents-desktop --all-targets -- -D warnings
+      - name: Tauri shell tests
+        run: cargo test -p hragents-desktop
 
   sqlcipher:
     name: SQLCipher build and reopen

@@ -42,9 +42,6 @@ pub trait JobBackend: Send {
     /// Report queued outbound messages waiting for manual send; returns count.
     /// Dispatch itself needs a configured transport, so the sweep never sends.
     fn run_outbox(&mut self) -> Result<usize, String>;
-    /// Poll inbound replies. Returns newly recorded replies, or an error naming
-    /// the missing configuration (e.g. IMAP not configured).
-    fn run_inbox_poll(&mut self) -> Result<usize, String>;
 }
 
 impl JobBackend for AppService {
@@ -70,7 +67,10 @@ impl JobBackend for AppService {
     }
 
     fn run_backup_to(&mut self, dest: &Path) -> Result<u64, String> {
-        self.backup(dest).map_err(|error| error.to_string())
+        // Full backup SET (database + documents + vault), never the
+        // DB-only copy: a bare .db is unrestorable on a clean machine.
+        self.backup_set_system(dest)
+            .map_err(|error| error.to_string())
     }
 
     fn run_reminders(&mut self) -> Result<usize, String> {
@@ -81,10 +81,6 @@ impl JobBackend for AppService {
         self.outbox_pending()
             .map(|items| items.len())
             .map_err(|error| error.to_string())
-    }
-
-    fn run_inbox_poll(&mut self) -> Result<usize, String> {
-        self.poll_replies().map_err(|error| error.to_string())
     }
 
     fn verify_audit(&self) -> Result<usize, String> {
@@ -107,8 +103,6 @@ pub struct SchedulerConfig {
     pub reminder_interval_secs: u64,
     /// Seconds between outbox sweeps.
     pub outbox_interval_secs: u64,
-    /// Seconds between inbox polls.
-    pub inbox_interval_secs: u64,
     /// When `None`, the backup job (file write) is skipped.
     pub backup_dir: Option<PathBuf>,
 }
@@ -121,7 +115,6 @@ impl Default for SchedulerConfig {
             backup_interval_secs: 24 * 60 * 60,
             reminder_interval_secs: 15 * 60,
             outbox_interval_secs: 5 * 60,
-            inbox_interval_secs: 15 * 60,
             backup_dir: None,
         }
     }
@@ -139,7 +132,7 @@ fn interval_duration(secs: u64) -> Duration {
 }
 
 fn backup_path(dir: &Path) -> PathBuf {
-    dir.join(format!("hragents-auto-{}.db", BusinessDate::today()))
+    dir.join(format!("hragents-auto-{}.hrbackup", BusinessDate::today()))
 }
 
 /// Build the shutdown channel. The scheduler stops once `true` is sent (or
@@ -197,19 +190,17 @@ async fn run_loop(
     let mut backup = tokio::time::interval(interval_duration(config.backup_interval_secs));
     let mut reminders = tokio::time::interval(interval_duration(config.reminder_interval_secs));
     let mut outbox = tokio::time::interval(interval_duration(config.outbox_interval_secs));
-    let mut inbox = tokio::time::interval(interval_duration(config.inbox_interval_secs));
     for tick in [
         &mut retention,
         &mut offers,
         &mut backup,
         &mut reminders,
         &mut outbox,
-        &mut inbox,
     ] {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     }
     // Defer the first run of every job past first paint. `interval` ticks
-    // immediately, which would run retention/offer/reminder/outbox/inbox and a
+    // immediately, which would run retention/offer/reminder/outbox and a
     // full audit verify against the single SQLite connection while the window
     // is still opening. Consuming that tick schedules real work after the
     // configured interval instead.
@@ -219,7 +210,6 @@ async fn run_loop(
         &mut backup,
         &mut reminders,
         &mut outbox,
-        &mut inbox,
     ] {
         tick.tick().await;
     }
@@ -282,19 +272,6 @@ async fn run_loop(
                     ),
                 }
             }
-            _ = inbox.tick() => {
-                let mut backend = backend.lock().await;
-                match backend.run_inbox_poll() {
-                    Ok(new) => hragents_core::logging::info(
-                        "scheduler",
-                        &format!("inbox: {new} new replies"),
-                    ),
-                    Err(error) => hragents_core::logging::error(
-                        "scheduler",
-                        &format!("inbox poll skipped: {error}"),
-                    ),
-                }
-            }
             _ = backup.tick() => {
                 if let Some(dir) = config.backup_dir.clone() {
                     if let Err(error) = std::fs::create_dir_all(&dir) {
@@ -351,7 +328,6 @@ mod tests {
         verify_calls: Arc<AtomicUsize>,
         reminder_calls: Arc<AtomicUsize>,
         outbox_calls: Arc<AtomicUsize>,
-        inbox_calls: Arc<AtomicUsize>,
         retention_failures: AtomicUsize,
     }
 
@@ -364,12 +340,11 @@ mod tests {
                 verify_calls: Arc::new(AtomicUsize::new(0)),
                 reminder_calls: Arc::new(AtomicUsize::new(0)),
                 outbox_calls: Arc::new(AtomicUsize::new(0)),
-                inbox_calls: Arc::new(AtomicUsize::new(0)),
                 retention_failures: AtomicUsize::new(0),
             }
         }
 
-        fn counts(&self) -> (usize, usize, usize, usize, usize, usize, usize) {
+        fn counts(&self) -> (usize, usize, usize, usize, usize, usize) {
             (
                 self.retention_calls.load(Ordering::SeqCst),
                 self.offer_calls.load(Ordering::SeqCst),
@@ -377,7 +352,6 @@ mod tests {
                 self.verify_calls.load(Ordering::SeqCst),
                 self.reminder_calls.load(Ordering::SeqCst),
                 self.outbox_calls.load(Ordering::SeqCst),
-                self.inbox_calls.load(Ordering::SeqCst),
             )
         }
     }
@@ -416,11 +390,6 @@ mod tests {
             self.outbox_calls.fetch_add(1, Ordering::SeqCst);
             Ok(2)
         }
-
-        fn run_inbox_poll(&mut self) -> Result<usize, String> {
-            self.inbox_calls.fetch_add(1, Ordering::SeqCst);
-            Err("imap not configured".to_owned())
-        }
     }
 
     fn test_config() -> SchedulerConfig {
@@ -430,7 +399,6 @@ mod tests {
             backup_interval_secs: 0,
             reminder_interval_secs: 0,
             outbox_interval_secs: 0,
-            inbox_interval_secs: 0,
             backup_dir: Some(std::env::temp_dir()),
         }
     }
@@ -453,7 +421,6 @@ mod tests {
         assert_eq!(config.backup_interval_secs, 24 * 60 * 60);
         assert_eq!(config.reminder_interval_secs, 15 * 60);
         assert_eq!(config.outbox_interval_secs, 5 * 60);
-        assert_eq!(config.inbox_interval_secs, 15 * 60);
         assert!(config.backup_dir.is_none());
     }
 
@@ -467,15 +434,13 @@ mod tests {
             let guard = counts.try_lock();
             match guard {
                 Ok(backend) => {
-                    let (retention, offers, backup, verify, reminders, outbox, inbox) =
-                        backend.counts();
+                    let (retention, offers, backup, verify, reminders, outbox) = backend.counts();
                     retention >= 2
                         && offers >= 2
                         && backup >= 2
                         && verify >= 1
                         && reminders >= 2
                         && outbox >= 2
-                        && inbox >= 1
                 }
                 Err(_) => false,
             }
@@ -522,7 +487,7 @@ mod tests {
         .await;
         wait_until("other jobs kept ticking", || {
             counts.try_lock().is_ok_and(|backend| {
-                let (_, offers, backup, _, _, _, _) = backend.counts();
+                let (_, offers, backup, _, _, _) = backend.counts();
                 offers >= 1 && backup >= 1
             })
         })
@@ -541,13 +506,13 @@ mod tests {
         let _scheduler = Scheduler::spawn(backend, config, rx);
         wait_until("sweeps ticking without backup_dir", || {
             counts.try_lock().is_ok_and(|backend| {
-                let (retention, offers, _, _, _, _, _) = backend.counts();
+                let (retention, offers, _, _, _, _) = backend.counts();
                 retention >= 2 && offers >= 2
             })
         })
         .await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let (_, _, backup, verify, _, _, _) = counts.lock().await.counts();
+        let (_, _, backup, verify, _, _) = counts.lock().await.counts();
         assert_eq!(backup, 0);
         assert!(verify >= 1);
     }

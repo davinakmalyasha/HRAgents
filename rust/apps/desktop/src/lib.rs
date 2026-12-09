@@ -492,9 +492,14 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
         // the password-bound key vault. A DB-only copy is not restorable on a
         // clean machine.
         let result = self.with(|service| {
-            service
+            let outcome = service
                 .backup_set_system(dest)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
+            match &outcome {
+                Ok(_) => service.record_backup_outcome(true, ""),
+                Err(error) => service.record_backup_outcome(false, error),
+            }
+            outcome
         });
         if result.is_ok() {
             prune_auto_backups(&self.data_dir.join("backups"), 7);
@@ -520,10 +525,6 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
                 .map(|items| items.len())
                 .map_err(|error| error.to_string())
         })
-    }
-
-    fn run_inbox_poll(&mut self) -> Result<usize, String> {
-        self.with(|service| service.poll_replies().map_err(|error| error.to_string()))
     }
 
     fn verify_audit(&self) -> Result<usize, String> {
@@ -601,10 +602,17 @@ fn maybe_auto_backup(state: &AppState) {
         let service = guard
             .as_mut()
             .ok_or_else(|| "database is not open".to_owned())?;
-        service
-            .backup_set_system(&dest)
-            .map_err(|error| error.to_string())?;
-        Ok(())
+        match service.backup_set_system(&dest) {
+            Ok(_) => {
+                service.record_backup_outcome(true, "");
+                Ok(())
+            }
+            Err(error) => {
+                let text = error.to_string();
+                service.record_backup_outcome(false, &text);
+                Err(text)
+            }
+        }
     })();
     if let Err(error) = result {
         hragents_core::logging::warn("backup", &format!("automatic backup skipped: {error}"));
@@ -759,6 +767,23 @@ struct RestoreOutcome {
 /// Journal the desktop restore writes beside the data directory before moving
 /// anything. A leftover journal means a crash interrupted a restore; the
 /// snapshot path inside tells repair where the pre-restore set lives.
+/// Write + fsync the file and (best-effort) its parent directory, so a
+/// power loss cannot resurrect a half-moved tree with a lost journal —
+/// the journal is the repair trigger for interrupted restores.
+fn write_file_synced(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).map_err(|error| error.to_string())?;
+    file.write_all(bytes).map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    drop(file);
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 fn restore_journal_path(data_dir: &std::path::Path, epoch: u64) -> std::path::PathBuf {
     let parent = data_dir.parent().unwrap_or(std::path::Path::new("."));
     let name = data_dir
@@ -883,7 +908,7 @@ fn restore_backup_set(
     // leaves the journal behind so startup flags the interruption and repair
     // can roll the snapshot back.
     let journal = restore_journal_path(&state.data_dir, epoch);
-    std::fs::write(
+    write_file_synced(
         &journal,
         serde_json::json!({
             "version": 1,
@@ -891,7 +916,8 @@ fn restore_backup_set(
             "snapshot": snapshot.display().to_string(),
             "started_secs": epoch,
         })
-        .to_string(),
+        .to_string()
+        .as_bytes(),
     )
     .map_err(|error| CommandError {
         code: "E_RESTORE".into(),

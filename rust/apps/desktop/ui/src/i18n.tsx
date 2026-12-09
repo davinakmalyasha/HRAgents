@@ -2256,6 +2256,8 @@ const STRINGS = {
     en: "Encrypted backup set written: {size} KB (database + documents + key vault). Store it offline.",
     id: "Set cadangan terenkripsi ditulis: {size} KB (basis data + dokumen + brankas kunci). Simpan secara offline.",
   },
+  settings_backup_last_ok: { en: "Last automatic backup succeeded: {when}", id: "Cadangan otomatis terakhir berhasil: {when}" },
+  settings_backup_last_error: { en: "Last automatic backup failed ({when}): {error}", id: "Cadangan otomatis terakhir gagal ({when}): {error}" },
   settings_diagnostics_wrote: { en: "Wrote {size} KB to {path}", id: "Menulis {size} KB ke {path}" },
   settings_audit_export_wrote: { en: "Exported {size} KB to {path}", id: "Mengekspor {size} KB ke {path}" },
   settings_tables: { en: "Statutory rate tables", id: "Tabel tarif statutori" },

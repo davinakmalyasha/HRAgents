@@ -1543,6 +1543,46 @@ impl AppService {
         Ok(())
     }
 
+    /// Persist the outcome of an automatic backup so Settings can show
+    /// "last successful backup" (and the last failure) instead of the
+    /// safety net failing silently for weeks. Best-effort by design:
+    /// a telemetry write must never mask the backup result itself.
+    pub fn record_backup_outcome(&mut self, success: bool, detail: &str) {
+        let now = UtcInstant::now();
+        let previous = self
+            .store
+            .setting("backup.health")
+            .ok()
+            .flatten()
+            .and_then(|value| {
+                if let Some(text) = value.as_str() {
+                    serde_json::from_str(text).ok()
+                } else {
+                    Some(value)
+                }
+            })
+            .unwrap_or_else(|| serde_json::json!({}));
+        let mut health = previous.as_object().cloned().unwrap_or_default();
+        if success {
+            health.insert("last_success_at".into(), serde_json::json!(now.millis()));
+            health.remove("last_error");
+            health.remove("last_error_at");
+        } else {
+            health.insert("last_error".into(), serde_json::json!(detail));
+            health.insert("last_error_at".into(), serde_json::json!(now.millis()));
+        }
+        let value = serde_json::Value::Object(health);
+        if let Err(error) = self.store.transact(|tx| {
+            tx.set_setting("backup.health", &value, now)?;
+            Ok(())
+        }) {
+            hragents_core::logging::warn(
+                "backup",
+                &format!("recording backup outcome failed: {error:?}"),
+            );
+        }
+    }
+
     #[cfg(feature = "sqlcipher")]
     /// Full audited key rotation: rekey SQLCipher, re-encrypt every document,
     /// and atomically swap the key file. A sealed journal makes an interrupted

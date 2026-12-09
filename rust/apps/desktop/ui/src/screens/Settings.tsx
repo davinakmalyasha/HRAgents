@@ -114,6 +114,20 @@ export function Settings({ session }: { session: SessionView }) {
     queryKey: ["audit-anchor"],
     queryFn: () => command<AuditAnchorStatus>("audit_anchor_status"),
   });
+  const backupHealth = useQuery({
+    queryKey: ["backup-health"],
+    queryFn: async () => {
+      const raw = await command<unknown>("setting_get", { key: "backup.health" });
+      if (typeof raw === "string") {
+        try {
+          return JSON.parse(raw) as { last_success_at?: number; last_error?: string; last_error_at?: number };
+        } catch {
+          return null;
+        }
+      }
+      return (raw as { last_success_at?: number; last_error?: string; last_error_at?: number } | null) ?? null;
+    },
+  });
   const operators = useQuery({ queryKey: ["operators"], queryFn: () => command<OperatorView[]>("list_operators") });
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
   const tableReviews = useQuery({
@@ -618,6 +632,19 @@ export function Settings({ session }: { session: SessionView }) {
                 {t("settings_create_backup")}
               </button>
               {backupResult ? <div className="small muted">{backupResult}</div> : null}
+              {backupHealth.data?.last_success_at ? (
+                <div className="small muted">
+                  {t("settings_backup_last_ok", { when: formatDateTime(new Date(backupHealth.data.last_success_at).toISOString()) })}
+                </div>
+              ) : null}
+              {backupHealth.data?.last_error ? (
+                <div className="small" style={{ color: "var(--danger)" }}>
+                  {t("settings_backup_last_error", {
+                    when: backupHealth.data.last_error_at ? formatDateTime(new Date(backupHealth.data.last_error_at).toISOString()) : "—",
+                    error: backupHealth.data.last_error,
+                  })}
+                </div>
+              ) : null}
             </div>
           </section>
 

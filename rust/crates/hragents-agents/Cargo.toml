@@ -14,7 +14,11 @@ thiserror.workspace = true
 pdf-extract = "0.12"
 zip = "9"
 quick-xml = "0.42"
-rig = "0.46"
+# Explicit features (== facade defaults today): agent builder + derive
+# macros + reqwest/rustls transport. Providers are unconditional modules
+# in rig-core 0.46, so no per-provider features exist to trim; pinning
+# the list stops a future rig default from silently pulling new stacks.
+rig = { version = "0.46", default-features = false, features = ["agent", "derive", "reqwest", "rustls"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["rt", "macros"] }
 url = "2"

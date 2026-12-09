@@ -31,6 +31,17 @@ fn backup_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DB_BACKUP_FILE)
 }
 
+/// Flush a just-copied file to stable storage. The pre-rotation copy is
+/// the only way back from a torn rekey, so it must survive power loss,
+/// not just process exit.
+fn sync_file(path: &Path) -> StoreResult<()> {
+    let file = fs::File::open(path)
+        .map_err(|error| StoreError::Key(format!("open {} for sync: {error}", path.display())))?;
+    file.sync_all()
+        .map_err(|error| StoreError::Key(format!("sync {}: {error}", path.display())))?;
+    Ok(())
+}
+
 /// Copy the encrypted database and seal the journal. Must be called after a
 /// WAL checkpoint and before `rekey`.
 pub fn begin(data_dir: &Path, db_path: &Path, old_key: &str, new_key: &str) -> StoreResult<()> {
@@ -43,6 +54,7 @@ pub fn begin(data_dir: &Path, db_path: &Path, old_key: &str, new_key: &str) -> S
     remove_file_if_exists(&backup)?;
     fs::copy(db_path, &backup)
         .map_err(|error| StoreError::Key(format!("copy pre-rotation database: {error}")))?;
+    sync_file(&backup)?;
     let journal = Journal {
         old_key: old_key.to_owned(),
         new_key: new_key.to_owned(),
@@ -102,6 +114,7 @@ pub fn rotate_documents(
         let staging = path.with_extension("rotate-tmp");
         fs::write(&staging, &encrypted)
             .map_err(|error| StoreError::Key(format!("write {}: {error}", staging.display())))?;
+        let _ = sync_file(&staging);
         fs::rename(&staging, &path)
             .map_err(|error| StoreError::Key(format!("replace {}: {error}", path.display())))?;
         rotated += 1;
@@ -148,6 +161,7 @@ pub fn resume(data_dir: &Path, db_path: &Path) -> StoreResult<Option<String>> {
             remove_sidecars(db_path)?;
             fs::copy(&backup, db_path)
                 .map_err(|error| StoreError::Key(format!("restore pre-rotation db: {error}")))?;
+            sync_file(db_path)?;
             let mut store = Store::open_encrypted(db_path, &old_key)?;
             store.rekey(&new_key)?;
         }
