@@ -1045,7 +1045,14 @@ impl AppService {
             serde_json::json!({"name": input.company_name}),
             now,
         )?;
-        self.purge_ask_history().ok();
+        if let Err(error) = self.purge_ask_history() {
+            hragents_core::logging::warn(
+                "ask",
+                &format!(
+                    "retention purge at sign-in failed (history may outlive retention): {error:?}"
+                ),
+            );
+        }
         let _ = self.refresh_audit_anchor();
         Ok(SessionView::from_session(
             &outcome.session,
@@ -1154,7 +1161,14 @@ impl AppService {
             serde_json::json!({"result": "ok"}),
             now,
         )?;
-        self.purge_ask_history().ok();
+        if let Err(error) = self.purge_ask_history() {
+            hragents_core::logging::warn(
+                "ask",
+                &format!(
+                    "retention purge at sign-in failed (history may outlive retention): {error:?}"
+                ),
+            );
+        }
         let _ = self.refresh_audit_anchor();
         Ok(SessionView::from_session(
             &outcome.session,
@@ -1200,7 +1214,14 @@ impl AppService {
             serde_json::json!({"result": "ok", "method": "key_vault"}),
             now,
         )?;
-        self.purge_ask_history().ok();
+        if let Err(error) = self.purge_ask_history() {
+            hragents_core::logging::warn(
+                "ask",
+                &format!(
+                    "retention purge at sign-in failed (history may outlive retention): {error:?}"
+                ),
+            );
+        }
         let _ = self.refresh_audit_anchor();
         Ok(SessionView::from_session(&session, self.auth.policy(), now))
     }
@@ -1244,7 +1265,14 @@ impl AppService {
             serde_json::json!({"method": "key_vault"}),
             now,
         )?;
-        self.purge_ask_history().ok();
+        if let Err(error) = self.purge_ask_history() {
+            hragents_core::logging::warn(
+                "ask",
+                &format!(
+                    "retention purge at sign-in failed (history may outlive retention): {error:?}"
+                ),
+            );
+        }
         Ok(SessionView::from_session(&session, policy, now))
     }
 

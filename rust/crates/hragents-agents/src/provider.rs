@@ -343,6 +343,16 @@ pub fn fetch_models(
 /// async providers block on their own runtime inside `complete`.
 pub trait LlmClient {
     fn complete(&self, system: &str, user: &str) -> Result<String, AgentError>;
+
+    /// Like `complete`, plus reported (input, output) token usage when
+    /// the provider reports it. Default: no usage accounting.
+    fn complete_with_usage(
+        &self,
+        system: &str,
+        user: &str,
+    ) -> Result<(String, Option<(u64, u64)>), AgentError> {
+        Ok((self.complete(system, user)?, None))
+    }
 }
 
 /// Recorded fixture client. The default in tests and the offline fallback:
@@ -438,6 +448,14 @@ impl RigLlmClient {
 
 impl LlmClient for RigLlmClient {
     fn complete(&self, system: &str, user: &str) -> Result<String, AgentError> {
+        Ok(self.complete_with_usage(system, user)?.0)
+    }
+
+    fn complete_with_usage(
+        &self,
+        system: &str,
+        user: &str,
+    ) -> Result<(String, Option<(u64, u64)>), AgentError> {
         let api_key = self.resolve_key()?;
         let provider = self.config.provider.clone();
         let model = self.config.model.clone();
@@ -467,7 +485,16 @@ impl LlmClient for RigLlmClient {
                 .await
                 {
                     Ok(result) => result
-                        .map(|response| response.output())
+                        .map(|response| {
+                            let usage =
+                                match (response.usage.input_tokens, response.usage.output_tokens) {
+                                    (Some(i), Some(o)) => Some((i, o)),
+                                    (Some(i), None) => Some((i, 0)),
+                                    (None, Some(o)) => Some((0, o)),
+                                    (None, None) => None,
+                                };
+                            (response.output(), usage)
+                        })
                         .map_err(|error| AgentError::Provider(error.to_string())),
                     Err(_) => Err(AgentError::Provider(
                         "the provider did not answer within 60 seconds".into(),
@@ -486,7 +513,16 @@ impl LlmClient for RigLlmClient {
                 .await
                 {
                     Ok(result) => result
-                        .map(|response| response.output())
+                        .map(|response| {
+                            let usage =
+                                match (response.usage.input_tokens, response.usage.output_tokens) {
+                                    (Some(i), Some(o)) => Some((i, o)),
+                                    (Some(i), None) => Some((i, 0)),
+                                    (None, Some(o)) => Some((0, o)),
+                                    (None, None) => None,
+                                };
+                            (response.output(), usage)
+                        })
                         .map_err(|error| AgentError::Provider(error.to_string())),
                     Err(_) => Err(AgentError::Provider(
                         "the provider did not answer within 60 seconds".into(),
@@ -505,7 +541,16 @@ impl LlmClient for RigLlmClient {
                 .await
                 {
                     Ok(result) => result
-                        .map(|response| response.output())
+                        .map(|response| {
+                            let usage =
+                                match (response.usage.input_tokens, response.usage.output_tokens) {
+                                    (Some(i), Some(o)) => Some((i, o)),
+                                    (Some(i), None) => Some((i, 0)),
+                                    (None, Some(o)) => Some((0, o)),
+                                    (None, None) => None,
+                                };
+                            (response.output(), usage)
+                        })
                         .map_err(|error| AgentError::Provider(error.to_string())),
                     Err(_) => Err(AgentError::Provider(
                         "the provider did not answer within 60 seconds".into(),
@@ -527,7 +572,16 @@ impl LlmClient for RigLlmClient {
             match tokio::time::timeout(std::time::Duration::from_secs(60), agent.prompt(user)).await
             {
                 Ok(result) => result
-                    .map(|response| response.output())
+                    .map(|response| {
+                        let usage =
+                            match (response.usage.input_tokens, response.usage.output_tokens) {
+                                (Some(i), Some(o)) => Some((i, o)),
+                                (Some(i), None) => Some((i, 0)),
+                                (None, Some(o)) => Some((0, o)),
+                                (None, None) => None,
+                            };
+                        (response.output(), usage)
+                    })
                     .map_err(|error| AgentError::Provider(error.to_string())),
                 Err(_) => Err(AgentError::Provider(
                     "the provider did not answer within 60 seconds".into(),
@@ -576,8 +630,13 @@ impl<C: LlmClient> ProviderExtractor<C> {
     }
 
     /// Run the provider `runs` times and merge into one `ExtractionResult`.
-    /// Parsing/validation is identical for every run; a run that fails to
-    /// parse is an error, never a silent skip.
+    /// Parsing/validation is identical for every run. A single failed run
+    /// (bad JSON, one fabricated quote) does not abort the extraction when
+    /// other runs succeed — its evidence is discarded whole — but if every
+    /// run fails, the first error surfaces. A dimension the model omits
+    /// scores 0 with no evidence instead of failing the whole extraction:
+    /// a legitimate CV gap is data, not a provider malfunction. A quote
+    /// that is not in the document still fails that run outright.
     pub fn extract_structured(
         &self,
         document_text: &str,
@@ -606,85 +665,114 @@ impl<C: LlmClient> ProviderExtractor<C> {
             "Dimensions (use exactly these keys; one entry per supporting sentence):\n\
              {dimensions_spec}\n\nDocument:\n{document_text}"
         );
+        let mut first_error: Option<AgentError> = None;
         for _ in 0..self.runs {
-            let raw = self.client.complete(SYSTEM_PROMPT, &user)?;
-            let parsed: LlmExtraction = parse_json(&raw)?;
-            let mut scores = BTreeMap::new();
-            for dimension in dimensions {
-                let mut quotes: Vec<&LlmDimension> = parsed
-                    .dimensions
-                    .iter()
-                    .filter(|item| item.key == dimension.key)
-                    .collect();
-                if quotes.is_empty() {
-                    return Err(AgentError::Provider(format!(
-                        "provider omitted dimension {}",
-                        dimension.key
-                    )));
-                }
-                // One validated quote is 60%; each additional independent quote
-                // adds 20%, capped at 100%. The model selects evidence, never
-                // the number; an invented quote fails the substring check.
-                let mut distinct: Vec<&LlmDimension> = Vec::new();
-                // Accepted spans in the normalized document: quotes are
-                // independent evidence only when their spans do not
-                // overlap. Three substrings of one sentence are one piece
-                // of evidence, however the model slices them.
-                let mut spans: Vec<(usize, usize)> = Vec::new();
-                for found in quotes.drain(..) {
-                    let quote = found.evidence_quote.trim();
-                    if quote.chars().count() < 3 {
-                        return Err(AgentError::Provider(format!(
-                            "dimension {} returned an empty evidence quote",
-                            dimension.key
-                        )));
+            let evidence_before = evidence.len();
+            let seen_before = seen_quotes.clone();
+            let outcome = (|| -> Result<RunScores, AgentError> {
+                let raw = self.client.complete(SYSTEM_PROMPT, &user)?;
+                let parsed: LlmExtraction = parse_json(&raw)?;
+                let mut scores = BTreeMap::new();
+                for dimension in dimensions {
+                    let mut quotes: Vec<&LlmDimension> = parsed
+                        .dimensions
+                        .iter()
+                        .filter(|item| item.key == dimension.key)
+                        .collect();
+                    if quotes.is_empty() {
+                        // Omitted dimension = no evidence found. It
+                        // scores 0 below; it must not abort extraction
+                        // for every other dimension.
+                        scores.insert(dimension.key.clone(), 0);
+                        continue;
                     }
-                    let normalized = normalize_for_match(quote);
-                    if !document_norm.contains(&normalized) {
-                        return Err(AgentError::Provider(format!(
-                            "dimension {} returned a quote that is not in the document",
-                            dimension.key
-                        )));
-                    }
-                    let mut chosen: Option<(usize, usize)> = None;
-                    let mut search_from = 0_usize;
-                    while search_from < document_norm.len() {
-                        let Some(relative) = document_norm[search_from..].find(&normalized) else {
-                            break;
-                        };
-                        let start = search_from + relative;
-                        let end = start + normalized.len();
-                        if spans.iter().all(|&(s, e)| end <= s || start >= e) {
-                            chosen = Some((start, end));
-                            break;
+                    // One validated quote is 60%; each additional independent
+                    // quote adds 20%, capped at 100%. The model selects
+                    // evidence, never the number; an invented quote fails
+                    // the substring check and fails this run.
+                    let mut distinct: Vec<&LlmDimension> = Vec::new();
+                    // Accepted spans in the normalized document: quotes are
+                    // independent evidence only when their spans do not
+                    // overlap. Three substrings of one sentence are one piece
+                    // of evidence, however the model slices them.
+                    let mut spans: Vec<(usize, usize)> = Vec::new();
+                    for found in quotes.drain(..) {
+                        let quote = found.evidence_quote.trim();
+                        if quote.chars().count() < 3 {
+                            // Empty entries carry no evidence; skip them
+                            // rather than failing the run.
+                            continue;
                         }
-                        search_from =
-                            start + normalized.chars().next().map_or(1, |ch| ch.len_utf8());
+                        let normalized = normalize_for_match(quote);
+                        if !document_norm.contains(&normalized) {
+                            return Err(AgentError::Provider(format!(
+                                "dimension {} returned a quote that is not in the document",
+                                dimension.key
+                            )));
+                        }
+                        let mut chosen: Option<(usize, usize)> = None;
+                        let mut search_from = 0_usize;
+                        while search_from < document_norm.len() {
+                            let Some(relative) = document_norm[search_from..].find(&normalized)
+                            else {
+                                break;
+                            };
+                            let start = search_from + relative;
+                            let end = start + normalized.len();
+                            if spans.iter().all(|&(s, e)| end <= s || start >= e) {
+                                chosen = Some((start, end));
+                                break;
+                            }
+                            search_from =
+                                start + normalized.chars().next().map_or(1, |ch| ch.len_utf8());
+                        }
+                        if let Some(span) = chosen {
+                            spans.push(span);
+                            distinct.push(found);
+                        }
                     }
-                    if let Some(span) = chosen {
-                        spans.push(span);
-                        distinct.push(found);
+                    let score = if distinct.is_empty() {
+                        0
+                    } else {
+                        6_000 + 2_000 * (distinct.len().min(3) as i64 - 1)
+                    };
+                    scores.insert(dimension.key.clone(), score.min(10_000));
+                    for found in &distinct {
+                        let quote = found.evidence_quote.trim();
+                        // Deduped by quote alone: the same sentence is
+                        // one piece of evidence even if the model lists
+                        // it under two dimensions.
+                        let dedup_key = normalize_for_match(quote);
+                        if seen_quotes.insert(dedup_key) {
+                            evidence.push(Evidence {
+                                dimension: dimension.key.clone(),
+                                quote: quote.chars().take(500).collect(),
+                                source_document_id,
+                                confidence_bp: found.confidence_bp.clamp(0, 10_000),
+                                page: None,
+                            });
+                        }
                     }
                 }
-                let score = 6_000 + 2_000 * (distinct.len().min(3) as i64 - 1);
-                scores.insert(dimension.key.clone(), score.min(10_000));
-                for found in &distinct {
-                    let quote = found.evidence_quote.trim();
-                    let dedup_key = format!("{}\u{0}{}", dimension.key, normalize_for_match(quote));
-                    if seen_quotes.insert(dedup_key) {
-                        evidence.push(Evidence {
-                            dimension: dimension.key.clone(),
-                            quote: quote.chars().take(500).collect(),
-                            source_document_id,
-                            confidence_bp: found.confidence_bp.clamp(0, 10_000),
-                            page: None,
-                        });
+                Ok(RunScores {
+                    dimension_scores: scores,
+                })
+            })();
+            match outcome {
+                Ok(scores) => runs.push(scores),
+                Err(error) => {
+                    evidence.truncate(evidence_before);
+                    seen_quotes = seen_before;
+                    if first_error.is_none() {
+                        first_error = Some(error);
                     }
                 }
             }
-            runs.push(RunScores {
-                dimension_scores: scores,
-            });
+        }
+        if runs.is_empty() {
+            return Err(first_error.unwrap_or_else(|| {
+                AgentError::Provider("provider extraction produced no runs".into())
+            }));
         }
         Ok(ExtractionResult { runs, evidence })
     }
@@ -817,17 +905,24 @@ mod tests {
     }
 
     #[test]
-    fn missing_dimension_is_an_error() {
+    fn missing_dimension_scores_zero_not_an_error() {
+        // A dimension with no supporting sentence is evidence of
+        // absence, not a provider malfunction: every run scores it 0
+        // and extraction still succeeds for the other dimensions.
         let client = ReplayLlmClient::new().with_fallback(r#"{"dimensions": []}"#);
         let extractor = ProviderExtractor::new(client);
-        assert!(matches!(
-            extractor.extract_structured(
+        let result = extractor
+            .extract_structured(
                 "text",
                 Some(hragents_core::ids::DocumentId::new()),
-                &dimensions()
-            ),
-            Err(AgentError::Provider(_))
-        ));
+                &dimensions(),
+            )
+            .unwrap();
+        assert_eq!(result.runs.len(), 3);
+        for dimension in dimensions() {
+            assert_eq!(result.runs[0].dimension_scores[&dimension.key], 0);
+        }
+        assert!(result.evidence.is_empty());
     }
 
     #[test]

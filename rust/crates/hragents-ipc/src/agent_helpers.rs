@@ -595,7 +595,7 @@ impl AppService {
     /// turns for memory. Pure data assembly — the LLM receiving it is the only
     /// author of the reply.
     fn build_ask_context(
-        &self,
+        &mut self,
         question: &str,
         history_limit: usize,
     ) -> AppResult<(String, Vec<PolicyHit>)> {
@@ -604,7 +604,7 @@ impl AppService {
             .ok()
             .flatten()
             .unwrap_or_else(|| "this company".into());
-        let employees = self.store().list_employees().unwrap_or_default();
+        let employees = self.store().list_employees()?;
         let active: Vec<_> = employees
             .iter()
             .filter(|employee| employee.status != hragents_core::people::EmploymentStatus::Exited)
@@ -622,20 +622,16 @@ impl AppService {
             .collect();
         let mut on_leave: Vec<String> = self
             .store()
-            .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Approved))
-            .map(|requests| {
-                requests
-                    .into_iter()
-                    .filter(|request| request.start_date <= today && request.end_date >= today)
-                    .map(|request| {
-                        id_to_name
-                            .get(&request.employee_id.to_string())
-                            .cloned()
-                            .unwrap_or_else(|| request.employee_id.to_string())
-                    })
-                    .collect()
+            .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Approved))?
+            .into_iter()
+            .filter(|request| request.start_date <= today && request.end_date >= today)
+            .map(|request| {
+                id_to_name
+                    .get(&request.employee_id.to_string())
+                    .cloned()
+                    .unwrap_or_else(|| request.employee_id.to_string())
             })
-            .unwrap_or_default();
+            .collect();
         on_leave.sort();
         on_leave.truncate(20);
         let mut corpus = builtin_corpus();
@@ -646,9 +642,32 @@ impl AppService {
                 corpus.add(doc);
             }
         }
+        // Relevance-order the library for this question (simple term
+        // overlap) so operator documents that match actually enter the
+        // 6k window instead of whichever builtin happens to come first,
+        // and citations carry the real overlap score.
+        let terms: Vec<String> = question
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|term| term.len() >= 3)
+            .map(str::to_owned)
+            .collect();
+        let relevance = |doc: &hragents_core::policy::PolicyDocument| -> u32 {
+            let haystack = format!("{} {}", doc.title, doc.body).to_lowercase();
+            terms
+                .iter()
+                .map(|term| haystack.matches(term.as_str()).count() as u32)
+                .sum()
+        };
+        let mut ranked: Vec<(u32, &hragents_core::policy::PolicyDocument)> = corpus
+            .documents()
+            .iter()
+            .map(|doc| (relevance(doc), doc))
+            .collect();
+        ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         let mut policy_text = String::new();
         let mut citations = Vec::new();
-        for doc in corpus.documents() {
+        for (score, doc) in ranked {
             if policy_text.len() >= 6_000 {
                 break;
             }
@@ -659,15 +678,34 @@ impl AppService {
                 slug: doc.slug.clone(),
                 title: doc.title.clone(),
                 excerpt,
-                score: 1,
+                score,
             });
         }
-        let recent = self.ask_history().unwrap_or_default();
+        let recent = self.ask_history()?;
+        // Names of candidates whose consent does not currently permit
+        // processing must not ride along in replayed history: scrub them
+        // before anything leaves the device.
+        let mut withdrawn_names: Vec<String> = self
+            .store()
+            .list_candidates()?
+            .into_iter()
+            .filter(|candidate| !candidate.consent.permits_processing())
+            .map(|candidate| candidate.full_name)
+            .filter(|name| name.trim().len() >= 3)
+            .collect();
+        withdrawn_names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        let scrub = |text: &str| -> String {
+            let mut out = text.to_owned();
+            for name in &withdrawn_names {
+                out = out.replace(name.as_str(), "[candidate]");
+            }
+            out
+        };
         let take = history_limit.max(1);
         let mut memory = String::new();
         for turn in recent.iter().rev().take(take).rev() {
-            let q: String = turn.question.chars().take(500).collect();
-            let a: String = turn.answer.chars().take(500).collect();
+            let q: String = scrub(&turn.question.chars().take(500).collect::<String>());
+            let a: String = scrub(&turn.answer.chars().take(500).collect::<String>());
             memory.push_str(&format!("Operator: {q}\nAssistant: {a}\n"));
         }
         if memory.is_empty() {
@@ -717,6 +755,9 @@ impl AppService {
         handler: Option<AgentHandler>,
     ) -> AppResult<AskResponse> {
         use hragents_agents::provider::LlmClient;
+        let started = std::time::Instant::now();
+        let usage_cell: std::sync::Arc<std::sync::Mutex<Option<(u64, u64)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
         let now = hragents_core::time::UtcInstant::now();
         self.require_session_pub()?;
         // Ask persists chat history and spends the configured provider
@@ -759,6 +800,8 @@ impl AppService {
                 &citations,
                 Some((&provider_name, &model_name)),
                 None,
+                None,
+                None,
                 now,
             )?;
             return Ok(AskResponse {
@@ -772,7 +815,18 @@ impl AppService {
             Some(handler) => handler,
             None => {
                 let client = std::sync::Arc::new(self.provider_client(&config)?);
-                std::sync::Arc::new(move |system: &str, user: &str| client.complete(system, user))
+                let cell = std::sync::Arc::clone(&usage_cell);
+                std::sync::Arc::new(move |system: &str, user: &str| {
+                    let (text, usage) = client.complete_with_usage(system, user)?;
+                    if let Some((input, output)) = usage
+                        && let Ok(mut slot) = cell.lock()
+                    {
+                        let entry = slot.get_or_insert((0, 0));
+                        entry.0 += input;
+                        entry.1 += output;
+                    }
+                    Ok(text)
+                })
             }
         };
         let redact_key = self.provider_api_key(&config).unwrap_or_default();
@@ -809,6 +863,8 @@ impl AppService {
             &citations,
             Some((&provider_name, &model_name)),
             None,
+            usage_cell.lock().ok().and_then(|slot| *slot),
+            Some(started.elapsed().as_millis() as u64),
             now,
         )?;
         Ok(AskResponse {
@@ -847,6 +903,9 @@ impl AppService {
             self, AgentEnvelope, AgentResult, CALL_TIMEOUT_SECS, MAX_TOOL_TURNS,
         };
         use hragents_agents::provider::LlmClient;
+        let started = std::time::Instant::now();
+        let usage_cell: std::sync::Arc<std::sync::Mutex<Option<(u64, u64)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
         let now = hragents_core::time::UtcInstant::now();
         self.require_session_pub()?;
         // Same gate as Ask: an agent turn persists history and spends
@@ -893,6 +952,8 @@ impl AppService {
                         &citations,
                         Some((&provider_name, &model_name)),
                         None,
+                        None,
+                        None,
                         now,
                     )?;
                     return Ok(AgentResult::Reply {
@@ -922,6 +983,8 @@ impl AppService {
                         &citations,
                         Some((&provider_name, &model_name)),
                         Some((&validated.kind, &payload_hash)),
+                        None,
+                        None,
                         now,
                     )?;
                     return Ok(AgentResult::Proposal {
@@ -934,7 +997,18 @@ impl AppService {
             Some(handler) => handler,
             None => {
                 let client = std::sync::Arc::new(self.provider_client(&config)?);
-                std::sync::Arc::new(move |system: &str, user: &str| client.complete(system, user))
+                let cell = std::sync::Arc::clone(&usage_cell);
+                std::sync::Arc::new(move |system: &str, user: &str| {
+                    let (text, usage) = client.complete_with_usage(system, user)?;
+                    if let Some((input, output)) = usage
+                        && let Ok(mut slot) = cell.lock()
+                    {
+                        let entry = slot.get_or_insert((0, 0));
+                        entry.0 += input;
+                        entry.1 += output;
+                    }
+                    Ok(text)
+                })
             }
         };
         let directory = agent_loop::agent_directory(self);
@@ -952,6 +1026,23 @@ impl AppService {
                     "\nTool budget spent. Answer now with {\"final\": \"...\"} or a proposal; do not call another tool.",
                 );
             }
+            // Global turn deadline: five sequential 60s calls must not
+            // silently become a five-minute freeze. Each call's wait is
+            // capped by the remaining budget as well as the per-call cap.
+            const TURN_BUDGET: std::time::Duration = std::time::Duration::from_secs(240);
+            let elapsed = started.elapsed();
+            if elapsed >= TURN_BUDGET {
+                return Err(AppError::Domain(
+                    hragents_core::error::DomainError::validation(
+                        "E_AGENT_TIMEOUT",
+                        "the agent turn exceeded its 240-second budget; try a smaller question",
+                    ),
+                ));
+            }
+            let call_timeout = std::cmp::min(
+                std::time::Duration::from_secs(CALL_TIMEOUT_SECS),
+                TURN_BUDGET - elapsed,
+            );
             let system = agent_loop::AGENT_SYSTEM.to_owned();
             let user = transcript.clone();
             let call = handler.clone();
@@ -959,21 +1050,21 @@ impl AppService {
             std::thread::spawn(move || {
                 let _ = sender.send(call(&system, &user));
             });
-            let reply =
-                match receiver.recv_timeout(std::time::Duration::from_secs(CALL_TIMEOUT_SECS)) {
-                    Ok(Ok(reply)) => reply,
-                    Ok(Err(error)) => {
-                        return Err(AppError::Agent(redact_provider_error(
-                            &error.to_string(),
-                            &redact_key,
-                        )));
-                    }
-                    Err(_) => {
-                        return Err(AppError::Agent(format!(
-                            "the provider did not answer within {CALL_TIMEOUT_SECS} seconds"
-                        )));
-                    }
-                };
+            let reply = match receiver.recv_timeout(call_timeout) {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(error)) => {
+                    return Err(AppError::Agent(redact_provider_error(
+                        &error.to_string(),
+                        &redact_key,
+                    )));
+                }
+                Err(_) => {
+                    return Err(AppError::Agent(format!(
+                        "the provider did not answer within {} seconds",
+                        call_timeout.as_secs()
+                    )));
+                }
+            };
             match agent_loop::parse_envelope(&reply) {
                 AgentEnvelope::Final(text) => {
                     let mut body = text.trim().to_owned();
@@ -1000,6 +1091,8 @@ impl AppService {
                         &citations,
                         Some((&provider_name, &model_name)),
                         None,
+                        usage_cell.lock().ok().and_then(|slot| *slot),
+                        Some(started.elapsed().as_millis() as u64),
                         now,
                     )?;
                     return Ok(AgentResult::Reply { body, citations });
@@ -1016,13 +1109,20 @@ impl AppService {
                             let mut text = serde_json::to_string(&value).unwrap_or_default();
                             if text.chars().count() > 3_000 {
                                 text = text.chars().take(3_000).collect();
+                                // Explicit marker: silently slicing serialised
+                                // JSON handed the model invalid data to guess over.
+                                text.push_str("\n[result truncated at 3000 characters; narrow the query for the rest]");
                             }
                             transcript.push_str(&format!("\nTool {name} result: {text}"));
                         }
                         Err(error) => {
+                            // Code + short redacted message, so the model can
+                            // correct course instead of blindly retrying.
+                            let detail = redact_provider_error(&error.to_string(), &redact_key);
                             transcript.push_str(&format!(
-                                "\nTool {name} failed: {}. Continue with another tool or answer.",
-                                error.code()
+                                "\nTool {name} failed: {} ({}). Continue with another tool or answer.",
+                                error.code(),
+                                detail.chars().take(200).collect::<String>()
                             ));
                         }
                     }
@@ -1054,6 +1154,8 @@ impl AppService {
                         &citations,
                         Some((&provider_name, &model_name)),
                         Some((&validated.kind, &payload_hash)),
+                        usage_cell.lock().ok().and_then(|slot| *slot),
+                        Some(started.elapsed().as_millis() as u64),
                         now,
                     )?;
                     return Ok(AgentResult::Proposal {
@@ -1067,6 +1169,7 @@ impl AppService {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn persist_ask_turn(
         &mut self,
         question: &str,
@@ -1074,6 +1177,8 @@ impl AppService {
         citations: &[PolicyHit],
         provider: Option<(&str, &str)>,
         proposal: Option<(&str, &str)>,
+        usage: Option<(u64, u64)>,
+        elapsed_ms: Option<u64>,
         now: hragents_core::time::UtcInstant,
     ) -> AppResult<()> {
         let provider_used = provider.map(|(name, _)| name);
@@ -1113,6 +1218,13 @@ impl AppService {
             )?;
             if let Some((provider, model)) = provider {
                 let mut payload = serde_json::json!({"provider": provider, "model": model});
+                if let Some((input_tokens, output_tokens)) = usage {
+                    payload["input_tokens"] = serde_json::json!(input_tokens);
+                    payload["output_tokens"] = serde_json::json!(output_tokens);
+                }
+                if let Some(elapsed_ms) = elapsed_ms {
+                    payload["latency_ms"] = serde_json::json!(elapsed_ms);
+                }
                 if let Some((kind, payload_sha256)) = proposal {
                     payload["proposal_kind"] = serde_json::json!(kind);
                     payload["proposal_payload_sha256"] = serde_json::json!(payload_sha256);
@@ -1131,8 +1243,18 @@ impl AppService {
         Ok(())
     }
 
-    pub fn ask_history(&self) -> AppResult<Vec<AskTurn>> {
+    pub fn ask_history(&mut self) -> AppResult<Vec<AskTurn>> {
         self.require_session_pub()?;
+        // Retention is enforced on read as well as at login, so a
+        // long-running session cannot outlive the retention window.
+        // (Best-effort: auditor seats cannot purge, and that must not
+        // block reading their own history.)
+        if let Err(error) = self.purge_ask_history() {
+            hragents_core::logging::warn(
+                "ask",
+                &format!("retention purge on history read deferred: {error:?}"),
+            );
+        }
         let operator_id = self.require_session_pub()?.operator_id.to_string();
         let Some((conversation_id, _, _, _)) = self
             .store()
@@ -1145,7 +1267,7 @@ impl AppService {
         let mut turns = Vec::new();
         let mut pending_question: Option<(String, String)> = None;
         for (role, body, citations, created_at) in
-            self.store().list_chat_messages(&conversation_id)?
+            self.store().list_chat_messages(&conversation_id, 200)?
         {
             if role == "operator" {
                 pending_question = Some((body, created_at));

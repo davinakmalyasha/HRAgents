@@ -3736,12 +3736,17 @@ impl Store {
     pub fn list_chat_messages(
         &self,
         conversation_id: &str,
+        limit: usize,
     ) -> StoreResult<Vec<(String, String, String, String)>> {
+        // Bounded fetch: newest `limit` messages, returned oldest-first.
+        // Callers (Ask history/context) never need the entire transcript;
+        // an unbounded load grew with every question ever asked.
+        let limit = i64::try_from(limit.clamp(1, 10_000)).unwrap_or(200);
         let mut statement = self.conn.prepare(
             "SELECT role, body, citations_json, created_at FROM chat_messages
-             WHERE conversation_id = ?1 ORDER BY created_at",
+             WHERE conversation_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![conversation_id], |row| {
+        let rows = statement.query_map(params![conversation_id, limit], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -3749,7 +3754,9 @@ impl Store {
                 row.get::<_, i64>(3)?.to_string(),
             ))
         })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut messages: Vec<_> = rows.collect::<Result<Vec<_>, _>>()?;
+        messages.reverse();
+        Ok(messages)
     }
 
     pub fn clear_conversations(&mut self, operator_id: &str) -> StoreResult<u64> {

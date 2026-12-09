@@ -329,13 +329,21 @@ fn today_year() -> i32 {
 /// tools filter through this so a withdrawn candidate's name and scores
 /// never leave the device to the provider.
 fn consent_granted_ids(service: &AppService) -> std::collections::BTreeMap<String, bool> {
-    service
-        .store()
-        .list_candidates()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| (c.id.to_string(), c.consent.permits_processing()))
-        .collect()
+    // Fail closed: a store error yields an empty map, so no candidate
+    // passes the consent filter and nothing reaches the provider.
+    match service.store().list_candidates() {
+        Ok(candidates) => candidates
+            .into_iter()
+            .map(|c| (c.id.to_string(), c.consent.permits_processing()))
+            .collect(),
+        Err(error) => {
+            hragents_core::logging::warn(
+                "agent",
+                &format!("consent directory load failed (failing closed): {error:?}"),
+            );
+            std::collections::BTreeMap::new()
+        }
+    }
 }
 
 fn truncate_chars(text: &str, limit: usize) -> String {
@@ -365,7 +373,7 @@ pub fn execute_read_tool(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| "this company".into());
-            let employees = service.store().list_employees().unwrap_or_default();
+            let employees = service.store().list_employees()?;
             let active = employees
                 .iter()
                 .filter(|e| e.status != hragents_core::people::EmploymentStatus::Exited)
@@ -381,8 +389,7 @@ pub fn execute_read_tool(
             let query = arg_str(args, "query").unwrap_or_default().to_lowercase();
             let mut employees: Vec<_> = service
                 .store()
-                .list_employees()
-                .unwrap_or_default()
+                .list_employees()?
                 .into_iter()
                 .filter(|e| {
                     query.is_empty()
@@ -410,8 +417,7 @@ pub fn execute_read_tool(
         "leave_types" => Ok(serde_json::Value::Array(
             service
                 .store()
-                .list_leave_types()
-                .unwrap_or_default()
+                .list_leave_types()?
                 .into_iter()
                 .map(|t| {
                     serde_json::json!({
@@ -432,15 +438,11 @@ pub fn execute_read_tool(
                 .unwrap_or_else(today_year);
             let type_names: std::collections::BTreeMap<String, String> = service
                 .store()
-                .list_leave_types()
-                .unwrap_or_default()
+                .list_leave_types()?
                 .into_iter()
                 .map(|t| (t.id.to_string(), t.name))
                 .collect();
-            let balances = service
-                .store()
-                .list_leave_balances(year)
-                .unwrap_or_default();
+            let balances = service.store().list_leave_balances(year)?;
             let mine: Vec<&hragents_core::leave::LeaveBalance> = balances
                 .iter()
                 .filter(|b| b.employee_id == employee_id)
@@ -466,22 +468,20 @@ pub fn execute_read_tool(
             }))
         }
         "pending_leave" => {
-            let employees = service.store().list_employees().unwrap_or_default();
+            let employees = service.store().list_employees()?;
             let names: std::collections::BTreeMap<String, String> = employees
                 .into_iter()
                 .map(|e| (e.id.to_string(), e.full_name))
                 .collect();
             let types: std::collections::BTreeMap<String, String> = service
                 .store()
-                .list_leave_types()
-                .unwrap_or_default()
+                .list_leave_types()?
                 .into_iter()
                 .map(|t| (t.id.to_string(), t.name))
                 .collect();
             let mut out: Vec<serde_json::Value> = service
                 .store()
-                .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Pending))
-                .unwrap_or_default()
+                .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Pending))?
                 .into_iter()
                 .take(50)
                 .map(|r| {
@@ -500,15 +500,14 @@ pub fn execute_read_tool(
         }
         "leave_requests" => {
             let filter = arg_str(args, "employee_id").unwrap_or_default();
-            let employees = service.store().list_employees().unwrap_or_default();
+            let employees = service.store().list_employees()?;
             let names: std::collections::BTreeMap<String, String> = employees
                 .into_iter()
                 .map(|e| (e.id.to_string(), e.full_name))
                 .collect();
             let out: Vec<serde_json::Value> = service
                 .store()
-                .list_leave_requests(None)
-                .unwrap_or_default()
+                .list_leave_requests(None)?
                 .into_iter()
                 .filter(|r| filter.is_empty() || r.employee_id.to_string() == filter)
                 .take(30)
@@ -527,8 +526,7 @@ pub fn execute_read_tool(
         "list_jobs" => Ok(serde_json::Value::Array(
             service
                 .store()
-                .list_jobs()
-                .unwrap_or_default()
+                .list_jobs()?
                 .into_iter()
                 .take(100)
                 .map(|j| {
@@ -544,15 +542,14 @@ pub fn execute_read_tool(
         "applications" => {
             let job_filter = arg_str(args, "job_id").unwrap_or_default();
             let granted = consent_granted_ids(service);
-            let candidates = service.store().list_candidates().unwrap_or_default();
+            let candidates = service.store().list_candidates()?;
             let names: std::collections::BTreeMap<String, String> = candidates
                 .into_iter()
                 .map(|c| (c.id.to_string(), c.full_name))
                 .collect();
             let out: Vec<serde_json::Value> = service
                 .store()
-                .list_applications(None)
-                .unwrap_or_default()
+                .list_applications(None)?
                 .into_iter()
                 .filter(|a| job_filter.is_empty() || a.job_id.to_string() == job_filter)
                 .filter(|a| granted.get(&a.candidate_id.to_string()).copied().unwrap_or(false))
@@ -574,8 +571,7 @@ pub fn execute_read_tool(
             let granted = consent_granted_ids(service);
             let candidate_of: std::collections::BTreeMap<String, String> = service
                 .store()
-                .list_applications(Some(job_id))
-                .unwrap_or_default()
+                .list_applications(Some(job_id))?
                 .into_iter()
                 .map(|a| (a.id.to_string(), a.candidate_id.to_string()))
                 .collect();
@@ -596,8 +592,7 @@ pub fn execute_read_tool(
         "payroll_runs" => Ok(serde_json::Value::Array(
             service
                 .store()
-                .list_payroll_runs()
-                .unwrap_or_default()
+                .list_payroll_runs()?
                 .into_iter()
                 .take(24)
                 .map(|r| {
@@ -918,8 +913,7 @@ pub fn execute_read_tool(
             let granted = consent_granted_ids(service);
             let consented_applications: std::collections::BTreeSet<String> = service
                 .store()
-                .list_applications(None)
-                .unwrap_or_default()
+                .list_applications(None)?
                 .into_iter()
                 .filter(|a| {
                     granted
@@ -961,8 +955,7 @@ pub fn execute_read_tool(
             let granted = consent_granted_ids(service);
             let consented_applications: std::collections::BTreeSet<String> = service
                 .store()
-                .list_applications(None)
-                .unwrap_or_default()
+                .list_applications(None)?
                 .into_iter()
                 .filter(|a| {
                     granted
@@ -1528,8 +1521,17 @@ fn parse_subject_type(raw: &str) -> Option<hragents_core::compliance::SubjectTyp
 /// Compact ID directory injected into the agent prompt so the model copies
 /// exact IDs instead of guessing names.
 pub fn agent_directory(service: &AppService) -> String {
+    // Best-effort prompt context (unlike read tools, which propagate):
+    // a failed section logs and degrades to empty rather than failing
+    // the whole turn — the tools remain available for exact lookups.
     let mut parts: Vec<String> = Vec::new();
-    let employees = service.store().list_employees().unwrap_or_default();
+    let employees = service.store().list_employees().unwrap_or_else(|error| {
+        hragents_core::logging::warn(
+            "agent",
+            &format!("directory employees load failed: {error:?}"),
+        );
+        Vec::new()
+    });
     let mut names: Vec<String> = employees
         .iter()
         .filter(|e| e.status != hragents_core::people::EmploymentStatus::Exited)
@@ -1541,7 +1543,13 @@ pub fn agent_directory(service: &AppService) -> String {
     let types: Vec<String> = service
         .store()
         .list_leave_types()
-        .unwrap_or_default()
+        .unwrap_or_else(|error| {
+            hragents_core::logging::warn(
+                "agent",
+                &format!("directory leave types load failed: {error:?}"),
+            );
+            Vec::new()
+        })
         .into_iter()
         .map(|t| format!("{} ({})", t.name, t.id))
         .collect();
@@ -1549,7 +1557,13 @@ pub fn agent_directory(service: &AppService) -> String {
     let jobs: Vec<String> = service
         .store()
         .list_jobs()
-        .unwrap_or_default()
+        .unwrap_or_else(|error| {
+            hragents_core::logging::warn(
+                "agent",
+                &format!("directory jobs load failed: {error:?}"),
+            );
+            Vec::new()
+        })
         .into_iter()
         .take(30)
         .map(|j| format!("{} ({}, {:?})", j.title, j.id, j.status).to_lowercase())

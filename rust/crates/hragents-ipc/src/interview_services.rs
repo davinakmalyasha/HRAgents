@@ -1251,10 +1251,17 @@ fn parse_guide_questions(
         let basis_quote = match basis_quote {
             Some(quote) => {
                 let collapsed = collapse_whitespace(quote);
-                let known = stored_quotes.iter().any(|stored| {
-                    collapse_whitespace(stored).contains(&collapsed)
-                        || collapsed.contains(&collapse_whitespace(stored))
-                });
+                // Grounded means a substantive (>= 20 chars) verbatim
+                // overlap with a stored evidence quote — a 4-char
+                // fragment like "Rust" must not validate against every
+                // quote that merely contains it.
+                let known = collapsed.chars().count() >= 20
+                    && stored_quotes.iter().any(|stored| {
+                        let stored_collapsed = collapse_whitespace(stored);
+                        (stored_collapsed.contains(&collapsed) && collapsed.chars().count() >= 20)
+                            || (collapsed.contains(&stored_collapsed)
+                                && stored_collapsed.chars().count() >= 20)
+                    });
                 if !known {
                     return Err(AppError::Agent(
                         "guide basis_quote was not found in the stored CV evidence; the guide was rejected".into(),

@@ -44,9 +44,9 @@ pub struct ExtractionRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractionResult {
-    /// Three independent-looking runs are not fabricated here: the extractor is
-    /// deterministic, so it returns the same run three times and σ is zero.
-    /// A provider-backed extractor fills the same shape with real variation.
+    /// Scoring runs. Deterministic extractors return exactly one run
+    /// (σ is honestly zero); a provider-backed extractor fills the same
+    /// shape with real variation across its own runs.
     pub runs: Vec<RunScores>,
     pub evidence: Vec<Evidence>,
 }
@@ -193,47 +193,75 @@ impl Extractor for KeywordExtractor {
             .iter()
             .map(|sentence| sentence.to_lowercase())
             .collect();
+        const NEGATIONS: &[&str] = &[
+            "no", "not", "never", "without", "lack", "lacks", "lacking", "none", "belum", "tidak",
+            "tanpa", "kurang", "bukan",
+        ];
         let mut scores = BTreeMap::new();
         let mut evidence = Vec::new();
         for dimension in &request.dimensions {
             let keywords = Self::keywords(dimension);
-            let mut hits = 0_i64;
-            let mut best: Option<(usize, usize)> = None;
+            // Distinct keywords matched anywhere in the document drive
+            // the score. Counting every repeat let keyword stuffing
+            // ("built built built" in ten sentences) saturate a
+            // dimension; distinct-match saturates only on vocabulary.
+            let mut matched: std::collections::BTreeSet<String> = Default::default();
+            let mut sentence_scores: Vec<(usize, usize)> = Vec::new();
             for (index, sentence) in lower_sentences.iter().enumerate() {
                 // Word-boundary match: "led" must not fire inside
                 // "handled", nor "rust" inside "trust".
-                let tokens: std::collections::BTreeSet<&str> =
-                    sentence.split(|c: char| !c.is_alphanumeric()).collect();
-                let sentence_hits = keywords
-                    .iter()
-                    .filter(|keyword| tokens.contains(keyword.as_str()))
-                    .count();
-                if sentence_hits > 0 {
-                    hits += sentence_hits as i64;
-                    if best.is_none_or(|(_, score)| sentence_hits > score) {
-                        best = Some((index, sentence_hits));
+                let tokens: Vec<&str> = sentence
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|token| !token.is_empty())
+                    .collect();
+                let mut hits: Vec<&String> = Vec::new();
+                for keyword in &keywords {
+                    let Some(position) = tokens.iter().position(|token| *token == keyword.as_str())
+                    else {
+                        continue;
+                    };
+                    // Negation window: "no experience with Rust" must not
+                    // score Rust positively.
+                    let window_start = position.saturating_sub(4);
+                    let negated = tokens[window_start..position]
+                        .iter()
+                        .any(|token| NEGATIONS.contains(token));
+                    if !negated {
+                        hits.push(keyword);
                     }
                 }
+                if !hits.is_empty() {
+                    // Confidence/evidence uses this sentence's distinct
+                    // non-negated keywords.
+                    let distinct: std::collections::BTreeSet<&String> =
+                        hits.iter().copied().collect();
+                    for keyword in distinct {
+                        matched.insert(keyword.clone());
+                    }
+                    sentence_scores.push((index, hits.len()));
+                }
             }
-            let score_bp = (hits * 3_000).min(10_000);
+            let score_bp = ((matched.len() as i64) * 3_000).min(10_000);
             scores.insert(dimension.key.clone(), score_bp);
-            if let Some((index, sentence_hits)) = best
-                && let Some(document_id) = request.document_id
-            {
-                evidence.push(Evidence {
-                    dimension: dimension.key.clone(),
-                    quote: truncate(sentences[index], 240),
-                    source_document_id: document_id,
-                    confidence_bp: (6_000 + sentence_hits as i64 * 1_000).min(10_000),
-                    page: None,
-                });
+            if let Some(document_id) = request.document_id {
+                // Up to two best sentences as evidence, not just one.
+                sentence_scores.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                for (index, sentence_hits) in sentence_scores.into_iter().take(2) {
+                    evidence.push(Evidence {
+                        dimension: dimension.key.clone(),
+                        quote: truncate(sentences[index], 240),
+                        source_document_id: document_id,
+                        confidence_bp: (5_000 + sentence_hits as i64 * 1_000).min(9_000),
+                        page: None,
+                    });
+                }
             }
         }
         let run = RunScores {
             dimension_scores: scores,
         };
         Ok(ExtractionResult {
-            runs: vec![run.clone(), run.clone(), run],
+            runs: vec![run],
             evidence,
         })
     }
@@ -308,7 +336,7 @@ mod tests {
         let first = extractor.extract(&request).unwrap();
         let second = extractor.extract(&request).unwrap();
         assert_eq!(first, second);
-        assert_eq!(first.runs.len(), 3);
+        assert_eq!(first.runs.len(), 1);
         assert!(first.runs[0].dimension_scores["skills"] > 5_000);
         assert!(first.runs[0].dimension_scores["impact"] > 5_000);
         assert!(
@@ -323,6 +351,40 @@ mod tests {
                 .iter()
                 .all(|item| item.confidence_bp <= 10_000)
         );
+    }
+
+    #[test]
+    fn negation_and_keyword_stuffing_do_not_score() {
+        let extractor = KeywordExtractor::new();
+        let dimensions = || {
+            vec![
+                dimension("skills", "Technical skills"),
+                dimension("impact", "Impact and ownership"),
+            ]
+        };
+        // Negated claims earn nothing for the negated keyword.
+        let negated = extractor
+            .extract(&ExtractionRequest {
+                document_text: "No experience with Rust at all. Never built production systems."
+                    .into(),
+                document_id: Some(DocumentId::new()),
+                dimensions: dimensions(),
+            })
+            .unwrap();
+        assert_eq!(negated.runs[0].dimension_scores["skills"], 0);
+        // Repeating one keyword in ten sentences must not saturate:
+        // distinct-match scoring caps stuffed repetition.
+        let stuffed = extractor
+            .extract(&ExtractionRequest {
+                document_text:
+                    "Built built built built built. Built and built again, built daily. \
+                                Built more things, built built, built built built."
+                        .into(),
+                document_id: Some(DocumentId::new()),
+                dimensions: dimensions(),
+            })
+            .unwrap();
+        assert!(stuffed.runs[0].dimension_scores["skills"] < 10_000);
     }
 
     #[test]
