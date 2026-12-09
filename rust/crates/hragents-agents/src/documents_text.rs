@@ -42,19 +42,61 @@ pub fn extract_text(filename: &str, bytes: &[u8]) -> Result<String, AgentError> 
 }
 
 fn extract_docx(bytes: &[u8]) -> Result<String, AgentError> {
-    use quick_xml::events::Event;
     use std::io::{Cursor, Read};
 
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| AgentError::Unreadable(format!("DOCX zip failed: {error}")))?;
-    let mut xml = String::new();
-    archive
-        .by_name("word/document.xml")
-        .map_err(|_| AgentError::Unreadable("DOCX has no word/document.xml".into()))?
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_string(&mut xml)
-        .map_err(|error| AgentError::Unreadable(format!("DOCX read failed: {error}")))?;
-    let mut reader = quick_xml::Reader::from_str(&xml);
+    // Body first, then headers/footers/footnotes/endnotes — contact
+    // details and certifications often live in those parts, which a
+    // body-only reader silently lost.
+    let mut part_names = vec!["word/document.xml".to_owned()];
+    let extras: Vec<String> = (0..archive.len())
+        .filter_map(|index| {
+            archive
+                .by_index(index)
+                .ok()
+                .and_then(|file| file.name().ok().map(|name| name.into_owned()))
+        })
+        .filter(|name| {
+            name.starts_with("word/header")
+                || name.starts_with("word/footer")
+                || name == "word/footnotes.xml"
+                || name == "word/endnotes.xml"
+        })
+        .collect();
+    let mut extras = extras;
+    extras.sort();
+    part_names.extend(extras);
+    let mut all_parts: Vec<String> = Vec::new();
+    for (position, part_name) in part_names.iter().enumerate() {
+        let mut xml = String::new();
+        let mut file = match archive.by_name(part_name) {
+            Ok(file) => file,
+            Err(error) => {
+                if position == 0 {
+                    return Err(AgentError::Unreadable(
+                        "DOCX has no word/document.xml".into(),
+                    ));
+                }
+                let _ = error;
+                continue;
+            }
+        };
+        file.take(MAX_BYTES as u64 + 1)
+            .read_to_string(&mut xml)
+            .map_err(|error| AgentError::Unreadable(format!("DOCX read failed: {error}")))?;
+        let text = docx_part_text(&xml)?;
+        if !text.trim().is_empty() {
+            all_parts.push(text);
+        }
+    }
+    Ok(all_parts.join("\n"))
+}
+
+fn docx_part_text(xml: &str) -> Result<String, AgentError> {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut parts: Vec<String> = Vec::new();
     let mut current = String::new();

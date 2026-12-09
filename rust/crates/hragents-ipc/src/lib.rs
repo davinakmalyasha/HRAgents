@@ -1010,7 +1010,12 @@ impl AppService {
                 ),
             );
         }
-        let _ = self.refresh_audit_anchor();
+        if let Err(error) = self.refresh_audit_anchor() {
+            hragents_core::logging::warn(
+                "audit",
+                &format!("anchor refresh deferred after write: {error:?}"),
+            );
+        }
         Ok(SessionView::from_session(
             &outcome.session,
             self.auth.policy(),
@@ -1094,7 +1099,7 @@ impl AppService {
             upgraded.password_hash = new_hash.clone();
             let actor = outcome.session.actor();
             let subject_id = upgraded.id.to_string();
-            let _ = self.store.transact(|tx| {
+            if let Err(error) = self.store.transact(|tx| {
                 tx.save_operator(&upgraded)?;
                 tx.append_audit(
                     &actor,
@@ -1105,7 +1110,14 @@ impl AppService {
                     now,
                 )?;
                 Ok(())
-            });
+            }) {
+                // In-memory hash is upgraded below regardless; a failed
+                // persist retries on the next login. Log the divergence.
+                hragents_core::logging::warn(
+                    "auth",
+                    &format!("password hash upgrade persist deferred: {error:?}"),
+                );
+            }
             self.operator = Some(upgraded);
         } else {
             self.operator = Some(operator);
@@ -1126,7 +1138,12 @@ impl AppService {
                 ),
             );
         }
-        let _ = self.refresh_audit_anchor();
+        if let Err(error) = self.refresh_audit_anchor() {
+            hragents_core::logging::warn(
+                "audit",
+                &format!("anchor refresh deferred after write: {error:?}"),
+            );
+        }
         Ok(SessionView::from_session(
             &outcome.session,
             self.auth.policy(),
@@ -1179,7 +1196,12 @@ impl AppService {
                 ),
             );
         }
-        let _ = self.refresh_audit_anchor();
+        if let Err(error) = self.refresh_audit_anchor() {
+            hragents_core::logging::warn(
+                "audit",
+                &format!("anchor refresh deferred after write: {error:?}"),
+            );
+        }
         Ok(SessionView::from_session(&session, self.auth.policy(), now))
     }
 
@@ -1346,7 +1368,12 @@ impl AppService {
             serde_json::json!({}),
             now,
         )?;
-        let _ = self.refresh_audit_anchor();
+        if let Err(error) = self.refresh_audit_anchor() {
+            hragents_core::logging::warn(
+                "audit",
+                &format!("anchor refresh deferred after write: {error:?}"),
+            );
+        }
         Ok(SessionView::from_session(&session, self.auth.policy(), now))
     }
 
