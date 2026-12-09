@@ -293,20 +293,54 @@ fn ask_is_pure_live_llm_with_context_and_memory() {
             consent: true,
         }))
         .unwrap();
-    // Recorded-reply mode: the live call is replaced by a fixture, no network.
-    unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "Two active employees.") };
-    let headcount = service.ask_assistant("What is our headcount?").unwrap();
+    // Scripted handler seam (no network, no env backdoors): replies are
+    // served in order and every prompt is captured for assertions.
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    let replies: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(
+        ["Two active employees.", "Ayu has 12 days."]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    ));
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let scripted = |replies: &Arc<Mutex<VecDeque<String>>>,
+                    captured: &Arc<Mutex<Vec<String>>>|
+     -> hragents_ipc::agent_helpers::AgentHandler {
+        let replies = Arc::clone(replies);
+        let captured = Arc::clone(captured);
+        Arc::new(move |_system: &str, user: &str| {
+            captured.lock().unwrap().push(user.to_owned());
+            replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| hragents_agents::AgentError::Provider("script exhausted".into()))
+        })
+    };
+    let headcount = service
+        .ask_assistant_with_handler("What is our headcount?", scripted(&replies, &captured))
+        .unwrap();
     assert!(headcount.matched);
     assert!(headcount.provider_used);
     assert!(!headcount.citations.is_empty());
-    // Memory: the second turn sees the first through persisted history.
-    unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "Ayu has 12 days.") };
+    // Memory: the second turn's prompt carries the first exchange.
     let balance = service
-        .ask_assistant("How many leave days does Ayu Lestari have left?")
+        .ask_assistant_with_handler(
+            "How many leave days does Ayu Lestari have left?",
+            scripted(&replies, &captured),
+        )
         .unwrap();
-    unsafe { std::env::remove_var("HRAGENTS_ASK_REPLAY") };
     assert!(balance.matched);
     assert!(balance.provider_used);
+    let prompts = captured.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("Two active employees."),
+        "second turn prompt must include the first exchange: {}",
+        prompts[1]
+    );
+    drop(prompts);
     assert_eq!(service.ask_history().unwrap().len(), 2);
 }
 

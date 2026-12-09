@@ -801,36 +801,6 @@ impl AppService {
         let provider_name = config.provider.clone();
         let model_name = config.model.clone();
         let (context, citations) = self.build_ask_context(question, 10)?;
-        // Recorded-reply fixture: when HRAGENTS_ASK_REPLAY is set (tests, dev
-        // builds only — compiled out of release builds so a stray environment
-        // variable can never pose as a provider reply), the live call is
-        // replaced by the fixture — no network.
-        if handler.is_none()
-            && cfg!(debug_assertions)
-            && let Ok(replay) = std::env::var("HRAGENTS_ASK_REPLAY")
-        {
-            let body = if replay.is_empty() {
-                format!("(test replay) {question}")
-            } else {
-                replay
-            };
-            let _ = self.persist_ask_turn(
-                question,
-                &body,
-                &citations,
-                Some((&provider_name, &model_name)),
-                None,
-                None,
-                None,
-                now,
-            )?;
-            return Ok(AskResponse {
-                body,
-                citations,
-                matched: true,
-                provider_used: true,
-            });
-        }
         let handler: AgentHandler = match handler {
             Some(handler) => handler,
             None => {
@@ -948,82 +918,6 @@ impl AppService {
         let provider_name = config.provider.clone();
         let model_name = config.model.clone();
         let (context, mut citations) = self.build_ask_context(question, 10)?;
-        // Recorded-reply fixture (see ask_assistant): debug builds only, and
-        // a replayed proposal is canonicalised through the same deterministic
-        // validator as a live one before it can reach a Confirm card.
-        if handler.is_none()
-            && cfg!(debug_assertions)
-            && let Ok(replay) = std::env::var("HRAGENTS_AGENT_REPLAY")
-        {
-            let result: AgentResult = serde_json::from_str(&replay).map_err(|error| {
-                AppError::Domain(hragents_core::error::DomainError::validation(
-                    "E_AGENT_REPLAY",
-                    format!("bad HRAGENTS_AGENT_REPLAY fixture: {error}"),
-                ))
-            })?;
-            match result {
-                AgentResult::Reply {
-                    body,
-                    citations: replay_citations,
-                } => {
-                    let _ = self.persist_ask_turn(
-                        question,
-                        &body,
-                        &citations,
-                        Some((&provider_name, &model_name)),
-                        None,
-                        None,
-                        None,
-                        now,
-                    )?;
-                    return Ok(AgentResult::Reply {
-                        body,
-                        citations: if replay_citations.is_empty() {
-                            citations
-                        } else {
-                            replay_citations
-                        },
-                    });
-                }
-                AgentResult::Proposal { proposal } => {
-                    let validated = agent_loop::validate_proposal(
-                        self,
-                        proposal.kind.trim(),
-                        &proposal.title,
-                        &proposal.summary,
-                        &proposal.payload,
-                    )?;
-                    let message = format!("{} — {}", validated.title, validated.summary);
-                    let payload_text =
-                        serde_json::to_string(&validated.payload).unwrap_or_default();
-                    let payload_hash = hragents_core::audit::hex_sha256(payload_text.as_bytes());
-                    let proposal_json = serde_json::to_string(&serde_json::json!({
-                        "kind": validated.kind,
-                        "title": validated.title,
-                        "summary": validated.summary,
-                        "payload": validated.payload,
-                        "missing": validated.missing,
-                        "requires_reauth": validated.requires_reauth,
-                    }))
-                    .unwrap_or_default();
-                    let proposal_id = self.persist_ask_turn(
-                        question,
-                        &message,
-                        &citations,
-                        Some((&provider_name, &model_name)),
-                        Some((&validated.kind, &payload_hash, &proposal_json)),
-                        None,
-                        None,
-                        now,
-                    )?;
-                    let mut validated = validated;
-                    validated.proposal_id = proposal_id;
-                    return Ok(AgentResult::Proposal {
-                        proposal: validated,
-                    });
-                }
-            }
-        }
         let handler: AgentHandler = match handler {
             Some(handler) => handler,
             None => {

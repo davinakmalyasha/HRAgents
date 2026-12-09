@@ -68,7 +68,14 @@ test("pay review packet and accountant attestation are reachable", async ({ page
   await page.getByRole("dialog", { name: "Load demo rate tables?" }).getByRole("button", { name: "Load demo shapes" }).click();
   await page.getByRole("button", { name: "Rate tables" }).click();
   await expect(page.getByRole("heading", { name: "Statutory rate tables" })).toBeVisible();
-  await page.getByRole("dialog", { name: "Statutory rate tables" }).getByRole("button", { name: "Record review" }).first().click();
+  // Demo tables seed UNVERIFIED (production parity): verify one first,
+  // only then does its Record-review action appear.
+  const tablesDialog = page.getByRole("dialog", { name: "Statutory rate tables" });
+  await tablesDialog.getByRole("button", { name: "Verify", exact: true }).first().click();
+  await page.getByLabel("Source note").fill("Preview source regulation");
+  await page.getByLabel("Confirm your password").fill("preview-password");
+  await tablesDialog.getByRole("button", { name: "Verify table" }).click();
+  await tablesDialog.getByRole("button", { name: "Record review" }).first().click();
   const review = page.getByRole("dialog", { name: "Record accountant review" });
   await expect(review).toBeVisible();
   await review.getByLabel("Reviewer name").fill("Preview reviewer");

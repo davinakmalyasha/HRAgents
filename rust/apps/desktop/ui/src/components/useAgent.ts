@@ -166,6 +166,17 @@ export function useAgent() {
   }
 
   function restore(question: string, answer: string, citations?: string[]) {
+    // Clicking a history row must not append phantom copies of a turn
+    // that is already on screen (the thread would diverge from the
+    // persisted truth on every click).
+    const alreadyShown = shared.items.some(
+      (item, index) =>
+        item.role === "operator" &&
+        item.body === question &&
+        shared.items[index + 1]?.role === "assistant" &&
+        shared.items[index + 1]?.body === answer,
+    );
+    if (alreadyShown) return;
     push({ role: "operator", body: question });
     push({ role: "assistant", body: answer, citations });
   }

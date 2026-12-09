@@ -7079,15 +7079,47 @@ impl AppService {
     }
 
     pub fn mark_notification_read(&mut self, id: &str) -> AppResult<bool> {
-        self.require_mutation_role()?;
-        self.require_read()?;
-        Ok(self.store.mark_notification_read(id, UtcInstant::now())?)
+        self.require_active_pub()?;
+        let now = UtcInstant::now();
+        let actor = self.require_active_pub()?.actor();
+        let id_owned = id.to_owned();
+        let changed = self.store_mut().transact(|tx| {
+            let changed = tx.mark_notification_read(&id_owned, now)?;
+            if changed {
+                tx.append_audit(
+                    &actor,
+                    "notification.read",
+                    "notification",
+                    &id_owned,
+                    serde_json::json!({}),
+                    now,
+                )?;
+            }
+            Ok(changed)
+        })?;
+        Ok(changed)
     }
 
     pub fn dismiss_notification(&mut self, id: &str) -> AppResult<bool> {
-        self.require_mutation_role()?;
-        self.require_read()?;
-        Ok(self.store.dismiss_notification(id, UtcInstant::now())?)
+        self.require_active_pub()?;
+        let now = UtcInstant::now();
+        let actor = self.require_active_pub()?.actor();
+        let id_owned = id.to_owned();
+        let changed = self.store_mut().transact(|tx| {
+            let changed = tx.dismiss_notification(&id_owned, now)?;
+            if changed {
+                tx.append_audit(
+                    &actor,
+                    "notification.dismissed",
+                    "notification",
+                    &id_owned,
+                    serde_json::json!({}),
+                    now,
+                )?;
+            }
+            Ok(changed)
+        })?;
+        Ok(changed)
     }
 
     /// Messages queued but not yet sent: no transport is configured in this
@@ -10870,11 +10902,11 @@ mod tests {
                 consent: true,
             }))
             .unwrap();
-        unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "Twelve days.") };
+        let handler: crate::agent_helpers::AgentHandler =
+            std::sync::Arc::new(|_system, _user| Ok("Twelve days.".to_owned()));
         let answer = service
-            .ask_assistant("How many days of annual leave?")
+            .ask_assistant_with_handler("How many days of annual leave?", handler)
             .unwrap();
-        unsafe { std::env::remove_var("HRAGENTS_ASK_REPLAY") };
         assert!(answer.matched);
         assert!(answer.provider_used);
         let history = service.ask_history().unwrap();
@@ -10897,11 +10929,11 @@ mod tests {
                 consent: true,
             }))
             .unwrap();
-        unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "Twelve days.") };
+        let handler: crate::agent_helpers::AgentHandler =
+            std::sync::Arc::new(|_system, _user| Ok("Twelve days.".to_owned()));
         service
-            .ask_assistant("How many days of annual leave?")
+            .ask_assistant_with_handler("How many days of annual leave?", handler)
             .unwrap();
-        unsafe { std::env::remove_var("HRAGENTS_ASK_REPLAY") };
         assert_eq!(service.ask_history().unwrap().len(), 1);
         // Age both the operator question and the assistant answer.
         service
@@ -13627,30 +13659,30 @@ mod tests {
                 consent: true,
             }))
             .unwrap();
-        unsafe {
-            std::env::set_var(
-                "HRAGENTS_AGENT_REPLAY",
-                "{\"type\":\"reply\",\"body\":\"Two active employees.\",\"citations\":[]}",
-            )
-        };
-        match service.agent_act("headcount?").unwrap() {
+        let reply_handler: crate::agent_helpers::AgentHandler =
+            std::sync::Arc::new(|_system, _user| Ok("Two active employees.".to_owned()));
+        match service
+            .agent_act_with_handler("headcount?", reply_handler)
+            .unwrap()
+        {
             AgentResult::Reply { body, .. } => assert!(body.contains("Two")),
             _ => panic!("expected reply"),
         }
-        unsafe {
-            std::env::set_var(
-                "HRAGENTS_AGENT_REPLAY",
-                "{\"type\":\"proposal\",\"proposal\":{\"kind\":\"create_job\",\"title\":\"Backend\",\"summary\":\"Open role.\",\"payload\":{\"title\":\"Backend\",\"org_unit\":\"Product\"},\"missing\":[]}}",
-            )
-        };
-        match service.agent_act("open a backend role").unwrap() {
+        let proposal_handler: crate::agent_helpers::AgentHandler = std::sync::Arc::new(
+            |_system, _user| {
+                Ok("{\"proposal\":{\"kind\":\"create_job\",\"title\":\"Backend\",\"summary\":\"Open role.\",\"payload\":{\"title\":\"Backend\",\"org_unit\":\"Product\"}}}".to_owned())
+            },
+        );
+        match service
+            .agent_act_with_handler("open a backend role", proposal_handler)
+            .unwrap()
+        {
             AgentResult::Proposal { proposal } => {
                 assert_eq!(proposal.kind, "create_job");
                 assert!(proposal.missing.is_empty());
             }
             _ => panic!("expected proposal"),
         }
-        unsafe { std::env::remove_var("HRAGENTS_AGENT_REPLAY") };
         assert_eq!(service.ask_history().unwrap().len(), 2);
     }
 
@@ -13677,9 +13709,11 @@ mod tests {
                 consent: true,
             }))
             .unwrap();
-        unsafe { std::env::set_var("HRAGENTS_ASK_REPLAY", "12 hari.") };
-        let answer = service.ask_assistant("berapa hari cuti tahunan").unwrap();
-        unsafe { std::env::remove_var("HRAGENTS_ASK_REPLAY") };
+        let handler: crate::agent_helpers::AgentHandler =
+            std::sync::Arc::new(|_system, _user| Ok("12 hari.".to_owned()));
+        let answer = service
+            .ask_assistant_with_handler("berapa hari cuti tahunan", handler)
+            .unwrap();
         assert!(answer.matched);
         assert!(answer.provider_used);
         assert!(!answer.citations.is_empty());

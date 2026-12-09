@@ -854,6 +854,22 @@ impl StoreTx<'_> {
         purge_chat_before_on(self.conn, cutoff_ms)
     }
 
+    pub fn mark_notification_read(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
+        let changed = self.conn.execute(
+            "UPDATE notifications SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL",
+            params![id, now.millis()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn dismiss_notification(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
+        let changed = self.conn.execute(
+            "UPDATE notifications SET dismissed_at = ?2 WHERE id = ?1 AND dismissed_at IS NULL",
+            params![id, now.millis()],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn save_ask_proposal(
         &mut self,
         conversation_id: &str,

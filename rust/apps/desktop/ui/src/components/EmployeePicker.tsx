@@ -104,6 +104,8 @@ export function EmployeePicker({
         onChange={(event) => onType(event.target.value)}
         onFocus={() => setOpen(true)}
         onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        role="combobox"
+        aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
         aria-activedescendant={open && results[activeIndex] ? `${listId}-opt-${results[activeIndex].id}` : undefined}
