@@ -20,7 +20,7 @@
   "dependencies": {
     "@tanstack/react-query": "^5.102.8",
     "@tanstack/react-virtual": "^3.14.28",
-    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "lucide-react": "^1.45.0",
     "react": "^19.3.1",
