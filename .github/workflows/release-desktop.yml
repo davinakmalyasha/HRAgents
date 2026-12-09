@@ -162,8 +162,10 @@ jobs:
             if (!pubkey) { console.error("no updater pubkey in tauri.conf.json"); process.exit(1); }
             fs.writeFileSync("updater.pubkey", pubkey + "\n");
           '
-          cargo install minisign --locked --quiet
-          minisign -V -p updater.pubkey -m "$EXE" -x "$EXE.sig"
+          # Dependency-free verifier (the crates.io minisign package is
+          # a library without a binary; ours is checked against real
+          # release artifacts and RFC 8032 vectors).
+          node "$GITHUB_WORKSPACE/.github/scripts/verify-minisign.mjs" updater.pubkey "$EXE" "$EXE.sig"
           echo "Updater signature verifies against embedded pubkey: $EXE"
 
       - name: Publish SHA256SUMS for release artifacts
