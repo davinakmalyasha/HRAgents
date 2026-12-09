@@ -2151,6 +2151,61 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 <td><code>compensation_for</code>, <code>payroll_preview</code></td>
 </tr>
 <tr>
+<td>Composed lifecycle e2e (tail)</td>
+<td><strong>Yes</strong> — mid-month hire → payroll → paid leave → review/goal → final settlement → offboarding → retention hold/release → archive/anonymize → candidate erasure in one service-level journey against the real APIs; exposed and fixed the period-start compensation lookup that blocked every mid-month hire</td>
+<td><code>tests/e2e_lifecycle_tail.rs</code>, <code>payroll_preview</code></td>
+</tr>
+<tr>
+<td>Erasure separation of duties</td>
+<td><strong>Yes</strong> — requester recorded at creation (migration <code>20</code>); requester ≠ approver and ≠ executor while a second active operator exists (single-operator flagged in audit, unknown legacy requester flagged); employee anonymization restricted to full-access roles</td>
+<td><code>compliance_services</code>, <code>employee_retention</code></td>
+</tr>
+<tr>
+<td>Frozen evaluation rubric</td>
+<td><strong>Yes</strong> — the saved job rubric is authoritative for every evaluation path; a mismatched caller rubric is rejected (<code>E_RUBRIC_MISMATCH</code>) so scores and the merit floor always share one rubric; first evaluation without a saved rubric adopts + audits it</td>
+<td><code>frozen_rubric_for</code></td>
+</tr>
+<tr>
+<td>Offer integrity</td>
+<td><strong>Yes</strong> — expiry enforced at send and sign, and the sweep now expires Draft/Approved offers; signing requires the Offer stage (no resurrecting rejected applications); unsigned <code>accept_offer</code> retired in favour of the letter-hash attestation; onboarding derives a 12-hex employee number with identity-checked idempotency and an explicit collision error</td>
+<td><code>hiring_services</code>, <code>hiring_comms</code></td>
+</tr>
+<tr>
+<td>Completed role lanes</td>
+<td><strong>Yes</strong> — preparer cannot verify rate tables or record statutory reviews; approver cannot import employees/attendance, touch loans, or supersede runs; employee import mirrors <code>create_employee</code>, THR policy confirmation is checker-lane, provider config is admin-only</td>
+<td><code>require_role</code> sites, <code>e2e_hardening</code></td>
+</tr>
+<tr>
+<td>Auditor Ask + bulk-read receipts</td>
+<td><strong>Yes</strong> — Ask/agent turns are mutation-gated (history persistence + provider spend); single <em>and</em> bulk sensitive reads (compensation list, payroll run detail, payslip, preview) leave receipts for every seat</td>
+<td><code>agent_helpers</code>, <code>append_audit</code> allowlist</td>
+</tr>
+<tr>
+<td>Payroll composition edges</td>
+<td><strong>Yes</strong> — PTKP recognizes dependents from the status suffix capped at three; minimum-wage gate compares the full monthly wage, not prorated pay; weekend/holiday check-ins do not count as presence; half-day flags stay at the request's own edges when leave is clamped to a month; superseding a run that fully repaid a loan reopens it</td>
+<td><code>payroll.rs</code>, <code>payroll_preview</code>, <code>loans.rs</code></td>
+</tr>
+<tr>
+<td>Document integrity on extraction</td>
+<td><strong>Yes</strong> — CV extraction, batch scoring, and interview transcripts all read through the hash + encryption verified-bytes gate (headerless blobs fail closed); a submitted scorecard locks transcript replacement and re-extraction</td>
+<td><code>verified_document_bytes</code>, <code>interview_services</code></td>
+</tr>
+<tr>
+<td>Agent output hygiene</td>
+<td><strong>Yes</strong> — proposal title/summary are server-generated from kind + canonical payload (model text ignored); <code>document_search</code>, compliance due names, and interview summaries are consent-purpose filtered before anything reaches the provider</td>
+<td><code>agent_loop</code></td>
+</tr>
+<tr>
+<td>Leave cancel, check-in duplicates, exited guards</td>
+<td><strong>Yes</strong> — approved leave can be cancelled with a mandatory reason (balance restored, UI + mock parity); duplicate check-ins are idempotent retries or an explicit correction conflict, never silent overwrites under phantom ids; exited employees refuse new leave/loans/check-ins and post-exit compensation terms</td>
+<td><code>cancel_leave</code>, <code>People.tsx</code>, <code>record_checkin</code></td>
+</tr>
+<tr>
+<td>Session, rotation, password resilience</td>
+<td><strong>Yes</strong> — a fresh password login resets the absolute session cap (stay-signed-in windows no longer leak into later logins); rotation resume never probes by creating a database and restores the pre-rotation backup when the live file is missing; busy WAL checkpoints fail loudly before backup copies; change-password retries converge idempotently</td>
+<td><code>auth.rs</code>, <code>rotation.rs</code>, <code>checkpoint</code>, desktop <code>change_password</code></td>
+</tr>
+<tr>
 <td>Supply-chain CI</td>
 <td><strong>Yes</strong> — <code>cargo audit</code> (RustSec) + <code>npm audit --omit=dev --audit-level=high</code> for desktop UI and landing on every push/PR; releases publish <code>SHA256SUMS.txt</code> beside signed artifacts</td>
 <td><code>ci.yml</code> supply-chain job, <code>release-desktop.yml</code></td>
