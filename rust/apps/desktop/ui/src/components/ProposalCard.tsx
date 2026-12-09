@@ -321,6 +321,13 @@ function rowsFor(item: AgentChatItem, t: (key: StringKey) => string): [string, s
         [t("agent_f_employee"), s(p.employee_name) || s(p.employee_id)],
         [t("agent_f_step"), s(p.step_title) || s(p.step_key)],
       ];
+    case "skip_onboarding_step":
+    case "skip_offboarding_step":
+      return [
+        [t("agent_f_employee"), s(p.employee_name) || s(p.employee_id)],
+        [t("agent_f_step"), s(p.step_title) || s(p.step_key)],
+        [t("agent_f_reason"), s(p.reason)],
+      ];
     case "create_contract":
       return [
         [t("agent_f_employee"), s(p.employee_name) || s(p.employee_id)],
