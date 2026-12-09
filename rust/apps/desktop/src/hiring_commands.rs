@@ -115,12 +115,6 @@ pub fn sign_and_accept_offer(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn accept_offer(state: State<'_, AppState>, offer_id: String) -> CmdResult<Offer> {
-    let offer_id: OfferId = parse_id(&offer_id)?;
-    with_service(&state, |service| service.accept_offer(offer_id))
-}
-
-#[tauri::command(rename_all = "snake_case")]
 pub fn onboard_accepted_offer(
     state: State<'_, AppState>,
     offer_id: String,

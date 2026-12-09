@@ -4,6 +4,7 @@
 
 use super::{AppError, AppResult, AppService};
 use base64::Engine;
+use hragents_core::Role;
 use hragents_core::audit::{AuditEntry, hex_sha256};
 use hragents_core::compensation::Compensation;
 use hragents_core::compliance::EmployeeArchiveRecord;
@@ -125,6 +126,8 @@ fn residual_pii() -> Vec<String> {
         "Signed payroll snapshots retain the employee name and amounts.".into(),
         "The append-only audit chain may retain names in historical payloads.".into(),
         "Employee number, job, unit, and hire/end dates remain for statutory reconciliation."
+            .into(),
+        "Pre-migration snapshots and auto-backups in the backups folder retain full copies until they are pruned or rotated; purge backups containing erased subjects."
             .into(),
     ]
 }
@@ -505,6 +508,9 @@ impl AppService {
         input: AnonymizeEmployeeInput,
     ) -> AppResult<EmployeeRetentionResult> {
         let now = UtcInstant::now();
+        // Irreversible anonymization is a full-access compliance act —
+        // payroll seats must not bypass the erasure lane's role gate.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_reauth_pub()?;
         self.validate_retention_action(input.employee_id, &input.confirmation, &input.reason)?;
         self.apply_employee_anonymization(input.employee_id, &input.reason, None, now)
@@ -515,6 +521,7 @@ impl AppService {
         input: ArchiveEmployeeInput,
     ) -> AppResult<EmployeeRetentionResult> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let operator_id = self.require_reauth_pub()?.operator_id;
         let employee =
             self.validate_retention_action(input.employee_id, &input.confirmation, &input.reason)?;

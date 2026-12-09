@@ -626,6 +626,11 @@ impl<C: LlmClient> ProviderExtractor<C> {
                 // adds 20%, capped at 100%. The model selects evidence, never
                 // the number; an invented quote fails the substring check.
                 let mut distinct: Vec<&LlmDimension> = Vec::new();
+                // Accepted spans in the normalized document: quotes are
+                // independent evidence only when their spans do not
+                // overlap. Three substrings of one sentence are one piece
+                // of evidence, however the model slices them.
+                let mut spans: Vec<(usize, usize)> = Vec::new();
                 for found in quotes.drain(..) {
                     let quote = found.evidence_quote.trim();
                     if quote.chars().count() < 3 {
@@ -641,10 +646,23 @@ impl<C: LlmClient> ProviderExtractor<C> {
                             dimension.key
                         )));
                     }
-                    if !distinct
-                        .iter()
-                        .any(|item| normalize_for_match(&item.evidence_quote) == normalized)
-                    {
+                    let mut chosen: Option<(usize, usize)> = None;
+                    let mut search_from = 0_usize;
+                    while search_from < document_norm.len() {
+                        let Some(relative) = document_norm[search_from..].find(&normalized) else {
+                            break;
+                        };
+                        let start = search_from + relative;
+                        let end = start + normalized.len();
+                        if spans.iter().all(|&(s, e)| end <= s || start >= e) {
+                            chosen = Some((start, end));
+                            break;
+                        }
+                        search_from =
+                            start + normalized.chars().next().map_or(1, |ch| ch.len_utf8());
+                    }
+                    if let Some(span) = chosen {
+                        spans.push(span);
                         distinct.push(found);
                     }
                 }
@@ -749,6 +767,39 @@ mod tests {
         // The model never supplies the number: every run is the deterministic
         // score, so σ is zero and the same fixture cannot inflate a candidate.
         assert_eq!(result.runs[0], result.runs[1]);
+    }
+
+    #[test]
+    fn overlapping_quotes_count_as_one_piece_of_evidence() {
+        // Three substrings of the same sentence, returned for one
+        // dimension, must score as a single quote (6000), not inflate
+        // to 10000 by slicing.
+        let fixture = r#"{"dimensions": [
+            {"key": "skills", "evidence_quote": "Built a Rust ingestion pipeline handling", "confidence_bp": 9000},
+            {"key": "skills", "evidence_quote": "Rust ingestion pipeline handling 2M", "confidence_bp": 9000},
+            {"key": "skills", "evidence_quote": "ingestion pipeline handling 2M events", "confidence_bp": 9000},
+            {"key": "impact", "evidence_quote": "Reduced p99 latency from 900ms to 180ms.", "confidence_bp": 8400}
+        ]}"#;
+        let client = ReplayLlmClient::new().with_fallback(fixture);
+        let extractor = ProviderExtractor::new(client).with_runs(1);
+        let document = "Built a Rust ingestion pipeline handling 2M events per day. \
+                        Reduced p99 latency from 900ms to 180ms.";
+        let result = extractor
+            .extract_structured(
+                document,
+                Some(hragents_core::ids::DocumentId::new()),
+                &dimensions(),
+            )
+            .unwrap();
+        assert_eq!(result.runs[0].dimension_scores["skills"], 6_000);
+        assert_eq!(
+            result
+                .evidence
+                .iter()
+                .filter(|item| item.dimension == "skills")
+                .count(),
+            1
+        );
     }
 
     #[test]

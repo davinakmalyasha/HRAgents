@@ -1026,9 +1026,16 @@ pub fn execute_read_tool(
         }
         "document_search" => {
             let query = arg_str(args, "query").unwrap_or_default();
+            // Candidate-owned documents of withdrawn candidates never
+            // leave the device (filenames often embed names).
+            let granted = consent_granted_ids(service);
             let out: Vec<serde_json::Value> = service
                 .search_all_documents(&query, 25)?
                 .into_iter()
+                .filter(|d| {
+                    d.owner_type != hragents_core::people::DocumentOwnerType::Candidate
+                        || granted.get(&d.owner_id).copied().unwrap_or(false)
+                })
                 .map(|d| {
                     serde_json::json!({
                         "id": d.id.to_string(),
@@ -1197,8 +1204,15 @@ pub fn execute_read_tool(
                 .collect();
             let due = service.retention_sweep(hragents_core::time::BusinessDate::today())?;
             let due_count = due.len();
+            // Retention-due *names* of withdrawn candidates stay on the
+            // device; counts remain operational truth.
+            let granted = consent_granted_ids(service);
             let due_items: Vec<serde_json::Value> = due
                 .into_iter()
+                .filter(|d| {
+                    d.subject_type != "candidate"
+                        || granted.get(&d.subject_id).copied().unwrap_or(false)
+                })
                 .take(20)
                 .map(|d| {
                     serde_json::json!({
@@ -1402,6 +1416,18 @@ pub fn execute_read_tool(
             if !candidate.consent.permits_processing() {
                 return Err(invalid("consent is not granted for this candidate"));
             }
+            // The confirmed summary is AI-*adjacent* content: only send
+            // it to the provider when the candidate granted the separate
+            // interview-AI-processing purpose, not recruitment consent.
+            let ai_summary_ok = service
+                .consent_for_purpose_pub(
+                    hragents_core::compliance::SubjectType::Candidate,
+                    &candidate.id.to_string(),
+                    hragents_core::compliance::ConsentPurpose::InterviewAiProcessing,
+                )
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.permits(hragents_core::time::BusinessDate::today()));
             let out: Vec<serde_json::Value> = service
                 .list_interview_sessions(application_id)?
                 .iter()
@@ -1412,7 +1438,11 @@ pub fn execute_read_tool(
                         "submitted_scorecards": view.aggregate.submitted_scorecards,
                         "weighted_average_centi": view.aggregate.weighted_average_centi,
                         "flags": view.aggregate.flags,
-                        "summary_final": view.session.summary_final.as_ref().map(|s| truncate_chars(s, 300)),
+                        "summary_final": if ai_summary_ok {
+                            view.session.summary_final.as_ref().map(|s| truncate_chars(s, 300))
+                        } else {
+                            None
+                        },
                     })
                 })
                 .collect();
@@ -1620,18 +1650,16 @@ pub fn validate_proposal(
                 payload: serde_json::Value,
                 missing: Vec<String>|
      -> AgentProposalView {
+        // Title/summary are server-generated from the kind and the
+        // canonical payload. Model-supplied text is ignored entirely:
+        // a seeded instruction in tool output must never be able to
+        // relabel a payload ("harmless note" over a close_loan) on the
+        // confirmation card the operator trusts.
+        let _ = (title, summary);
         AgentProposalView {
             kind: kind.into(),
-            title: if title.trim().is_empty() {
-                default_title.into()
-            } else {
-                title.into()
-            },
-            summary: if summary.trim().is_empty() {
-                default_summary.into()
-            } else {
-                summary.into()
-            },
+            title: default_title.into(),
+            summary: default_summary.into(),
             payload,
             missing,
             requires_reauth: REAUTH_KINDS.contains(&kind),
@@ -1677,13 +1705,18 @@ pub fn validate_proposal(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let days_x2 = if let (Some(s), Some(e)) = (start, end) {
-                let cal = i32::try_from((s.days_between(e) + 1) * 2).unwrap_or(i32::MAX);
-                let mut computed = cal - i32::from(half_start) - i32::from(half_end);
-                if computed < 1 {
-                    computed = 1;
-                }
+                // Workdays, not calendar days: execution revalidates
+                // against the work calendar, so a Fri–Mon proposal priced
+                // at 8 half-days could never be confirmed (weekend).
+                let computed = service
+                    .work_calendar()
+                    .map(|calendar| calendar.leave_workdays_x2(s, e, half_start, half_end))
+                    .unwrap_or_else(|_| {
+                        let cal = i32::try_from((s.days_between(e) + 1) * 2).unwrap_or(i32::MAX);
+                        (cal - i32::from(half_start) - i32::from(half_end)).max(1)
+                    });
                 if let Some(wanted) = payload.get("days_x2").and_then(|v| v.as_i64()) {
-                    if wanted >= 1 && wanted <= cal as i64 {
+                    if wanted >= 1 && wanted <= i64::from(computed) {
                         wanted as i32
                     } else {
                         missing.push(miss("days"));

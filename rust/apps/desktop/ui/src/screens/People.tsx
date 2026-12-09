@@ -779,6 +779,7 @@ function LeaveTab({
   const [entitlementDays, setEntitlementDays] = useState("12");
   const [approveFor, setApproveFor] = useState<LeaveRequest | null>(null);
   const [rejectFor, setRejectFor] = useState<LeaveRequest | null>(null);
+  const [cancelFor, setCancelFor] = useState<LeaveRequest | null>(null);
 
   const year = Number(businessToday().slice(0, 4));
   const types = useQuery({ queryKey: ["leave-types"], queryFn: () => command<LeaveType[]>("list_leave_types") });
@@ -900,6 +901,22 @@ function LeaveTab({
         request_id: request.id,
         approve,
         note,
+      });
+      await refresh();
+    } catch (caught) {
+      onError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancel(request: LeaveRequest, reason: string) {
+    setBusy(true);
+    onError(null);
+    try {
+      await command<LeaveView>("cancel_leave", {
+        request_id: request.id,
+        reason,
       });
       await refresh();
     } catch (caught) {
@@ -1039,6 +1056,8 @@ function LeaveTab({
                     <button className="btn sm primary" onClick={() => setApproveFor(request)} disabled={busy}>{t("common_approve")}</button>
                     <button className="btn sm" onClick={() => setRejectFor(request)} disabled={busy}>{t("common_reject")}</button>
                   </span>
+                ) : request.status === "approved" ? (
+                  <button className="btn sm" onClick={() => setCancelFor(request)} disabled={busy}>{t("cancel")}</button>
                 ) : null}
               </div>
             ))}
@@ -1113,6 +1132,22 @@ function LeaveTab({
           onClose={() => setRejectFor(null)}
           onSubmit={async (reason) => {
             await decide(rejectFor, false, reason);
+          }}
+        />
+      ) : null}
+      {cancelFor ? (
+        <ReasonDialog
+          title={t("people_leave_cancel_title")}
+          body={t("people_leave_decide_body", {
+            name: employee.full_name,
+            range: `${formatDate(cancelFor.start_date)} → ${formatDate(cancelFor.end_date)}`,
+            days: formatDays(cancelFor.days_x2),
+          })}
+          confirmLabel={t("cancel")}
+          danger
+          onClose={() => setCancelFor(null)}
+          onSubmit={async (reason) => {
+            await cancel(cancelFor, reason);
           }}
         />
       ) : null}

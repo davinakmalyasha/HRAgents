@@ -78,7 +78,11 @@ pub struct Session {
 
 impl Session {
     pub fn actor(&self) -> AuditActor {
-        AuditActor::human(self.operator_id, self.operator_name.clone())
+        AuditActor::human_with_role(
+            self.operator_id,
+            self.operator_name.clone(),
+            self.role.as_str(),
+        )
     }
 
     pub fn is_active(&self, now: UtcInstant, policy: SessionPolicy) -> bool {
@@ -116,6 +120,11 @@ pub struct LoginOutcome {
 #[derive(Debug, Clone)]
 pub struct AuthService {
     policy: SessionPolicy,
+    /// Absolute cap captured at construction. A fresh password login
+    /// resets to this base so a previous stay-signed-in window (set via
+    /// `set_absolute_timeout_seconds`) cannot leak into later logins in
+    /// the same process — neither a minutes-long nor a ~90-day cap.
+    base_absolute_timeout_seconds: i64,
     failed_attempts: u32,
     locked_until: Option<UtcInstant>,
     reauth_failed_attempts: u32,
@@ -131,6 +140,7 @@ impl Default for AuthService {
 impl AuthService {
     pub fn new(policy: SessionPolicy) -> Self {
         Self {
+            base_absolute_timeout_seconds: policy.absolute_timeout_seconds,
             policy,
             failed_attempts: 0,
             locked_until: None,
@@ -190,6 +200,8 @@ impl AuthService {
         }
         self.failed_attempts = 0;
         self.locked_until = None;
+        // Fresh password login: restore the base absolute cap (see field doc).
+        self.policy.absolute_timeout_seconds = self.base_absolute_timeout_seconds;
         let session = Session {
             id: SessionId::new(),
             operator_id: operator.id,

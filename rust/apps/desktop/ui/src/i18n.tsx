@@ -1194,6 +1194,7 @@ const STRINGS = {
   },
   people_leave_approve_title: { en: "Approve leave", id: "Setujui cuti" },
   people_leave_reject_title: { en: "Reject leave", id: "Tolak cuti" },
+  people_leave_cancel_title: { en: "Cancel approved leave", id: "Batalkan cuti yang disetujui" },
   people_leave_decide_body: {
     en: "{name} · {range} · {days}",
     id: "{name} — {range} — {days}",

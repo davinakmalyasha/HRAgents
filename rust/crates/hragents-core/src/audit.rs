@@ -35,12 +35,20 @@ pub struct AuditActor {
 
 impl AuditActor {
     pub fn human(operator_id: OperatorId, display_name: impl Into<String>) -> Self {
+        Self::human_with_role(operator_id, display_name, "hr_operator")
+    }
+
+    pub fn human_with_role(
+        operator_id: OperatorId,
+        display_name: impl Into<String>,
+        role: &str,
+    ) -> Self {
         Self {
             actor_type: ActorType::Human,
             actor_id: operator_id.to_string(),
             display_name: Some(display_name.into()),
             provenance: ActorProvenance::Authenticated,
-            role: Some("hr_operator".to_owned()),
+            role: Some(role.to_owned()),
         }
     }
 

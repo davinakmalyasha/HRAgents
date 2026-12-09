@@ -469,6 +469,22 @@ impl AppService {
                 "ratings are already submitted; the transcript is locked",
             )));
         }
+        // A submitted scorecard may cite quotes from the current
+        // transcript even while the session sits in AwaitingRatings:
+        // replacing the text then would let a debrief confirm evidence
+        // that no longer exists. Lock on any submitted card, not just
+        // on the session status.
+        let has_submitted_card = self
+            .store()
+            .list_interview_scorecards(session.id)?
+            .iter()
+            .any(|card| card.status == hragents_core::interview::ScorecardStatus::Submitted);
+        if has_submitted_card {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_INTERVIEW_CLOSED",
+                "a submitted scorecard cites this transcript; the transcript is locked",
+            )));
+        }
         let application = self.store().application(session.application_id)?;
         let (document, path) = self.create_pasted_named_document(
             application.candidate_id,
@@ -561,13 +577,24 @@ impl AppService {
             ))
         })?;
         let path = self.store().document_path(document_id)?;
-        let bytes = self.decode_document_file(&path)?;
-        String::from_utf8(bytes).map_err(|_| {
+        let document = self.store().document(document_id)?;
+        let bytes = self.verified_document_bytes(&document, &path)?;
+        let text = String::from_utf8(bytes).map_err(|_| {
             AppError::Domain(DomainError::validation(
                 "E_INTERVIEW_TRANSCRIPT_ENCODING",
                 "the stored transcript is not valid UTF-8 text",
             ))
-        })
+        })?;
+        if let Some(expected) = &session.transcript_sha256 {
+            let actual = hragents_core::audit::hex_sha256(text.as_bytes());
+            if actual != *expected {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_INTERVIEW_TRANSCRIPT_HASH",
+                    "the stored transcript no longer matches its recorded hash",
+                )));
+            }
+        }
+        Ok(text)
     }
 
     /// AI evidence extraction: one structured model call that may return
@@ -592,6 +619,17 @@ impl AppService {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_INTERVIEW_CLOSED",
                 "ratings are already submitted; evidence extraction is locked",
+            )));
+        }
+        let has_submitted_card = self
+            .store()
+            .list_interview_scorecards(session.id)?
+            .iter()
+            .any(|card| card.status == hragents_core::interview::ScorecardStatus::Submitted);
+        if has_submitted_card {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_INTERVIEW_CLOSED",
+                "a submitted scorecard cites this transcript; evidence extraction is locked",
             )));
         }
         let config = self.stored_provider_config()?.ok_or_else(|| {

@@ -107,6 +107,27 @@ impl EmployeeLoan {
         Ok(())
     }
 
+    /// Reverse a repayment posted by a superseded payroll run. Restoring
+    /// a positive outstanding balance reopens the loan: a repayment that
+    /// reached zero had closed it, and stranding it Closed with a balance
+    /// would block the corrected run from deducting again.
+    pub fn reverse_repayment(&mut self, amount: Money, now: UtcInstant) -> DomainResult<bool> {
+        if amount.is_negative() || amount.is_zero() {
+            return Err(DomainError::validation(
+                "E_LOAN_REPAYMENT",
+                "a loan repayment reversal must be greater than zero",
+            ));
+        }
+        let was_closed = self.status == LoanStatus::Closed;
+        self.outstanding = self.outstanding.checked_add(amount)?;
+        let reopened = was_closed && !self.outstanding.is_zero();
+        if reopened {
+            self.status = LoanStatus::Active;
+        }
+        self.updated_at = now;
+        Ok(reopened)
+    }
+
     pub fn close(&mut self, now: UtcInstant) -> DomainResult<()> {
         if self.status == LoanStatus::Closed {
             return Err(DomainError::conflict(
@@ -117,5 +138,37 @@ impl EmployeeLoan {
         self.status = LoanStatus::Closed;
         self.updated_at = now;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reversing_a_full_repayment_reopens_the_loan() {
+        let now = UtcInstant::now();
+        let mut loan = EmployeeLoan::new(
+            EmployeeId::new(),
+            Money::from_rupiah(500_000).unwrap(),
+            Money::from_rupiah(500_000).unwrap(),
+            BusinessDate::parse("2026-01-01").unwrap(),
+            None,
+            now,
+        )
+        .unwrap();
+        loan.repay(Money::from_rupiah(500_000).unwrap(), now)
+            .unwrap();
+        assert_eq!(loan.status, LoanStatus::Closed);
+        let reopened = loan
+            .reverse_repayment(Money::from_rupiah(500_000).unwrap(), now)
+            .unwrap();
+        assert!(reopened);
+        assert_eq!(loan.status, LoanStatus::Active);
+        assert_eq!(loan.outstanding, Money::from_rupiah(500_000).unwrap());
+        // And repayment works again afterwards (corrected run posts once).
+        loan.repay(Money::from_rupiah(500_000).unwrap(), now)
+            .unwrap();
+        assert_eq!(loan.status, LoanStatus::Closed);
     }
 }

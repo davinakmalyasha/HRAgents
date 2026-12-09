@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -1938,6 +1938,38 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 19)?;
+            tx.commit()?;
+        }
+        if version < 20 && target >= 20 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Track who requested each erasure so approve/execute can
+            // enforce separation of duties. Nullable for historical rows.
+            if !column_exists(&tx, "erasure_requests", "requested_by")? {
+                tx.execute_batch("ALTER TABLE erasure_requests ADD COLUMN requested_by TEXT;")?;
+            }
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "20",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 20,
+                        "erasure_requested_by": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (20, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 20)?;
             tx.commit()?;
         }
         Ok(())
@@ -5552,7 +5584,8 @@ impl Store {
         use hragents_core::compliance::{ErasureRequest, ErasureStatus};
         let mut statement = self.conn.prepare(
             "SELECT id, subject_type, subject_id, reason, status, requested_at,
-                    decided_by, decided_at, executed_by, executed_at, retained_json
+                    decided_by, decided_at, executed_by, executed_at, retained_json,
+                    requested_by
              FROM erasure_requests ORDER BY requested_at DESC",
         )?;
         let rows = statement.query_map([], |row| {
@@ -5583,6 +5616,11 @@ impl Store {
                     .transpose()?,
                 executed_at: row.get::<_, Option<i64>>(9)?.map(instant).transpose()?,
                 retained: serde_json::from_str(&row.get::<_, String>(10)?).map_err(json_err)?,
+                requested_by: row
+                    .get::<_, Option<String>>(11)?
+                    .as_deref()
+                    .map(|raw| parse_id::<OperatorId>(raw, "operator"))
+                    .transpose()?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -6076,8 +6114,18 @@ impl Store {
     }
 
     pub fn checkpoint(&self) -> StoreResult<()> {
-        self.conn
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        // Surface a busy checkpoint instead of discarding it: callers
+        // copy the main DB file right after this (backups, rotation),
+        // and a busy result means the WAL tail never landed — the copy
+        // would silently lose the newest transactions.
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| row.get(0))?;
+        if busy != 0 {
+            return Err(StoreError::Corrupt(
+                "WAL checkpoint is busy; close open transactions and retry".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -7830,12 +7878,14 @@ fn save_erasure_request_on(
     conn.execute(
         "INSERT INTO erasure_requests
          (id, subject_type, subject_id, reason, status, requested_at,
-          decided_by, decided_at, executed_by, executed_at, retained_json)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+          decided_by, decided_at, executed_by, executed_at, retained_json,
+          requested_by)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status,
             decided_by=excluded.decided_by, decided_at=excluded.decided_at,
             executed_by=excluded.executed_by, executed_at=excluded.executed_at,
-            retained_json=excluded.retained_json",
+            retained_json=excluded.retained_json,
+            requested_by=COALESCE(excluded.requested_by, erasure_requests.requested_by)",
         params![
             request.id.to_string(),
             subject_type(request.subject_type),
@@ -7848,6 +7898,7 @@ fn save_erasure_request_on(
             request.executed_by.map(|id| id.to_string()),
             request.executed_at.map(|instant| instant.millis()),
             serde_json::to_string(&request.retained)?,
+            request.requested_by.map(|id| id.to_string()),
         ],
     )?;
     Ok(())
@@ -8087,7 +8138,7 @@ mod tests {
     #[test]
     fn schema_migrates_and_reports_version() {
         let store = store();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.query_count("employees").unwrap(), 0);
     }
@@ -8127,7 +8178,7 @@ mod tests {
     fn v15_upgrade_creates_review_and_archive_tables() {
         let mut store = store_at_version(15);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         let table_count: i64 = store
             .conn
             .query_row(
@@ -8256,7 +8307,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         let public_holidays: i64 = store
             .conn
             .query_row(
@@ -8318,7 +8369,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 8);
+        assert_eq!(store.verify_audit().unwrap().entries, 9);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -8386,7 +8437,7 @@ mod tests {
         let mut store = store_at_version(14);
         assert_eq!(store.schema_version().unwrap(), 14);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         let columns = |table: &str| {
             store
                 .conn
@@ -8428,9 +8479,9 @@ mod tests {
     #[test]
     fn v14_is_idempotent_on_a_fresh_database() {
         let mut store = store();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         let repairs = store
             .audit_entries()
             .unwrap()
@@ -8506,13 +8557,13 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
         assert_eq!(store.schema_version().unwrap(), 1);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         let evolved: Vec<String> = store
             .conn
             .prepare("PRAGMA table_info(import_runs)")
@@ -8911,6 +8962,39 @@ mod tests {
             Some("Nusantara Labs")
         );
         assert_eq!(reopened.integrity_check().unwrap(), "ok");
+    }
+
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn rotation_resume_restores_backup_when_database_file_is_missing() {
+        // Regression: probing with open_encrypted on a missing path used
+        // to create+migrate an empty DB that "opened" with the new key,
+        // skipping the restore — and finish() then deleted the backup,
+        // the only copy of the real data.
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hragents.db");
+        let old_key = keyfile::generate_key().unwrap();
+        let new_key = keyfile::generate_key().unwrap();
+        let mut store = Store::open_encrypted(&db, &old_key).unwrap();
+        store
+            .set_company("Nusantara Labs", None, None, now())
+            .unwrap();
+        store.checkpoint().unwrap();
+        keyfile::write_key(dir.path(), &old_key).unwrap();
+        rotation::begin(dir.path(), &db, &old_key, &new_key).unwrap();
+        drop(store);
+        std::fs::remove_file(&db).unwrap();
+        std::fs::remove_file(dir.path().join("hragents.db-wal")).ok();
+        std::fs::remove_file(dir.path().join("hragents.db-shm")).ok();
+
+        let active = rotation::resume(dir.path(), &db).unwrap().unwrap();
+        assert_eq!(active, new_key);
+        let reopened = Store::open_encrypted(&db, &new_key).unwrap();
+        assert_eq!(
+            reopened.company_name().unwrap().as_deref(),
+            Some("Nusantara Labs"),
+            "the pre-rotation backup must be restored, not an empty database"
+        );
     }
 
     #[cfg(feature = "sqlcipher")]

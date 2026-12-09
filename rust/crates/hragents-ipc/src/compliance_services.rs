@@ -335,6 +335,17 @@ impl AppService {
     // Erasure
     // ------------------------------------------------------------------
 
+    /// True when an operator other than `current` is active — the
+    /// condition under which separation-of-duties checks bind (mirrors
+    /// payroll maker–checker and leave approval).
+    fn another_active_operator(&self, current: hragents_core::ids::OperatorId) -> AppResult<bool> {
+        Ok(self
+            .store()
+            .list_operators()?
+            .iter()
+            .any(|operator| operator.active && operator.id != current))
+    }
+
     pub fn create_erasure_request(
         &mut self,
         subject_type: SubjectType,
@@ -343,8 +354,9 @@ impl AppService {
     ) -> AppResult<ErasureRequest> {
         let now = UtcInstant::now();
         self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
-        self.require_active_pub()?;
-        let request = ErasureRequest::new(subject_type, subject_id, reason, now)?;
+        let operator_id = self.require_active_pub()?.operator_id;
+        let mut request = ErasureRequest::new(subject_type, subject_id, reason, now)?;
+        request.requested_by = Some(operator_id);
         let subject_label = subject_id.to_owned();
         let reason_label = request.reason.clone();
         let id = request.id.to_string();
@@ -389,6 +401,20 @@ impl AppService {
             (session.operator_id, session.actor())
         };
         let mut request = self.erasure_request(id)?;
+        // Separation of duties: the requester cannot also approve their
+        // own erasure while another active operator exists. Historical
+        // rows without a requester are flagged, not blocked.
+        let mut single_operator_self_approval = false;
+        if request.requested_by == Some(operator_id) {
+            if self.another_active_operator(operator_id)? {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_SELF_APPROVAL",
+                    "the operator who requested this erasure cannot also approve it while another operator account exists; sign in as a second operator to approve",
+                )));
+            }
+            single_operator_self_approval = true;
+        }
+        let requester_unknown = request.requested_by.is_none();
         request.approve(operator_id, now)?;
         let subject_id = request.id.to_string();
         self.store_mut().transact(|tx| {
@@ -398,7 +424,11 @@ impl AppService {
                 "erasure.approved",
                 "erasure_request",
                 &subject_id,
-                serde_json::json!({"reauth": true}),
+                serde_json::json!({
+                    "reauth": true,
+                    "single_operator_self_approval": single_operator_self_approval,
+                    "requester_unknown": requester_unknown,
+                }),
                 now,
             )?;
             Ok(())
@@ -449,6 +479,21 @@ impl AppService {
             (session.operator_id, session.actor())
         };
         let mut request = self.erasure_request(id)?;
+        // Separation of duties at execution: the requester never executes
+        // their own erasure while another active operator exists (the
+        // approver may execute in a two-operator install, flagged below).
+        let mut single_operator_self_execution = false;
+        if request.requested_by == Some(operator_id) {
+            if self.another_active_operator(operator_id)? {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_SELF_APPROVAL",
+                    "the operator who requested this erasure cannot also execute it while another operator account exists; sign in as a second operator to execute",
+                )));
+            }
+            single_operator_self_execution = true;
+        }
+        let executor_equals_approver = request.decided_by == Some(operator_id);
+        let requester_unknown = request.requested_by.is_none();
         let today = BusinessDate::today();
         let hold = self
             .store()
@@ -512,6 +557,9 @@ impl AppService {
                     "retained": plan.retained,
                     "documents_queued": document_count,
                     "reauth": true,
+                    "single_operator_self_execution": single_operator_self_execution,
+                    "executor_equals_approver": executor_equals_approver,
+                    "requester_unknown": requester_unknown,
                 }),
                 now,
             )?;

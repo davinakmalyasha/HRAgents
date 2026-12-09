@@ -79,6 +79,24 @@ fn read_only_auditor_reads_but_never_mutates() {
         })
         .unwrap_err();
     assert_eq!(err.code(), "E_FORBIDDEN");
+
+    // Notification state is also a write: syncing, marking read, and
+    // dismissing must not slip through `require_read` as an auditor.
+    assert_eq!(
+        service.sync_notifications().unwrap_err().code(),
+        "E_FORBIDDEN"
+    );
+    assert_eq!(
+        service
+            .mark_notification_read("missing")
+            .unwrap_err()
+            .code(),
+        "E_FORBIDDEN"
+    );
+    assert_eq!(
+        service.dismiss_notification("missing").unwrap_err().code(),
+        "E_FORBIDDEN"
+    );
 }
 
 #[test]

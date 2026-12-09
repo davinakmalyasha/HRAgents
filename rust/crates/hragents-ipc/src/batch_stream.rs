@@ -740,7 +740,7 @@ impl AppService {
             }
             let document = self.store().document(document_id)?;
             let path = self.store().document_path(document_id)?;
-            let bytes = match self.decode_document_file(&path) {
+            let bytes = match self.verified_document_bytes(&document, &path) {
                 Ok(bytes) => bytes,
                 Err(_) => {
                     failed += 1;

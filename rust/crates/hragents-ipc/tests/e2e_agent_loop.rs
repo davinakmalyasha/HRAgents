@@ -1218,7 +1218,9 @@ fn full_agent_journey_executes_and_audits() {
         serde_json::json!({"offer_id": offer.id.to_string()}),
     )
     .unwrap();
-    service.accept_offer(offer.id).unwrap();
+    service
+        .sign_and_accept_offer(offer.id, "Dimas Prasetyo", true)
+        .unwrap();
     run_with_pw(
         &mut service,
         "onboard_accepted_offer",

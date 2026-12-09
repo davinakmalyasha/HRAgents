@@ -196,6 +196,11 @@ pub struct ErasureRequest {
     pub subject_id: String,
     pub reason: String,
     pub status: ErasureStatus,
+    /// Named operator who requested erasure. The service layer enforces
+    /// separation of duties against this field when a second operator
+    /// exists. Nullable only for rows created before schema v20.
+    #[serde(default)]
+    pub requested_by: Option<OperatorId>,
     pub requested_at: UtcInstant,
     pub decided_by: Option<OperatorId>,
     pub decided_at: Option<UtcInstant>,
@@ -224,6 +229,7 @@ impl ErasureRequest {
             subject_id: subject_id.into(),
             reason: reason.trim().to_owned(),
             status: ErasureStatus::Pending,
+            requested_by: None,
             requested_at: now,
             decided_by: None,
             decided_at: None,

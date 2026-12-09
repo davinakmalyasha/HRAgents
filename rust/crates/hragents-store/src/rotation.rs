@@ -132,9 +132,9 @@ pub fn resume(data_dir: &Path, db_path: &Path) -> StoreResult<Option<String>> {
     let old_key = journal.old_key;
     let new_key = journal.new_key;
 
-    let new_opens = Store::open_encrypted(db_path, &new_key).is_ok();
+    let new_opens = probe_opens(db_path, &new_key);
     if !new_opens {
-        let old_opens = Store::open_encrypted(db_path, &old_key).is_ok();
+        let old_opens = db_path.exists() && probe_opens(db_path, &old_key);
         if old_opens {
             let mut store = Store::open_encrypted(db_path, &old_key)?;
             store.rekey(&new_key)?;
@@ -172,6 +172,27 @@ pub fn resume(data_dir: &Path, db_path: &Path) -> StoreResult<Option<String>> {
     )?;
     finish(data_dir)?;
     Ok(Some(new_key))
+}
+
+/// Probe whether `key` opens a real installation database — without the
+/// side effect of creating one. `Store::open_encrypted` on a missing
+/// path migrates a fresh empty DB that "opens" with any key; treating
+/// that as success would skip the backup restore and then `finish()`
+/// would delete the only pre-rotation copy. An operator-less database
+/// is likewise treated as empty (rotation only begins on a set-up
+/// installation, which always has its operator row).
+fn probe_opens(db_path: &Path, key: &str) -> bool {
+    if !db_path.exists() {
+        return false;
+    }
+    match Store::open_encrypted(db_path, key) {
+        Ok(store) => {
+            let has_operator = store.query_count("operators").is_ok_and(|count| count > 0);
+            let has_company = store.company_name().is_ok_and(|name| name.is_some());
+            has_operator || has_company
+        }
+        Err(_) => false,
+    }
 }
 
 fn remove_sidecars(db_path: &Path) -> StoreResult<()> {

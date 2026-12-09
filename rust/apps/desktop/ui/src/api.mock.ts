@@ -1973,13 +1973,10 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       return offer as T;
     }
     case "accept_offer": {
+      // Retired in the real backend: acceptance goes through
+      // sign_and_accept_offer against the stored letter.
       requireSession();
-      const offer = state.offers.find((item) => item.id === String(args.offer_id));
-      if (!offer) throw { code: "E_NOT_FOUND", message: "Offer not found" };
-      offer.status = "accepted";
-      const application = state.applications.find((item) => item.id === offer.application_id);
-      if (application) application.stage = "hired";
-      return offer as T;
+      throw { code: "E_OFFER_SIGNATURE_REQUIRED", message: "Acceptance must be recorded against the stored offer letter" };
     }
     case "onboard_accepted_offer": {
       requireSession();
@@ -2615,6 +2612,23 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
           request.reason,
         ),
       );
+      return { request, balance } as LeaveView as T;
+    }
+    case "cancel_leave": {
+      requireSession();
+      const request = state.leaveRequests.find((item) => item.id === String(args.request_id));
+      if (!request) throw { code: "E_NOT_FOUND", message: "Leave request not found" };
+      if (request.status !== "approved") throw { code: "E_LEAVE_NOT_APPROVED", message: "Only an approved request can be cancelled" };
+      const balance = state.balances.find(
+        (item) => item.employee_id === request.employee_id && item.leave_type_id === request.leave_type_id,
+      );
+      if (!balance) throw { code: "E_NOT_FOUND", message: "Leave balance not found" };
+      balance.used_x2 -= request.days_x2;
+      request.status = "cancelled";
+      request.decided_by = "mock-operator";
+      request.decided_at = now();
+      request.decision_note = String(args.reason ?? "");
+      state.audit.push(makeAudit(state.audit.length, "leave.cancelled", "leave_request", request.reason));
       return { request, balance } as LeaveView as T;
     }
     case "seed_demo_rate_tables":

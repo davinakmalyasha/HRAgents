@@ -496,10 +496,12 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
     }
 
     fn run_reminders(&mut self) -> Result<usize, String> {
+        // Persist through `sync_notifications`: computing reminders and
+        // discarding them (the old behaviour) meant the packaged app's
+        // notification list stayed empty forever.
         self.with(|service| {
             service
-                .reminders()
-                .map(|items| items.len())
+                .sync_notifications()
                 .map_err(|error| error.to_string())
         })
     }
@@ -1760,15 +1762,21 @@ fn change_password(
     let username = with_service(&state, |service| {
         Ok(service.session_username().unwrap_or_default().to_owned())
     })?;
-    // Update the database credential first. If the vault rewrap then fails,
-    // the operator retries with the *current* password and converges: the
-    // vault still accepts it and the database already expects the new one.
-    // The previous order (vault first) deadlocked when the DB update failed,
-    // because each side then expected a different password and only the
-    // recovery key could untangle them.
+    // Update the database credential first, then rewrap the vault. Each
+    // step is idempotent under a retry with the SAME (current, new)
+    // pair, so a failure or crash between the steps converges instead
+    // of split-braining: if the DB step already migrated, reauth with
+    // the *new* password proves knowledge and repeating the update is a
+    // no-op; the vault step still unwraps with the old password. (The
+    // previous order deadlocked symmetrically when the second step
+    // failed, with each side expecting a different password.)
     with_service(&state, |service| {
-        service.reauth(&current_password)?;
-        service.update_operator_password(&new_password)?;
+        if service.reauth(&current_password).is_ok() {
+            service.update_operator_password(&new_password)?;
+        } else {
+            service.reauth(&new_password)?;
+            service.update_operator_password(&new_password)?;
+        }
         Ok(())
     })?;
     let mut vault =
@@ -1776,8 +1784,28 @@ fn change_password(
             code: "E_VAULT".into(),
             message: "the key vault is missing".into(),
         })?;
-    vault.change_password(&username, &current_password, &new_password)?;
-    Ok(())
+    match vault.change_password(&username, &current_password, &new_password) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // Already migrated by a prior attempt whose response was
+            // lost? Reload from disk (not the mutated in-memory copy)
+            // and accept if the new password unlocks the vault.
+            let already = hragents_store::keyvault::KeyVault::load(&state.data_dir)
+                .ok()
+                .flatten()
+                .is_some_and(|mut fresh| fresh.unlock(&username, &new_password).is_ok());
+            if already {
+                Ok(())
+            } else {
+                Err(CommandError {
+                    code: "E_VAULT".into(),
+                    message: format!(
+                        "database password changed but the vault rewrap failed ({error}); retry Change password with the same current and new passwords to converge, or use the recovery key"
+                    ),
+                })
+            }
+        }
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2949,6 +2977,16 @@ fn decide_leave(
     with_service(&state, |service| {
         service.decide_leave(request_id, approve, &note)
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn cancel_leave(
+    state: State<'_, AppState>,
+    request_id: String,
+    reason: String,
+) -> CmdResult<LeaveView> {
+    let request_id: LeaveRequestId = parse_id(&request_id)?;
+    with_service(&state, |service| service.cancel_leave(request_id, &reason))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -4351,7 +4389,6 @@ pub fn run() {
             send_offer,
             generate_offer_letter,
             sign_and_accept_offer,
-            accept_offer,
             onboard_accepted_offer,
             decline_offer,
             sweep_expired_offers,
@@ -4408,6 +4445,7 @@ pub fn run() {
             leave_workdays,
             record_leave,
             decide_leave,
+            cancel_leave,
             seed_demo_rate_tables,
             statutory_reviews,
             rate_table_review_status,

@@ -126,8 +126,33 @@ impl AppService {
     ) -> AppResult<hragents_core::attendance::Checkin> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
-        // Fail closed when the employee does not exist.
-        let _ = self.store().employee(employee_id)?;
+        // Fail closed when the employee does not exist or has exited.
+        self.require_not_exited(employee_id)?;
+        // One check-in per employee/day (store upsert key). Re-recording
+        // the same payload is an idempotent retry (double-click) and
+        // returns the stored row; different times must go through the
+        // audited correction path instead of silently overwriting
+        // evidence under a phantom id that was never persisted.
+        if let Some(existing) = self
+            .store()
+            .list_checkins(&employee_id, date, date)?
+            .into_iter()
+            .find(|row| row.date == date)
+        {
+            if existing.in_minute == in_minute
+                && existing.out_minute == out_minute
+                && existing.source == source
+                && existing.note == note
+            {
+                return Ok(existing);
+            }
+            return Err(AppError::Domain(
+                hragents_core::error::DomainError::conflict(
+                    "E_CHECKIN_EXISTS",
+                    "a check-in already exists for this employee and date; correct it explicitly instead of re-recording",
+                ),
+            ));
+        }
         let checkin = hragents_core::attendance::Checkin::record(
             employee_id,
             date,
@@ -240,10 +265,22 @@ impl AppService {
     /// transaction writes the batch; a bad row writes nothing.
     pub fn import_attendance_csv(&mut self, csv: &str) -> AppResult<AttendanceCsvOutcome> {
         let now = UtcInstant::now();
+        // Attendance feeds payroll preparation; the approver seat must
+        // not prepare its own inputs through the bulk-import door.
+        self.require_role(&[
+            hragents_core::Role::HrOperator,
+            hragents_core::Role::HrAdmin,
+            hragents_core::Role::PayrollPreparer,
+        ])?;
         self.require_active_pub()?;
         Self::check_csv_bounds(csv)?;
-        let mut lines = csv.lines().filter(|line| !line.trim().is_empty());
-        let header = lines.next().ok_or_else(|| {
+        // Keep raw line indices so reported error lines match the file
+        // the operator sees, blank lines included.
+        let mut lines = csv
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty());
+        let (_, header) = lines.next().ok_or_else(|| {
             AppError::Domain(DomainError::validation("E_CSV_EMPTY", "CSV is empty"))
         })?;
         let headers: Vec<String> = parse_csv_line(header)
@@ -267,7 +304,8 @@ impl AppService {
         let mut checkins = Vec::new();
         let mut errors = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        for (line_number, line) in lines.enumerate() {
+        for (raw_index, line) in lines {
+            let line_number = raw_index - 1;
             let row = parse_csv_line(line);
             let value = |name: &str| {
                 index(name)

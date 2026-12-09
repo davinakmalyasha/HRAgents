@@ -1011,17 +1011,30 @@ fn ptkp_exemption(employee: Option<&Employee>, table: &RateTable) -> Money {
     let Some(personal) = personal else {
         return Money::ZERO;
     };
-    let dependents = employee.map(|employee| employee.dependents).unwrap_or(0);
+    // Recognized dependents come from the PTKP status suffix when a
+    // status is set (TK/0 counts none regardless of the raw family-count
+    // `dependents` field; K adds the married unit), capped at the
+    // statutory three. Without a status, fall back to the dependents
+    // field, still capped at three — never beyond.
+    let dependents = match employee {
+        Some(employee) => match &employee.ptkp_status {
+            Some(status) => {
+                let normalized = status.replace(' ', "").to_uppercase();
+                let (prefix, suffix) = normalized.split_once('/').unwrap_or((&normalized, "0"));
+                let recognized: i64 = suffix.trim().parse().unwrap_or(0);
+                let married_unit: i64 = i64::from(prefix == "K");
+                (married_unit + recognized.min(3)).max(0)
+            }
+            None => i64::from(employee.dependents.min(3)),
+        },
+        None => 0,
+    };
     let dependent = table
         .entry(Some("dependent"))
         .and_then(|entry| entry.flat_amount)
         .unwrap_or(Money::ZERO);
     personal
-        .checked_add(
-            dependent
-                .checked_mul_int(i64::from(dependents))
-                .unwrap_or(Money::ZERO),
-        )
+        .checked_add(dependent.checked_mul_int(dependents).unwrap_or(Money::ZERO))
         .unwrap_or(personal)
 }
 
@@ -1287,13 +1300,16 @@ pub fn compute_monthly_line(
         && let Some(minimum) = minimum_table
             .entry(None)
             .and_then(|entry| entry.flat_amount.or(entry.wage_cap))
-        && contribution_wage < minimum
+        && wage < minimum
     {
+        // Compare the full monthly wage, not the prorated paid fraction:
+        // a mid-month hire or unpaid leave prorates lawful pay below the
+        // monthly minimum without breaching it.
         anomalies.push(PayrollAnomaly::error(
             "below_minimum_wage",
             Some(input.employee_id),
             format!(
-                "paid wage {contribution_wage} is below the configured minimum                  {minimum}; paying it is a labour-law breach"
+                "monthly wage {wage} is below the configured minimum {minimum}; paying it is a labour-law breach"
             ),
         ));
     }
@@ -2118,6 +2134,59 @@ mod tests {
         assert_eq!(line.allowances, Money::from_sen(181_818_182));
         assert!(line.overtime_pay > Money::ZERO);
         line.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn ptkp_exemption_respects_status_suffix_and_caps_dependents() {
+        let set = tables();
+        let table = set.get(RateTableKind::Pph21Ptkp).unwrap();
+        let mut employee = employee(&input());
+        // TK/0 counts no dependents even when the raw family count says 3.
+        employee.ptkp_status = Some("TK/0".into());
+        employee.dependents = 3;
+        assert_eq!(
+            ptkp_exemption(Some(&employee), table),
+            Money::from_rupiah(54_000_000).unwrap()
+        );
+        // K/3 = married unit + 3 recognized dependents, whatever the raw count.
+        employee.ptkp_status = Some("K/3".into());
+        employee.dependents = 9;
+        assert_eq!(
+            ptkp_exemption(Some(&employee), table),
+            Money::from_rupiah(72_000_000).unwrap()
+        );
+        // No status: fall back to the dependents field, capped at three.
+        employee.ptkp_status = None;
+        employee.dependents = 10;
+        assert_eq!(
+            ptkp_exemption(Some(&employee), table),
+            Money::from_rupiah(67_500_000).unwrap()
+        );
+    }
+
+    #[test]
+    fn minimum_wage_compares_full_monthly_wage_not_prorated_pay() {
+        // Wage exactly at the 5m minimum, half the month unpaid: the
+        // prorated paid wage is below the minimum but the monthly wage
+        // is not — no blocking anomaly.
+        let mut input = input();
+        input.base_salary = Money::from_rupiah(5_000_000).unwrap();
+        input.fixed_allowances = Money::ZERO;
+        input.absence_days = 11;
+        let emp1 = employee(&input);
+        let (_line, anomalies) =
+            compute_monthly_line(&input, Some(&emp1), &tables(), day()).unwrap();
+        assert!(
+            anomalies.iter().all(|a| a.code != "below_minimum_wage"),
+            "prorated pay must not trip the minimum-wage gate: {anomalies:?}"
+        );
+        // Control: a full-month wage below the minimum still blocks.
+        let mut low = input.clone();
+        low.base_salary = Money::from_rupiah(4_000_000).unwrap();
+        low.absence_days = 0;
+        let emp2 = employee(&low);
+        let (_line, anomalies) = compute_monthly_line(&low, Some(&emp2), &tables(), day()).unwrap();
+        assert!(anomalies.iter().any(|a| a.code == "below_minimum_wage"));
     }
 
     #[test]

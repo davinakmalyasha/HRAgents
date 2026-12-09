@@ -288,8 +288,12 @@ impl Offer {
     }
 
     pub fn expire_if_past(&mut self, today: BusinessDate, now: UtcInstant) -> bool {
-        if self.status == OfferStatus::Sent
-            && self.expires_on.is_some_and(|expires| expires < today)
+        // Draft/Approved offers expire too: an offer that lapses before
+        // sending must not become sendable weeks later.
+        if matches!(
+            self.status,
+            OfferStatus::Draft | OfferStatus::Approved | OfferStatus::Sent
+        ) && self.expires_on.is_some_and(|expires| expires < today)
         {
             self.status = OfferStatus::Expired;
             self.decided_at = Some(now);

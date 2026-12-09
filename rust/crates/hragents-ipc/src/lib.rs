@@ -1438,6 +1438,21 @@ impl AppService {
         Ok(self.session.as_ref().ok_or(AppError::Unauthenticated)?.role)
     }
 
+    /// Load an employee and refuse further HR actions once they have
+    /// exited. Exited records stay readable for payroll/retention, but
+    /// new leave, loans, check-ins, and compensation changes must not
+    /// silently accumulate against a finished employment.
+    fn require_not_exited(&self, employee_id: EmployeeId) -> AppResult<Employee> {
+        let employee = self.store.employee(employee_id)?;
+        if employee.status == hragents_core::people::EmploymentStatus::Exited {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_EMPLOYEE_EXITED",
+                "this employee has exited; the record is read-only for new HR actions",
+            )));
+        }
+        Ok(employee)
+    }
+
     /// Read-only auditor seats mutate nothing. Checked at the two chokepoints
     /// every mutation passes through (`require_active`/`require_reauth` call
     /// sites are too numerous to gate individually), so reads keep working
@@ -1670,6 +1685,16 @@ impl AppService {
                 | "session.lock"
                 | "session.unlock"
                 | "session.reauth_failed"
+                // Audited sensitive reads: the receipt is the audit trail
+                // of the read itself, not a domain mutation, so read-only
+                // auditor seats may (and must) leave one. Without this,
+                // auditors were blocked from single audited reads yet
+                // could dump the same data through unaudited bulk reads.
+                | "compensation.viewed"
+                | "compensation.list_viewed"
+                | "payroll.preview_viewed"
+                | "payroll.run_viewed"
+                | "payslip.viewed"
         ) {
             self.require_mutation_role()?;
         }
@@ -1747,10 +1772,19 @@ impl AppService {
 
     pub fn import_employees_csv(&mut self, csv: &str) -> AppResult<EmployeeCsvOutcome> {
         let now = UtcInstant::now();
+        // Bulk-create is employee administration, same lane as
+        // `create_employee`: payroll seats must not mint employees
+        // (including bank/NPWP/BPJS fields) through the import door.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         Self::check_csv_bounds(csv)?;
-        let mut lines = csv.lines().filter(|line| !line.trim().is_empty());
-        let header = lines.next().ok_or_else(|| {
+        // Keep raw line indices so reported error lines match the file
+        // the operator sees, blank lines included.
+        let mut lines = csv
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty());
+        let (_, header) = lines.next().ok_or_else(|| {
             AppError::Domain(DomainError::validation("E_CSV_EMPTY", "CSV is empty"))
         })?;
         let headers: Vec<String> = parse_csv_line(header)
@@ -1782,7 +1816,8 @@ impl AppService {
         let mut employees = Vec::new();
         let mut errors = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        for (line_number, line) in lines.enumerate() {
+        for (raw_index, line) in lines {
+            let line_number = raw_index - 1;
             let row = parse_csv_line(line);
             let value = |name: &str| {
                 index(name)
@@ -1915,7 +1950,20 @@ impl AppService {
         self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         let now = UtcInstant::now();
         let operator_name = self.require_active()?.operator_name.clone();
-        self.store.employee(input.employee_id)?;
+        // Corrections effective on/before the exit date stay possible
+        // (final-pay reproducibility is date-based); new pay terms
+        // starting after exit are refused.
+        let employee = self.store.employee(input.employee_id)?;
+        if employee.status == hragents_core::people::EmploymentStatus::Exited
+            && employee
+                .end_date
+                .is_none_or(|end| input.effective_from > end)
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_EMPLOYEE_EXITED",
+                "this employee has exited; compensation cannot be changed for dates after employment ended",
+            )));
+        }
         let compensation = Compensation::new(
             input.employee_id,
             input.effective_from,
@@ -1946,9 +1994,19 @@ impl AppService {
         Ok(compensation)
     }
 
-    pub fn list_compensations(&self, employee_id: EmployeeId) -> AppResult<Vec<Compensation>> {
+    pub fn list_compensations(&mut self, employee_id: EmployeeId) -> AppResult<Vec<Compensation>> {
         self.require_read()?;
-        Ok(self.store.list_compensations(employee_id)?)
+        let rows = self.store.list_compensations(employee_id)?;
+        // Same audited-read policy as `compensation_for`: bulk salary
+        // reads leave a receipt (count only, never amounts).
+        self.append_audit(
+            "compensation.list_viewed",
+            "employee",
+            &employee_id.to_string(),
+            serde_json::json!({"rows": rows.len()}),
+            UtcInstant::now(),
+        )?;
+        Ok(rows)
     }
 
     pub fn compensation_for(
@@ -2270,6 +2328,8 @@ impl AppService {
     /// Confirm the THR policy once. The choice is consequential, so the caller
     /// must reauthenticate and the change is audited in the same transaction.
     pub fn set_thr_policy(&mut self, policy: &str) -> AppResult<()> {
+        // A consequential company policy: checker/full-access lanes only.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollApprover])?;
         self.require_reauth()?;
         if !matches!(policy, "no_absence_proration" | "prorate_by_absence") {
             return Err(AppError::Domain(DomainError::validation(
@@ -2821,18 +2881,20 @@ impl AppService {
         })
     }
 
-    pub fn read_document(&mut self, id: DocumentId) -> AppResult<(Document, Vec<u8>)> {
-        let now = UtcInstant::now();
-        self.require_active()?;
-        let document = self.store.document(id)?;
-        let path = self.store.document_path(id)?;
-        let bytes = self.decode_document_file(&path)?;
-        // Integrity gate on every read, not just explicit verify: on an
-        // encrypted install a headerless (stripped) blob must never be
-        // served as plaintext, and any byte drift from the recorded
-        // upload hash fails closed.
+    /// Integrity-gated document bytes for every consumer of stored blobs
+    /// (reads, CV extraction, batch scoring, interview transcripts): on
+    /// an encrypted install a headerless (stripped) blob must never be
+    /// served as plaintext, and any byte drift from the recorded upload
+    /// hash fails closed. Previously only `read_document` checked, so
+    /// extraction paths scored planted plaintext as genuine.
+    pub(crate) fn verified_document_bytes(
+        &self,
+        document: &Document,
+        path: &str,
+    ) -> AppResult<Vec<u8>> {
+        let bytes = self.decode_document_file(path)?;
         if self.document_key.is_some() {
-            let stored = std::fs::read(&path)
+            let stored = std::fs::read(path)
                 .map_err(|error| AppError::Export(format!("read document: {error}")))?;
             if !hragents_store::document_crypto::is_encrypted(&stored) {
                 return Err(AppError::Domain(DomainError::conflict(
@@ -2848,6 +2910,15 @@ impl AppService {
                 "the stored bytes do not match the hash recorded at upload",
             )));
         }
+        Ok(bytes)
+    }
+
+    pub fn read_document(&mut self, id: DocumentId) -> AppResult<(Document, Vec<u8>)> {
+        let now = UtcInstant::now();
+        self.require_active()?;
+        let document = self.store.document(id)?;
+        let path = self.store.document_path(id)?;
+        let bytes = self.verified_document_bytes(&document, &path)?;
         self.append_audit(
             "document.viewed",
             "document",
@@ -2863,14 +2934,7 @@ impl AppService {
         let actor_name = self.require_active()?.operator_name.clone();
         let mut document = self.store.document(id)?;
         let path = self.store.document_path(id)?;
-        let bytes = self.decode_document_file(&path)?;
-        let actual = hragents_core::audit::hex_sha256(&bytes);
-        if actual != document.sha256 {
-            return Err(AppError::Domain(DomainError::conflict(
-                "E_DOCUMENT_HASH",
-                "the stored bytes do not match the hash recorded at upload",
-            )));
-        }
+        let _bytes = self.verified_document_bytes(&document, &path)?;
         document.verify(actor_name, now)?;
         let actor = self.actor()?;
         let subject_id = document.id.to_string();
@@ -3176,6 +3240,58 @@ impl AppService {
         self.commit_import_batch(&batch_id)
     }
 
+    /// The rubric an evaluation must use. Once a job has a saved rubric
+    /// it is authoritative: a caller-supplied different rubric is
+    /// rejected, so a crafted rubric (e.g. one unknown dimension scored
+    /// 0) can never drag a strong candidate under the job's merit floor
+    /// — or inflate a weak one over it. The first evaluation on a job
+    /// without a saved rubric adopts the caller's rubric as the job
+    /// rubric (audited), after which it is frozen the same way; the
+    /// RubricEditor remains the explicit way to change it.
+    pub(crate) fn frozen_rubric_for(
+        &mut self,
+        application: &Application,
+        caller: &Rubric,
+    ) -> AppResult<Rubric> {
+        caller.validate()?;
+        match self.store.job_rubric(application.job_id)? {
+            Some(saved) => {
+                if saved != *caller {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_RUBRIC_MISMATCH",
+                        format!(
+                            "evaluations must use the job's saved rubric {} ({}); the supplied rubric {} does not match — reload the job rubric or update it in the rubric editor first",
+                            saved.id, saved.name, caller.id
+                        ),
+                    )));
+                }
+                Ok(saved)
+            }
+            None => {
+                let actor = self.actor()?;
+                let job_id = application.job_id;
+                let now = UtcInstant::now();
+                self.store.transact(|tx| {
+                    tx.save_job_rubric(job_id, caller)?;
+                    tx.append_audit(
+                        &actor,
+                        "rubric.adopted_on_evaluate",
+                        "job",
+                        &job_id.to_string(),
+                        serde_json::json!({
+                            "rubric_id": caller.id,
+                            "merit_floor_bp": caller.merit_floor_bp,
+                            "dimensions": caller.dimensions.len(),
+                        }),
+                        now,
+                    )?;
+                    Ok(())
+                })?;
+                Ok(caller.clone())
+            }
+        }
+    }
+
     pub fn evaluate_candidate(&mut self, input: EvaluateInput) -> AppResult<EvaluationView> {
         let now = UtcInstant::now();
         self.require_active()?;
@@ -3191,6 +3307,7 @@ impl AppService {
                 "consent is not granted; evaluation is blocked",
             )));
         }
+        let rubric = self.frozen_rubric_for(&application, &input.rubric)?;
         // Every evidence quote must cite a stored document that belongs to
         // this candidate — fabricated provenance is rejected, matching the
         // file/provider extraction paths.
@@ -3205,14 +3322,9 @@ impl AppService {
                 )));
             }
         }
-        let evaluation = Evaluation::from_runs(
-            application.id,
-            &input.rubric,
-            &input.runs,
-            input.evidence,
-            now,
-        )?;
-        let policy = evaluate_policy(candidate.consent, Some(&evaluation), &input.rubric);
+        let evaluation =
+            Evaluation::from_runs(application.id, &rubric, &input.runs, input.evidence, now)?;
+        let policy = evaluate_policy(candidate.consent, Some(&evaluation), &rubric);
         let actor = self.actor()?;
         self.store.transact(|tx| {
             tx.save_evaluation(&evaluation)?;
@@ -3299,6 +3411,7 @@ impl AppService {
         // Pasted text always gets its own document row and hash. Reusing the
         // candidate's first attachment would make evidence point at an
         // unrelated CV and would make the pasted text unauditable.
+        let rubric = self.frozen_rubric_for(&application, &rubric)?;
         let (document, path) =
             self.create_pasted_document(candidate.id, document_text, "pasted-cv.txt")?;
         let document_id = document.id;
@@ -3839,7 +3952,7 @@ impl AppService {
                 "operator.created",
                 "operator",
                 &operator.id.to_string(),
-                serde_json::json!({"username": operator.username, "role": "hr_operator"}),
+                serde_json::json!({"username": operator.username, "role": operator.role.as_str()}),
                 now,
             )?;
             Ok(())
@@ -4091,6 +4204,7 @@ impl AppService {
     pub fn record_leave(&mut self, input: RecordLeaveInput) -> AppResult<LeaveView> {
         let now = UtcInstant::now();
         let operator_id = self.require_active()?.operator_id;
+        self.require_not_exited(input.employee_id)?;
         if input.start_date.year() != input.end_date.year() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_LEAVE_YEAR_SPLIT",
@@ -4292,6 +4406,70 @@ impl AppService {
         Ok(LeaveView { request, balance })
     }
 
+    /// Cancel an approved leave request (withdrawn or mistyped dates):
+    /// the days return to the balance in the same transaction, and the
+    /// request stops counting in payroll attendance. A reason is
+    /// mandatory (core-enforced) because this reverses a decision.
+    pub fn cancel_leave(
+        &mut self,
+        request_id: LeaveRequestId,
+        reason: &str,
+    ) -> AppResult<LeaveView> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_active()?.operator_id;
+        let mut request = self.store.leave_request(request_id)?;
+        let mut balance = self
+            .store
+            .leave_balance(
+                request.employee_id,
+                request.leave_type_id,
+                request.start_date.year(),
+            )?
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "leave_balance",
+                    id: request.employee_id.to_string(),
+                })
+            })?;
+        request.cancel(&mut balance, operator_id, reason, now)?;
+        let actor = self.actor()?;
+        let subject_id = request.id.to_string();
+        let employee_id = request.employee_id.to_string();
+        let days_x2 = request.days_x2;
+        self.store.transact(|tx| {
+            tx.save_balance_and_request(&balance, &request)?;
+            tx.append_audit(
+                &actor,
+                "leave.cancelled",
+                "leave_request",
+                &subject_id,
+                serde_json::json!({
+                    "reason": reason.trim(),
+                    "employee_id": employee_id,
+                    "days_x2": days_x2,
+                }),
+                now,
+            )?;
+            close_approval_in(
+                tx,
+                &actor,
+                ApprovalTarget {
+                    kind: hragents_core::approvals::ApprovalKind::Leave,
+                    subject_type: "leave_request",
+                    subject_id: &subject_id,
+                },
+                ApprovalDecision {
+                    approve: false,
+                    note: reason,
+                    operator_id,
+                },
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(LeaveView { request, balance })
+    }
+
     // ------------------------------------------------------------------
     // Payroll
     // ------------------------------------------------------------------
@@ -4375,7 +4553,9 @@ impl AppService {
         id: RateTableId,
         source_note: &str,
     ) -> AppResult<RateTable> {
-        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
+        // The preparer seat prepares rates but cannot verify its own
+        // work (see `Role::PayrollPreparer`): verification is a checker act.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollApprover])?;
         let now = UtcInstant::now();
         let operator_name = self.require_reauth()?.operator_name.clone();
         let mut table = self
@@ -4575,12 +4755,17 @@ impl AppService {
             if employee.end_date.is_some_and(|end| end < month_start) {
                 continue;
             }
-            let Some(compensation) = self.store.compensation_for(employee.id, period)? else {
+            let eligible_start = employee.hire_date.max(month_start);
+            let eligible_end = employee.end_date.unwrap_or(month_end).min(month_end);
+            // Resolve compensation as of the eligible start, not period
+            // start: offer onboarding (and any mid-month hire) makes pay
+            // effective on the hire date, so a period-start lookup would
+            // report "missing" for every normal mid-month hire.
+            let Some(compensation) = self.store.compensation_for(employee.id, eligible_start)?
+            else {
                 missing_compensation.push(employee.full_name.clone());
                 continue;
             };
-            let eligible_start = employee.hire_date.max(month_start);
-            let eligible_end = employee.end_date.unwrap_or(month_end).min(month_end);
             let eligible_workdays = calendar.working_days_between(eligible_start, eligible_end);
             let non_employed_workdays = working_days.saturating_sub(eligible_workdays);
 
@@ -4589,6 +4774,13 @@ impl AppService {
                 .list_checkins(&employee.id, eligible_start, eligible_end)?;
             let mut per_day: BTreeMap<BusinessDate, (i64, i64)> = BTreeMap::new();
             for checkin in &checkins {
+                // Only workday check-ins count as presence. A Saturday
+                // check-in must not offset a weekday absence (matching
+                // `attendance_summary`), or missing-check-in deductions
+                // silently vanish.
+                if !calendar.is_workday(checkin.date) {
+                    continue;
+                }
                 per_day
                     .entry(checkin.date)
                     .and_modify(|slot| {
@@ -4609,6 +4801,24 @@ impl AppService {
             let mut paid_leave_x2 = 0_i32;
             let mut unpaid_leave_x2 = 0_i32;
             let mut anomalies = Vec::new();
+            // A compensation row becoming effective inside the eligible
+            // window means a single-rate preview cannot price the whole
+            // period: surface it instead of silently using the rate at
+            // eligible start for days after the change.
+            let later_compensation = self
+                .store
+                .list_compensations(employee.id)?
+                .into_iter()
+                .filter(|row| {
+                    row.effective_from > eligible_start && row.effective_from <= eligible_end
+                })
+                .min_by_key(|row| row.effective_from);
+            if let Some(later) = later_compensation {
+                anomalies.push(format!(
+                    "compensation changes on {} inside this period; preview prices the whole period at the rate effective {} — confirm any mid-period adjustment in the decision",
+                    later.effective_from, eligible_start
+                ));
+            }
             for request in &approved_leave {
                 if request.employee_id != employee.id
                     || request.end_date < eligible_start
@@ -4618,11 +4828,15 @@ impl AppService {
                 }
                 let overlap_start = request.start_date.max(eligible_start);
                 let overlap_end = request.end_date.min(eligible_end);
+                // Half-day flags belong to the request's own edges. When
+                // the overlap is clamped to this period's window, the
+                // original start/end flag must not migrate to the clamped
+                // edge (that misstates pay by half a day at month bounds).
                 let overlap_x2 = calendar.leave_workdays_x2(
                     overlap_start,
                     overlap_end,
-                    request.half_day_start,
-                    request.half_day_end,
+                    request.half_day_start && overlap_start == request.start_date,
+                    request.half_day_end && overlap_end == request.end_date,
                 );
                 let full_x2 = calendar.leave_workdays_x2(
                     request.start_date,
@@ -5230,6 +5444,9 @@ impl AppService {
         run_id: PayrollRunId,
         reason: &str,
     ) -> AppResult<PayrollRun> {
+        // Superseding reverses posted loan repayments of an approved
+        // run: a checker act, never the preparer who computed it.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollApprover])?;
         let now = UtcInstant::now();
         let operator_id = self.require_reauth()?.operator_id;
         let actor = self.actor()?;
@@ -5253,16 +5470,13 @@ impl AppService {
                         && !input.loan_deduction.is_zero()
                     {
                         let mut loan = tx.loan(loan_id)?;
-                        loan.outstanding = match loan.outstanding.checked_add(input.loan_deduction)
-                        {
-                            Ok(value) => value,
-                            Err(_) => {
-                                return Err(StoreError::Corrupt(
-                                    "loan reversal overflowed the outstanding balance".into(),
-                                ));
-                            }
-                        };
-                        loan.updated_at = now;
+                        let reopened =
+                            loan.reverse_repayment(input.loan_deduction, now)
+                                .map_err(|_| {
+                                    StoreError::Corrupt(
+                                        "loan reversal overflowed the outstanding balance".into(),
+                                    )
+                                })?;
                         tx.save_loan(&loan)?;
                         tx.append_audit(
                             &actor,
@@ -5273,6 +5487,7 @@ impl AppService {
                                 "payroll_run_id": run_for_tx.id.to_string(),
                                 "amount_sen": input.loan_deduction.sen(),
                                 "outstanding_sen": loan.outstanding.sen(),
+                                "loan_reopened": reopened,
                                 "reason": reason,
                             }),
                             now,
@@ -5303,8 +5518,11 @@ impl AppService {
 
     pub fn create_loan(&mut self, input: CreateLoanInput) -> AppResult<EmployeeLoan> {
         let now = UtcInstant::now();
+        // Loans are payroll-preparation inputs; the approver seat must
+        // not create the deductions it later signs off.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         self.require_active()?;
-        self.store.employee(input.employee_id)?;
+        self.require_not_exited(input.employee_id)?;
         let loan = EmployeeLoan::new(
             input.employee_id,
             Money::from_sen(input.principal_sen),
@@ -5341,6 +5559,7 @@ impl AppService {
     }
 
     pub fn close_loan(&mut self, id: LoanId, reason: &str) -> AppResult<EmployeeLoan> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         let now = UtcInstant::now();
         let operator_name = self.require_reauth()?.operator_name.clone();
         if reason.trim().len() < 10 {
@@ -5838,6 +6057,9 @@ impl AppService {
         &mut self,
         input: RecordStatutoryReviewInput,
     ) -> AppResult<StatutoryReview> {
+        // Recording the accountant's review is a checker act: the
+        // preparer seat must not self-record reviews for rates it entered.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollApprover])?;
         let now = UtcInstant::now();
         let operator_id = self.require_reauth()?.operator_id;
         let actor = self.actor()?;
@@ -6175,9 +6397,19 @@ impl AppService {
         })
     }
 
-    pub fn payroll_run(&self, id: PayrollRunId) -> AppResult<PayrollRun> {
+    pub fn payroll_run(&mut self, id: PayrollRunId) -> AppResult<PayrollRun> {
         self.require_read()?;
-        Ok(self.store.payroll_run(id)?)
+        let run = self.store.payroll_run(id)?;
+        // Full-line reads are sensitive bulk reads: leave the same kind
+        // of receipt as payslip views (run identity only, no amounts).
+        self.append_audit(
+            "payroll.run_viewed",
+            "payroll_run",
+            &run.id.to_string(),
+            serde_json::json!({"period": run.period.to_string(), "kind": format!("{:?}", run.kind)}),
+            UtcInstant::now(),
+        )?;
+        Ok(run)
     }
 
     /// Read-only payslip for one employee on one run. Reconciled through
@@ -6236,7 +6468,9 @@ impl AppService {
             item("BPJS JKM", line.bpjs_jkm_employer),
         ];
         employer_contributions.retain(|item| !item.amount.is_zero());
-        self.require_active()?;
+        // Audited read: `require_read` above is the gate; the receipt
+        // append is allowlisted so auditor seats can view payslips
+        // without being able to mutate anything.
         self.append_audit(
             "payslip.viewed",
             "payroll_run",
@@ -6567,6 +6801,10 @@ impl AppService {
     /// Persist the current deterministic reminders, deduplicated by subject and
     /// due date, so the operator can see what is new without toast spam.
     pub fn sync_notifications(&mut self) -> AppResult<usize> {
+        // Sync writes notification rows, so it is a mutation even though
+        // the scheduler drives it: auditor seats must fail closed here
+        // rather than slipping through the read gate.
+        self.require_mutation_role()?;
         self.require_read()?;
         let now = UtcInstant::now();
         let items = self
@@ -6586,6 +6824,9 @@ impl AppService {
     pub fn notifications(&mut self, include_dismissed: bool) -> AppResult<Vec<Notification>> {
         // Read-only: syncing (insert/dismiss writes) happens in the
         // scheduler's reminder job, never as a side effect of a read.
+        // The session gate matters: notification bodies name subjects and
+        // due dates, so an expired-but-unlocked session must not read them.
+        self.require_read()?;
         Ok(self.store.list_notifications(include_dismissed)?)
     }
 
@@ -6595,11 +6836,13 @@ impl AppService {
     }
 
     pub fn mark_notification_read(&mut self, id: &str) -> AppResult<bool> {
+        self.require_mutation_role()?;
         self.require_read()?;
         Ok(self.store.mark_notification_read(id, UtcInstant::now())?)
     }
 
     pub fn dismiss_notification(&mut self, id: &str) -> AppResult<bool> {
+        self.require_mutation_role()?;
         self.require_read()?;
         Ok(self.store.dismiss_notification(id, UtcInstant::now())?)
     }
@@ -9239,6 +9482,12 @@ mod tests {
             )
             .unwrap();
         assert!(service.approve_payroll(run_id).is_err());
+        // Drop the sabotage trigger before verifying: the verification
+        // read itself leaves an audit receipt, which the trigger would abort.
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_payroll_approve;")
+            .unwrap();
         let reloaded = service.payroll_run(run_id).unwrap();
         assert_eq!(
             reloaded.status,
@@ -9258,10 +9507,6 @@ mod tests {
             hragents_core::approvals::ApprovalStatus::Open,
             "the sign-off approval must remain open"
         );
-        service
-            .store()
-            .execute_batch("DROP TRIGGER audit_abort_payroll_approve;")
-            .unwrap();
 
         let approved = service.approve_payroll(run_id).unwrap();
         assert_eq!(approved.status, hragents_core::payroll::RunStatus::Approved);
@@ -9887,6 +10132,12 @@ mod tests {
                 })
                 .is_err()
         );
+        // Drop the sabotage trigger before verifying: the verification
+        // read itself leaves an audit receipt, which the trigger would abort.
+        service
+            .store()
+            .execute_batch("DROP TRIGGER audit_abort_compensation;")
+            .unwrap();
         assert!(service.list_compensations(employee.id).unwrap().is_empty());
     }
 
@@ -11501,9 +11752,12 @@ mod tests {
         // Approval needs a fresh re-auth; the fixture session logged in recently.
         service.reauth("correct horse battery staple").unwrap();
         let offer = service.approve_offer(offer.id).unwrap();
+        service.generate_offer_letter(offer.id).unwrap();
         let offer = service.send_offer(offer.id).unwrap();
         assert_eq!(format!("{:?}", offer.status), "Sent");
-        let accepted = service.accept_offer(offer.id).unwrap();
+        let accepted = service
+            .sign_and_accept_offer(offer.id, "Dimas Pratama", true)
+            .unwrap();
         assert_eq!(format!("{:?}", accepted.status), "Accepted");
         let hired = service.onboard_accepted_offer(offer.id).unwrap();
         assert_eq!(hired.full_name, "Dimas Pratama");
@@ -12388,7 +12642,7 @@ mod tests {
             assert!(!text.contains(secret), "bundle leaks {secret:?}");
         }
         assert_eq!(bundle["tables"]["employees"], serde_json::Value::from(1));
-        assert_eq!(bundle["schema_version"], serde_json::Value::from(19));
+        assert_eq!(bundle["schema_version"], serde_json::Value::from(20));
         assert_eq!(bundle["integrity"], serde_json::Value::from("ok"));
         assert!(bundle["audit"]["entries"].as_u64().unwrap() >= 2);
     }
@@ -12778,7 +13032,7 @@ mod tests {
             service.company_name().unwrap().as_deref(),
             Some("Nusantara Labs")
         );
-        assert_eq!(service.store().schema_version().unwrap(), 19);
+        assert_eq!(service.store().schema_version().unwrap(), 20);
         assert!(AppService::open_encrypted(&db, "wrong key").is_err());
 
         assert!(service.recovery_key("wrong password").is_err());

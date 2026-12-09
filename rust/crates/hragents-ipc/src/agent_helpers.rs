@@ -719,6 +719,10 @@ impl AppService {
         use hragents_agents::provider::LlmClient;
         let now = hragents_core::time::UtcInstant::now();
         self.require_session_pub()?;
+        // Ask persists chat history and spends the configured provider
+        // key: both are writes, so read-only auditor seats fail closed
+        // here instead of mutating through the read gate.
+        self.require_mutation_role()?;
         if question.chars().count() > 4_000 {
             return Err(AppError::Domain(
                 hragents_core::error::DomainError::validation(
@@ -845,6 +849,9 @@ impl AppService {
         use hragents_agents::provider::LlmClient;
         let now = hragents_core::time::UtcInstant::now();
         self.require_session_pub()?;
+        // Same gate as Ask: an agent turn persists history and spends
+        // provider calls, so auditor seats mutate nothing here either.
+        self.require_mutation_role()?;
         if question.chars().count() > 4_000 {
             return Err(AppError::Domain(
                 hragents_core::error::DomainError::validation(
@@ -1255,6 +1262,12 @@ impl AppService {
         &mut self,
         request: Option<SetProviderRequest>,
     ) -> AppResult<Option<ProviderConfigView>> {
+        // Rerouting Ask traffic (names, directory, history) to a new
+        // gateway is an administrator act, not any mutating seat's.
+        self.require_role(&[
+            hragents_core::Role::HrOperator,
+            hragents_core::Role::HrAdmin,
+        ])?;
         self.require_active_pub()?;
         self.require_reauth_pub()?;
         let now = hragents_core::time::UtcInstant::now();

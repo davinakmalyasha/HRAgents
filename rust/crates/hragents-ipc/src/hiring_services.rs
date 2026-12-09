@@ -253,6 +253,15 @@ impl AppService {
                 "consent is not granted; sending an offer is blocked",
             )));
         }
+        if offer
+            .expires_on
+            .is_some_and(|expires| expires < BusinessDate::today())
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_EXPIRED",
+                "this offer's expiry date has passed; create a new offer instead of sending a stale one",
+            )));
+        }
         offer.send()?;
         let subject_id = offer.id.to_string();
         self.transact_audit(
@@ -352,6 +361,23 @@ impl AppService {
             )));
         }
         let mut application = self.store().application(offer.application_id)?;
+        if offer
+            .expires_on
+            .is_some_and(|expires| expires < BusinessDate::today())
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_EXPIRED",
+                "this offer expired before it was signed; issue a new offer",
+            )));
+        }
+        // Never resurrect a decided application: signing requires the
+        // offer stage, exactly like the (retired) unsigned path checked.
+        if application.stage != hragents_core::hiring::ApplicationStage::Offer {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_STAGE",
+                "only an application in the offer stage can sign and accept an offer",
+            )));
+        }
         let candidate = self.store().candidate(application.candidate_id)?;
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
@@ -412,49 +438,15 @@ impl AppService {
         Ok(offer)
     }
 
+    /// Retired: unsigned acceptance bypassed the letter-hash attestation
+    /// in `sign_and_accept_offer`. Kept as a service method only so old
+    /// callers fail loudly with guidance instead of silently accepting.
     pub fn accept_offer(&mut self, id: OfferId) -> AppResult<Offer> {
-        let now = UtcInstant::now();
-        self.require_active_pub()?;
-        let actor = self.require_active_pub()?.actor();
-        let mut offer = self.offer(id)?;
-        let mut application = self.store().application(offer.application_id)?;
-        if !self
-            .store()
-            .candidate(application.candidate_id)?
-            .consent
-            .permits_processing()
-        {
-            return Err(AppError::Domain(DomainError::validation(
-                "E_CONSENT_REQUIRED",
-                "consent is not granted; accepting an offer is blocked",
-            )));
-        }
-        if application.stage != hragents_core::hiring::ApplicationStage::Offer {
-            return Err(AppError::Domain(DomainError::conflict(
-                "E_OFFER_STAGE",
-                "only an application in the offer stage can accept an offer",
-            )));
-        }
-        offer.accept(now)?;
-        // Acceptance starts onboarding: the application moves to hired.
-        application.stage = hragents_core::hiring::ApplicationStage::Hired;
-        application.updated_at = now;
-        let subject_id = offer.id.to_string();
-        let application_id = offer.application_id.to_string();
-        self.store_mut().transact(|tx| {
-            tx.save_offer(&offer)?;
-            tx.save_application(&application)?;
-            tx.append_audit(
-                &actor,
-                "offer.accepted",
-                "offer",
-                &subject_id,
-                serde_json::json!({"application_id": application_id}),
-                now,
-            )?;
-            Ok(())
-        })?;
-        Ok(offer)
+        let _ = self.offer(id)?;
+        Err(AppError::Domain(DomainError::conflict(
+            "E_OFFER_SIGNATURE_REQUIRED",
+            "acceptance must be recorded with sign_and_accept_offer against the stored offer letter",
+        )))
     }
 
     /// Turn an accepted offer into a People record and an onboarding plan.
@@ -476,6 +468,8 @@ impl AppService {
         let application = self.store().application(offer.application_id)?;
         let candidate = self.store().candidate(application.candidate_id)?;
         let job = self.store().job(application.job_id)?;
+        // 12 hex chars (48 bits): the old 6-char derivation collided
+        // with near-even odds by ~5,000 hires.
         let employee_no = format!(
             "E-{}",
             application
@@ -483,12 +477,36 @@ impl AppService {
                 .to_string()
                 .replace('-', "")
                 .chars()
-                .take(6)
+                .take(12)
                 .collect::<String>()
                 .to_uppercase()
         );
         if let Some(existing) = self.store().employee_by_no(&employee_no)? {
-            return Ok(existing);
+            // Idempotent re-run returns the same person — proven by
+            // identity, not by number alone. A stranger holding the
+            // number (manual entry or a true collision) must never be
+            // silently substituted for this candidate.
+            let same_identity = existing
+                .full_name
+                .trim()
+                .eq_ignore_ascii_case(candidate.full_name.trim())
+                && match (&existing.email, &candidate.email) {
+                    (Some(a), Some(b)) => a.trim().eq_ignore_ascii_case(b.trim()),
+                    (None, None) => {
+                        existing.hire_date == offer.start_date.unwrap_or_else(BusinessDate::today)
+                            && existing.job_title == job.title
+                    }
+                    _ => false,
+                };
+            if same_identity {
+                return Ok(existing);
+            }
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_EMPLOYEE_NO_COLLISION",
+                format!(
+                    "employee number {employee_no} already belongs to a different person; rename that record in People before onboarding this candidate"
+                ),
+            )));
         }
         let hire_date = offer.start_date.unwrap_or_else(BusinessDate::today);
         let mut employee = hragents_core::people::Employee::new(
@@ -870,8 +888,8 @@ impl AppService {
                 "provider extraction is limited to 20,000 characters per run",
             )));
         }
-        rubric.validate()?;
         let application = self.store().application(application_id)?;
+        let rubric = self.frozen_rubric_for(&application, &rubric)?;
         let mut candidate = self.store().candidate(application.candidate_id)?;
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
@@ -1003,7 +1021,8 @@ impl AppService {
                 "this document does not belong to the candidate",
             )));
         }
-        let bytes = self.decode_document_file(&path)?;
+        let rubric = self.frozen_rubric_for(&application, &rubric)?;
+        let bytes = self.verified_document_bytes(&document, &path)?;
         let text = documents_text::extract_text(&document.filename, &bytes)
             .map_err(|error| AppError::Agent(error.to_string()))?;
         let request = ExtractionRequest {
