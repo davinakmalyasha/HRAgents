@@ -335,6 +335,16 @@ impl StoreTx<'_> {
         save_approval_on(self.conn, approval)
     }
 
+    /// Delete one document row (blob removal is the caller's post-commit
+    /// effect, mirroring the erasure purge path).
+    pub fn delete_document(&mut self, id: DocumentId) -> StoreResult<()> {
+        self.conn.execute(
+            "DELETE FROM documents WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn save_schedule_proposal(
         &mut self,
         proposal: &hragents_core::hiring_comms::ScheduleProposal,

@@ -22,6 +22,7 @@ use hragents_core::interview::{
     aggregate_scorecards, locate_transcript_quote,
 };
 use hragents_core::time::{BusinessDate, UtcInstant};
+use hragents_store::EFFECT_DELETE_DOCUMENTS;
 use serde::{Deserialize, Serialize};
 
 /// Full interview bundle returned to the Hire screen: session, its
@@ -486,6 +487,12 @@ impl AppService {
             )));
         }
         let application = self.store().application(session.application_id)?;
+        // Replacing a transcript retires the previous document: its row
+        // is deleted in the same transaction and its blob drained
+        // post-commit, so stale transcript versions never linger in the
+        // candidate vault masquerading as current.
+        let previous_document_id = session.transcript_document_id;
+        let previous_path = previous_document_id.and_then(|id| self.store().document_path(id).ok());
         let (document, path) = self.create_pasted_named_document(
             application.candidate_id,
             text,
@@ -505,6 +512,9 @@ impl AppService {
         let document_id = document.id;
         let candidate_id = application.candidate_id;
         let mut candidate = self.store().candidate(candidate_id)?;
+        if let Some(previous_id) = previous_document_id {
+            candidate.document_ids.retain(|id| *id != previous_id);
+        }
         candidate.document_ids.push(document.id);
         let session_for_tx = session.clone();
         let candidate_for_tx = candidate.clone();
@@ -512,6 +522,19 @@ impl AppService {
         let actor = self.require_active_pub()?.actor();
         let result = self.store_mut().transact(|tx| {
             tx.save_document(&document, &stored_path)?;
+            if let Some(previous_id) = previous_document_id {
+                tx.delete_document(previous_id)?;
+                if let Some(previous_path) = &previous_path {
+                    tx.enqueue_effect(
+                        EFFECT_DELETE_DOCUMENTS,
+                        &serde_json::json!({
+                            "paths": [previous_path],
+                            "request_id": subject_id,
+                        }),
+                        now,
+                    )?;
+                }
+            }
             tx.save_candidate(&candidate_for_tx)?;
             tx.save_interview_session(&session_for_tx)?;
             tx.append_audit(
@@ -521,6 +544,7 @@ impl AppService {
                 &subject_id,
                 serde_json::json!({
                     "document_id": document_id.to_string(),
+                    "replaced_document_id": previous_document_id.map(|id| id.to_string()),
                     "sha256": sha256,
                     "chars": chars,
                     "source": "typed_or_pasted_by_interviewer",
@@ -533,6 +557,7 @@ impl AppService {
             let _ = std::fs::remove_file(&path);
             return Err(error.into());
         }
+        let _ = self.drain_pending_effects(now);
         self.interview_view(&session)
     }
 

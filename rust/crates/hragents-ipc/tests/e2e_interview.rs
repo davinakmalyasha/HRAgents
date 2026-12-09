@@ -304,3 +304,36 @@ fn erasure_removes_interview_sessions_and_scorecards() {
             .is_empty()
     );
 }
+
+#[test]
+fn replacing_a_transcript_retires_the_previous_document() {
+    let (mut service, application_id, candidate_id) = service();
+    to_interview(&mut service, application_id);
+    let session = service
+        .create_interview_session(application_id, None)
+        .unwrap();
+    service
+        .save_interview_transcript(session.id, TRANSCRIPT, true)
+        .unwrap();
+    let first = service.interview_session_view(session.id).unwrap().session;
+    let first_document_id = first.transcript_document_id.unwrap();
+
+    let replacement = "Interviewer: Follow-up on the migration.\n\nCandidate: We rehearsed the rollback twice before launch and kept the old writer warm for a week.";
+    let view = service
+        .save_interview_transcript(session.id, replacement, true)
+        .unwrap();
+    let second_document_id = view.session.transcript_document_id.unwrap();
+    assert_ne!(first_document_id, second_document_id);
+
+    // The superseded transcript is gone from the vault and the candidate
+    // record; the current one is the only interview transcript retained.
+    assert!(service.store().document(first_document_id).is_err());
+    assert!(service.store().document(second_document_id).is_ok());
+    let candidate = service.candidate(candidate_id).unwrap();
+    assert!(!candidate.document_ids.contains(&first_document_id));
+    assert!(candidate.document_ids.contains(&second_document_id));
+    assert_eq!(
+        service.read_interview_transcript(session.id).unwrap(),
+        replacement
+    );
+}

@@ -649,6 +649,28 @@ fn prune_auto_backups(dir: &std::path::Path, keep: usize) {
     for (_, path) in files.into_iter().skip(keep) {
         let _ = std::fs::remove_file(path);
     }
+    // Pre-migration snapshots are full-database copies taken before each
+    // schema upgrade. They are a recovery net for the upgrade that just
+    // happened, not an archive: keep the newest five so they cannot
+    // accumulate erased-subject PII indefinitely.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut snapshots: Vec<_> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = path.file_name()?.to_string_lossy().to_string();
+                if !name.starts_with("pre-migration-v") || !name.ends_with(".db") {
+                    return None;
+                }
+                let modified = entry.metadata().ok()?.modified().ok()?;
+                Some((modified, path))
+            })
+            .collect();
+        snapshots.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+        for (_, path) in snapshots.into_iter().skip(5) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 struct SchedulerState {
