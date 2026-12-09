@@ -70,7 +70,7 @@ fn extract_docx(bytes: &[u8]) -> Result<String, AgentError> {
     let mut all_parts: Vec<String> = Vec::new();
     for (position, part_name) in part_names.iter().enumerate() {
         let mut xml = String::new();
-        let mut file = match archive.by_name(part_name) {
+        let file = match archive.by_name(part_name) {
             Ok(file) => file,
             Err(error) => {
                 if position == 0 {

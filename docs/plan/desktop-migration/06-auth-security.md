@@ -116,33 +116,41 @@ subject, canonical payload hash, previous hash, entry hash, timestamp, and
 result.
 
 The current build enforces re-auth for payroll sign-off, erasure
-approve/execute, candidate rejection, offer approval, message queueing,
-recovery-key export, rewrap, and key rotation. The following gaps remain:
+approve/execute, candidate rejection overrides, offer approval, message
+queueing, recovery-key export, and key rotation. Export/rotation of the
+master key and manual backup sets are administrator-lane
+(`HrOperator`/`HrAdmin`); payroll seats are maker/checker separated at
+the service layer (`require_role`).
 
-- `export_payroll` and `export_audit` require only an active session.
-- `reject_candidate` does not consult the merit-floor policy or create an
-  approval.
-- `accept_offer` and `send_offer` do not require fresh re-auth.
-- `seed_demo_rate_tables` requires only an active session and marks its rows
-  verified.
-- `backup`/`backup_set` require only an active session.
+- `export_payroll` requires an active mutating session and audits the
+  export; `export_audit` is an audited read (the auditor seat may export
+  the log it exists to review, leaving an `audit.exported` receipt).
+- `reject_candidate` consults the merit-floor policy: above-floor
+  rejection requires an approved signed override.
+- Unsigned `accept_offer` is retired; acceptance requires
+  `sign_and_accept_offer` against the stored letter hash (typed
+  attestation, explicitly not a qualified e-signature).
+- `seed_demo_rate_tables` is role-gated and saves rows **unverified**:
+  demo figures can never satisfy the payroll gate.
+- Automatic (scheduler/login) backups run as audited system sets;
+  manual backup export is administrator-lane.
 
 ## 6. Data protection
 
 - **SQLCipher:** AES-256-CBC + HMAC-SHA512 per page, 4096-byte pages, raw key
-  `x'…'`. `secure_delete` and `cipher_memory_security` are not yet enabled;
-  both are on the target list.
-- **Documents:** ChaCha20-Poly1305 with a key derived from the database key; a
-  plaintext file without the `HRD1` magic is currently returned unchanged
-  (legacy compatibility), so verification must re-hash bytes.
+  `x'…'`. `secure_delete=ON` and `cipher_memory_security=ON` are set.
+- **Documents:** ChaCha20-Poly1305 with a key derived from the database key.
+  Read paths verify the `HRD1` magic + SHA-256 and fail closed on
+  headerless/mismatched blobs; legacy plaintext documents are encrypted
+  during the vault migration (`encrypt_legacy_documents`).
 - **Backups:** the `.hrbackup` archive is a plain ZIP whose members are the
   encrypted DB, encrypted documents, the password-bound key vault, and a SHA-256
   manifest. The raw install key is never included; creating a backup requires the
   vault, and bootstrapping a different machine requires the recovery key.
-- **Paths:** the app writes backups and exports to caller-supplied paths; native
-  save dialogs and containment are not built.
-- **Clipboard:** the recovery key can be copied; there is no automatic 60-second
-  clear.
+- **Paths:** backups/exports/restore consume single-use paths approved by
+  native file dialogs; renderer-supplied paths are refused.
+- **Clipboard:** copying the recovery key schedules an automatic clear
+  after 60 seconds.
 - **Diagnostics:** the CLI bundle is PII-free (versions, counts, audit head,
   integrity).
 

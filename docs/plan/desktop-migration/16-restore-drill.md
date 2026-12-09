@@ -50,7 +50,7 @@ What each does (per `hragents-cli/src/main.rs` + `hragents-store`):
 - `backup <db> <out>` — opens the store, copies via `rusqlite::backup`,
   prints `backup: <bytes> at <out>`.
 
-## 3. Restore contract (required; enforced manually until a subcommand exists)
+## 3. Restore contract (enforced by the CLI `restore`/`restore-set` subcommands and the in-app restore; this drill still rehearses it end-to-end)
 
 Any restore path — manual steps or a future `restore` subcommand — MUST:
 
@@ -60,9 +60,8 @@ Any restore path — manual steps or a future `restore` subcommand — MUST:
 2. **Never merge.** Restore replaces the live DB file; it never merges rows.
 3. **Refuse to overwrite a newer live DB without an explicit flag.** Compare
    live vs backup (audit head / `updated_at` / file mtime recorded in the
-   drill log). If the live DB is newer, abort unless the operator passes an
-   explicit `--force-overwrite-newer` style confirmation (typed, not a bare
-   retry). Record which path was taken.
+   drill log). If the live DB is newer, abort unless the operator passes
+   the CLI's explicit `--force` flag. Record which path was taken.
 4. **Snapshot the current live DB first.** Copy the live DB aside before
    overwriting, so a bad restore is recoverable.
 5. **Restore to temp, then atomic swap.** Copy the backup to a temp file

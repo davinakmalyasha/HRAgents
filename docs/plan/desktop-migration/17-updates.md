@@ -117,7 +117,10 @@ GitHub release page; every release after that is automatic.
     click. After restart: `app_info.version = 0.1.11` (including the new
     `restore_interrupted` field), login works, and the 3-employee company is
     intact — proving the fixed code delivers itself through the channel.
-- The release version is stamped into `rust/Cargo.toml` and the Tauri config
-  before the build, so the running app, the bundle, and `latest.json` all agree.
+- The release version is stamped into `rust/Cargo.toml` and merged into
+  the Tauri config via a generated `release-config.json` (`--config`).
+  The workflow then asserts `latest.json` carries the stamped version and
+  verifies the updater signature against the pubkey embedded in
+  `tauri.conf.json` before publishing.
 - The first updater-enabled build still needs one manual install; after that the
   channel is hands-off.

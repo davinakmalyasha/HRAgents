@@ -14,7 +14,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
-repository = "https://github.com/hragents/hragents"
+repository = "https://github.com/davinakmalyasha/HRAgents"
 
 [workspace.dependencies]
 chrono = { version = "0.4", features = ["serde"] }

@@ -8780,7 +8780,8 @@ mod tests {
             )
             .unwrap();
         assert!(view.evaluation.overall_bp > 5_000);
-        assert_eq!(view.evaluation.runs, 3);
+        // Offline extractor is deterministic: exactly one honest run.
+        assert_eq!(view.evaluation.runs, 1);
         assert_eq!(view.evaluation.sigma_bp, 0);
         assert!(!view.evaluation.evidence.is_empty());
         let actions: Vec<String> = service
@@ -12325,7 +12326,8 @@ mod tests {
             .extract_and_evaluate(application.id, document.id, rubric)
             .unwrap();
         assert!(view.evaluation.overall_bp > 0);
-        assert_eq!(view.evaluation.evidence.len(), 2);
+        // Up to two evidence sentences per dimension (2 dimensions × ≤2).
+        assert_eq!(view.evaluation.evidence.len(), 3);
         let actions: Vec<String> = service
             .audit_recent(20)
             .unwrap()

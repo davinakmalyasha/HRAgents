@@ -80,7 +80,7 @@ remain open.
 
 ## 3. Backup / restore drill
 
-- [ ] Trigger each backup path: first run, before update/restore/rekey/erasure, manual `.hrbackup` export. Automatic backup remains scheduled work; do not claim a keep-7 cadence until it is implemented.
+- [ ] Trigger each backup path: first run, before update/restore/rekey/erasure, manual `.hrbackup` export. Automatic backup is implemented (24h cadence, keep newest 7, prune after success; last outcome shown in Settings → Backup).
 - [ ] Verify at creation: `rusqlite::backup` copy integrity; sealed `.hrbackup` manifest (schema, counts, audit head, SHA-256).
 - [ ] Restore rehearsal (never merges): verify signature/hash/schema → password (+ recovery key if foreign) → snapshot current DB → restore to temp → verify audit → atomic swap → restart.
 - [ ] Confirm accounts and audit history survive restore; audit verifies after restart.
@@ -91,8 +91,8 @@ Tauri cannot downgrade in place (§05). Rehearse the supported path:
 
 1. Install build N−1, create data, back up.
 2. Install build N (migration runs: backup first → migrate in one transaction → `quick_check` → audit verify).
-3. Simulate a failed migration; confirm automatic restore of the pre-update backup and relaunch of the cached previous installer from `updates/cache/` (kept 7 days).
-4. Manual “Roll back”: reinstall cached N−1, restore pre-update backup, re-verify audit.
+3. Simulate a failed migration; confirm login is blocked with the pre-migration snapshot path (snapshots kept beside the DB, newest 5). There is no installer cache and no one-click snapshot restore UI yet — recovery is manual file surgery or a backup-set restore, which is exactly why this rehearsal matters.
+4. Manual “Roll back”: reinstall N−1, restore the pre-update backup set, re-verify audit.
 5. Confirm a newer-schema DB refuses to open on the older binary (no silent downgrade).
 
 ## 5. What blocks Gate 6
