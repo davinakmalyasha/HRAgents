@@ -322,7 +322,12 @@ impl AppService {
             purged.push(item.subject_name);
         }
         if !purged.is_empty() {
-            let _ = self.drain_pending_effects(now);
+            if let Err(error) = self.drain_pending_effects(now) {
+                hragents_core::logging::warn(
+                    "retention",
+                    &format!("post-commit blob deletion deferred (will retry): {error:?}"),
+                );
+            }
             // No inline VACUUM: at corporate scale it rewrites the whole
             // file and blocks the UI thread for minutes. Freed pages are
             // reused by later writes; operators can VACUUM from Settings
@@ -566,8 +571,18 @@ impl AppService {
             Ok(plan)
         })?;
         let _ = plan;
-        let _ = self.store().vacuum();
-        let _ = self.drain_pending_effects(now);
+        if let Err(error) = self.store().vacuum() {
+            hragents_core::logging::warn(
+                "retention",
+                &format!("post-purge VACUUM failed (freed pages retained until next): {error:?}"),
+            );
+        }
+        if let Err(error) = self.drain_pending_effects(now) {
+            hragents_core::logging::warn(
+                "retention",
+                &format!("post-purge blob deletion deferred (will retry): {error:?}"),
+            );
+        }
         Ok(request)
     }
 

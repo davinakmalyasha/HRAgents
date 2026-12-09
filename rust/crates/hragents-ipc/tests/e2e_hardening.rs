@@ -825,3 +825,184 @@ fn exited_employee_cannot_receive_goals_or_review_assignments() {
         "E_EMPLOYEE_EXITED"
     );
 }
+
+#[test]
+fn payroll_preparer_cannot_export_master_key_or_backup_set() {
+    let mut service = service();
+    add_operator(&mut service, "prep", Role::PayrollPreparer);
+
+    service.logout().ok();
+    service.login("prep", PW2).unwrap();
+    service.reauth(PW2).unwrap();
+    // The 64-hex recovery value IS the database key; a preparer seat
+    // must never be able to export or rotate it.
+    assert_eq!(service.recovery_key(PW2).unwrap_err().code(), "E_FORBIDDEN");
+    let archive = std::env::temp_dir().join("hragents-preparer-backup.hrbackup");
+    assert_eq!(
+        service.backup_set(&archive).unwrap_err().code(),
+        "E_FORBIDDEN"
+    );
+}
+
+#[test]
+fn payroll_approver_cannot_prepare_payroll_from_preview() {
+    let mut service = service();
+    add_operator(&mut service, "appr", Role::PayrollApprover);
+
+    service.logout().ok();
+    service.login("appr", PW2).unwrap();
+    // The UI's compute path is the preview path; the approver seat is
+    // checker-only and must be refused before any preview is built.
+    assert_eq!(
+        service
+            .compute_payroll_from_preview(PayrollKind::Monthly, date("2026-03-01"), Vec::new())
+            .unwrap_err()
+            .code(),
+        "E_FORBIDDEN"
+    );
+}
+
+#[test]
+fn auditor_can_read_documents_and_export_the_audit_log() {
+    let mut service = service();
+    let employee = service
+        .create_employee(employee_input("E-001", "Ayu Lestari"))
+        .unwrap();
+    let document = service
+        .upload_document(
+            hragents_core::people::DocumentOwnerType::Employee,
+            &employee.id.to_string(),
+            "contract-note.txt",
+            "text/plain",
+            b"Signed contract scan placeholder bytes.".to_vec(),
+        )
+        .unwrap();
+    add_operator(&mut service, "audit", Role::ReadOnlyAuditor);
+
+    service.logout().ok();
+    service.login("audit", PW2).unwrap();
+    // Audited reads are the auditor's job: viewing evidence and
+    // exporting the chain must work (each leaves a receipt).
+    let (read_back, bytes) = service.read_document(document.id).unwrap();
+    assert_eq!(read_back.id, document.id);
+    assert!(!bytes.is_empty());
+    let export = std::env::temp_dir().join("hragents-auditor-export.json");
+    service.export_audit(&export, None).unwrap();
+    let _ = std::fs::remove_file(&export);
+}
+
+#[test]
+fn consent_withdrawal_blocks_offer_approval_letter_and_onboarding() {
+    use hragents_core::compliance::ConsentPurpose;
+
+    let mut service = service();
+    let job = service.create_job("Backend Engineer", "Product").unwrap();
+    let (candidate, application_id) = import_candidate(&mut service, job.id, "Consent Person");
+    for stage in ["screening", "review", "interview", "offer"] {
+        service.advance_application(application_id, stage).unwrap();
+    }
+    let offer = service
+        .create_offer(
+            application_id,
+            "Backend Engineer",
+            Some(12_000_000 * 100),
+            Some(date("2026-04-01")),
+            None,
+        )
+        .unwrap();
+
+    // Withdrawn after drafting: approval must refuse, not just sending.
+    service
+        .withdraw_consent(
+            SubjectType::Candidate,
+            &candidate.to_string(),
+            "candidate asked to withdraw",
+            Some(ConsentPurpose::Recruitment),
+        )
+        .unwrap();
+    service.reauth(PW).unwrap();
+    assert_eq!(
+        service.approve_offer(offer.id).unwrap_err().code(),
+        "E_CONSENT_REQUIRED"
+    );
+
+    // Re-grant restores the flow; withdrawal after acceptance blocks
+    // both the letter and onboarding until consent is resolved.
+    service
+        .grant_consent(
+            SubjectType::Candidate,
+            &candidate.to_string(),
+            ConsentPurpose::Recruitment,
+            "candidate re-granted in writing",
+        )
+        .unwrap();
+    service.reauth(PW).unwrap();
+    service.approve_offer(offer.id).unwrap();
+    service.generate_offer_letter(offer.id).unwrap();
+    service.send_offer(offer.id).unwrap();
+    // Withdrawal before acceptance also blocks a fresh letter render.
+    service
+        .withdraw_consent(
+            SubjectType::Candidate,
+            &candidate.to_string(),
+            "candidate paused before signing",
+            Some(ConsentPurpose::Recruitment),
+        )
+        .unwrap();
+    assert_eq!(
+        service.generate_offer_letter(offer.id).unwrap_err().code(),
+        "E_CONSENT_REQUIRED"
+    );
+    // Re-grant, accept, then withdraw again: onboarding must refuse.
+    service
+        .grant_consent(
+            SubjectType::Candidate,
+            &candidate.to_string(),
+            ConsentPurpose::Recruitment,
+            "candidate re-granted in writing",
+        )
+        .unwrap();
+    service
+        .sign_and_accept_offer(offer.id, "Consent Person", true)
+        .unwrap();
+    service
+        .withdraw_consent(
+            SubjectType::Candidate,
+            &candidate.to_string(),
+            "candidate withdrew before onboarding",
+            Some(ConsentPurpose::Recruitment),
+        )
+        .unwrap();
+    assert_eq!(
+        service.onboard_accepted_offer(offer.id).unwrap_err().code(),
+        "E_CONSENT_REQUIRED"
+    );
+}
+
+#[test]
+fn anchor_repair_requires_full_access_and_preserves_the_live_session() {
+    let mut service = service();
+    add_operator(&mut service, "prep", Role::PayrollPreparer);
+    // Still signed in as the first operator (rina) after add_operator.
+    let before = service.current_session().unwrap().display_name.clone();
+
+    // A narrow seat that proves its password must not repair or
+    // re-anchor the tamper-evidence chain.
+    assert_eq!(
+        service
+            .repair_audit_anchor("prep", PW2, "periodic anchor healing check")
+            .unwrap_err()
+            .code(),
+        "E_FORBIDDEN"
+    );
+    assert_eq!(
+        service
+            .reanchor_audit_chain("prep", PW2, "anchor slots diverged badly", "REANCHOR")
+            .unwrap_err()
+            .code(),
+        "E_FORBIDDEN"
+    );
+    // The repair attempt authenticates a different operator internally;
+    // that must never silently replace the live session.
+    assert_eq!(service.current_session().unwrap().display_name, before);
+}

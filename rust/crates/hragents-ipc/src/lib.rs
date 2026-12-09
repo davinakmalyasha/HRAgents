@@ -955,6 +955,9 @@ impl AppService {
         address: Option<&str>,
     ) -> AppResult<CompanyProfileView> {
         let now = UtcInstant::now();
+        // Legal identity (name/NPWP/address) is administration, not a
+        // payroll-seat entitlement.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         if legal_name.trim().chars().count() < 2 {
             return Err(AppError::Domain(DomainError::validation(
@@ -1396,6 +1399,29 @@ impl AppService {
         Ok(SessionView::from_session(&session, self.auth.policy(), now))
     }
 
+    /// Re-authenticate and require the administrator lane, returning the
+    /// session actor for attribution. Used by command-layer flows that
+    /// operate on the store directly (legacy import): the slice writes
+    /// are then credited to the named human, never to a system actor.
+    pub fn reauth_admin_actor(
+        &mut self,
+        password: &str,
+    ) -> AppResult<hragents_core::audit::AuditActor> {
+        self.reauth(password)?;
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        self.actor()
+    }
+
+    /// Gate for read-only previews of administrator operations.
+    pub fn require_full_access(&self) -> AppResult<()> {
+        let role = self.require_read()?.role;
+        if role.is_full_access() {
+            Ok(())
+        } else {
+            Err(AppError::Domain(DomainError::Forbidden))
+        }
+    }
+
     pub fn current_session(&self) -> AppResult<SessionView> {
         let session = self.session.as_ref().ok_or(AppError::Unauthenticated)?;
         let now = UtcInstant::now();
@@ -1474,6 +1500,9 @@ impl AppService {
     /// The key is never written to the audit payload.
     pub fn recovery_key(&mut self, password: &str) -> AppResult<String> {
         self.reauth(password)?;
+        // The 64-hex value is the master database key: export is an
+        // administrator-lane action, never a payroll-seat entitlement.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let key = self.database_key.clone().ok_or(AppError::Setup {
             code: "E_NOT_ENCRYPTED",
             message: "this database is not encrypted".into(),
@@ -1520,6 +1549,9 @@ impl AppService {
     /// rotation resumable on the next launch.
     pub fn rotate_database_key(&mut self, password: &str) -> AppResult<String> {
         self.reauth(password)?;
+        // Rotation invalidates every other operator's recovery path:
+        // administrator lane only, like operator administration.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let old_key = self.database_key.clone().ok_or(AppError::Setup {
             code: "E_NOT_ENCRYPTED",
             message: "this database is not encrypted".into(),
@@ -1562,11 +1594,32 @@ impl AppService {
             serde_json::json!({"documents_reencrypted": rotated, "reauth": true}),
             UtcInstant::now(),
         )?;
-        hragents_store::rotation::finish(&data_dir)?;
-        // Slots were deleted above: the throttled refresh would skip and
-        // leave the install anchorless (next login hard-fails). Force it.
-        self.force_refresh_audit_anchor()?;
+        // Two-phase finish: the journal and pre-rotation backup stay in
+        // place until the command layer confirms the vault (the only
+        // copy of the new key operators can unlock with) has been
+        // rewrapped. Deleting the journal here — before custody moves —
+        // could leave a vault holding the retired key with no recovery
+        // path back. `finish_key_rotation` completes the rotation; a
+        // crash before it resumes from the journal on next login.
         Ok(new_key)
+    }
+
+    /// Complete a rotation whose custody transfer (vault rewrap by the
+    /// command layer) has succeeded: delete the journal and pre-rotation
+    /// backup, then write the fresh audit anchor under the new key.
+    #[cfg(feature = "sqlcipher")]
+    pub fn finish_key_rotation(&mut self) -> AppResult<()> {
+        let data_dir = self
+            .documents_dir
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        hragents_store::rotation::finish(&data_dir)?;
+        // Slots were deleted during rotation: the throttled refresh would
+        // skip and leave the install anchorless (next login hard-fails).
+        self.force_refresh_audit_anchor()?;
+        Ok(())
     }
 
     pub fn record_recovery_event(&mut self) -> AppResult<()> {
@@ -1697,6 +1750,8 @@ impl AppService {
                 | "payroll.preview_viewed"
                 | "payroll.run_viewed"
                 | "payslip.viewed"
+                | "document.viewed"
+                | "audit.exported"
         ) {
             self.require_mutation_role()?;
         }
@@ -2051,6 +2106,10 @@ impl AppService {
         period: BusinessDate,
         decisions: Vec<PayrollDecision>,
     ) -> AppResult<PayrollView> {
+        // Maker seat only: an approver must never prepare a run through
+        // the preview path (parity with `compute_payroll`). Without this,
+        // seat separation depended on a second operator existing.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         self.require_active()?;
         let preview = self.payroll_preview(period)?;
         let (policy, confirmed) = self.thr_policy_state()?;
@@ -2389,6 +2448,9 @@ impl AppService {
     /// allowed, but it is a named policy choice because it shifts the tax to
     /// the annual reconciliation.
     pub fn set_thr_pph21_policy(&mut self, withhold: bool) -> AppResult<()> {
+        // Same checker/full-access lane as `set_thr_policy`: a preparer
+        // must not choose an annual-tax-deferring policy unilaterally.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollApprover])?;
         self.require_reauth()?;
         let actor = self.actor()?;
         let now = UtcInstant::now();
@@ -2414,6 +2476,9 @@ impl AppService {
 
     pub fn create_contract(&mut self, input: CreateContractInput) -> AppResult<Contract> {
         let now = UtcInstant::now();
+        // Contracts are durable employment terms (and payroll inputs):
+        // same lane as employee creation.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         self.store.employee(input.employee_id)?;
         let kind = match input.kind.as_str() {
@@ -2481,6 +2546,7 @@ impl AppService {
         on: BusinessDate,
     ) -> AppResult<Contract> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let mut contract = self
             .store
@@ -2861,7 +2927,20 @@ impl AppService {
                 })?;
                 self.store.candidate(candidate_id)?;
             }
-            _ => {}
+            DocumentOwnerType::PayrollRun => {
+                // A payroll document must point at a real run; arbitrary
+                // owner strings previously created orphan documents.
+                let run_id: hragents_core::ids::PayrollRunId = owner_id.parse().map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_OWNER",
+                        "invalid payroll run owner",
+                    ))
+                })?;
+                self.store.payroll_run(run_id)?;
+            }
+            // Company documents attach to the singleton company row, so
+            // there is no per-id existence to validate.
+            DocumentOwnerType::Company => {}
         }
         let safe_name = std::path::Path::new(filename)
             .file_name()
@@ -2995,7 +3074,9 @@ impl AppService {
 
     pub fn read_document(&mut self, id: DocumentId) -> AppResult<(Document, Vec<u8>)> {
         let now = UtcInstant::now();
-        self.require_active()?;
+        // Audited read: auditor seats may view evidence documents (the
+        // `document.viewed` receipt above is allowlisted for them).
+        self.require_read()?;
         let document = self.store.document(id)?;
         let path = self.store.document_path(id)?;
         let bytes = self.verified_document_bytes(&document, &path)?;
@@ -7189,6 +7270,9 @@ impl AppService {
         source: &str,
     ) -> AppResult<ConsentRecord> {
         let now = UtcInstant::now();
+        // Granting processing consent is an HR/full-access act; payroll
+        // seats must not switch a candidate's processing on (or off).
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let mut consent = ConsentRecord::new(subject, subject_id, purpose, source, now);
         consent.grant(now)?;
@@ -7238,6 +7322,7 @@ impl AppService {
         purpose: Option<ConsentPurpose>,
     ) -> AppResult<ConsentRecord> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let mut consent = match purpose {
             Some(purpose) => self
@@ -7399,13 +7484,25 @@ impl AppService {
     /// Open a short-lived authenticated session for anchor repair before the
     /// normal login gate can expose the application. This is only called by
     /// the two audited repair methods below.
-    fn open_anchor_repair_session(&mut self, username: &str, password: &str) -> AppResult<()> {
+    fn open_anchor_repair_session(
+        &mut self,
+        username: &str,
+        password: &str,
+        require_admin: bool,
+    ) -> AppResult<()> {
         let operator = self
             .store
             .operator_by_username(&username.trim().to_lowercase())?
             .ok_or(AppError::Unauthenticated)?;
         let now = UtcInstant::now();
         let outcome = self.auth.login(&operator, password, now)?;
+        // Rewriting the truncation anchor is tamper-evidence surgery:
+        // full-access administrators only. A narrow seat proving its
+        // password must not re-anchor a chain it may have interfered
+        // with. (Inspection stays open to any authenticated operator.)
+        if require_admin && !outcome.session.role.is_full_access() {
+            return Err(AppError::Domain(DomainError::Forbidden));
+        }
         self.session = Some(outcome.session);
         self.operator = Some(operator);
         Ok(())
@@ -7416,11 +7513,38 @@ impl AppService {
         username: &str,
         password: &str,
     ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
-        self.open_anchor_repair_session(username, password)?;
+        let saved = (self.session.clone(), self.operator.clone());
+        let result = self.inspect_audit_anchor_inner(username, password);
+        // Repair flows authenticate a (possibly different) operator;
+        // never let that silently replace the live session.
+        self.session = saved.0;
+        self.operator = saved.1;
+        result
+    }
+
+    fn inspect_audit_anchor_inner(
+        &mut self,
+        username: &str,
+        password: &str,
+    ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+        self.open_anchor_repair_session(username, password, false)?;
         self.audit_anchor_status_inner()
     }
 
     pub fn repair_audit_anchor(
+        &mut self,
+        username: &str,
+        password: &str,
+        reason: &str,
+    ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+        let saved = (self.session.clone(), self.operator.clone());
+        let result = self.repair_audit_anchor_inner(username, password, reason);
+        self.session = saved.0;
+        self.operator = saved.1;
+        result
+    }
+
+    fn repair_audit_anchor_inner(
         &mut self,
         username: &str,
         password: &str,
@@ -7432,7 +7556,7 @@ impl AppService {
                 "anchor repair needs a reason of at least five characters",
             )));
         }
-        self.open_anchor_repair_session(username, password)?;
+        self.open_anchor_repair_session(username, password, true)?;
         let status = self.audit_anchor_status_inner()?;
         if !status.repairable {
             return Err(AppError::Domain(DomainError::conflict(
@@ -7467,6 +7591,20 @@ impl AppService {
         reason: &str,
         confirmation: &str,
     ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
+        let saved = (self.session.clone(), self.operator.clone());
+        let result = self.reanchor_audit_chain_inner(username, password, reason, confirmation);
+        self.session = saved.0;
+        self.operator = saved.1;
+        result
+    }
+
+    fn reanchor_audit_chain_inner(
+        &mut self,
+        username: &str,
+        password: &str,
+        reason: &str,
+        confirmation: &str,
+    ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
         if confirmation != "REANCHOR" {
             return Err(AppError::Domain(DomainError::validation(
                 "E_ANCHOR_CONFIRMATION",
@@ -7479,7 +7617,7 @@ impl AppService {
                 "re-anchoring needs a reason of at least ten characters",
             )));
         }
-        self.open_anchor_repair_session(username, password)?;
+        self.open_anchor_repair_session(username, password, true)?;
         let status = self.audit_anchor_status_inner()?;
         if !matches!(
             status.state,
@@ -7553,7 +7691,9 @@ impl AppService {
 
     pub fn audit_recent(&self, limit: usize) -> AppResult<Vec<AuditEntry>> {
         self.require_read()?;
-        Ok(self.store.audit_recent(limit)?)
+        // Renderer-supplied bound: clamp so a hostile/buggy caller cannot
+        // ask the store for the entire chain in one rowset.
+        Ok(self.store.audit_recent(limit.clamp(1, 1_000))?)
     }
 
     /// Export the audit chain as JSON: every entry with its actor, payload hash,
@@ -7561,7 +7701,9 @@ impl AppService {
     /// audited. Verification of the file after restore is the compliance proof.
     pub fn export_audit(&mut self, path: impl AsRef<Path>, limit: Option<usize>) -> AppResult<u64> {
         let now = UtcInstant::now();
-        self.require_active()?;
+        // The audit-review seat exists to export this log: audited read,
+        // not a mutation. The receipt (`audit.exported`) is allowlisted.
+        self.require_read()?;
         let path = path.as_ref();
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -7570,7 +7712,12 @@ impl AppService {
         }
         let mut entries = self.store.audit_entries()?;
         if let Some(limit) = limit {
-            entries.truncate(limit);
+            // Keep the NEWEST `limit` entries (entries are id-ascending);
+            // truncating the front exported the oldest rows instead.
+            let keep = limit.clamp(1, 1_000_000);
+            if entries.len() > keep {
+                entries.drain(..entries.len() - keep);
+            }
         }
         let verification = self.store.verify_audit()?;
         let document = serde_json::json!({
@@ -7587,13 +7734,18 @@ impl AppService {
         // down like the backup archives: the diagnostics path already does.
         hragents_store::security::protect_path(path).map_err(AppError::Export)?;
         let size = bytes.len() as u64;
-        self.append_audit(
+        // Same pattern as `backup_set`: an export without its receipt is
+        // removed, never left behind unaudited.
+        if let Err(error) = self.append_audit(
             "audit.exported",
             "system",
             &path.display().to_string(),
             serde_json::json!({"entries": entries.len(), "size_bytes": size}),
             now,
-        )?;
+        ) {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
         Ok(size)
     }
 
@@ -7608,6 +7760,9 @@ impl AppService {
 
     pub fn backup(&mut self, path: impl AsRef<Path>) -> AppResult<u64> {
         let now = UtcInstant::now();
+        // A backup set (or any full-database copy) leaves the building:
+        // administrator lane only.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let size = self.store.backup_to(&path)?;
         self.append_audit(
@@ -7624,6 +7779,18 @@ impl AppService {
     /// password-bound key vault. The raw install key is omitted. Restore
     /// verifies every hash before opening.
     pub fn backup_set(&mut self, path: impl AsRef<Path>) -> AppResult<u64> {
+        // The set archives the database, every document, and the key
+        // vault: a manual export is administrator lane only.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        self.backup_set_system(path)
+    }
+
+    /// Automatic backups (login/scheduler safety net). Same audited set,
+    /// but not gated on the signed-in seat: the job runs as the system
+    /// under whatever session happens to be open, and must not silently
+    /// stop working because a preparer is signed in. Manual exports go
+    /// through `backup_set` above.
+    pub fn backup_set_system(&mut self, path: impl AsRef<Path>) -> AppResult<u64> {
         let now = UtcInstant::now();
         self.require_active()?;
         self.store.checkpoint()?;
@@ -12561,7 +12728,13 @@ mod tests {
         let db = dir.path().join("hragents.db");
         let key = hragents_store::keyfile::generate_key().unwrap();
         let mut service = AppService::open_encrypted(&db, &key).unwrap();
-        let outcome = import::commit(service.store_mut(), &file, "test-fixture").unwrap();
+        let outcome = import::commit(
+            service.store_mut(),
+            &file,
+            "test-fixture",
+            &hragents_core::audit::AuditActor::system("test-fixture"),
+        )
+        .unwrap();
         assert!(outcome.committed);
         assert_eq!(outcome.managers_linked, 2);
         assert_eq!(outcome.managers_unresolved, 0);
@@ -12692,7 +12865,13 @@ mod tests {
         );
 
         // Re-running the same file is a no-op.
-        let again = import::commit(service.store_mut(), &file, "test-fixture").unwrap();
+        let again = import::commit(
+            service.store_mut(),
+            &file,
+            "test-fixture",
+            &hragents_core::audit::AuditActor::system("test-fixture"),
+        )
+        .unwrap();
         assert!(again.already_imported);
         assert!(!again.committed);
         assert_eq!(service.store().list_employees().unwrap().len(), 3);
@@ -12765,8 +12944,13 @@ mod tests {
         let key = hragents_store::keyfile::generate_key().unwrap();
         let mut service = AppService::open_encrypted(&db, &key).unwrap();
         for name in ["tampered.json", "dangling.json"] {
-            let refused =
-                import::commit(service.store_mut(), &dir.path().join(name), "bad").unwrap();
+            let refused = import::commit(
+                service.store_mut(),
+                &dir.path().join(name),
+                "bad",
+                &hragents_core::audit::AuditActor::system("test-fixture"),
+            )
+            .unwrap();
             assert!(!refused.committed);
         }
         assert_eq!(service.store().query_count("payroll_runs").unwrap(), 0);
@@ -12813,7 +12997,13 @@ mod tests {
         let db = dir.path().join("hragents.db");
         let key = hragents_store::keyfile::generate_key().unwrap();
         let mut service = AppService::open_encrypted(&db, &key).unwrap();
-        let refused = import::commit(service.store_mut(), &file, "bad-audit").unwrap();
+        let refused = import::commit(
+            service.store_mut(),
+            &file,
+            "bad-audit",
+            &hragents_core::audit::AuditActor::system("test-fixture"),
+        )
+        .unwrap();
         assert!(!refused.committed);
         assert_eq!(service.store().query_count("audit_log").unwrap(), 0);
     }
@@ -12891,7 +13081,13 @@ mod tests {
         let db = dir.path().join("hragents.db");
         let key = hragents_store::keyfile::generate_key().unwrap();
         let mut service = AppService::open_encrypted(&db, &key).unwrap();
-        let refused = import::commit(service.store_mut(), &file, "no-org").unwrap();
+        let refused = import::commit(
+            service.store_mut(),
+            &file,
+            "no-org",
+            &hragents_core::audit::AuditActor::system("test-fixture"),
+        )
+        .unwrap();
         assert!(!refused.committed);
         assert_eq!(service.store().query_count("employees").unwrap(), 0);
     }
@@ -12971,7 +13167,13 @@ mod tests {
         let key = hragents_store::keyfile::generate_key().unwrap();
         let mut service = AppService::open_encrypted(&db, &key).unwrap();
         let before = service.store().query_count("employees").unwrap();
-        let refused = import::commit(service.store_mut(), &file, "bad-fixture").unwrap();
+        let refused = import::commit(
+            service.store_mut(),
+            &file,
+            "bad-fixture",
+            &hragents_core::audit::AuditActor::system("test-fixture"),
+        )
+        .unwrap();
         assert!(!refused.committed);
         assert!(!refused.tables.is_empty());
         assert_eq!(service.store().query_count("employees").unwrap(), before);
@@ -13099,6 +13301,10 @@ mod tests {
         let new_key = service
             .rotate_database_key("correct horse battery staple")
             .unwrap();
+        // Two-phase: journal survives until custody confirms (the desktop
+        // command rewraps the vault, then finishes the rotation).
+        assert!(hragents_store::rotation::journal_path(dir.path()).exists());
+        service.finish_key_rotation().unwrap();
         assert_ne!(new_key, old_key);
         assert!(!hragents_store::rotation::journal_path(dir.path()).exists());
         assert!(!dir.path().join("hragents.db.pre-rotate").exists());

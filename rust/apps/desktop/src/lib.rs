@@ -492,8 +492,11 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
         // Auto backups are full sets: encrypted DB, encrypted documents and
         // the password-bound key vault. A DB-only copy is not restorable on a
         // clean machine.
-        let result =
-            self.with(|service| service.backup_set(dest).map_err(|error| error.to_string()));
+        let result = self.with(|service| {
+            service
+                .backup_set_system(dest)
+                .map_err(|error| error.to_string())
+        });
         if result.is_ok() {
             prune_auto_backups(&self.data_dir.join("backups"), 7);
         }
@@ -600,7 +603,7 @@ fn maybe_auto_backup(state: &AppState) {
             .as_mut()
             .ok_or_else(|| "database is not open".to_owned())?;
         service
-            .backup_set(&dest)
+            .backup_set_system(&dest)
             .map_err(|error| error.to_string())?;
         Ok(())
     })();
@@ -942,18 +945,26 @@ fn restore_backup_set(
         })?;
     }
     if let Err(error) = install_restored_data(&staging, &state.data_dir) {
-        // Best effort rollback: put the snapshot back before returning.
-        let _ = std::fs::remove_file(state.data_dir.join("hragents.db"));
-        let _ = std::fs::remove_file(state.data_dir.join("hragents.keys.json"));
-        let _ = std::fs::rename(
-            snapshot.join("hragents.db"),
-            state.data_dir.join("hragents.db"),
-        );
-        let _ = std::fs::rename(
-            snapshot.join("hragents.keys.json"),
-            state.data_dir.join("hragents.keys.json"),
-        );
-        let _ = std::fs::rename(snapshot.join("documents"), state.data_dir.join("documents"));
+        // Best-effort rollback of EVERY member the forward install may
+        // have replaced — db, WAL, SHM, vault, and legacy key alike.
+        // Restoring only db+keys left the restored WAL/SHM/key beside
+        // the old database: a mixed install no binary could open.
+        for name in [
+            "hragents.db",
+            "hragents.db-wal",
+            "hragents.db-shm",
+            "hragents.keys.json",
+            "hragents.key",
+        ] {
+            let _ = std::fs::remove_file(state.data_dir.join(name));
+            let saved = snapshot.join(name);
+            if saved.exists() {
+                let _ = std::fs::rename(&saved, state.data_dir.join(name));
+            }
+        }
+        let restored_docs = state.data_dir.join("documents");
+        let _ = std::fs::remove_dir_all(&restored_docs);
+        let _ = std::fs::rename(snapshot.join("documents"), &restored_docs);
         return Err(CommandError {
             code: "E_RESTORE".into(),
             message: format!(
@@ -1777,6 +1788,11 @@ fn rotate_database_key(state: State<'_, AppState>, password: String) -> CmdResul
             record.expires_at_ms,
         )?;
     }
+    // Custody has moved (vault + remembered record hold the new key):
+    // only now may the rotation journal and pre-rotation backup go. If
+    // any step above failed, the journal remains and the next login
+    // resumes/reconciles instead of bricking the install.
+    with_service(&state, |service| service.finish_key_rotation())?;
     Ok(new_key)
 }
 
@@ -2330,6 +2346,9 @@ async fn legacy_import_pick(
         message: format!("resolve import file: {error}"),
     })?;
     let preview = with_service(&state, |service| {
+        // Previewing an import is an administrator-lane read: narrow
+        // payroll seats must not stage bulk employee/payroll imports.
+        service.require_full_access()?;
         hragents_ipc::import::dry_run(service.store(), &canonical)
     })?;
     *state
@@ -2362,15 +2381,17 @@ async fn legacy_import_commit(
     let handle = state.handle();
     tauri::async_runtime::spawn_blocking(move || {
         handle.with_service_sync(|service| {
-            service.reauth(&password)?;
+            // Fresh password + administrator lane; slice receipts are
+            // attributed to this named operator (M-audit: never system).
+            let actor = service.reauth_admin_actor(&password)?;
             let backups = handle.data_dir.join("backups");
             hragents_store::security::protect_dir(&backups).map_err(AppError::Export)?;
             let backup = backups.join(format!(
                 "pre-import-{}.hrbackup",
                 hragents_core::time::UtcInstant::now().millis()
             ));
-            service.backup_set(&backup)?;
-            hragents_ipc::import::commit(service.store_mut(), &path, "legacy-import-ui")
+            service.backup_set_system(&backup)?;
+            hragents_ipc::import::commit(service.store_mut(), &path, "legacy-import-ui", &actor)
         })
     })
     .await

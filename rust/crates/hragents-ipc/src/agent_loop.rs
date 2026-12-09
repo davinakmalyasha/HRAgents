@@ -2348,8 +2348,10 @@ pub fn validate_proposal(
             } else if !status_ok {
                 missing.push(miss("offer_state"));
             }
-            if kind == "send_offer"
-                && let Some(offer) = &offer
+            // Every offer-lifecycle kind checks consent in its service
+            // method; mirror it here so the card never promises an
+            // action that execution will refuse after the password.
+            if let Some(offer) = &offer
                 && let Some(application) = service.store().application(offer.application_id).ok()
                 && let Some(candidate) = service.store().candidate(application.candidate_id).ok()
                 && !candidate.consent.permits_processing()

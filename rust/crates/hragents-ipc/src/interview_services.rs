@@ -557,7 +557,12 @@ impl AppService {
             let _ = std::fs::remove_file(&path);
             return Err(error.into());
         }
-        let _ = self.drain_pending_effects(now);
+        if let Err(error) = self.drain_pending_effects(now) {
+            hragents_core::logging::warn(
+                "interview",
+                &format!("replaced-transcript blob deletion deferred (will retry): {error:?}"),
+            );
+        }
         self.interview_view(&session)
     }
 
@@ -578,7 +583,7 @@ impl AppService {
         let (_, bytes) = self.read_document(document_id)?;
         let text = String::from_utf8(bytes).map_err(|_| {
             AppError::Domain(DomainError::validation(
-                "E_INTERVIEW_TRANSCRIPTEncoding",
+                "E_INTERVIEW_TRANSCRIPT_ENCODING",
                 "the stored transcript is not valid UTF-8 text",
             ))
         })?;

@@ -972,7 +972,12 @@ pub fn dry_run(store: &Store, path: &Path) -> AppResult<ImportOutcome> {
 /// with its own audit entry. Each slice is idempotent on its own, so a retry
 /// after a partial failure finishes the missing slices without duplicating
 /// the finished ones. Re-running a fully imported file is a no-op.
-pub fn commit(store: &mut Store, path: &Path, source: &str) -> AppResult<ImportOutcome> {
+pub fn commit(
+    store: &mut Store,
+    path: &Path,
+    source: &str,
+    actor: &hragents_core::audit::AuditActor,
+) -> AppResult<ImportOutcome> {
     let prepared = prepare(store, path)?;
     let PreparedImport {
         employees,
@@ -999,7 +1004,10 @@ pub fn commit(store: &mut Store, path: &Path, source: &str) -> AppResult<ImportO
             already_imported: false,
         });
     }
-    let actor = hragents_core::audit::AuditActor::system("hragents-import");
+    // Every slice receipt is attributed to the caller-supplied actor:
+    // a named human in the desktop flow, an explicit system actor only
+    // for operator-run CLI imports. Imported data must never masquerade
+    // as system-generated history.
     let now = UtcInstant::now();
     let want_employees = tables.iter().any(|table| table.table == "employees");
     let want_leave = tables

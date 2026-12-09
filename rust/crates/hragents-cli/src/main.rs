@@ -454,7 +454,12 @@ fn import(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut store = open_store(&db, Some(&key))?;
     if commit {
-        let outcome = hragents_ipc::import::commit(&mut store, &file, &file.display().to_string())?;
+        let outcome = hragents_ipc::import::commit(
+            &mut store,
+            &file,
+            &file.display().to_string(),
+            &hragents_core::audit::AuditActor::system("hragents-cli-import"),
+        )?;
         print_import_outcome(&outcome);
     } else {
         let outcome = hragents_ipc::import::dry_run(&store, &file)?;

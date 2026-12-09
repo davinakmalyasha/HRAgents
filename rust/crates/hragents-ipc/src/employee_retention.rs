@@ -493,7 +493,12 @@ impl AppService {
             )?;
             Ok(())
         })?;
-        let _ = self.drain_pending_effects(now);
+        if let Err(error) = self.drain_pending_effects(now) {
+            hragents_core::logging::warn(
+                "retention",
+                &format!("post-anonymize blob deletion deferred (will retry): {error:?}"),
+            );
+        }
         let employee = self.store().employee(employee_id)?;
         Ok(EmployeeRetentionResult {
             employee,

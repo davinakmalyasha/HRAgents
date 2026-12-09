@@ -221,6 +221,21 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_reauth_pub()?;
         let mut offer = self.offer(id)?;
+        // Consent withdrawn after drafting must stop approval too:
+        // `send_offer` already refuses, and approval must not be the
+        // ungated step in between.
+        let application = self.store().application(offer.application_id)?;
+        if !self
+            .store()
+            .candidate(application.candidate_id)?
+            .consent
+            .permits_processing()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; approving an offer is blocked",
+            )));
+        }
         // Rehydrate the human-readable terms lost to the slim offers table.
         offer.approve()?;
         let subject_id = offer.id.to_string();
@@ -295,6 +310,12 @@ impl AppService {
         }
         let application = self.store().application(offer.application_id)?;
         let candidate = self.store().candidate(application.candidate_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; generating an offer letter is blocked",
+            )));
+        }
         let company = self
             .company_profile()
             .map(|profile| profile.legal_name)
@@ -467,6 +488,17 @@ impl AppService {
         }
         let application = self.store().application(offer.application_id)?;
         let candidate = self.store().candidate(application.candidate_id)?;
+        // Withdrawn consent stops candidate processing immediately,
+        // including converting an accepted offer into a people record.
+        // (Re-running after a *successful* onboarding is unaffected in
+        // substance: the employee record already exists and this call
+        // then fails loudly instead of silently returning it.)
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; onboarding from an offer is blocked",
+            )));
+        }
         let job = self.store().job(application.job_id)?;
         // 12 hex chars (48 bits): the old 6-char derivation collided
         // with near-even odds by ~5,000 hires.
