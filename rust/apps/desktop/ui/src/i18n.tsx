@@ -1053,7 +1053,7 @@ const STRINGS = {
   },
   people_fact_employment: { en: "Employment", id: "Status kerja" },
   people_fact_hire_date: { en: "Hire date", id: "Tanggal masuk" },
-  people_shift: { en: "Shift", id: "Shift" },
+  people_shift: { en: "Shift", id: "Giliran" },
   people_shift_default: { en: "Company default (first shift)", id: "Default perusahaan (shift pertama)" },
   people_fact_ptkp: { en: "PTKP status", id: "Status PTKP" },
   people_fact_dependents: { en: "Dependents", id: "Tanggungan" },
