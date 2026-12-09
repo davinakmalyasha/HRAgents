@@ -233,6 +233,25 @@ export function People({ focusId }: { focusId?: string }) {
                     <button className="btn sm" style={{ marginBottom: 8 }} onClick={() => setEditOpen(true)}>
                       {t("people_edit_record")}
                     </button>
+                    <button
+                      className="btn sm ghost"
+                      style={{ marginBottom: 8, marginLeft: 6 }}
+                      onClick={async () => {
+                        try {
+                          const file = await command<unknown>("employee_file", { employee_id: active.id });
+                          downloadText(
+                            `employee-${active.employee_no}-${businessToday()}.json`,
+                            JSON.stringify(file, null, 2),
+                            "application/json;charset=utf-8",
+                          );
+                          toast.ok(t("ui_action_done"));
+                        } catch (caught) {
+                          setError(errorMessage(caught));
+                        }
+                      }}
+                    >
+                      <Download size={13} /> {t("people_export_file")}
+                    </button>
                     <div className="faint small">{t("people_payroll_profile")}</div>
                     <div style={{ fontWeight: 600 }}>
                       {active.jkk_risk_class ? t("people_jkk_class", { class: active.jkk_risk_class }) : t("people_jkk_not_set")}
@@ -1297,18 +1316,28 @@ function EditEmployeeDialog({
 }) {
   const t = useT();
   const [manager, setManager] = useState<Employee | null>(null);
+  // A failed manager lookup must NEVER silently clear the stored
+  // manager on save: track the failure, block save, and only send a
+  // new manager_id when the operator actually picked someone (or
+  // explicitly cleared the picker).
+  const [managerLookupFailed, setManagerLookupFailed] = useState(false);
+  const [managerTouched, setManagerTouched] = useState(false);
   useEffect(() => {
     if (!employee.manager_id) {
       setManager(null);
+      setManagerLookupFailed(false);
       return;
     }
     let cancelled = false;
     void command<Employee>("employee", { employee_id: employee.manager_id })
       .then((found) => {
-        if (!cancelled) setManager(found);
+        if (!cancelled) {
+          setManager(found);
+          setManagerLookupFailed(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) setManager(null);
+        if (!cancelled) setManagerLookupFailed(true);
       });
     return () => {
       cancelled = true;
@@ -1356,7 +1385,7 @@ function EditEmployeeDialog({
           phone: phone || null,
           job_title: title,
           org_unit: unit,
-          manager_id: manager?.id ?? null,
+          manager_id: managerTouched ? (manager?.id ?? null) : (employee.manager_id ?? null),
           shift_id: shiftId || null,
           status,
           hire_date: hireDate,
@@ -1389,7 +1418,7 @@ function EditEmployeeDialog({
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn primary" form="edit-employee-form" type="submit" disabled={busy || !fullName || !title}>
+          <button className="btn primary" form="edit-employee-form" type="submit" disabled={busy || !fullName || !title || managerLookupFailed}>
             {busy ? t("common_saving") : t("common_save_changes")}
           </button>
         </>
@@ -1401,7 +1430,15 @@ function EditEmployeeDialog({
         <Field label={t("people_job_title")}><input value={title} onChange={(event) => setTitle(event.target.value)} required /></Field>
         <Field label={t("common_department")}><input value={unit} onChange={(event) => setUnit(event.target.value)} required /></Field>
         <Field label={t("people_manager")} hint={t("people_manager_hint")}>
-          <EmployeePicker value={manager} onChange={setManager} />
+          <EmployeePicker
+            value={manager}
+            onChange={(next) => {
+              setManager(next);
+              setManagerTouched(true);
+              setManagerLookupFailed(false);
+            }}
+          />
+          {managerLookupFailed ? <p className="field-error">{t("people_manager_lookup_failed")}</p> : null}
         </Field>
         <Field label={t("people_shift")}>
           <select value={shiftId} onChange={(event) => setShiftId(event.target.value)}>

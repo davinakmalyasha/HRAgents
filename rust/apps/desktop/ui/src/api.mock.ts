@@ -42,7 +42,6 @@ import type {
   DocumentRequest,
   ErasureRequest,
   Reminder,
-  PayrollInput,
   PolicyDocument,
   ProviderCheckView,
   ProviderConfigView,
@@ -50,7 +49,6 @@ import type {
   RetentionHold,
   RetentionPolicy,
   PayrollRun,
-  PayrollView,
   Rubric,
   SearchHit,
   SessionView,
@@ -95,6 +93,7 @@ interface MockState {
   documents: Document[];
   payroll: PayrollRun[];
   ratesSeeded: boolean;
+  thrPolicyReviewed: boolean;
   provider: ProviderConfigView | null;
   providerCheck: ProviderCheckView | null;
   reviewCycles: ReviewCycle[];
@@ -417,6 +416,7 @@ const state: MockState = {
   ],
   payroll: [],
   ratesSeeded: false,
+  thrPolicyReviewed: false,
   provider: null,
   providerCheck: null,
   reviewCycles: [
@@ -936,6 +936,26 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       };
       return sessionView() as T;
     }
+    case "recover_enroll_operator": {
+      const key = String(args.key ?? "").trim();
+      if (!/^[0-9a-f]{64}$/i.test(key)) {
+        throw { code: "E_RECOVERY_KEY", message: "The recovery key must be 64 hexadecimal characters." };
+      }
+      if (!String(args.username ?? "").trim() || !String(args.password ?? "") || !String(args.display_name ?? "").trim()) {
+        throw { code: "E_UNAUTHENTICATED", message: "Username, display name and password are required." };
+      }
+      state.recoveryRequired = false;
+      state.session = {
+        operator_id: "mock-operator",
+        display_name: String(args.display_name),
+        role: "hr_operator",
+        started_at: now(),
+        last_activity_at: now(),
+        locked: false,
+        reauth_fresh: true,
+      };
+      return sessionView() as T;
+    }
     case "login": {
       if (!(args.password as string)) throw { code: "E_UNAUTHENTICATED", message: "Password required" };
       state.recoveryRequired = false;
@@ -982,6 +1002,12 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "list_employees":
       requireSession();
       return [...state.employees] as T;
+    case "employee": {
+      requireSession();
+      const employee = state.employees.find((item) => item.id === String(args.employee_id));
+      if (!employee) throw { code: "E_NOT_FOUND", message: "Employee not found" };
+      return employee as T;
+    }
     case "list_employees_page": {
       requireSession();
       const limit = Number(args.limit ?? 500);
@@ -1230,10 +1256,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         evidence,
       }) as T;
     }
-    case "evaluate_candidate": {
-      requireSession();
-      return evaluate(args.input as Parameters<typeof evaluate>[0]) as T;
-    }
     case "reject_candidate": {
       requireSession();
       const reason = String(args.reason ?? "");
@@ -1254,18 +1276,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "list_candidates":
       requireSession();
       return [...state.candidates] as T;
-    case "candidate": {
-      requireSession();
-      const candidate = state.candidates.find((item) => item.id === String(args.candidate_id));
-      if (!candidate) throw { code: "E_NOT_FOUND", message: "Candidate not found" };
-      return candidate as T;
-    }
-    case "list_applications": {
-      requireSession();
-      const job = args.job_id ? String(args.job_id) : null;
-      return state.applications.filter((item) => !job || item.job_id === job) as T;
-    }
-
     case "extract_and_evaluate": {
       requireSession();
       const application = state.applications.find((item) => item.id === String(args.application_id));
@@ -1348,10 +1358,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       return state.interviews
         .filter((item) => item.application_id === String(args.application_id))
         .map(interviewView) as T;
-    }
-    case "interview_session_view": {
-      requireSession();
-      return interviewView(requireInterviewSession(String(args.session_id))) as T;
     }
     case "generate_interview_guide": {
       requireSession();
@@ -1510,16 +1516,18 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       return [] as T;
     case "thr_policy_review_status":
       requireSession();
+      // Mirrors production: unreviewed until a named review is recorded
+      // through StatutoryReview (record_statutory_review below).
       return {
         subject_kind: "policy",
         subject_id: "thr_pph21",
         label: "THR PPh 21 policy",
         content_hash: "0".repeat(64),
-        verified: true,
-        reviewed: true,
-        reviewer_name: "Demo fixture",
-        reviewed_on: "2026-01-01",
-        detail: "demo fixture",
+        verified: state.thrPolicyReviewed,
+        reviewed: state.thrPolicyReviewed,
+        reviewer_name: state.thrPolicyReviewed ? "Demo fixture reviewer" : null,
+        reviewed_on: state.thrPolicyReviewed ? now().slice(0, 10) : null,
+        detail: state.thrPolicyReviewed ? "demo fixture review recorded in preview" : "no named review recorded yet",
       } as T;
     case "record_statutory_review": {
       requireSession();
@@ -1533,6 +1541,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         reviewed_on: string;
         note: string | null;
       };
+      if (input.subject_id === "thr_pph21") state.thrPolicyReviewed = true;
       return {
         id: `SR-${crypto.randomUUID()}`,
         ...input,
@@ -1959,12 +1968,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       offer.status = "sent";
       return offer as T;
     }
-    case "accept_offer": {
-      // Retired in the real backend: acceptance goes through
-      // sign_and_accept_offer against the stored letter.
-      requireSession();
-      throw { code: "E_OFFER_SIGNATURE_REQUIRED", message: "Acceptance must be recorded against the stored offer letter" };
-    }
     case "onboard_accepted_offer": {
       requireSession();
       const offer = state.offers.find((item) => item.id === args.offer_id);
@@ -2005,9 +2008,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       offer.note = String(args.reason ?? "");
       return offer as T;
     }
-    case "sweep_expired_offers":
-      requireSession();
-      return 0 as T;
     case "list_offers":
       requireSession();
       return state.offers.filter(
@@ -2500,6 +2500,10 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         holidays: [],
       } as T;
     case "set_thr_policy":
+      requireSession();
+      return undefined as T;
+    case "set_thr_pph21_policy":
+      requireSession();
       return undefined as T;
     case "set_leave_entitlement": {
       requireSession();
@@ -2638,11 +2642,26 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
           kind,
           effective_from: "2026-01-01",
           effective_to: null,
-          verified: true,
-          verified_by: "Demo fixture",
-          verified_at: now(),
+          // Production parity: demo seeding NEVER marks tables verified
+          // and always carries entries the operator must verify.
+          verified: false,
+          verified_by: null,
+          verified_at: null,
           source_note: "demo fixture — verify before production",
-          entries: [],
+          entries: [
+            {
+              key: null,
+              employee_share_bp: 0,
+              employer_share_bp: 0,
+              wage_cap: null,
+              flat_amount: null,
+              multiplier_bp: null,
+              lower_bound: null,
+              upper_bound: null,
+              hours_per_month: null,
+              note: "preview demo entry",
+            },
+          ],
         }));
       }
       return undefined as T;
@@ -2711,86 +2730,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         }],
       });
     }
-    case "compute_payroll": {
-      requireSession();
-      const inputs = args.inputs as PayrollInput[];
-      const period = String(args.period);
-      const lines = inputs.map((input) => {
-        const gross =
-          input.base_salary +
-          input.fixed_allowances +
-          input.variable_allowances +
-          input.bonus +
-          input.additional_allowance +
-          input.severance_pay;
-        const contribution = input.base_salary + input.fixed_allowances;
-        const employeeBpjs =
-          Math.round(contribution * 0.01) +
-          Math.round(contribution * 0.02) +
-          Math.round(contribution * 0.01);
-        const net = gross - employeeBpjs - input.other_deductions - input.loan_deduction;
-        return {
-          employee_id: input.employee_id,
-          employee_name: input.employee_name,
-          base_salary: input.base_salary,
-          allowances: input.fixed_allowances + input.variable_allowances,
-          overtime_pay: 0,
-          bonus: input.bonus,
-          additional_allowance: input.additional_allowance,
-          gross,
-          bpjs_kesehatan_employee: Math.round(contribution * 0.01),
-          bpjs_jht_employee: Math.round(contribution * 0.02),
-          bpjs_jp_employee: Math.round(contribution * 0.01),
-          pph21: 0,
-          other_deductions: input.other_deductions,
-          loan_deduction: input.loan_deduction,
-          total_deductions: employeeBpjs + input.other_deductions + input.loan_deduction,
-          net,
-          bpjs_kesehatan_employer: Math.round(contribution * 0.04),
-          bpjs_jht_employer: Math.round(contribution * 0.037),
-          bpjs_jp_employer: Math.round(contribution * 0.02),
-          bpjs_jkk_employer: Math.round(contribution * 0.0024),
-          bpjs_jkm_employer: Math.round(contribution * 0.003),
-          employer_cost:
-            Math.round(contribution * 0.04) +
-            Math.round(contribution * 0.037) +
-            Math.round(contribution * 0.02) +
-            Math.round(contribution * 0.0024) +
-            Math.round(contribution * 0.003),
-          thr_months_bp: null,
-          severance_pay: input.severance_pay,
-          leave_payout: 0,
-          notes: input.note ? [input.note] : [],
-        };
-      });
-      const run: PayrollRun = {
-        id: uuid(),
-        kind: args.kind as PayrollRun["kind"],
-        period,
-        status: "computed",
-        lines,
-        anomalies: [],
-        totals: {
-          employees: lines.length,
-          gross: lines.reduce((sum, line) => sum + line.gross, 0),
-          net: lines.reduce((sum, line) => sum + line.net, 0),
-          employee_deductions: lines.reduce((sum, line) => sum + line.total_deductions, 0),
-          employer_cost: lines.reduce((sum, line) => sum + line.employer_cost, 0),
-          pph21: 0,
-        },
-        rate_table_ids: [],
-        operator_inputs: [],
-        created_at: now(),
-        computed_at: now(),
-        approved_at: null,
-        approved_by: null,
-        computed_by: null,
-        supersede_reason: null,
-      };
-      state.payroll.unshift(run);
-      state.audit.push(makeAudit(state.audit.length, "payroll.computed", "payroll_run", period));
-      return { run, blocking: 0 } as PayrollView as T;
-    }
     case "export_payroll":
       requireSession();
       return 4096 as T;
@@ -2815,9 +2754,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       state.audit.push(makeAudit(state.audit.length, "payroll.approved", "payroll_run", run.period));
       return run as T;
     }
-    case "payroll_runs":
-      requireSession();
-      return [...state.payroll] as T;
     case "payroll_run_summaries":
       requireSession();
       return state.payroll.map(({ lines: _lines, rate_table_ids: _tables, operator_inputs: _inputs, ...rest }) => rest) as T;
@@ -2850,9 +2786,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "notifications":
       requireSession();
       return [] as T;
-    case "unread_notifications":
-      requireSession();
-      return 0 as T;
     case "mark_notification_read":
     case "dismiss_notification":
       requireSession();
@@ -2912,14 +2845,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       requireSession();
       return state.messages.filter(
         (item) => item.status === "queued" && item.direction === "outbound",
-      ) as T;
-    case "poll_replies":
-      requireSession();
-      throw { code: "E_IMAP_NOT_CONFIGURED", message: "inbound mail polling is not configured; record replies manually" };
-    case "list_approvals":
-      requireSession();
-      return (
-        args.open_only ? state.approvals.filter((approval) => approval.status === "open") : state.approvals
       ) as T;
     case "audit_verify": {
       requireSession();
@@ -3011,9 +2936,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         notes: line.notes,
       } as T;
     }
-    case "backup":
-      requireSession();
-      return 622592 as T;
     case "backup_set":
       requireSession();
       return 688128 as T;
@@ -3029,14 +2951,9 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         throw { code: "E_PASSWORD", message: "Password must be at least 12 characters" };
       }
       return undefined as T;
-    case "rewrap_install_key":
-      requireSession();
-      throw { code: "E_DEPRECATED", message: "Use Change password" };
     case "rotate_database_key":
       requireSession();
       return "fedcba9876543210".repeat(4) as T;
-    case "evaluate_input_schema":
-      return {} as T;
     case "list_shifts":
       requireSession();
       return state.shifts as T;
@@ -3284,20 +3201,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       }
       return `Done: ${kind}` as T;
     }
-    case "ask_assistant": {
-      requireSession();
-      if (!state.provider) {
-        throw { code: "E_PROVIDER_NOT_CONFIGURED", message: "set up Settings → Provider first, then ask" };
-      }
-      const q = String(args.question ?? "");
-      const body = `Preview reply from ${(state.provider as { model: string }).model}: ${q.slice(0, 120)} — connect a live provider in the desktop app for full answers.`;
-      return {
-        body,
-        citations: [{ slug: "preview", title: "Preview fixture", excerpt: body.slice(0, 80), score: 1 }],
-        matched: true,
-        provider_used: true,
-      } as T;
-    }
     case "ask_history":
       requireSession();
       return [] as T;
@@ -3436,23 +3339,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "cancel_import_batch":
       mockBatchFiles.delete(String(args.batch_id));
       return undefined as T;
-    case "import_candidates_batch": {
-      requireSession();
-      const files = (args.files as { filename: string }[]) ?? [];
-      return {
-        batch_id: uuid(),
-        imported: files.length,
-        duplicates: 0,
-        failed: 0,
-        items: files.map((file) => ({
-          filename: file.filename,
-          status: "imported",
-          candidate_id: uuid(),
-          application_id: uuid(),
-          document_id: uuid(),
-        })),
-      } as T;
-    }
     case "create_loan": {
       requireSession();
       const loan: EmployeeLoan = {
@@ -3639,18 +3525,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       step.notes = String(args.reason ?? "");
       state.audit.push(makeAudit(state.audit.length, "offboarding.step_skipped", "offboarding_plan", step.title));
       return plan as T;
-    }
-    case "sweep_expired_approvals": {
-      requireSession();
-      const today = now().slice(0, 10);
-      let count = 0;
-      for (const approval of state.approvals) {
-        if (approval.status === "open" && approval.due_on && approval.due_on < today) {
-          approval.status = "expired";
-          count += 1;
-        }
-      }
-      return count as T;
     }
     case "workweek_mask":
       requireSession();

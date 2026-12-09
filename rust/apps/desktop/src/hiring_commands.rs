@@ -134,11 +134,6 @@ pub fn decline_offer(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn sweep_expired_offers(state: State<'_, AppState>, today: BusinessDate) -> CmdResult<usize> {
-    with_service(&state, |service| service.sweep_expired_offers(today))
-}
-
-#[tauri::command(rename_all = "snake_case")]
 pub fn list_offers(
     state: State<'_, AppState>,
     application_id: Option<String>,

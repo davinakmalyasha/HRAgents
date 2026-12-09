@@ -80,6 +80,7 @@ jobs:
       - run: npm run build
       - run: npm run i18n:verify
       - run: npm run check:tokens
+      - run: npm run check:commands
       - run: npm test
       - uses: actions/cache@v4
         with:

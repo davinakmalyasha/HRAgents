@@ -4,14 +4,13 @@
 
 mod session_guard;
 
-use hragents_core::approvals::ApprovalRequest;
 use hragents_core::hiring::{Application, Evidence, Rubric, RunScores};
 use hragents_core::ids::{
     ApplicationId, DocumentId, EmployeeId, JobId, LeaveRequestId, LeaveTypeId, LoanId,
     PayrollRunId, RateTableId,
 };
 use hragents_core::leave::{LeaveBalance, LeaveType};
-use hragents_core::payroll::{PayrollInput, PayrollKind, PayrollRun, RateTable};
+use hragents_core::payroll::{PayrollKind, PayrollRun, RateTable};
 use hragents_core::people::{Document, DocumentOwnerType, Employee, OnboardingPlan};
 use hragents_core::statutory::StatutoryReview;
 use hragents_core::time::BusinessDate;
@@ -1852,14 +1851,6 @@ fn change_password(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn rewrap_install_key(_state: State<'_, AppState>, _password: String) -> CmdResult<()> {
-    Err(CommandError {
-        code: "E_DEPRECATED".into(),
-        message: "key-file rewrapping is retired; use Change password".into(),
-    })
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn current_session(state: State<'_, AppState>) -> CmdResult<SessionView> {
     if let Some(view) = state.locked_session() {
         return Ok(view);
@@ -1969,13 +1960,6 @@ fn skip_onboarding_step(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn sweep_expired_approvals(state: State<'_, AppState>) -> CmdResult<usize> {
-    with_service(&state, |service| {
-        service.sweep_expired_approvals(BusinessDate::today())
-    })
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn create_contract(
     state: State<'_, AppState>,
     input: CreateContractInput,
@@ -2081,24 +2065,6 @@ fn import_candidate(
     input: ImportCandidateInput,
 ) -> CmdResult<(hragents_core::hiring::Candidate, Application)> {
     with_service(&state, |service| service.import_candidate(input))
-}
-
-#[tauri::command(rename_all = "snake_case")]
-async fn import_candidates_batch(
-    state: State<'_, AppState>,
-    job_id: String,
-    files: Vec<hragents_ipc::BatchFileInput>,
-) -> CmdResult<hragents_ipc::BatchOutcome> {
-    let job_id: JobId = parse_id(&job_id)?;
-    let handle = state.handle();
-    tauri::async_runtime::spawn_blocking(move || {
-        handle.with_service_sync(|service| service.import_candidates_batch(job_id, files))
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "E_JOIN".into(),
-        message: format!("batch import task failed: {error}"),
-    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2577,14 +2543,6 @@ fn ask_clear(state: State<'_, AppState>) -> CmdResult<u64> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn evaluate_candidate(
-    state: State<'_, AppState>,
-    input: hragents_ipc::EvaluateInput,
-) -> CmdResult<EvaluationView> {
-    with_service(&state, |service| service.evaluate_candidate(input))
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn evaluate_from_text(
     state: State<'_, AppState>,
     application_id: String,
@@ -2649,15 +2607,6 @@ fn list_interview_sessions(
     with_service(&state, |service| {
         service.list_interview_sessions(application_id)
     })
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn interview_session_view(
-    state: State<'_, AppState>,
-    session_id: String,
-) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
-    let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
-    with_service(&state, |service| service.interview_session_view(session_id))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2819,24 +2768,6 @@ fn list_candidates_page(
     with_service(&state, |service| {
         service.list_candidates_page(limit, offset)
     })
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn candidate(
-    state: State<'_, AppState>,
-    candidate_id: String,
-) -> CmdResult<hragents_core::hiring::Candidate> {
-    let candidate_id: hragents_core::ids::CandidateId = parse_id(&candidate_id)?;
-    with_service(&state, |service| service.candidate(candidate_id))
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn list_applications(
-    state: State<'_, AppState>,
-    job_id: Option<String>,
-) -> CmdResult<Vec<Application>> {
-    let job_id = job_id.as_deref().map(parse_id::<JobId>).transpose()?;
-    with_service(&state, |service| service.list_applications(job_id))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3339,40 +3270,6 @@ fn payroll_preview(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn compute_payroll(
-    state: State<'_, AppState>,
-    kind: String,
-    period: String,
-    inputs: Vec<PayrollInput>,
-) -> CmdResult<PayrollView> {
-    let kind = match kind.as_str() {
-        "monthly" => PayrollKind::Monthly,
-        "thr" => PayrollKind::Thr,
-        "final" => PayrollKind::Final,
-        "adjustment" => PayrollKind::Adjustment,
-        other => {
-            return Err(CommandError {
-                code: "E_PAYROLL_KIND".into(),
-                message: format!("unknown payroll kind {other}"),
-            });
-        }
-    };
-    let period = BusinessDate::parse(&period).map_err(|error| CommandError {
-        code: "E_DATE".into(),
-        message: error.to_string(),
-    })?;
-    let handle = state.handle();
-    tauri::async_runtime::spawn_blocking(move || {
-        handle.with_service_sync(|service| service.compute_payroll(kind, period, inputs))
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "E_JOIN".into(),
-        message: format!("payroll task failed: {error}"),
-    })?
-}
-
-#[tauri::command(rename_all = "snake_case")]
 async fn export_payroll(
     state: State<'_, AppState>,
     run_id: String,
@@ -3488,11 +3385,6 @@ fn supersede_payroll(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn payroll_runs(state: State<'_, AppState>) -> CmdResult<Vec<PayrollRun>> {
-    with_service(&state, |service| service.payroll_runs())
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn payroll_run_summaries(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<hragents_ipc::PayrollRunSummary>> {
@@ -3541,11 +3433,6 @@ fn notifications(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn unread_notifications(state: State<'_, AppState>) -> CmdResult<i64> {
-    with_service(&state, |service| service.unread_notifications())
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn mark_notification_read(state: State<'_, AppState>, id: String) -> CmdResult<bool> {
     with_service(&state, |service| service.mark_notification_read(&id))
 }
@@ -3560,16 +3447,6 @@ fn outbox_pending(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<hragents_core::hiring_comms::CandidateMessage>> {
     with_service(&state, |service| service.outbox_pending())
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn poll_replies(state: State<'_, AppState>) -> CmdResult<usize> {
-    with_service(&state, |service| service.poll_replies())
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn list_approvals(state: State<'_, AppState>, open_only: bool) -> CmdResult<Vec<ApprovalRequest>> {
-    with_service(&state, |service| service.list_approvals(open_only))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3698,6 +3575,12 @@ fn interview_ics(state: State<'_, AppState>, proposal_id: String) -> CmdResult<S
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn employee(state: State<'_, AppState>, employee_id: String) -> CmdResult<Employee> {
+    let employee_id: EmployeeId = parse_id(&employee_id)?;
+    with_service(&state, |service| service.employee(employee_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn employee_file(state: State<'_, AppState>, employee_id: String) -> CmdResult<serde_json::Value> {
     let employee_id: hragents_core::ids::EmployeeId = parse_id(&employee_id)?;
     with_service(&state, |service| service.employee_file(employee_id))
@@ -3784,14 +3667,6 @@ fn daily_briefing(
     state: State<'_, AppState>,
 ) -> CmdResult<hragents_ipc::agent_helpers::DailyBriefing> {
     with_service(&state, |service| service.daily_briefing())
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn ask_assistant(
-    state: State<'_, AppState>,
-    question: String,
-) -> CmdResult<hragents_ipc::agent_helpers::AskResponse> {
-    with_service(&state, |service| service.ask_assistant(&question))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -4158,23 +4033,6 @@ async fn search_employees(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn backup(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
-    let path = state
-        .take_approved_path(&path)?
-        .to_string_lossy()
-        .into_owned();
-    let handle = state.handle();
-    tauri::async_runtime::spawn_blocking(move || {
-        handle.with_service_sync(|service| service.backup(path))
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "E_JOIN".into(),
-        message: format!("backup task failed: {error}"),
-    })?
-}
-
-#[tauri::command(rename_all = "snake_case")]
 async fn backup_set(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
     let path = state
         .take_approved_path(&path)?
@@ -4189,15 +4047,6 @@ async fn backup_set(state: State<'_, AppState>, path: String) -> CmdResult<u64> 
         code: "E_JOIN".into(),
         message: format!("backup task failed: {error}"),
     })?
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn evaluate_input_schema() -> CmdResult<serde_json::Value> {
-    Ok(serde_json::json!({
-        "rubric": {"id": "string", "name": "string", "dimensions": [{"key":"string","label":"string","weight_bp":6000}], "merit_floor_bp": 6000, "sigma_limit_bp": 500},
-        "runs": [{"dimension_scores": {"skills": 8500, "impact": 7500}}],
-        "evidence": [{"dimension":"skills","quote":"...","source_document_id":"uuid","confidence_bp":9000,"page":1}]
-    }))
 }
 
 // Keep these imports used when the command surface is expanded; they document
@@ -4368,7 +4217,6 @@ pub fn run() {
             repair_interrupted_restore,
             set_stay_signed_in,
             stay_signed_in,
-            rewrap_install_key,
             current_session,
             today,
             create_employee,
@@ -4380,7 +4228,6 @@ pub fn run() {
             onboarding_for,
             complete_onboarding_step,
             skip_onboarding_step,
-            sweep_expired_approvals,
             create_job,
             create_contract,
             list_contracts,
@@ -4393,11 +4240,8 @@ pub fn run() {
             delete_policy_document,
             list_candidates,
             list_candidates_page,
-            candidate,
-            list_applications,
             list_applications_page,
             import_candidate,
-            import_candidates_batch,
             begin_import_batch,
             stage_import_batch_chunk,
             commit_import_batch,
@@ -4425,13 +4269,11 @@ pub fn run() {
             ask_clear,
             agent_act,
             agent_execute_proposal,
-            evaluate_candidate,
             evaluate_from_text,
             extract_and_evaluate,
             extract_with_provider,
             create_interview_session,
             list_interview_sessions,
-            interview_session_view,
             generate_interview_guide,
             confirm_interview_guide,
             save_interview_transcript,
@@ -4479,7 +4321,6 @@ pub fn run() {
             sign_and_accept_offer,
             onboard_accepted_offer,
             decline_offer,
-            sweep_expired_offers,
             list_offers,
             draft_message,
             queue_message,
@@ -4553,18 +4394,15 @@ pub fn run() {
             loans,
             close_loan,
             annual_tax_reconciliation,
-            compute_payroll,
             resolve_payroll_anomaly,
             approve_payroll,
             supersede_payroll,
             export_payroll,
             cancel_operation,
-            payroll_runs,
             payroll_run_summaries,
             payroll_run_summaries_page,
             payroll_run,
             payslip,
-            list_approvals,
             create_shift,
             import_attendance_csv,
             list_shifts,
@@ -4576,6 +4414,7 @@ pub fn run() {
             advance_application,
             message_mailto,
             interview_ics,
+            employee,
             employee_file,
             rank_applications,
             payroll_readiness,
@@ -4585,14 +4424,11 @@ pub fn run() {
             delete_checkin,
             document_health,
             daily_briefing,
-            ask_assistant,
             reminders,
             notifications,
-            unread_notifications,
             mark_notification_read,
             dismiss_notification,
             outbox_pending,
-            poll_replies,
             audit_verify,
             audit_anchor_status,
             inspect_audit_anchor,
@@ -4608,9 +4444,7 @@ pub fn run() {
             read_document_raw,
             verify_document,
             search,
-            backup,
             backup_set,
-            evaluate_input_schema
         ])
         .run(tauri::generate_context!())
         .expect("error while running HRAgents Desktop");

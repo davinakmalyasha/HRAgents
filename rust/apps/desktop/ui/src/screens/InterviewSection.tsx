@@ -175,6 +175,19 @@ function InterviewSessionCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id, session.summary_ai]);
 
+  // Switching sessions must not carry typed transcript/ratings into
+  // another candidate's interview (they could be saved against the
+  // wrong session).
+  useEffect(() => {
+    setTranscript("");
+    setRatings({});
+    setRationales({});
+    setPicked({});
+    setConsentAttested(false);
+    setLocalError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id]);
+
   const confirmed = session.status === "debrief_confirmed";
   const submitted = session.status === "submitted" || confirmed;
 
@@ -309,6 +322,20 @@ function InterviewSessionCard({
               }
             >
               <FileText size={13} /> {t("interview_save_transcript")}
+            </button>
+            <button
+              className="btn sm ghost"
+              disabled={busy || !session.transcript_document_id}
+              onClick={() =>
+                void act(async () => {
+                  const text = await command<string>("read_interview_transcript", {
+                    session_id: session.id,
+                  });
+                  setTranscript(text);
+                })
+              }
+            >
+              <FileText size={13} /> {t("interview_load_transcript")}
             </button>
             <button
               className="btn sm"

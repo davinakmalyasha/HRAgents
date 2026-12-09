@@ -5,6 +5,9 @@ import { businessToday, command, formatDateTime } from "../api";
 import type {
   BreachIncident,
   Candidate,
+  ConsentRecord,
+  EmployeeArchiveRecord,
+  EmployeeArchiveVerification,
   Employee,
   EmployeeRetentionPreview,
   EmployeeRetentionResult,
@@ -637,7 +640,32 @@ function EmployeeRetentionModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<EmployeeRetentionResult | null>(null);
+  const [verifyState, setVerifyState] = useState<string | null>(null);
+  const archives = useQuery({
+    queryKey: ["employee-archives", item.subject_id],
+    queryFn: () => command<EmployeeArchiveRecord[]>("employee_archives", { employee_id: item.subject_id }),
+  });
   const data = preview.data;
+
+  async function verifyArchive() {
+    setVerifyState(null);
+    setError(null);
+    try {
+      const verification = await command<EmployeeArchiveVerification>("verify_employee_archive", {
+        path,
+        passphrase,
+      });
+      setVerifyState(
+        t("retention_archive_verified", {
+          name: verification.employee_name,
+          documents: verification.documents,
+          payroll: verification.payroll_runs,
+        }),
+      );
+    } catch (caught) {
+      setError(message(caught));
+    }
+  }
   const close = () => {
     if (result) void onCompleted();
     else onClose();
@@ -712,6 +740,19 @@ function EmployeeRetentionModal({
                 <div>{data.block_reasons.join(" · ")}</div>
               </div>
             ) : null}
+            {(archives.data ?? []).length > 0 ? (
+              <div className="small muted">
+                <div>{t("retention_prior_archives")}</div>
+                <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+                  {(archives.data ?? []).map((record) => (
+                    <li key={record.id}>
+                      {record.archive_name} · {formatDateTime(record.created_at)} ·{" "}
+                      <span className="mono">{record.archive_sha256.slice(0, 16)}…</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             <div className="notice">
               <ShieldCheck size={15} />
               <div>
@@ -731,6 +772,14 @@ function EmployeeRetentionModal({
               {result.archive ? (
                 <div className="mono" style={{ marginTop: 4 }}>
                   {result.archive.archive_name} · {result.archive.archive_sha256}
+                </div>
+              ) : null}
+              {result.archive ? (
+                <div style={{ marginTop: 8 }}>
+                  <button className="btn sm" type="button" onClick={() => void verifyArchive()} disabled={!passphrase}>
+                    {t("retention_verify_archive")}
+                  </button>
+                  {verifyState ? <div className="small" style={{ marginTop: 6 }}>{verifyState}</div> : null}
                 </div>
               ) : null}
             </div>
@@ -848,6 +897,12 @@ function ExecuteDialog({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const blockers = useQuery({
+    queryKey: ["erasure-blockers", request.subject_id],
+    queryFn: () => command<RetentionHold[]>("erasure_blockers", { subject_id: request.subject_id }),
+  });
+  const blockerList = blockers.data ?? [];
+  const blocked = blockerList.length > 0;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -874,7 +929,7 @@ function ExecuteDialog({
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn danger" form="execute-form" type="submit" disabled={busy || !password}>
+          <button className="btn danger" form="execute-form" type="submit" disabled={busy || !password || blocked}>
             {busy ? t("compliance_executing") : t("compliance_execute_now")}
           </button>
         </>
@@ -887,6 +942,19 @@ function ExecuteDialog({
             {t("compliance_execute_notice")}
           </div>
         </div>
+        {blocked ? (
+          <div className="notice">
+            <AlertTriangle size={15} />
+            <div>
+              <div>{t("compliance_execute_blocked")}</div>
+              <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                {blockerList.map((hold) => (
+                  <li key={hold.id}>{hold.reason} · {formatDateTime(hold.created_at)}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : null}
         <Field label={t("offboarding_confirm_password")}>
           <PasswordField value={password} onChange={setPassword} autoFocus />
         </Field>
@@ -1051,6 +1119,14 @@ export function ConsentLine({
   const [error, setError] = useState<string | null>(null);
   const [grantOpen, setGrantOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const record = useQuery({
+    queryKey: ["consent-record", candidateId],
+    queryFn: () =>
+      command<ConsentRecord | null>("consent_for", {
+        subject_type: "candidate",
+        subject_id: candidateId,
+      }),
+  });
 
   async function grant(source: string) {
     setBusy(true);
@@ -1105,6 +1181,16 @@ export function ConsentLine({
         </button>
       )}
       {error ? <span className="small" style={{ color: "var(--danger)" }}>{error}</span> : null}
+      {record.data ? (
+        <span className="small faint">
+          {t("compliance_consent_record", {
+            purpose: record.data.purpose,
+            state: record.data.state,
+            source: record.data.source,
+            when: formatDateTime(record.data.granted_at ?? record.data.withdrawn_at),
+          })}
+        </span>
+      ) : null}
       {grantOpen ? (
         <ReasonDialog
           title={t("compliance_consent_grant_title")}

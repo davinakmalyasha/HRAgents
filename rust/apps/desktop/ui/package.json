@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "check:tokens": "node scripts/check-tokens.mjs",
+    "check:commands": "node scripts/check-commands.mjs",
     "i18n:export": "node scripts/i18n-tools.mjs export",
     "i18n:verify": "node scripts/i18n-tools.mjs verify",
     "i18n:record-review": "node scripts/i18n-tools.mjs record-review",

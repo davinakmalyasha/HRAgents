@@ -321,17 +321,17 @@ impl AppService {
             let _ = plan;
             purged.push(item.subject_name);
         }
-        if !purged.is_empty() {
-            if let Err(error) = self.drain_pending_effects(now) {
-                hragents_core::logging::warn(
-                    "retention",
-                    &format!("post-commit blob deletion deferred (will retry): {error:?}"),
-                );
-            }
-            // No inline VACUUM: at corporate scale it rewrites the whole
-            // file and blocks the UI thread for minutes. Freed pages are
-            // reused by later writes; operators can VACUUM from Settings
-            // maintenance when idle.
+        // No inline VACUUM: at corporate scale it rewrites the whole
+        // file and blocks the UI thread for minutes. Freed pages are
+        // reused by later writes; operators can VACUUM from Settings
+        // maintenance when idle.
+        if !purged.is_empty()
+            && let Err(error) = self.drain_pending_effects(now)
+        {
+            hragents_core::logging::warn(
+                "retention",
+                &format!("post-commit blob deletion deferred (will retry): {error:?}"),
+            );
         }
         Ok(purged)
     }

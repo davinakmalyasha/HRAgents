@@ -99,6 +99,7 @@ export function Settings({ session }: { session: SessionView }) {
   const [workweekError, setWorkweekError] = useState<string | null>(null);
   const [workweekSaved, setWorkweekSaved] = useState(false);
   const [disableFor, setDisableFor] = useState<OperatorView | null>(null);
+  const [roleFor, setRoleFor] = useState<OperatorView | null>(null);
 
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
   const company = useQuery({
@@ -368,6 +369,8 @@ export function Settings({ session }: { session: SessionView }) {
             <ProviderCard />
           </div>
 
+          <AskRetentionCard />
+
           <section className="card" id="settings-operators">
             <div className="card-head">
               <Users size={15} />
@@ -386,6 +389,14 @@ export function Settings({ session }: { session: SessionView }) {
                 </div>
                 <StatusPill tone={operator.active ? "ok" : "bad"} label={operator.active ? t("people_status_active") : t("settings_disable")} />
                 <span className="small faint">{formatDateTime(operator.created_at)}</span>
+                {operator.id !== session.operator_id ? (
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => setRoleFor(operator)}
+                  >
+                    {t("settings_role_change")}
+                  </button>
+                ) : null}
                 {operator.active ? (
                   <button
                     className="btn ghost sm"
@@ -399,6 +410,17 @@ export function Settings({ session }: { session: SessionView }) {
             <div className="card-pad small muted">
               {t("settings_operators_note")}
             </div>
+            {roleFor ? (
+              <ChangeRoleDialog
+                operator={roleFor}
+                onClose={() => setRoleFor(null)}
+                onDone={async () => {
+                  setRoleFor(null);
+                  await queryClient.invalidateQueries({ queryKey: ["operators"] });
+                  toast.ok(t("ui_action_done"));
+                }}
+              />
+            ) : null}
             {disableFor ? (
               <DisableOperatorDialog
                 operator={disableFor}
@@ -843,6 +865,143 @@ export function Settings({ session }: { session: SessionView }) {
         />
       ) : null}
     </>
+  );
+}
+
+function ChangeRoleDialog({
+  operator,
+  onClose,
+  onDone,
+}: {
+  operator: OperatorView;
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const t = useT();
+  const [role, setRole] = useState(operator.role);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command("set_operator_role", {
+        operator_id: operator.id,
+        role,
+        current_password: password,
+      });
+      await onDone();
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={t("settings_role_change_title")}
+      subtitle={t("settings_role_change_prompt", { name: operator.display_name, username: operator.username })}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
+          <button className="btn primary" form="change-role-form" type="submit" disabled={busy || !password || role === operator.role}>
+            {busy ? t("common_saving") : t("settings_role_change")}
+          </button>
+        </>
+      }
+    >
+      <form id="change-role-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <Field label={t("settings_role")}>
+          <select value={role} onChange={(event) => setRole(event.target.value as OperatorView["role"])}>
+            <option value="hr_operator">{t("role_hr_operator")}</option>
+            <option value="hr_admin">{t("role_hr_admin")}</option>
+            <option value="payroll_preparer">{t("role_payroll_preparer")}</option>
+            <option value="payroll_approver">{t("role_payroll_approver")}</option>
+            <option value="read_only_auditor">{t("role_read_only_auditor")}</option>
+          </select>
+        </Field>
+        <Field label={t("settings_your_password")} hint={t("settings_your_password_hint")}>
+          <PasswordField value={password} onChange={setPassword} autoFocus autoComplete="current-password" />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function AskRetentionCard() {
+  const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [days, setDays] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = useQuery({
+    queryKey: ["ask-retention"],
+    queryFn: () => command<number | null>("setting_get", { key: "ask.retention_days" }),
+  });
+  useEffect(() => {
+    if (current.data != null) setDays(String(current.data));
+  }, [current.data]);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const parsed = Number(days);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+      setError(t("settings_ask_retention_hint"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await command("set_ask_retention_days", { days: parsed, password });
+      setPassword("");
+      await queryClient.invalidateQueries({ queryKey: ["ask-retention"] });
+      toast.ok(t("ui_action_done"));
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card" id="settings-ask-retention">
+      <div className="card-head">
+        <ShieldCheck size={15} />
+        <h2>{t("settings_ask_retention")}</h2>
+        <span className="sub">{t("settings_ask_retention_hint")}</span>
+      </div>
+      <div className="card-pad">
+        <form onSubmit={submit} className="grid" style={{ gap: 10, maxWidth: 420 }}>
+          <Field label={t("settings_ask_retention_days")}>
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              value={days}
+              onChange={(event) => setDays(event.target.value)}
+              required
+            />
+          </Field>
+          <Field label={t("settings_your_password")} hint={t("settings_your_password_hint")}>
+            <PasswordField value={password} onChange={setPassword} autoComplete="current-password" />
+          </Field>
+          {error ? <ErrorBox>{error}</ErrorBox> : null}
+          <div>
+            <button className="btn primary" type="submit" disabled={busy || !password || !days}>
+              {busy ? t("common_saving") : t("common_save_changes")}
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
   );
 }
 

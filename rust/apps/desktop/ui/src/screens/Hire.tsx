@@ -13,7 +13,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { bytesToBase64, command, formatDate, shortRef } from "../api";
+import { bytesToBase64, command, formatDate, formatDateTime, shortRef } from "../api";
 import { DocumentVault } from "./Documents";
 import { ConsentLine } from "./Compliance";
 import { FeedbackSection, MessageSection, OfferSection, ScheduleSection } from "./HireWorkflow";
@@ -780,6 +780,16 @@ interface BatchScoreOutcome {
   failed: number;
 }
 
+interface ImportBatchView {
+  id: string;
+  source: string;
+  status: string;
+  total_files: number;
+  total_bytes: number;
+  created_at: number;
+  completed_at: number | null;
+}
+
 function BatchDialog({
   jobs,
   onClose,
@@ -804,6 +814,11 @@ function BatchDialog({
     bytes: number;
     totalBytes: number;
   } | null>(null);
+  const queryClient = useQueryClient();
+  const pastBatches = useQuery({
+    queryKey: ["import-batches"],
+    queryFn: () => command<ImportBatchView[]>("list_import_batches"),
+  });
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -836,6 +851,18 @@ function BatchDialog({
           const file = group[index];
           const buffer = new Uint8Array(await file.arrayBuffer());
           const chunkSize = 1024 * 1024;
+          if (buffer.length === 0) {
+            // Zero-byte files still need a terminal chunk or the batch
+            // never finalises the item (the backend then waits forever
+            // for `last` on commit).
+            await command("stage_import_batch_chunk", {
+              batch_id: currentBatch,
+              position: index,
+              offset: 0,
+              chunk_base64: "",
+              last: true,
+            });
+          }
           for (let offset = 0; offset < buffer.length; offset += chunkSize) {
             const end = Math.min(offset + chunkSize, buffer.length);
             const chunk = buffer.subarray(offset, end);
@@ -869,6 +896,7 @@ function BatchDialog({
       }
       setBatchIds(committed);
       setOutcome({ ...aggregate });
+      await queryClient.invalidateQueries({ queryKey: ["import-batches"] });
       await onDone();
     } catch (caught) {
       if (currentBatch) {
@@ -913,7 +941,11 @@ function BatchDialog({
     <Modal
       title={t("hire_batch_title")}
       subtitle={t("hire_batch_subtitle")}
-      onClose={onClose}
+      onClose={() => {
+        // Closing mid-upload would unmount while chunks still stream;
+        // the outcome would be lost. Refuse until the batch settles.
+        if (!busy && !scoring) onClose();
+      }}
       wide
     >
       <form onSubmit={submit} className="grid" style={{ gap: 12 }}>
@@ -966,8 +998,21 @@ function BatchDialog({
           </div>
         ) : null}
         {error ? <ErrorBox>{error}</ErrorBox> : null}
+        {(pastBatches.data ?? []).length > 0 ? (
+          <div className="small muted">
+            <div>{t("hire_batch_history")}</div>
+            <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              {[...(pastBatches.data ?? [])].reverse().slice(0, 6).map((batch) => (
+                <li key={batch.id}>
+                  {batch.source} · {batch.status} · {t("hire_files_selected", { count: batch.total_files })} ·{" "}
+                  {formatDateTime(new Date(batch.created_at).toISOString())}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <div className="row">
-          <button className="btn" type="button" onClick={onClose}>{t("close")}</button>
+          <button className="btn" type="button" onClick={onClose} disabled={busy || scoring}>{t("close")}</button>
           <button className="btn primary" type="submit" disabled={busy || files.length === 0 || !jobId} style={{ marginLeft: "auto" }}>
             {busy ? t("hire_importing") : t("hire_import_n", { count: files.length })}
           </button>

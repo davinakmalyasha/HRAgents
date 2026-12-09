@@ -1018,7 +1018,7 @@ pub fn commit(
     let report: ImportReport = if want_employees {
         store.import_employees(
             &employees,
-            &actor,
+            actor,
             source,
             &source_hash,
             SUPPORTED_FORMAT,
@@ -1044,7 +1044,7 @@ pub fn commit(
             types: &leave_types,
             requests: &leave_requests,
             drafts_skipped,
-            actor: &actor,
+            actor,
             source,
             source_hash: &source_hash,
             source_format: SUPPORTED_FORMAT,
@@ -1074,7 +1074,7 @@ pub fn commit(
         store.import_payroll(PayrollImportBatch {
             runs: &payroll,
             non_final_skipped,
-            actor: &actor,
+            actor,
             source,
             source_hash: &source_hash,
             source_format: SUPPORTED_FORMAT,
@@ -1098,7 +1098,7 @@ pub fn commit(
         }
     }
     let audit_report = if want_audit {
-        store.import_audit(&audit, &actor, source, &source_hash, SUPPORTED_FORMAT, now)?
+        store.import_audit(&audit, actor, source, &source_hash, SUPPORTED_FORMAT, now)?
     } else {
         hragents_store::AuditImportReport {
             entries_imported: 0,
