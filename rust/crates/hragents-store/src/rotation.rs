@@ -16,11 +16,11 @@ use std::path::{Path, PathBuf};
 const JOURNAL_FILE: &str = "hragents.rotate";
 const DB_BACKUP_FILE: &str = "hragents.db.pre-rotate";
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Journal {
-    old_key: String,
-    new_key: String,
-    db_backup: String,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Journal {
+    pub old_key: String,
+    pub new_key: String,
+    pub db_backup: String,
 }
 
 pub fn journal_path(data_dir: &Path) -> PathBuf {
@@ -138,9 +138,7 @@ pub fn finish(data_dir: &Path) -> StoreResult<()> {
     remove_file_if_exists(&journal_path(data_dir))
 }
 
-/// Resume an interrupted rotation. Returns the active key when a journal was
-/// found and completed.
-pub fn resume(data_dir: &Path, db_path: &Path) -> StoreResult<Option<String>> {
+fn load_journal(data_dir: &Path) -> StoreResult<Option<Journal>> {
     let Some(raw) = keyfile::open_sealed_file(&journal_path(data_dir))? else {
         return Ok(None);
     };
@@ -151,8 +149,64 @@ pub fn resume(data_dir: &Path, db_path: &Path) -> StoreResult<Option<String>> {
             "rotation journal contains an invalid key".into(),
         ));
     }
-    let old_key = journal.old_key;
-    let new_key = journal.new_key;
+    Ok(Some(journal))
+}
+
+/// The pending rotation journal, if any, without completing it. Recovery
+/// flows use this to require the supplied recovery key to match one of the
+/// journal's key generations before the journal key becomes authority.
+pub fn pending_journal(data_dir: &Path) -> StoreResult<Option<Journal>> {
+    load_journal(data_dir)
+}
+
+/// Move a damaged/interrupted journal (and its pre-rotation backup) aside
+/// so login/recovery can proceed. Callers must only invoke this after the
+/// recovery key has proven authority by opening the database; the moved
+/// files are kept under a quarantined name for inspection, never deleted.
+pub fn quarantine_journal(data_dir: &Path) -> StoreResult<Option<PathBuf>> {
+    let journal = journal_path(data_dir);
+    if !journal.exists() {
+        return Ok(None);
+    }
+    let stamp = UtcInstant::now().millis();
+    let quarantined = data_dir.join(format!("{JOURNAL_FILE}.quarantined-{stamp}"));
+    fs::rename(&journal, &quarantined).map_err(|error| {
+        StoreError::Key(format!(
+            "quarantine rotation journal {}: {error}",
+            journal.display()
+        ))
+    })?;
+    let backup = backup_path(data_dir);
+    if backup.exists() {
+        let quarantined_backup = data_dir.join(format!("{DB_BACKUP_FILE}.quarantined-{stamp}"));
+        let _ = fs::rename(&backup, &quarantined_backup);
+    }
+    sync_parent_dir(data_dir);
+    Ok(Some(quarantined))
+}
+
+fn sync_parent_dir(dir: &Path) {
+    if let Ok(handle) = fs::File::open(dir) {
+        let _ = handle.sync_all();
+    }
+}
+
+/// Resume an interrupted rotation's data rekey. Returns the active (new)
+/// key when a journal was found.
+///
+/// This deliberately does NOT finish the rotation: the journal and the
+/// pre-rotation backup survive until the caller has transferred key
+/// custody (vault rewrap in vault mode, keyfile rewrite in legacy mode,
+/// vault rebuild in recovery) and then calls `finish`. Finishing inside
+/// `resume` — before any caller rewraps the vault — would brick the
+/// install on a crash between the rekey and the rewrap, with no journal
+/// left to recover from.
+pub fn resume(data_dir: &Path, db_path: &Path) -> StoreResult<Option<String>> {
+    let Some(journal) = load_journal(data_dir)? else {
+        return Ok(None);
+    };
+    let old_key = journal.old_key.clone();
+    let new_key = journal.new_key.clone();
 
     let new_opens = probe_opens(db_path, &new_key);
     if !new_opens {
@@ -182,7 +236,9 @@ pub fn resume(data_dir: &Path, db_path: &Path) -> StoreResult<Option<String>> {
         Some(&document_crypto::derive_key(&old_key)),
         &document_crypto::derive_key(&new_key),
     )?;
-    keyfile::write_key(data_dir, &new_key)?;
+    // No legacy keyfile write here: in vault mode the DPAPI keyfile is
+    // retired, and writing it would silently re-introduce auto-unlock.
+    // Legacy callers rewrite the keyfile themselves before `finish`.
 
     let mut store = Store::open_encrypted(db_path, &new_key)?;
     store.append_audit(
@@ -193,7 +249,6 @@ pub fn resume(data_dir: &Path, db_path: &Path) -> StoreResult<Option<String>> {
         serde_json::json!({"documents": true, "reauth": false}),
         UtcInstant::now(),
     )?;
-    finish(data_dir)?;
     Ok(Some(new_key))
 }
 

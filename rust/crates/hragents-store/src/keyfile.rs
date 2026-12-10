@@ -79,6 +79,13 @@ pub fn seal_file(path: &Path, bytes: &[u8]) -> StoreResult<()> {
         let _ = fs::remove_file(&staging);
         StoreError::Key(format!("replace {}: {error}", path.display()))
     })?;
+    // Flush the directory entry too: the journal must survive power loss,
+    // not just process exit, or a crash could lose the rename entirely.
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
     crate::security::protect_path(path).map_err(StoreError::Key)
 }
 

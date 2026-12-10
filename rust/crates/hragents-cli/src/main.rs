@@ -29,6 +29,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("diag") => diag(&args[1..]),
         Some("bench") => bench(&args[1..]),
         Some("restore-set") => restore_set(&args[1..]),
+        Some("restore-snapshot") => restore_snapshot(&args[1..]),
         Some("--version") | Some("-V") => {
             println!("hragents {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -49,6 +50,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "  hragents-cli restore-set <archive.hrbackup> <data-dir> [--key <recovery-key>]"
             );
+            println!(
+                "  hragents-cli restore-snapshot <snapshot.db> <data-dir> [--key <recovery-key>] [--force]"
+            );
+            println!(
+                "    install a lone pre-migration .db snapshot into a data dir (verified with the recovery key, audit anchor rewritten); then launch the app and finish with Recovery (same key) to rebuild the vault"
+            );
             println!("  HRAGENTS_DB=<db> hragents-cli import <export.json> [--commit]");
             println!("    dry-run by default (validates against the target DB, writes no rows);");
             println!("    --commit writes employees then leave, each in one transaction");
@@ -67,11 +74,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn positional(args: &[String], index: usize) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    args.iter()
-        .filter(|arg| !arg.starts_with("--"))
-        .nth(index)
-        .map(PathBuf::from)
-        .ok_or_else(|| format!("missing argument {}", index + 1).into())
+    // Flags that take a value (--key/--key-file) must not let their value
+    // be counted as a positional argument.
+    let mut found = 0usize;
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--key" || arg == "--key-file" {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with("--") {
+            continue;
+        }
+        if found == index {
+            return Ok(PathBuf::from(arg));
+        }
+        found += 1;
+    }
+    Err(format!("missing argument {}", index + 1).into())
 }
 
 fn parse_key(args: &[String]) -> Result<Option<String>, Box<dyn std::error::Error>> {
@@ -110,6 +134,20 @@ fn open_store(
     })
 }
 
+/// Read-only, no-migrate open for inspection commands: `verify`/`diag`
+/// must never rewrite (or snapshot) the database they are asked to judge.
+fn open_probe_store(
+    path: &std::path::Path,
+    key: Option<&str>,
+) -> Result<hragents_store::Store, Box<dyn std::error::Error>> {
+    if hragents_store::keyfile::is_plaintext_sqlite(path)? {
+        Ok(hragents_store::Store::open_read_only(path)?)
+    } else {
+        let key = key.ok_or("encrypted database needs --key <recovery-key>")?;
+        Ok(hragents_store::Store::open_read_only_encrypted(path, key)?)
+    }
+}
+
 fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let force = args.iter().any(|arg| arg == "--force");
     let path = args
@@ -126,6 +164,9 @@ fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
         std::fs::remove_file(&path)?;
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(PathBuf::from(format!("{}{suffix}", path.display())));
+        }
     }
     let mut service = AppService::open(&path)?;
     let session = service.setup_first_run(SetupInput {
@@ -298,7 +339,7 @@ fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 fn verify(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let path = positional(args, 0)?;
     let key = parse_key(args)?;
-    let store = open_store(&path, key.as_deref())?;
+    let store = open_probe_store(&path, key.as_deref())?;
     let verification = store.verify_audit()?;
     println!(
         "ok: {} audit entries, head {}",
@@ -321,7 +362,7 @@ fn verify(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 fn diag(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let path = positional(args, 0)?;
     let key = parse_key(args)?;
-    let store = open_store(&path, key.as_deref())?;
+    let store = open_probe_store(&path, key.as_deref())?;
     let bundle = hragents_ipc::AppService::diagnostic_bundle(&store)?;
     println!("{}", serde_json::to_string_pretty(&bundle)?);
     Ok(())
@@ -345,18 +386,16 @@ fn bench(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use std::time::Instant;
 
     let db = positional(args, 0)?;
-    let employees: usize = args
-        .iter()
-        .filter(|arg| !arg.starts_with("--"))
-        .nth(1)
-        .unwrap_or(&"1000".to_owned())
-        .parse()?;
+    let employees: usize = match positional(args, 1) {
+        Ok(value) => value.to_string_lossy().parse()?,
+        Err(_) => 1000,
+    };
     if db.exists() {
         return Err("bench refuses an existing database; choose a new path".into());
     }
-    let data_dir = db.parent().unwrap_or_else(|| Path::new("."));
+    // The benchmark key stays in memory only: writing `hragents.key` into
+    // the target directory could overwrite a real installation's key.
     let key = hragents_store::keyfile::generate_key()?;
-    hragents_store::keyfile::write_key(data_dir, &key)?;
     let started = Instant::now();
     let mut service = AppService::open_encrypted(&db, &key)?;
     service.setup_first_run(SetupInput {
@@ -587,8 +626,14 @@ fn restore_set(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Err(error) => {
-            if let Some(snapshot) = snapshot {
-                let _ = std::fs::rename(snapshot, &dest);
+            if let Some(snapshot) = &snapshot
+                && let Err(rollback_error) = std::fs::rename(snapshot, &dest)
+            {
+                return Err(format!(
+                    "restore failed: {error}; rollback of the existing data also failed ({rollback_error}); the previous install is kept at {}",
+                    snapshot.display()
+                )
+                .into());
             }
             Err(error.into())
         }
@@ -643,6 +688,7 @@ fn restore(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     // 2. Refuse to overwrite a newer live DB without --force; snapshot the
     // live DB aside before touching it in every case.
+    let mut live_snapshot: Option<PathBuf> = None;
     if target.exists() {
         // Flush any live WAL before snapshotting; a stale WAL must never be
         // replayed over the restored file.
@@ -664,6 +710,7 @@ fn restore(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = target.with_extension(format!("pre-restore-{epoch}"));
         std::fs::copy(&target, &snapshot)?;
         println!("live DB snapshotted at {}", snapshot.display());
+        live_snapshot = Some(snapshot);
     }
 
     // 3. Copy via temp file + atomic rename, then re-open and re-verify.
@@ -679,17 +726,154 @@ fn restore(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             std::fs::remove_file(sidecar)?;
         }
     }
-    let restored = open_store(&target, key.as_deref())?;
-    if restored.integrity_check()? != "ok" {
-        return Err("restore failed: restored DB integrity_check failed".into());
+    // 4. Re-verify the swapped-in file; on failure roll the live snapshot
+    // back instead of stranding the unverifiable copy at the target path.
+    let verification = (|| -> Result<usize, Box<dyn std::error::Error>> {
+        let restored = open_store(&target, key.as_deref())?;
+        if restored.integrity_check()? != "ok" {
+            return Err("restored DB integrity_check failed".into());
+        }
+        let after = restored.verify_audit()?;
+        if after.entries != backup_entries {
+            return Err("audit entry count changed during copy".into());
+        }
+        Ok(after.entries)
+    })();
+    match verification {
+        Ok(entries) => {
+            println!(
+                "restore: {} audit entries verified at {}",
+                entries,
+                target.display()
+            );
+            Ok(())
+        }
+        Err(error) => {
+            if let Some(snapshot) = &live_snapshot {
+                let rollback = (|| -> std::io::Result<()> {
+                    let staging = target.with_extension("rollback-staging");
+                    std::fs::copy(snapshot, &staging)?;
+                    std::fs::rename(&staging, &target)?;
+                    for suffix in ["-wal", "-shm"] {
+                        let sidecar = PathBuf::from(format!("{}{suffix}", target.display()));
+                        if sidecar.exists() {
+                            std::fs::remove_file(sidecar)?;
+                        }
+                    }
+                    Ok(())
+                })();
+                return match rollback {
+                    Ok(()) => Err(format!(
+                        "restore failed after swap ({error}); the live DB was rolled back from {}",
+                        snapshot.display()
+                    )
+                    .into()),
+                    Err(rollback_error) => Err(format!(
+                        "restore failed after swap ({error}); rollback also failed ({rollback_error}); the previous DB is kept at {}",
+                        snapshot.display()
+                    )
+                    .into()),
+                };
+            }
+            Err(format!("restore failed after swap: {error}").into())
+        }
     }
-    let after = restored.verify_audit()?;
-    if after.entries != backup_entries {
-        return Err("restore failed: audit entry count changed during copy".into());
+}
+
+/// Install a lone database snapshot (e.g. a `pre-migration-*.db` recovery
+/// copy) into a data directory. This is the supported path for snapshots
+/// that are not part of a `.hrbackup` set:
+///
+/// 1. the snapshot is verified with the recovery key through a no-migrate
+///    open (integrity + audit chain head) before anything is installed;
+/// 2. an existing live database is copied aside first (`--force` required
+///    to replace it) and stale WAL/SHM sidecars are removed;
+/// 3. the audit anchor is rewritten from the snapshot's chain tail under
+///    the recovery key (paired vault handling is the app's Recovery flow:
+///    launch the app and recover/enroll with the same key to rebuild the
+///    key vault — this command deliberately fabricates neither).
+fn restore_snapshot(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use hragents_store::keyfile;
+    let snapshot = positional(args, 0)?;
+    let data_dir = positional(args, 1)?;
+    let force = args.iter().any(|arg| arg == "--force");
+    let key = parse_key(args)?;
+    if !snapshot.is_file() {
+        return Err(format!("snapshot not found: {}", snapshot.display()).into());
+    }
+    if data_dir.join("hragents.rotate").exists() {
+        return Err(
+            "a key-rotation journal is pending in the target data dir; finish it by signing in once before installing a snapshot"
+                .into(),
+        );
+    }
+    let plaintext = keyfile::is_plaintext_sqlite(&snapshot)?;
+    let anchor_key: &str = match (&key, plaintext) {
+        (Some(key), _) => key.as_str(),
+        (None, true) => "",
+        (None, false) => return Err("an encrypted snapshot needs --key <recovery-key>".into()),
+    };
+    let (schema_version, seq, head) = {
+        let store = open_probe_store(&snapshot, key.as_deref())?;
+        if store.integrity_check()? != "ok" {
+            return Err("refusing snapshot restore: integrity_check failed".into());
+        }
+        store.verify_audit()?;
+        let (seq, head) = store.audit_tail()?;
+        (store.schema_version()?, seq, head)
+    };
+    std::fs::create_dir_all(&data_dir)?;
+    let target = data_dir.join("hragents.db");
+    if target.exists() {
+        if !force {
+            return Err(format!("refusing to replace {} without --force", target.display()).into());
+        }
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let aside = target.with_extension(format!("pre-restore-{epoch}"));
+        std::fs::copy(&target, &aside)?;
+        println!("existing database copied aside at {}", aside.display());
+    }
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let staging = data_dir.join(format!("hragents.db.restore-tmp-{millis}"));
+    std::fs::copy(&snapshot, &staging)?;
+    std::fs::rename(&staging, &target)?;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", target.display()));
+        if sidecar.exists() {
+            std::fs::remove_file(sidecar)?;
+        }
+    }
+    let installed_version = {
+        let store = open_probe_store(&target, key.as_deref())?;
+        if store.integrity_check()? != "ok" {
+            return Err("installed snapshot failed its integrity check".into());
+        }
+        store.schema_version()?
+    };
+    if installed_version != schema_version {
+        return Err(format!(
+            "installed snapshot schema {installed_version} disagrees with the verified snapshot ({schema_version})"
+        )
+        .into());
+    }
+    if let Some(head) = &head {
+        hragents_store::audit_anchor::write(
+            &data_dir,
+            anchor_key,
+            seq,
+            head,
+            UtcInstant::now().millis(),
+        )
+        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
     }
     println!(
-        "restore: {} audit entries verified at {}",
-        after.entries,
+        "snapshot installed at {} (schema v{schema_version}); launch the app and use Recovery with the same recovery key to rebuild the key vault",
         target.display()
     );
     Ok(())

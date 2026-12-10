@@ -10,12 +10,12 @@ use super::{
     BatchScoreOutcome, BatchStageProgress, ImportBatchItemView, ImportBatchView,
 };
 use hragents_agents::{ExtractionRequest, Extractor, KeywordExtractor, documents_text};
+use hragents_core::Role;
 use hragents_core::audit::AuditActor;
 use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{Application, ApplicationStage, Candidate, ConsentStatus, Evaluation};
 use hragents_core::ids::{DocumentId, JobId};
-use hragents_core::Role;
 use hragents_core::people::{Document, DocumentOwnerType, DocumentStatus};
 use hragents_core::time::UtcInstant;
 use hragents_store::document_crypto;

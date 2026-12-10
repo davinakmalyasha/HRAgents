@@ -119,8 +119,23 @@ fn write_file(data_dir: &Path, anchor: &AuditAnchor) -> Result<(), String> {
     let temporary = path.with_extension("tmp");
     let bytes = serde_json::to_vec_pretty(anchor).map_err(|error| error.to_string())?;
     std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+    // Flush the temp file before the rename and the directory entry after
+    // it: a crash between the keychain write and a durable file rename is
+    // exactly how the two slots end up disagreeing.
+    {
+        let handle = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&temporary)
+            .map_err(|error| error.to_string())?;
+        handle.sync_all().map_err(|error| error.to_string())?;
+    }
     let _ = crate::security::protect_path(&temporary);
     std::fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
     let _ = crate::security::protect_path(&path);
     Ok(())
 }
@@ -162,6 +177,20 @@ pub fn repair(data_dir: &Path) -> Result<(), String> {
     match (file, keychain) {
         (Some(anchor), None) => write_anchor(data_dir, anchor),
         (None, Some(anchor)) => write_anchor(data_dir, anchor),
+        (Some(file), Some(keychain)) => {
+            // Both slots present but disagreeing: only a prefix chain (one
+            // slot strictly newer) is repairable, by copying the newer
+            // anchor to both. Same-seq disagreement is a true mismatch.
+            if file.seq == keychain.seq {
+                return Err("audit anchor repair requires exactly one intact slot".into());
+            }
+            let newer = if file.seq > keychain.seq {
+                file
+            } else {
+                keychain
+            };
+            write_anchor(data_dir, newer)
+        }
         _ => Err("audit anchor repair requires exactly one intact slot".into()),
     }
 }
@@ -268,12 +297,9 @@ fn verify_slots(
                 "both audit anchor slots are missing; restore a backup or explicitly re-anchor the verified database".into()
             },
         ),
-        (Some(file), None) if !keychain_supported => (
-            AuditAnchorState::Ok,
-            Some(file),
-            false,
-            String::new(),
-        ),
+        (Some(file), None) if !keychain_supported => {
+            (AuditAnchorState::Ok, Some(file), false, String::new())
+        }
         (Some(file), None) => (
             AuditAnchorState::FileOnly,
             Some(file),
@@ -286,18 +312,29 @@ fn verify_slots(
             true,
             "the OS keychain anchor exists but the protected sidecar is missing".into(),
         ),
-        (Some(file), Some(keychain)) if !same_anchor(file, keychain) => (
-            AuditAnchorState::Mismatch,
-            None,
-            false,
-            "the two audit anchor slots disagree; do not pay until the installation is restored or explicitly re-anchored".into(),
-        ),
-        (Some(anchor), _) => (
-            AuditAnchorState::Ok,
-            Some(anchor),
-            false,
-            String::new(),
-        ),
+        (Some(file), Some(keychain)) if !same_anchor(file, keychain) => {
+            // A crash between the two slot writes leaves the slots at
+            // successive audit heads. When both anchors are MAC-valid and
+            // each matches the live chain at its own seq (one is a prefix
+            // of the other), the newer slot is authoritative — this is a
+            // torn write, not tampering. Anything else stays a mismatch.
+            match prefix_anchor(file, keychain, key, &hash_at) {
+                Some(newer) => (
+                    AuditAnchorState::Ok,
+                    Some(newer),
+                    true,
+                    "anchor slots form a verified prefix chain; the newer slot was accepted and will be refreshed to both slots"
+                        .into(),
+                ),
+                None => (
+                    AuditAnchorState::Mismatch,
+                    None,
+                    false,
+                    "the two audit anchor slots disagree; do not pay until the installation is restored or explicitly re-anchored".into(),
+                ),
+            }
+        }
+        (Some(anchor), _) => (AuditAnchorState::Ok, Some(anchor), false, String::new()),
     };
 
     let Some(anchor) = anchor else {
@@ -373,15 +410,46 @@ fn verify_slots(
         state: AuditAnchorState::Ok,
         anchor_seq: Some(anchor.seq),
         live_seq,
-        detail: if live_head == Some(anchor.head_hash.as_str()) {
+        detail: if !detail.is_empty() {
+            detail
+        } else if live_head == Some(anchor.head_hash.as_str()) {
             "audit head matches both anchor slots".into()
         } else {
             "anchored prefix verified in both slots; later entries are not yet anchored".into()
         },
         file: file_status,
         keychain: keychain_status,
-        repairable: false,
+        repairable,
     }
+}
+
+/// Resolve a torn two-slot write: both anchors MAC-valid, at different
+/// seqs, and each matching the live chain at its own seq. Returns the
+/// newer anchor.
+fn prefix_anchor<'a>(
+    left: &'a AuditAnchor,
+    right: &'a AuditAnchor,
+    key: &str,
+    hash_at: &impl Fn(i64) -> Option<String>,
+) -> Option<&'a AuditAnchor> {
+    if left.mac != sign(key, left.seq, &left.head_hash)
+        || right.mac != sign(key, right.seq, &right.head_hash)
+    {
+        return None;
+    }
+    let (newer, older) = if left.seq > right.seq {
+        (left, right)
+    } else if right.seq > left.seq {
+        (right, left)
+    } else {
+        return None;
+    };
+    if hash_at(newer.seq).as_deref() != Some(newer.head_hash.as_str())
+        || hash_at(older.seq).as_deref() != Some(older.head_hash.as_str())
+    {
+        return None;
+    }
+    Some(newer)
 }
 
 fn same_anchor(left: &AuditAnchor, right: &AuditAnchor) -> bool {
@@ -599,6 +667,48 @@ mod tests {
         );
         assert_eq!(mismatch.state, AuditAnchorState::Mismatch);
         assert!(!mismatch.repairable);
+    }
+
+    #[test]
+    fn torn_write_prefix_mismatch_resolves_to_the_newer_slot() {
+        let key = "test-key";
+        let older = anchor(key, 2, "head2");
+        let newer = anchor(key, 3, "head3");
+        let hash_at = |seq: i64| match seq {
+            2 => Some("head2".to_string()),
+            3 => Some("head3".to_string()),
+            _ => None,
+        };
+        let torn = verify_slots(
+            Ok(Some(older)),
+            Ok(Some(newer.clone())),
+            true,
+            key,
+            3,
+            Some("head3"),
+            hash_at,
+        );
+        assert_eq!(torn.state, AuditAnchorState::Ok);
+        assert_eq!(torn.anchor_seq, Some(3));
+        assert!(torn.repairable);
+
+        // Same-seq disagreement is a true mismatch, never a prefix chain.
+        let fork = anchor(key, 3, "forked");
+        let hash_at = |seq: i64| match seq {
+            3 => Some("head3".to_string()),
+            _ => None,
+        };
+        let forked = verify_slots(
+            Ok(Some(fork)),
+            Ok(Some(newer)),
+            true,
+            key,
+            3,
+            Some("head3"),
+            hash_at,
+        );
+        assert_eq!(forked.state, AuditAnchorState::Mismatch);
+        assert!(!forked.repairable);
     }
 
     #[test]

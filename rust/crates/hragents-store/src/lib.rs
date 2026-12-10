@@ -8601,7 +8601,9 @@ mod tests {
             now(),
         );
         store.insert_operator(&operator).unwrap();
-        store.set_company("Nusantara Labs", None, None, now()).unwrap();
+        store
+            .set_company("Nusantara Labs", None, None, now())
+            .unwrap();
 
         store.migrate().unwrap();
 
@@ -9361,6 +9363,20 @@ mod tests {
 
         let active = rotation::resume(dir.path(), &db).unwrap().unwrap();
         assert_eq!(active, new_key);
+        // Resume completes the data rekey only: custody transfer and the
+        // journal finish are the caller's explicit second phase.
+        assert_eq!(
+            keyfile::read_key(&dir.path().join("hragents.key")).unwrap(),
+            old_key,
+            "resume must not rewrite the legacy keyfile"
+        );
+        assert!(
+            rotation::journal_path(dir.path()).exists(),
+            "the journal survives resume until custody is transferred"
+        );
+        assert!(dir.path().join("hragents.db.pre-rotate").exists());
+        keyfile::write_key(dir.path(), &new_key).unwrap();
+        rotation::finish(dir.path()).unwrap();
         assert_eq!(
             keyfile::read_key(&dir.path().join("hragents.key")).unwrap(),
             new_key
@@ -9450,6 +9466,63 @@ mod tests {
 
     #[cfg(feature = "sqlcipher")]
     #[test]
+    fn pending_journal_exposes_both_key_generations_and_quarantines() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hragents.db");
+        let old_key = keyfile::generate_key().unwrap();
+        let new_key = keyfile::generate_key().unwrap();
+        let mut store = Store::open_encrypted(&db, &old_key).unwrap();
+        store
+            .set_company("Nusantara Labs", None, None, now())
+            .unwrap();
+        store.checkpoint().unwrap();
+        drop(store);
+        rotation::begin(dir.path(), &db, &old_key, &new_key).unwrap();
+
+        let pending = rotation::pending_journal(dir.path()).unwrap().unwrap();
+        assert_eq!(pending.old_key, old_key);
+        assert_eq!(pending.new_key, new_key);
+
+        let quarantined = rotation::quarantine_journal(dir.path()).unwrap().unwrap();
+        assert!(quarantined.is_file());
+        assert!(!rotation::journal_path(dir.path()).exists());
+        assert!(rotation::pending_journal(dir.path()).unwrap().is_none());
+        // The database itself is untouched by quarantine.
+        let reopened = Store::open_encrypted(&db, &old_key).unwrap();
+        assert_eq!(
+            reopened.company_name().unwrap().as_deref(),
+            Some("Nusantara Labs")
+        );
+    }
+
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn damaged_journal_blocks_resume_until_quarantined() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hragents.db");
+        let old_key = keyfile::generate_key().unwrap();
+        let mut store = Store::open_encrypted(&db, &old_key).unwrap();
+        store
+            .set_company("Nusantara Labs", None, None, now())
+            .unwrap();
+        drop(store);
+        // Simulate a torn journal: sealed bytes that are not JSON.
+        keyfile::seal_file(&rotation::journal_path(dir.path()), b"not json").unwrap();
+        assert!(rotation::resume(dir.path(), &db).is_err());
+        assert!(rotation::pending_journal(dir.path()).is_err());
+
+        let quarantined = rotation::quarantine_journal(dir.path()).unwrap().unwrap();
+        assert!(quarantined.is_file());
+        assert_eq!(rotation::resume(dir.path(), &db).unwrap(), None);
+        let reopened = Store::open_encrypted(&db, &old_key).unwrap();
+        assert_eq!(
+            reopened.company_name().unwrap().as_deref(),
+            Some("Nusantara Labs")
+        );
+    }
+
+    #[cfg(feature = "sqlcipher")]
+    #[test]
     fn raw_hex_key_opens_without_a_passphrase_kdf() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hex-key.db");
@@ -9531,7 +9604,9 @@ mod tests {
             };
             store.configure().unwrap();
             store.migrate_to(21).unwrap();
-            store.set_company("Nusantara Labs", None, None, now()).unwrap();
+            store
+                .set_company("Nusantara Labs", None, None, now())
+                .unwrap();
             store.save_employee(&employee(&store)).unwrap();
             store.checkpoint().unwrap();
         }

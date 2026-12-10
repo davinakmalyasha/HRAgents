@@ -71,6 +71,27 @@ Any restore path — manual steps or a future `restore` subcommand — MUST:
    head hash, `integrity: ok`) and confirm accounts + audit history survived
    before restart is declared a success.
 
+### Lone pre-migration snapshots (`restore-snapshot`)
+
+A `backups/pre-migration-v<N>-<ts>.db` file is a database-only rollback copy
+from before a schema upgrade — no documents, no key vault. It is **not** a
+backup set; restore it with the supported CLI path (decision D3, 2026-12-10:
+CLI procedure, not a desktop screen):
+
+```bash
+hragents-cli restore-snapshot <snapshot.db> <data-dir> --key <recovery-key> [--force]
+```
+
+The command verifies the snapshot with the recovery key through a
+no-migrate open (integrity + audit chain), copies any existing live database
+aside, installs the snapshot atomically, re-verifies it, and rewrites the
+audit anchor from the snapshot's chain tail. It refuses to run while a
+key-rotation journal is pending in the target data dir. Afterwards, launch
+the app: with no key vault present the app offers Recovery, where the same
+recovery key rebuilds the vault (or enrolls a new operator). Documents that
+existed at snapshot time are not in the snapshot and must come from a
+`.hrbackup` set; the snapshot alone restores the database, not the vault.
+
 ## 4. Drill steps with expected outputs
 
 On PROD:

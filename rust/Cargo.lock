@@ -3596,6 +3596,7 @@ dependencies = [
  "hragents-ipc",
  "hragents-store",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

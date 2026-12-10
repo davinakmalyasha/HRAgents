@@ -747,8 +747,8 @@ pub struct AppService {
 pub fn unlock_encrypted_database(data_dir: &Path, db_path: &Path) -> AppResult<String> {
     let resumed = hragents_store::rotation::resume(data_dir, db_path)?;
     let mut establish_anchor = resumed.is_some();
-    let key = match resumed {
-        Some(key) => key,
+    let key = match &resumed {
+        Some(key) => key.clone(),
         None => {
             let key = hragents_store::keyfile::unlock_key_for(data_dir, db_path)?;
             if db_path.exists() && hragents_store::keyfile::is_plaintext_sqlite(db_path)? {
@@ -773,6 +773,13 @@ pub fn unlock_encrypted_database(data_dir: &Path, db_path: &Path) -> AppResult<S
             )
             .map_err(AppError::Export)?;
         }
+    }
+    // Legacy mode has no vault to rewrap: the keyfile is the custody, so it
+    // is rewritten here and only then may the journal finish. A crash
+    // before this point leaves the journal for the next launch to resume.
+    if let Some(new_key) = &resumed {
+        hragents_store::keyfile::write_key(data_dir, new_key)?;
+        hragents_store::rotation::finish(data_dir)?;
     }
     Ok(key)
 }
@@ -1636,6 +1643,8 @@ impl AppService {
     /// backup, then write the fresh audit anchor under the new key.
     #[cfg(feature = "sqlcipher")]
     pub fn finish_key_rotation(&mut self) -> AppResult<()> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        self.require_active()?;
         let data_dir = self
             .documents_dir
             .parent()
@@ -7645,7 +7654,8 @@ impl AppService {
             code: "E_NOT_ENCRYPTED",
             message: "this database is not encrypted".into(),
         })?;
-        hragents_store::audit_anchor::repair(&data_dir).map_err(AppError::Export)?;
+        // Audit the intent before rewriting any slot: a crash mid-repair
+        // must leave a receipt explaining why the anchor moved.
         self.append_audit(
             "audit.anchor_repaired",
             "system",
@@ -7657,6 +7667,7 @@ impl AppService {
             }),
             UtcInstant::now(),
         )?;
+        hragents_store::audit_anchor::repair(&data_dir).map_err(AppError::Export)?;
         self.force_refresh_audit_anchor()?;
         self.audit_anchor_status_inner()
     }
@@ -7696,12 +7707,20 @@ impl AppService {
         }
         self.open_anchor_repair_session(username, password, true)?;
         let status = self.audit_anchor_status_inner()?;
-        if !matches!(
-            status.state,
-            hragents_store::audit_anchor::AuditAnchorState::Missing
-                | hragents_store::audit_anchor::AuditAnchorState::Mismatch
-                | hragents_store::audit_anchor::AuditAnchorState::InvalidMac
-        ) {
+        // `Unavailable` (one slot unreadable) is re-anchorable only when
+        // the keychain slot is present and verified as a readable slot —
+        // the admin ceremony (reauth + REANCHOR + reason) is the authority.
+        let unavailable_with_keychain = status.state
+            == hragents_store::audit_anchor::AuditAnchorState::Unavailable
+            && status.keychain.state == hragents_store::audit_anchor::AnchorSlotState::Present;
+        if !unavailable_with_keychain
+            && !matches!(
+                status.state,
+                hragents_store::audit_anchor::AuditAnchorState::Missing
+                    | hragents_store::audit_anchor::AuditAnchorState::Mismatch
+                    | hragents_store::audit_anchor::AuditAnchorState::InvalidMac
+            )
+        {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_AUDIT_ANCHOR_REANCHOR",
                 "re-anchor is only for missing, mismatched, or invalid-MAC slots; truncation/divergence requires restore",
@@ -10757,9 +10776,7 @@ mod tests {
     fn cancel_import_batch_refuses_traversal_and_unknown_batches() {
         let mut service = service();
         // Renderer-supplied traversal must never reach `remove_dir_all`.
-        let traversal = service
-            .cancel_import_batch("../../documents")
-            .unwrap_err();
+        let traversal = service.cancel_import_batch("../../documents").unwrap_err();
         assert_eq!(traversal.code(), "E_BATCH_ID");
         let absolute = service
             .cancel_import_batch("IB-../../documents")
@@ -11734,7 +11751,10 @@ mod tests {
         assert!(service.export_statutory_review_packet(&path).is_err());
         let intact: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&exported.json_path).unwrap()).unwrap();
-        assert_eq!(intact["packet_hash"], serde_json::json!(exported.packet_hash));
+        assert_eq!(
+            intact["packet_hash"],
+            serde_json::json!(exported.packet_hash)
+        );
     }
 
     #[test]

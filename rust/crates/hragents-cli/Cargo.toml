@@ -13,6 +13,9 @@ hragents-ipc = { path = "../hragents-ipc" }
 chrono.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [features]
 default = []
 # `cargo run -p hragents-cli --features sqlcipher -- verify ...` can open the

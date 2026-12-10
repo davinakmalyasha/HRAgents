@@ -17,6 +17,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: &str = "hragents-backup-set/1";
+/// Written into a pre-restore snapshot only after every member has been
+/// copied in. Rollback refuses snapshots without it, so a crash halfway
+/// through snapshot creation can never be mistaken for a complete copy.
+pub const SNAPSHOT_SENTINEL: &str = "snapshot-complete";
 const MANIFEST: &str = "manifest.json";
 const DB_MEMBER: &str = "hragents.db";
 const KEY_MEMBER: &str = "hragents.key";
@@ -101,6 +105,10 @@ pub fn create(
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| AppError::Export("document name is not UTF-8".into()))?;
+            // Torn rotation staging files are not documents.
+            if name.ends_with(".rotate-tmp") {
+                continue;
+            }
             sources.push((format!("{DOCS_PREFIX}{name}"), path));
             documents += 1;
         }
@@ -214,7 +222,9 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
             .read_to_end(&mut raw)
             .map_err(|error| AppError::Export(format!("read manifest: {error}")))?;
         if raw.len() as u64 > MAX_MANIFEST_BYTES {
-            return Err(AppError::Export("backup manifest exceeds the restore limit".into()));
+            return Err(AppError::Export(
+                "backup manifest exceeds the restore limit".into(),
+            ));
         }
         serde_json::from_slice(&raw)
             .map_err(|error| AppError::Export(format!("parse manifest: {error}")))?
@@ -254,7 +264,9 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
         }
     }
     if !manifest.files.contains_key(DB_MEMBER) {
-        return Err(AppError::Export("backup manifest has no database member".into()));
+        return Err(AppError::Export(
+            "backup manifest has no database member".into(),
+        ));
     }
     if manifest.keys_included != manifest.files.contains_key(KEYS_MEMBER) {
         return Err(AppError::Export(
@@ -553,20 +565,24 @@ pub const RESTORE_FILE_MEMBERS: [&str; 5] = [
 /// installed files from the failed restore are removed first so they cannot
 /// mix with the snapshot. Returns the restored member names.
 pub fn rollback_snapshot(data_dir: &Path, snapshot: &Path) -> AppResult<Vec<String>> {
-    if !snapshot.join(DB_MEMBER).is_file() {
+    if !snapshot.join(DB_MEMBER).is_file() || !snapshot.join(SNAPSHOT_SENTINEL).is_file() {
         return Err(AppError::Export(format!(
-            "snapshot is incomplete (no {} in {}); leaving the live data untouched for manual recovery",
+            "snapshot is incomplete (no {} or {} in {}); leaving the live data untouched for manual recovery",
             DB_MEMBER,
+            SNAPSHOT_SENTINEL,
             snapshot.display()
         )));
     }
+    // Copy (never move) out of the snapshot: a crash or failure midway
+    // through rollback leaves the snapshot intact so the repair can be
+    // retried idempotently instead of stranding a half-restored live tree.
     let mut restored = Vec::new();
     for name in RESTORE_FILE_MEMBERS {
-        let live = data_dir.join(name);
-        remove_if_exists(&live)?;
         let from = snapshot.join(name);
         if from.exists() {
-            fs::rename(&from, &live)
+            let live = data_dir.join(name);
+            remove_if_exists(&live)?;
+            fs::copy(&from, &live)
                 .map_err(|error| AppError::Export(format!("restore rollback {name}: {error}")))?;
             security::protect_path(&live).map_err(AppError::Export)?;
             restored.push(name.to_owned());
@@ -579,12 +595,29 @@ pub fn rollback_snapshot(data_dir: &Path, snapshot: &Path) -> AppResult<Vec<Stri
     // (or an interrupted snapshot) must not turn rollback into data loss.
     if snapshot_docs.exists() {
         remove_dir_if_exists(&live_docs)?;
-        fs::rename(&snapshot_docs, &live_docs)
+        copy_tree(&snapshot_docs, &live_docs)
             .map_err(|error| AppError::Export(format!("restore rollback documents: {error}")))?;
         security::protect_dir(&live_docs).map_err(AppError::Export)?;
         restored.push("documents".to_owned());
     }
     Ok(restored)
+}
+
+/// Recursively copy a directory tree (documents vaults are flat, but this
+/// stays correct if subdirectories ever appear).
+pub fn copy_tree(source: &Path, dest: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        if from.is_dir() {
+            copy_tree(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -713,7 +746,8 @@ mod tests {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
         zip.start_file(MANIFEST, options).unwrap();
-        zip.write_all(&serde_json::to_vec_pretty(manifest).unwrap()).unwrap();
+        zip.write_all(&serde_json::to_vec_pretty(manifest).unwrap())
+            .unwrap();
         zip.start_file(DB_MEMBER, options).unwrap();
         zip.write_all(b"dummy database").unwrap();
         for name in extra_members {
@@ -789,6 +823,7 @@ mod tests {
         fs::create_dir_all(&live).unwrap();
         fs::create_dir_all(&snapshot).unwrap();
         fs::write(snapshot.join(DB_MEMBER), b"old database").unwrap();
+        fs::write(snapshot.join(SNAPSHOT_SENTINEL), b"complete").unwrap();
         let live_docs = live.join("documents");
         fs::create_dir_all(&live_docs).unwrap();
         fs::write(live_docs.join("keep.txt"), b"precious").unwrap();
@@ -812,6 +847,7 @@ mod tests {
         // Snapshot holds the complete pre-restore set.
         fs::write(snapshot.join(DB_MEMBER), b"old database").unwrap();
         fs::write(snapshot.join(KEYS_MEMBER), b"old vault").unwrap();
+        fs::write(snapshot.join(SNAPSHOT_SENTINEL), b"complete").unwrap();
         let snapshot_docs = snapshot.join("documents");
         fs::create_dir_all(&snapshot_docs).unwrap();
         fs::write(snapshot_docs.join("old.txt"), b"old document").unwrap();
@@ -828,7 +864,27 @@ mod tests {
             fs::read(live.join("documents").join("old.txt")).unwrap(),
             b"old document"
         );
-        assert!(!snapshot.join(DB_MEMBER).exists());
+        // Copy rollback leaves the snapshot intact for an idempotent retry.
+        assert!(snapshot.join(DB_MEMBER).exists());
+        let restored_again = rollback_snapshot(&live, &snapshot).unwrap();
+        assert!(restored_again.contains(&DB_MEMBER.to_owned()));
+        assert_eq!(fs::read(live.join(DB_MEMBER)).unwrap(), b"old database");
+    }
+
+    #[test]
+    fn rollback_snapshot_refuses_a_snapshot_without_the_completion_sentinel() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let snapshot = dir.path().join("snapshot");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&snapshot).unwrap();
+        // Database copied but the snapshot never completed: crash mid-copy.
+        fs::write(snapshot.join(DB_MEMBER), b"old database").unwrap();
+        fs::write(live.join(DB_MEMBER), b"live database").unwrap();
+
+        let error = rollback_snapshot(&live, &snapshot).unwrap_err();
+        assert_eq!(error.code(), "E_EXPORT");
+        assert_eq!(fs::read(live.join(DB_MEMBER)).unwrap(), b"live database");
     }
 
     #[test]

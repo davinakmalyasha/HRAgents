@@ -583,6 +583,9 @@ fn auto_backup_path(data_dir: &std::path::Path) -> Result<std::path::PathBuf, St
 /// Run at unlock/setup when the newest full backup is older than 24 hours.
 /// Errors are logged, never allowed to block sign-in.
 fn maybe_auto_backup(state: &AppState) {
+    // Snapshot pruning runs on every sign-in, not only after a successful
+    // auto-backup: otherwise a fresh daily backup permanently defers it.
+    prune_pre_migration_snapshots(&state.data_dir.join("backups"));
     drain_effects_best_effort(state);
     let dir = state.data_dir.join("backups");
     let newest = std::fs::read_dir(&dir).ok().and_then(|entries| {
@@ -673,26 +676,44 @@ fn prune_auto_backups(dir: &std::path::Path, keep: usize) {
     for (_, path) in files.into_iter().skip(keep) {
         let _ = std::fs::remove_file(path);
     }
-    // Pre-migration snapshots are full-database copies taken before each
-    // schema upgrade. They are a recovery net for the upgrade that just
-    // happened, not an archive: keep the newest five so they cannot
-    // accumulate erased-subject PII indefinitely.
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        let mut snapshots: Vec<_> = entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let path = entry.path();
-                let name = path.file_name()?.to_string_lossy().to_string();
-                if !name.starts_with("pre-migration-v") || !name.ends_with(".db") {
-                    return None;
-                }
-                let modified = entry.metadata().ok()?.modified().ok()?;
-                Some((modified, path))
-            })
-            .collect();
-        snapshots.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-        for (_, path) in snapshots.into_iter().skip(5) {
-            let _ = std::fs::remove_file(path);
+    prune_pre_migration_snapshots(dir);
+}
+
+/// Pre-migration snapshots are full-database copies taken before each
+/// schema upgrade. They are a recovery net for the upgrade that just
+/// happened, not an archive: keep the newest five, and none older than
+/// 180 days, so they cannot accumulate erased-subject PII indefinitely.
+fn prune_pre_migration_snapshots(dir: &std::path::Path) {
+    const MAX_AGE_SECS: u64 = 180 * 24 * 60 * 60;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let mut snapshots: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_string_lossy().to_string();
+            if !name.starts_with("pre-migration-v") || !name.ends_with(".db") {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    snapshots.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (index, (modified, path)) in snapshots.into_iter().enumerate() {
+        let too_old = now
+            .duration_since(modified)
+            .is_ok_and(|age| age.as_secs() > MAX_AGE_SECS);
+        if index >= 5 || too_old {
+            let _ = std::fs::remove_file(&path);
+            for suffix in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(std::path::PathBuf::from(format!(
+                    "{}{suffix}",
+                    path.display()
+                )));
+            }
         }
     }
 }
@@ -816,19 +837,40 @@ fn write_file_synced(path: &std::path::Path, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
-fn restore_journal_path(data_dir: &std::path::Path, epoch: u64) -> std::path::PathBuf {
-    let parent = data_dir.parent().unwrap_or(std::path::Path::new("."));
-    let name = data_dir
+fn data_dir_name(data_dir: &std::path::Path) -> &str {
+    data_dir
         .file_name()
         .and_then(|value| value.to_str())
-        .unwrap_or("hragents");
-    parent.join(format!("{name}-restore-{epoch}.journal.json"))
+        .unwrap_or("hragents")
 }
 
+/// Collision-proof restore stamp: millisecond time plus random suffix, so
+/// concurrent/rapid restores never share staging or snapshot directories.
+fn restore_stamp() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let random = hragents_store::keyvault::generate_key().unwrap_or_default();
+    format!("{millis}-{}", &random[..random.len().min(8)])
+}
+
+fn restore_journal_path(data_dir: &std::path::Path, stamp: &str) -> std::path::PathBuf {
+    let parent = data_dir.parent().unwrap_or(std::path::Path::new("."));
+    parent.join(format!(
+        "{}-restore-{stamp}.journal.json",
+        data_dir_name(data_dir)
+    ))
+}
+
+/// Journals belonging to THIS data directory only. The parent directory is
+/// shared by every install on the machine, so discovery must be scoped by
+/// the data-dir name prefix, not any `-restore-` substring.
 fn find_restore_journals(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let Some(parent) = data_dir.parent() else {
         return Vec::new();
     };
+    let prefix = format!("{}-restore-", data_dir_name(data_dir));
     let Ok(entries) = std::fs::read_dir(parent) else {
         return Vec::new();
     };
@@ -838,9 +880,80 @@ fn find_restore_journals(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> 
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.contains("-restore-") && name.ends_with(".journal.json"))
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".journal.json"))
         })
         .collect()
+}
+
+/// Validate a journal-supplied staging/snapshot path before acting on it:
+/// it must be a sibling of this data directory with the expected naming
+/// pattern. The journal is unauthenticated JSON; acting on its raw paths
+/// (e.g. `remove_dir_all`) would let a planted journal aim deletion at
+/// arbitrary directories.
+fn validated_restore_sibling(
+    data_dir: &std::path::Path,
+    raw: &str,
+    snapshot: bool,
+) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(raw);
+    let file_name = path.file_name()?.to_str()?;
+    let expected_prefix = if snapshot {
+        format!("{}-pre-restore-", data_dir_name(data_dir))
+    } else {
+        format!("{}-restore-", data_dir_name(data_dir))
+    };
+    if !file_name.starts_with(&expected_prefix) {
+        return None;
+    }
+    let parent = data_dir.parent()?;
+    let canonical_parent = std::fs::canonicalize(parent).ok()?;
+    let canonical_path_parent = std::fs::canonicalize(path.parent()?).ok()?;
+    (canonical_parent == canonical_path_parent).then_some(path)
+}
+
+/// No-migrate open for restore probing (plaintext or encrypted).
+fn probe_store(path: &std::path::Path, key: &str) -> CmdResult<hragents_store::Store> {
+    if hragents_store::keyfile::is_plaintext_sqlite(path)? {
+        Ok(hragents_store::Store::open_read_only(path)?)
+    } else {
+        Ok(hragents_store::Store::open_read_only_encrypted(path, key)?)
+    }
+}
+
+/// True when the live database already is the fully installed restore:
+/// its audit chain verifies against the live anchor under the supplied
+/// key. A crash after install+anchor but before journal cleanup then
+/// repairs as "completed" instead of rolling a good restore back.
+fn restore_already_completed(
+    data_dir: &std::path::Path,
+    db_path: &std::path::Path,
+    key: &str,
+) -> bool {
+    let Ok(store) = probe_store(db_path, key) else {
+        return false;
+    };
+    if store.integrity_check().is_err() {
+        return false;
+    }
+    let Ok((seq, head)) = store.audit_tail() else {
+        return false;
+    };
+    hragents_store::audit_anchor::verify(data_dir, key, seq, head.as_deref(), |entry_seq| {
+        store.audit_hash_at(entry_seq).ok().flatten()
+    })
+    .state
+        == hragents_store::audit_anchor::AuditAnchorState::Ok
+}
+
+fn refuse_pending_rotation(data_dir: &std::path::Path) -> CmdResult<()> {
+    if hragents_store::rotation::journal_path(data_dir).exists() {
+        return Err(CommandError {
+            code: "E_ROTATION_PENDING".into(),
+            message: "an interrupted key rotation is pending; sign in (or recover with the recovery key) once so it can finish before restoring a backup"
+                .into(),
+        });
+    }
+    Ok(())
 }
 
 fn read_journal_field(journal: &std::path::Path, field: &str) -> Option<String> {
@@ -911,6 +1024,9 @@ fn restore_backup_set(
         });
     }
     let key = hragents_store::keyvault::normalize_recovery_key(&recovery_key);
+    // A pending key rotation owns the live key generation; restoring under
+    // it would strand the journal against a replaced database.
+    refuse_pending_rotation(&state.data_dir)?;
     let archive = state.take_approved_path(&archive)?;
     if !archive.is_file() {
         return Err(CommandError {
@@ -918,35 +1034,28 @@ fn restore_backup_set(
             message: format!("backup archive not found: {}", archive.display()),
         });
     }
-    let epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
+    let stamp = restore_stamp();
     let parent = state.data_dir.parent().unwrap_or(std::path::Path::new("."));
-    let name = state
-        .data_dir
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("hragents");
-    let staging = parent.join(format!("{name}-restore-{epoch}"));
-    let snapshot = parent.join(format!("{name}-pre-restore-{epoch}"));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(|error| CommandError {
+    let name = data_dir_name(&state.data_dir);
+    let staging = parent.join(format!("{name}-restore-{stamp}"));
+    let snapshot = parent.join(format!("{name}-pre-restore-{stamp}"));
+    if staging.exists() || snapshot.exists() {
+        return Err(CommandError {
             code: "E_RESTORE".into(),
-            message: format!("clear staging: {error}"),
-        })?;
+            message: "restore staging/snapshot path already exists; refusing to reuse it".into(),
+        });
     }
     // Journal the restore before moving anything: a crash after this point
     // leaves the journal behind so startup flags the interruption and repair
     // can roll the snapshot back.
-    let journal = restore_journal_path(&state.data_dir, epoch);
+    let journal = restore_journal_path(&state.data_dir, &stamp);
     write_file_synced(
         &journal,
         serde_json::json!({
             "version": 1,
             "staging": staging.display().to_string(),
             "snapshot": snapshot.display().to_string(),
-            "started_secs": epoch,
+            "started_stamp": stamp,
         })
         .to_string()
         .as_bytes(),
@@ -969,17 +1078,16 @@ fn restore_backup_set(
         code: "E_RESTORE".into(),
         message: format!("protect snapshot dir: {error}"),
     })?;
-    for name in [
-        "hragents.db",
-        "hragents.db-wal",
-        "hragents.db-shm",
-        "hragents.keys.json",
-        "hragents.key",
-    ] {
+    // Snapshot by COPY, keys and documents first and the database last,
+    // with the completion sentinel written after everything: a crash
+    // mid-snapshot then leaves the live tree either untouched (before the
+    // database copy) or covered by a sentinel-less snapshot that repair
+    // refuses to roll back from, instead of stranding moved-away files.
+    for name in ["hragents.key", "hragents.keys.json"] {
         let source = state.data_dir.join(name);
         if source.exists() {
             let destination = snapshot.join(name);
-            std::fs::rename(&source, &destination).map_err(|error| CommandError {
+            std::fs::copy(&source, &destination).map_err(|error| CommandError {
                 code: "E_RESTORE".into(),
                 message: format!("snapshot {name}: {error}"),
             })?;
@@ -992,20 +1100,58 @@ fn restore_backup_set(
     let live_docs = state.data_dir.join("documents");
     if live_docs.exists() {
         let snapshot_docs = snapshot.join("documents");
-        std::fs::rename(&live_docs, &snapshot_docs).map_err(|error| CommandError {
-            code: "E_RESTORE".into(),
-            message: format!("snapshot documents: {error}"),
+        hragents_ipc::backup_set::copy_tree(&live_docs, &snapshot_docs).map_err(|error| {
+            CommandError {
+                code: "E_RESTORE".into(),
+                message: format!("snapshot documents: {error}"),
+            }
         })?;
         hragents_store::security::protect_dir(&snapshot_docs).map_err(|error| CommandError {
             code: "E_RESTORE".into(),
             message: format!("protect snapshot documents: {error}"),
         })?;
     }
+    for name in ["hragents.db", "hragents.db-wal", "hragents.db-shm"] {
+        let source = state.data_dir.join(name);
+        if source.exists() {
+            let destination = snapshot.join(name);
+            std::fs::copy(&source, &destination).map_err(|error| CommandError {
+                code: "E_RESTORE".into(),
+                message: format!("snapshot {name}: {error}"),
+            })?;
+            hragents_store::security::protect_path(&destination).map_err(|error| CommandError {
+                code: "E_RESTORE".into(),
+                message: format!("protect snapshot {name}: {error}"),
+            })?;
+        }
+    }
+    write_file_synced(
+        &snapshot.join(hragents_ipc::backup_set::SNAPSHOT_SENTINEL),
+        b"complete\n",
+    )
+    .map_err(|error| CommandError {
+        code: "E_RESTORE".into(),
+        message: format!("write snapshot sentinel: {error}"),
+    })?;
     if let Err(error) = install_restored_data(&staging, &state.data_dir) {
-        // Best-effort rollback of EVERY member the forward install may
-        // have replaced — db, WAL, SHM, vault, and legacy key alike.
-        // Restoring only db+keys left the restored WAL/SHM/key beside
-        // the old database: a mixed install no binary could open.
+        // Roll back only from a sentinel-complete snapshot, by copying out
+        // of it (the snapshot stays intact for a repair retry). Restoring
+        // only db+keys left the restored WAL/SHM/key beside the old
+        // database: a mixed install no binary could open — so every member
+        // the forward install may have replaced is put back.
+        let _ = std::fs::remove_dir_all(&staging);
+        if !snapshot
+            .join(hragents_ipc::backup_set::SNAPSHOT_SENTINEL)
+            .is_file()
+        {
+            return Err(CommandError {
+                code: "E_RESTORE".into(),
+                message: format!(
+                    "{error}; the pre-restore snapshot at {} is incomplete, so the live data was left untouched for manual recovery",
+                    snapshot.display()
+                ),
+            });
+        }
         for name in [
             "hragents.db",
             "hragents.db-wal",
@@ -1013,15 +1159,18 @@ fn restore_backup_set(
             "hragents.keys.json",
             "hragents.key",
         ] {
-            let _ = std::fs::remove_file(state.data_dir.join(name));
             let saved = snapshot.join(name);
             if saved.exists() {
-                let _ = std::fs::rename(&saved, state.data_dir.join(name));
+                let _ = std::fs::remove_file(state.data_dir.join(name));
+                let _ = std::fs::copy(&saved, state.data_dir.join(name));
             }
         }
-        let restored_docs = state.data_dir.join("documents");
-        let _ = std::fs::remove_dir_all(&restored_docs);
-        let _ = std::fs::rename(snapshot.join("documents"), &restored_docs);
+        let snapshot_docs = snapshot.join("documents");
+        if snapshot_docs.exists() {
+            let restored_docs = state.data_dir.join("documents");
+            let _ = std::fs::remove_dir_all(&restored_docs);
+            let _ = hragents_ipc::backup_set::copy_tree(&snapshot_docs, &restored_docs);
+        }
         return Err(CommandError {
             code: "E_RESTORE".into(),
             message: format!(
@@ -1138,16 +1287,30 @@ fn repair_interrupted_restore(
             message: "no interrupted restore was recorded".into(),
         });
     };
+    refuse_pending_rotation(&state.data_dir)?;
+    // The snapshot path ultimately comes from unauthenticated journal JSON:
+    // validate it is this install's sibling snapshot before touching it.
+    let snapshot = validated_restore_sibling(&state.data_dir, &snapshot.to_string_lossy(), true)
+        .ok_or(CommandError {
+            code: "E_RESTORE".into(),
+            message: "the recorded pre-restore snapshot path does not match this installation; refusing to act on it".into(),
+        })?;
+    let key = hragents_store::keyvault::normalize_recovery_key(&recovery_key);
+    let cleanup_journals = |data_dir: &std::path::Path| {
+        for journal in find_restore_journals(data_dir) {
+            if let Some(staging) = read_journal_field(&journal, "staging")
+                && let Some(staging) = validated_restore_sibling(data_dir, &staging, false)
+            {
+                let _ = std::fs::remove_dir_all(staging);
+            }
+            let _ = std::fs::remove_file(journal);
+        }
+    };
     if !snapshot.join("hragents.db").is_file() {
         if state.db_path.is_file() {
             // Journal-only leftover: the crash happened before anything moved.
             // Drop the staging area and the journal, then carry on.
-            for journal in find_restore_journals(&state.data_dir) {
-                if let Some(staging) = read_journal_field(&journal, "staging") {
-                    let _ = std::fs::remove_dir_all(staging);
-                }
-                let _ = std::fs::remove_file(journal);
-            }
+            cleanup_journals(&state.data_dir);
             if let Ok(mut flag) = state.restore_interrupted.lock() {
                 *flag = None;
             }
@@ -1161,13 +1324,32 @@ fn repair_interrupted_restore(
             ),
         });
     }
-    let restored = hragents_ipc::backup_set::rollback_snapshot(&state.data_dir, &snapshot)?;
-    for journal in find_restore_journals(&state.data_dir) {
-        if let Some(staging) = read_journal_field(&journal, "staging") {
-            let _ = std::fs::remove_dir_all(staging);
+    // A crash after the install and anchor write but before journal cleanup
+    // means the restore actually completed: keep it (and keep the snapshot
+    // as the previous install's recovery copy) instead of rolling back.
+    if restore_already_completed(&state.data_dir, &state.db_path, &key) {
+        cleanup_journals(&state.data_dir);
+        if let Ok(mut flag) = state.restore_interrupted.lock() {
+            *flag = None;
         }
-        let _ = std::fs::remove_file(journal);
+        return Ok(Vec::new());
     }
+    // The snapshot must open with the supplied recovery key before rollback
+    // touches the live tree — a wrong key must never trigger a rollback
+    // onto a database the operator cannot open.
+    let snapshot_db = snapshot.join("hragents.db");
+    match probe_store(&snapshot_db, &key) {
+        Ok(store) if store.integrity_check().is_ok_and(|check| check == "ok") => {}
+        _ => {
+            return Err(CommandError {
+                code: "E_RECOVERY_KEY".into(),
+                message: "the pre-restore snapshot does not open with the supplied recovery key; the live data was left untouched"
+                    .into(),
+            });
+        }
+    }
+    let restored = hragents_ipc::backup_set::rollback_snapshot(&state.data_dir, &snapshot)?;
+    cleanup_journals(&state.data_dir);
     let _ = std::fs::remove_dir_all(&snapshot);
     if let Ok(mut flag) = state.restore_interrupted.lock() {
         *flag = None;
@@ -1281,6 +1463,68 @@ fn install_vault(
     Ok(())
 }
 
+/// Outcome of reconciling a pending rotation journal during recovery.
+struct RecoveryRotation {
+    active_key: String,
+    journal_pending: bool,
+    needs_quarantine: bool,
+}
+
+/// Reconcile an interrupted rotation for a recovery-key flow. The supplied
+/// key must match one of the journal's key generations — while a journal
+/// is pending it must never become authority merely by being well-formed.
+/// A damaged journal (or a resume failure) is marked for quarantine: the
+/// caller proceeds with the supplied key and quarantines only after that
+/// key has proven itself by opening the database and rebuilding the vault.
+fn recovery_rotation(state: &AppState, supplied_key: &str) -> CmdResult<RecoveryRotation> {
+    let mut journal_pending = false;
+    if let Ok(Some(journal)) = hragents_store::rotation::pending_journal(&state.data_dir) {
+        journal_pending = true;
+        if supplied_key != journal.old_key && supplied_key != journal.new_key {
+            return Err(CommandError {
+                code: "E_RECOVERY_KEY".into(),
+                message: "the supplied key does not match either key generation of the interrupted key rotation".into(),
+            });
+        }
+    }
+    match hragents_store::rotation::resume(&state.data_dir, &state.db_path) {
+        Ok(Some(active_key)) => Ok(RecoveryRotation {
+            active_key,
+            journal_pending: true,
+            needs_quarantine: false,
+        }),
+        Ok(None) => Ok(RecoveryRotation {
+            active_key: supplied_key.to_owned(),
+            journal_pending,
+            needs_quarantine: false,
+        }),
+        Err(_) => Ok(RecoveryRotation {
+            active_key: supplied_key.to_owned(),
+            journal_pending,
+            needs_quarantine: true,
+        }),
+    }
+}
+
+/// Second phase of a recovery-time rotation reconcile, called only after
+/// key custody has moved (vault rebuilt under the active key).
+fn finish_recovery_rotation(
+    state: &AppState,
+    rotation: &RecoveryRotation,
+    service: &mut AppService,
+) -> CmdResult<()> {
+    if rotation.needs_quarantine {
+        hragents_store::rotation::quarantine_journal(&state.data_dir)?;
+        service.record_security_event(
+            "security.rotation_journal_quarantined",
+            serde_json::json!({}),
+        )?;
+    } else if rotation.journal_pending {
+        hragents_store::rotation::finish(&state.data_dir)?;
+    }
+    Ok(())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn recover_with_key(
     state: State<'_, AppState>,
@@ -1301,8 +1545,15 @@ fn recover_with_key(
         });
     }
     let key = hragents_store::keyvault::normalize_recovery_key(&key);
-    let key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?.unwrap_or(key);
+    let rotation = recovery_rotation(&state, &key)?;
+    let key = rotation.active_key.clone();
     let mut service = AppService::open_encrypted(&state.db_path, &key)?;
+    if rotation.journal_pending || rotation.needs_quarantine {
+        // Rotation deletes the anchor slots before the new head is written;
+        // re-establish from the intact chain under the active key before
+        // login verification reaches the anchor gate.
+        service.force_refresh_audit_anchor()?;
+    }
     state.remember_database_key(&key);
     // The recovery key is the authority. The password field is the new local
     // password: the operator may have forgotten the old one entirely.
@@ -1331,6 +1582,7 @@ fn recover_with_key(
         hragents_store::keyvault::KdfParams::default(),
     )?;
     let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
+    finish_recovery_rotation(&state, &rotation, &mut service)?;
     service.record_recovery_event()?;
     let session = service.current_session()?;
     state.set_company(company);
@@ -1367,8 +1619,12 @@ fn recover_enroll_operator(
         });
     }
     let key = hragents_store::keyvault::normalize_recovery_key(&key);
-    let key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?.unwrap_or(key);
+    let rotation = recovery_rotation(&state, &key)?;
+    let key = rotation.active_key.clone();
     let mut service = AppService::open_encrypted(&state.db_path, &key)?;
+    if rotation.journal_pending || rotation.needs_quarantine {
+        service.force_refresh_audit_anchor()?;
+    }
     state.remember_database_key(&key);
     let session = service.enroll_operator_after_recovery(&username, &display_name, &password)?;
     let company = service.company_name()?;
@@ -1382,6 +1638,7 @@ fn recover_enroll_operator(
         hragents_store::keyvault::KdfParams::default(),
     )?;
     let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
+    finish_recovery_rotation(&state, &rotation, &mut service)?;
     service.record_recovery_event()?;
     service.refresh_audit_anchor()?;
     state.set_company(company);
@@ -1524,17 +1781,26 @@ fn login(state: State<'_, AppState>, username: String, password: String) -> CmdR
                 })?;
             let unlocked = vault.unlock(&username, &password)?;
             // A crash after a database rekey but before the vault was rewrapped
-            // is recoverable from the sealed rotation journal. Finish it before
-            // opening, then rewrap the vault to the active key.
-            let active_key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?
-                .unwrap_or_else(|| unlocked.db_key.clone());
+            // is recoverable from the sealed rotation journal. Resume completes
+            // the data rekey only; the vault is rewrapped to the active key
+            // first, and only then does the journal finish.
+            let resumed = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?;
+            let active_key = resumed.clone().unwrap_or_else(|| unlocked.db_key.clone());
             if active_key != unlocked.db_key {
                 vault.set_db_key(&active_key, &unlocked.username, &password)?;
                 let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(
                     &state.data_dir,
                 ));
             }
+            if resumed.is_some() {
+                hragents_store::rotation::finish(&state.data_dir)?;
+            }
             let mut service = AppService::open_encrypted(&state.db_path, &active_key)?;
+            if resumed.is_some() {
+                // Rotation deleted the anchor slots; re-establish under the
+                // new key from the intact chain before the login gate.
+                service.force_refresh_audit_anchor()?;
+            }
             state.remember_database_key(&active_key);
             service.login_verified(&unlocked.username)?;
             state.set_company(
@@ -1808,14 +2074,20 @@ fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<SessionView
             return Err(error.into());
         }
     };
-    let active_key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?
-        .unwrap_or_else(|| unlocked.db_key.clone());
+    let resumed = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?;
+    let active_key = resumed.clone().unwrap_or_else(|| unlocked.db_key.clone());
     if active_key != unlocked.db_key {
         vault.set_db_key(&active_key, &unlocked.username, &password)?;
         let _ =
             hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
     }
+    if resumed.is_some() {
+        hragents_store::rotation::finish(&state.data_dir)?;
+    }
     let mut service = AppService::open_encrypted(&state.db_path, &active_key)?;
+    if resumed.is_some() {
+        service.force_refresh_audit_anchor()?;
+    }
     state.remember_database_key(&active_key);
     let session = service.restore_session(&unlocked.username, locked.session.started_at)?;
     state.set_mode(AppMode::Unlocked);
@@ -1850,6 +2122,7 @@ fn rotate_database_key(state: State<'_, AppState>, password: String) -> CmdResul
             message: "the key vault is missing".into(),
         })?;
     vault.set_db_key(&new_key, &username, &password)?;
+    state.remember_database_key(&new_key);
     // Rotation changes the database key; a remembered record still holding the
     // old one would fail to open and be cleared on the next launch. Rewrite it
     // in place so the operator keeps the window they opted into.
@@ -3801,13 +4074,18 @@ fn open_anchor_repair_database(
             message: "the key vault is missing; recover with the 64-hex key".into(),
         })?;
     let unlocked = vault.unlock(username, password)?;
-    let active_key = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?
-        .unwrap_or_else(|| unlocked.db_key.clone());
+    let resumed = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?;
+    let active_key = resumed.clone().unwrap_or_else(|| unlocked.db_key.clone());
     if active_key != unlocked.db_key {
         vault.set_db_key(&active_key, &unlocked.username, password)?;
         let _ =
             hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
     }
+    if resumed.is_some() {
+        hragents_store::rotation::finish(&state.data_dir)?;
+    }
+    // No anchor healing here: the repair flow owns anchor rewrites, and a
+    // just-resumed rotation legitimately presents as Missing for it.
     AppService::open_encrypted(&state.db_path, &active_key).map_err(Into::into)
 }
 
@@ -4225,6 +4503,8 @@ pub fn run() {
                     .next()
                     .map(|journal| {
                         read_journal_field(&journal, "snapshot")
+                            .and_then(|raw| validated_restore_sibling(&data_dir, &raw, true))
+                            .map(|path| path.display().to_string())
                             .unwrap_or_else(|| journal.display().to_string())
                     });
             let state = AppState {
@@ -4590,7 +4870,11 @@ mod tests {
         let agent: CommandError =
             AppError::Agent("provider at https://example.invalid failed".into()).into();
         assert_eq!(agent.code, "E_AGENT");
-        assert!(!agent.message.contains("example.invalid"), "{}", agent.message);
+        assert!(
+            !agent.message.contains("example.invalid"),
+            "{}",
+            agent.message
+        );
     }
 
     #[test]
