@@ -22,6 +22,7 @@ const shared = {
   busy: false,
   confirming: false,
   confirmingId: null as number | null,
+  operationId: null as string | null,
   error: null as string | null,
 };
 const listeners = new Set<() => void>();
@@ -57,6 +58,7 @@ export function resetAgentStore(): void {
   shared.busy = false;
   shared.confirming = false;
   shared.confirmingId = null;
+  shared.operationId = null;
   shared.error = null;
   hydrated = false;
   emit();
@@ -163,12 +165,20 @@ export function useAgent() {
     const value = question.trim();
     if (!value || shared.busy) return;
     const gen = generation;
+    const operationId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `agent-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     shared.busy = true;
+    shared.operationId = operationId;
     shared.error = null;
     emit();
     push({ role: "operator", body: value });
     try {
-      const result = await command<AgentResult>("agent_act", { question: value });
+      const result = await command<AgentResult>("agent_act", {
+        question: value,
+        operation_id: operationId,
+      });
       if (gen !== generation) return;
       if (result.type === "reply") {
         push({ role: "assistant", body: result.body, citations: result.citations.map((hit) => hit.title) });
@@ -183,9 +193,21 @@ export function useAgent() {
     } finally {
       if (gen === generation) {
         shared.busy = false;
+        shared.operationId = null;
         emit();
       }
     }
+  }
+
+  /** Cooperative cancel of the in-flight turn: the shell stops spending
+   *  provider calls at the next between-call check. */
+  function cancelTurn() {
+    const operationId = shared.operationId;
+    if (!operationId) return;
+    void command("cancel_operation", { operation_id: operationId }).catch((caught) => {
+      shared.error = errorText(caught);
+      emit();
+    });
   }
 
   function restore(turn: AskTurn) {
@@ -284,6 +306,7 @@ export function useAgent() {
       emit();
     },
     send,
+    cancelTurn,
     confirm,
     cancel,
     push,

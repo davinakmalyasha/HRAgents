@@ -785,6 +785,22 @@ pub(crate) fn with_service<T>(
     state.with_service_sync(action)
 }
 
+/// Run a service action on a blocking thread (provider/network-bound
+/// commands): the Tauri async runtime stays responsive while the action
+/// runs, instead of parking a webview command thread for the whole call.
+async fn with_service_blocking<T: Send + 'static>(
+    state: &AppState,
+    action: impl FnOnce(&mut AppService) -> Result<T, AppError> + Send + 'static,
+) -> CmdResult<T> {
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || handle.with_service_sync(action))
+        .await
+        .map_err(|error| CommandError {
+            code: "E_JOIN".into(),
+            message: format!("background task failed: {error}"),
+        })?
+}
+
 pub(crate) fn parse_id<T: FromStr>(raw: &str) -> CmdResult<T>
 where
     T::Err: std::fmt::Display,
@@ -2850,15 +2866,16 @@ fn provider_presets(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn list_provider_models(
+async fn list_provider_models(
     state: State<'_, AppState>,
     provider: String,
     api_key: String,
     base_url: Option<String>,
 ) -> CmdResult<Vec<String>> {
-    with_service(&state, |service| {
+    with_service_blocking(&state, move |service| {
         service.list_provider_models(&provider, &api_key, base_url)
     })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2869,10 +2886,10 @@ fn provider_last_check(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn test_provider_connection(
+async fn test_provider_connection(
     state: State<'_, AppState>,
 ) -> CmdResult<hragents_ipc::agent_helpers::ProviderCheckView> {
-    with_service(&state, |service| service.test_provider_connection())
+    with_service_blocking(&state, |service| service.test_provider_connection()).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2918,16 +2935,17 @@ fn extract_and_evaluate(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn extract_with_provider(
+async fn extract_with_provider(
     state: State<'_, AppState>,
     application_id: String,
     document_text: String,
     rubric: Rubric,
 ) -> CmdResult<EvaluationView> {
     let application_id: ApplicationId = parse_id(&application_id)?;
-    with_service(&state, |service| {
+    with_service_blocking(&state, move |service| {
         service.extract_with_provider(application_id, &document_text, rubric)
     })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2958,14 +2976,15 @@ fn list_interview_sessions(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn generate_interview_guide(
+async fn generate_interview_guide(
     state: State<'_, AppState>,
     session_id: String,
 ) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
     let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
-    with_service(&state, |service| {
+    with_service_blocking(&state, move |service| {
         service.generate_interview_guide(session_id)
     })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3002,14 +3021,15 @@ fn read_interview_transcript(state: State<'_, AppState>, session_id: String) -> 
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn extract_interview_evidence(
+async fn extract_interview_evidence(
     state: State<'_, AppState>,
     session_id: String,
 ) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
     let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
-    with_service(&state, |service| {
+    with_service_blocking(&state, move |service| {
         service.extract_interview_evidence(session_id)
     })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3035,14 +3055,15 @@ fn submit_interview(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn draft_interview_summary(
+async fn draft_interview_summary(
     state: State<'_, AppState>,
     session_id: String,
 ) -> CmdResult<hragents_ipc::interview_services::InterviewView> {
     let session_id: hragents_core::ids::InterviewSessionId = parse_id(&session_id)?;
-    with_service(&state, |service| {
+    with_service_blocking(&state, move |service| {
         service.draft_interview_summary(session_id)
     })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -4018,11 +4039,37 @@ fn daily_briefing(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn agent_act(
+async fn agent_act(
     state: State<'_, AppState>,
     question: String,
+    operation_id: Option<String>,
 ) -> CmdResult<hragents_ipc::agent_loop::AgentResult> {
-    with_service(&state, |service| service.agent_act(&question))
+    let cancel = Arc::new(AtomicBool::new(false));
+    let operation_id = operation_id.filter(|value| !value.trim().is_empty());
+    if let Some(id) = &operation_id {
+        let mut operations = state.operations.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "operation registry is poisoned".into(),
+        })?;
+        if operations.contains_key(id) {
+            return Err(CommandError {
+                code: "E_OPERATION".into(),
+                message: "that operation id is already running".into(),
+            });
+        }
+        operations.insert(id.clone(), Arc::clone(&cancel));
+    }
+    let question_flag = Arc::clone(&cancel);
+    let result = with_service_blocking(&state, move |service| {
+        service.agent_act_cancellable(&question, &question_flag)
+    })
+    .await;
+    if let Some(id) = &operation_id
+        && let Ok(mut operations) = state.operations.lock()
+    {
+        operations.remove(id);
+    }
+    result
 }
 
 /// Confirm-time execution of an agent proposal. Execution is bound to the

@@ -99,6 +99,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
           <AgentInput
             onSend={(value) => { void agent.send(value).then(scrollDown); }}
             busy={agent.busy}
+            onCancel={() => agent.cancelTurn()}
           />
           {agent.error ? (
             <div className="grid" style={{ gap: 8 }}>
@@ -202,7 +203,15 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
   );
 }
 
-export function AgentInput({ onSend, busy }: { onSend: (value: string) => void; busy: boolean }) {
+export function AgentInput({
+  onSend,
+  busy,
+  onCancel,
+}: {
+  onSend: (value: string) => void;
+  busy: boolean;
+  onCancel?: () => void;
+}) {
   const t = useT();
   return (
     <form
@@ -220,6 +229,11 @@ export function AgentInput({ onSend, busy }: { onSend: (value: string) => void; 
       <button className="btn primary" type="submit" disabled={busy}>
         {busy ? t("agent_working") : <>{t("ask_submit")} <CornerDownLeft size={13} /></>}
       </button>
+      {busy && onCancel ? (
+        <button className="btn ghost" type="button" onClick={onCancel}>
+          {t("cancel")}
+        </button>
+      ) : null}
     </form>
   );
 }

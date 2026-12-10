@@ -977,7 +977,19 @@ impl AppService {
     /// Writes never happen here — the operator confirms a proposal card and
     /// the existing gated command executes. Requires Settings → Provider.
     pub fn agent_act(&mut self, question: &str) -> AppResult<crate::agent_loop::AgentResult> {
-        self.agent_act_inner(question, None)
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        self.agent_act_inner(question, None, &cancelled)
+    }
+
+    /// Agent turn with cooperative cancellation: the flag is polled
+    /// between model calls (an in-flight provider call still runs to its
+    /// own timeout, but no further calls are spent after cancel).
+    pub fn agent_act_cancellable(
+        &mut self,
+        question: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> AppResult<crate::agent_loop::AgentResult> {
+        self.agent_act_inner(question, None, cancelled)
     }
 
     /// Test seam: drive the same agent loop with a scripted model handler
@@ -988,13 +1000,15 @@ impl AppService {
         question: &str,
         handler: AgentHandler,
     ) -> AppResult<crate::agent_loop::AgentResult> {
-        self.agent_act_inner(question, Some(handler))
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        self.agent_act_inner(question, Some(handler), &cancelled)
     }
 
     fn agent_act_inner(
         &mut self,
         question: &str,
         handler: Option<AgentHandler>,
+        cancelled: &std::sync::atomic::AtomicBool,
     ) -> AppResult<crate::agent_loop::AgentResult> {
         use crate::agent_loop::{
             self, AgentEnvelope, AgentResult, CALL_TIMEOUT_SECS, MAX_TOOL_TURNS,
@@ -1056,6 +1070,24 @@ impl AppService {
         // BEFORE that final call so it is actually delivered.
         let mut tools_used = 0usize;
         for _turn in 0..=MAX_TOOL_TURNS {
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                self.persist_agent_error(
+                    question,
+                    "cancelled by the operator",
+                    &citations,
+                    &provider_name,
+                    &model_name,
+                    usage_cell.lock().ok().and_then(|slot| *slot),
+                    started,
+                    now,
+                );
+                return Err(AppError::Domain(
+                    hragents_core::error::DomainError::validation(
+                        "E_AGENT_CANCELLED",
+                        "the agent turn was cancelled",
+                    ),
+                ));
+            }
             if tools_used >= MAX_TOOL_TURNS {
                 transcript.push_str(
                     "\nTool budget spent. Answer now with {\"final\": \"...\"} or a proposal; do not call another tool.",
@@ -1797,6 +1829,13 @@ impl AppService {
         api_key: &str,
         base_url: Option<String>,
     ) -> AppResult<Vec<String>> {
+        // Same lane as set_provider_config: probing a gateway (with a
+        // caller-supplied key and base URL) is a provider-configuration
+        // act, not a general mutating-seat read.
+        self.require_role(&[
+            hragents_core::Role::HrOperator,
+            hragents_core::Role::HrAdmin,
+        ])?;
         self.require_active_pub()?;
         let clean_provider = provider.trim();
         let valid = [
@@ -1880,6 +1919,10 @@ impl AppService {
     /// reachable. It never sends candidate text. The check is stored with a
     /// redacted error so a key can never land in the settings table.
     pub fn test_provider_connection(&mut self) -> AppResult<ProviderCheckView> {
+        self.require_role(&[
+            hragents_core::Role::HrOperator,
+            hragents_core::Role::HrAdmin,
+        ])?;
         self.require_active_pub()?;
         let config = self.stored_provider_config()?.ok_or_else(|| {
             AppError::Domain(hragents_core::error::DomainError::validation(

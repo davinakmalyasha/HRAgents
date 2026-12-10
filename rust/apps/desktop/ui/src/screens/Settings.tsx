@@ -1276,11 +1276,15 @@ function ProviderCard() {
     adoptedConfig.current = true;
   }, [config.data, presetList]);
 
+  const fetchSeq = useRef(0);
+
   function pickPreset(id: string) {
+    fetchSeq.current += 1;
     setPresetId(id);
     setModels([]);
     setFallbackModels([]);
     setFetched(false);
+    setConsent(false);
     setError(null);
     const next = presetList.find((item) => item.id === id);
     if (next) {
@@ -1294,6 +1298,9 @@ function ProviderCard() {
     const key = (keyOverride ?? apiKey).trim();
     if (!key && !savedKey) return;
     if (isCustom && !baseUrl.trim()) return;
+    // Sequence guard: a slow fetch for a previous preset/key/base must
+    // never overwrite the state of the current selection.
+    const seq = ++fetchSeq.current;
     setFetching(true);
     setError(null);
     try {
@@ -1302,20 +1309,22 @@ function ProviderCard() {
         api_key: key,
         base_url: isCustom ? baseUrl || null : null,
       });
+      if (seq !== fetchSeq.current) return;
       setModels(list);
       setFallbackModels([]);
       setFetched(true);
-      if (list.length > 0 && !list.includes(model)) setModel(list[0]);
+      if (list.length > 0 && !list.includes(model)) { setModel(list[0]); setConsent(false); }
     } catch (caught) {
+      if (seq !== fetchSeq.current) return;
       // Fall back to the curated list so setup never dead-ends offline.
       const fallbacks = preset.fallback_models ?? [];
       setModels([]);
       setFallbackModels(fallbacks);
       setFetched(true);
-      if (fallbacks.length > 0 && !fallbacks.includes(model)) setModel(fallbacks[0]);
+      if (fallbacks.length > 0 && !fallbacks.includes(model)) { setModel(fallbacks[0]); setConsent(false); }
       setError(message(caught));
     } finally {
-      setFetching(false);
+      if (seq === fetchSeq.current) setFetching(false);
     }
   }
 
@@ -1361,6 +1370,9 @@ function ProviderCard() {
       });
       setApiKey("");
       setProviderPassword("");
+      // The attestation covers exactly what was just saved; the next save
+      // (even to the same destination) needs it fresh again.
+      setConsent(false);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["provider-config"] }),
         queryClient.invalidateQueries({ queryKey: ["provider-last-check"] }),
@@ -1473,7 +1485,7 @@ function ProviderCard() {
               <Field label={t("settings_base_url")} hint={t("settings_base_url_hint")}>
                 <input
                   value={baseUrl}
-                  onChange={(event) => { setBaseUrl(event.target.value); setFetched(false); }}
+                  onChange={(event) => { setBaseUrl(event.target.value); setFetched(false); setConsent(false); }}
                   placeholder="https://api.example.com/v1"
                 />
               </Field>
@@ -1481,7 +1493,7 @@ function ProviderCard() {
             <Field label={t("settings_api_key")} hint={savedKey ? t("settings_api_key_saved") : t("settings_api_key_hint")}>
               <PasswordField
                 value={apiKey}
-                onChange={(value) => { setApiKey(value); setFetched(false); }}
+                onChange={(value) => { setApiKey(value); setFetched(false); setConsent(false); }}
                 placeholder={preset.key_hint}
               />
             </Field>
@@ -1503,7 +1515,7 @@ function ProviderCard() {
             </label>
             {modelOptions.length > 0 ? (
               <Field label={t("settings_model_live")} hint={fetching ? t("settings_fetching") : undefined}>
-                <select value={model} onChange={(event) => setModel(event.target.value)} disabled={fetching}>
+                <select value={model} onChange={(event) => { setModel(event.target.value); setConsent(false); }} disabled={fetching}>
                   {modelOptions.map((name) => (
                     <option key={name} value={name}>{name}</option>
                   ))}
@@ -1513,7 +1525,7 @@ function ProviderCard() {
               <Field label={t("settings_model")} hint={fetching ? t("settings_fetching") : fetched ? t("settings_fetch_hint") : undefined}>
                 <input
                   value={model}
-                  onChange={(event) => setModel(event.target.value)}
+                  onChange={(event) => { setModel(event.target.value); setConsent(false); }}
                   placeholder={fetching ? t("settings_fetching") : preset.default_model}
                   required
                   disabled={fetching}
