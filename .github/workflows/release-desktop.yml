@@ -41,7 +41,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
@@ -50,15 +50,15 @@ jobs:
           # scripts (npm ci / tauri build) to run with.
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable (pinned; bump deliberately)
         with:
           toolchain: 1.99.1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "26"
           cache: npm
@@ -76,49 +76,27 @@ jobs:
           const version = process.env.RELEASE_VERSION;
           const manifest = `${process.env.GITHUB_WORKSPACE}/rust/Cargo.toml`;
           let text = fs.readFileSync(manifest, "utf8");
-          text = text.replace(/(\[workspace\.package\][\s\S]*?version = ")[^"]+(")/, `$1${version}$2`);
+          const pattern = /(\[workspace\.package\][\s\S]*?version = ")[^"]+(")/;
+          if (!pattern.test(text)) { console.error("workspace version stamp not found; refusing to build an unstamped release"); process.exit(1); }
+          text = text.replace(pattern, `$1${version}$2`);
           fs.writeFileSync(manifest, text);
           fs.writeFileSync(`${process.env.GITHUB_WORKSPACE}/release-config.json`, JSON.stringify({ version }));
           NODE
           grep -n '^version' rust/Cargo.toml
           cat "$GITHUB_WORKSPACE/release-config.json"
 
-      - name: Build and publish signed NSIS release
+      # Build (never publish) first: verification runs on the local
+      # artifacts BEFORE anything reaches the update channel, so a bad
+      # build can never become the live release. The signing key is only
+      # present on the publish path (main) — branch smoke builds run
+      # unsigned and cannot leak it to build scripts.
+      - name: Build signed installer (publish path)
         if: >-
           (github.event_name == 'workflow_run' &&
            github.event.workflow_run.head_branch == 'main') ||
           (github.event_name == 'workflow_dispatch' &&
            inputs.publish &&
            github.ref == 'refs/heads/main')
-        # Pinned by full SHA: this action runs with the updater signing
-        # key in env, so a mutable tag must never be able to move it.
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: rust/apps/desktop
-          tagName: desktop-v${{ env.RELEASE_VERSION }}
-          releaseName: "HRAgents Desktop v${{ env.RELEASE_VERSION }}"
-          releaseBody: |
-            Signed Windows build of HRAgents Desktop v${{ env.RELEASE_VERSION }}.
-
-            This release is published only after the full desktop gate passed on
-            `${{ github.event.workflow_run.head_sha || github.sha }}`. Installed
-            apps verify the update signature before installing.
-
-            Your encrypted database stays on your machine. Updates never upload
-            company data.
-          releaseDraft: false
-          prerelease: false
-          includeUpdaterJson: true
-          args: --config "${{ github.workspace }}/release-config.json" --bundles nsis
-
-      - name: Build signed installer without publishing
-        if: >-
-          github.event_name == 'workflow_dispatch' &&
-          inputs.publish == false
         shell: bash
         working-directory: rust/apps/desktop
         env:
@@ -126,9 +104,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@2.13.0 build --config "$GITHUB_WORKSPACE/release-config.json" --bundles nsis
 
+      - name: Build unsigned installer (non-publish dispatch)
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          inputs.publish == false
+        shell: bash
+        working-directory: rust/apps/desktop
+        run: npx --yes @tauri-apps/cli@2.13.0 build --config "$GITHUB_WORKSPACE/release-config.json" --bundles nsis
+
       - name: Show signed artifacts
         shell: bash
         run: |
+          ls rust/target/release/bundle/nsis/*.exe >/dev/null
           find rust/target/release/bundle/nsis -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
 
       - name: Verify version stamp and updater signature
@@ -168,6 +155,56 @@ jobs:
           node "$GITHUB_WORKSPACE/.github/scripts/verify-minisign.mjs" updater.pubkey "$EXE" "$EXE.sig"
           echo "Updater signature verifies against embedded pubkey: $EXE"
 
+      - name: Create GitHub release with updater feed
+        if: >-
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.head_branch == 'main') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.publish &&
+           github.ref == 'refs/heads/main')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd rust/target/release/bundle/nsis
+          EXE="HRAgents_${RELEASE_VERSION}_x64-setup.exe"
+          # Generate latest.json (the updater feed) from the verified
+          # artifacts: signature from the .sig file, download URL from the
+          # canonical release-asset path for this tag.
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/desktop-v${RELEASE_VERSION}/${EXE}"
+          node - "$EXE" "$RELEASE_URL" <<'NODE'
+          const fs = require("fs");
+          const [exe, url] = process.argv.slice(2);
+          const version = process.env.RELEASE_VERSION;
+          const signature = fs.readFileSync(`${exe}.sig`, "utf8").trim();
+          if (!signature) { console.error("empty updater signature"); process.exit(1); }
+          const latest = {
+            version,
+            notes: `HRAgents Desktop v${version}`,
+            pub_date: new Date().toISOString(),
+            platforms: { "windows-x86_64": { signature, url } },
+          };
+          fs.writeFileSync("latest.json", JSON.stringify(latest, null, 2) + "\n");
+          console.log(`latest.json generated for ${version}`);
+          NODE
+          cat > release-notes.md <<EOF
+          Signed Windows build of HRAgents Desktop v${RELEASE_VERSION}.
+
+          This release was built and verified (version stamp, updater
+          signature against the embedded pubkey) before publishing.
+          Installed apps verify the update signature before installing.
+
+          Your encrypted database stays on your machine. Updates never upload
+          company data.
+          EOF
+          gh release create "desktop-v${RELEASE_VERSION}" \
+            --title "HRAgents Desktop v${RELEASE_VERSION}" \
+            --notes-file release-notes.md \
+            --target "${{ github.event.workflow_run.head_sha || github.sha }}" \
+            "$EXE" "$EXE.sig" latest.json
+          echo "Release created: desktop-v${RELEASE_VERSION}"
+
       - name: Publish SHA256SUMS for release artifacts
         if: >-
           (github.event_name == 'workflow_run' &&
@@ -185,7 +222,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify published latest.json version
+      - name: Verify published release end-to-end (re-download)
         if: >-
           (github.event_name == 'workflow_run' &&
            github.event.workflow_run.head_branch == 'main') ||
@@ -196,22 +233,61 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p verify-latest && cd verify-latest
-          gh release download "desktop-v${RELEASE_VERSION}" --pattern latest.json
+          EXE="HRAgents_${RELEASE_VERSION}_x64-setup.exe"
+          gh release download "desktop-v${RELEASE_VERSION}" --pattern latest.json --pattern "$EXE" --pattern "$EXE.sig" --pattern SHA256SUMS.txt
+          # latest.json must carry the release version AND the exact
+          # signature bytes of the published .sig asset.
+          node - "$EXE" <<'NODE'
+          const fs = require("fs");
+          const [exe] = process.argv.slice(2);
+          const latest = JSON.parse(fs.readFileSync("latest.json", "utf8"));
+          if (latest.version !== process.env.RELEASE_VERSION) {
+            console.error(`published latest.json version ${latest.version} != RELEASE_VERSION ${process.env.RELEASE_VERSION}`);
+            process.exit(1);
+          }
+          const platform = latest.platforms?.["windows-x86_64"];
+          const publishedSig = fs.readFileSync(`${exe}.sig`, "utf8").trim();
+          if (!platform || platform.signature !== publishedSig) {
+            console.error("published latest.json signature does not match the .sig asset");
+            process.exit(1);
+          }
+          console.log(`published latest.json OK: version ${latest.version}, signature matches asset`);
+          NODE
+          # Re-verify the downloaded installer against the embedded pubkey
+          # and cross-check every published checksum.
           node -e '
             const fs = require("fs");
-            const latest = JSON.parse(fs.readFileSync("latest.json", "utf8"));
-            if (latest.version !== process.env.RELEASE_VERSION) {
-              console.error(`published latest.json version ${latest.version} != RELEASE_VERSION ${process.env.RELEASE_VERSION}`);
-              process.exit(1);
-            }
-            console.log(`published latest.json version OK: ${latest.version}`);
+            const conf = JSON.parse(fs.readFileSync(`${process.env.GITHUB_WORKSPACE}/rust/apps/desktop/tauri.conf.json`, "utf8"));
+            const pubkey = conf.plugins?.updater?.pubkey;
+            if (!pubkey) { console.error("no updater pubkey in tauri.conf.json"); process.exit(1); }
+            fs.writeFileSync("updater.pubkey", pubkey + "\n");
           '
+          node "$GITHUB_WORKSPACE/.github/scripts/verify-minisign.mjs" updater.pubkey "$EXE" "$EXE.sig"
+          sha256sum -c SHA256SUMS.txt
+          echo "Published release re-verified end-to-end: desktop-v${RELEASE_VERSION}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Remove release on failure
+        if: >-
+          failure() &&
+          ((github.event_name == 'workflow_run' &&
+           github.event.workflow_run.head_branch == 'main') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.publish &&
+           github.ref == 'refs/heads/main'))
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A partially published release must never become the update
+          # channel: delete it (and its tag) so the next successful run
+          # republishes cleanly at a new version.
+          gh release delete "desktop-v${RELEASE_VERSION}" --yes --cleanup-tag || true
+
       - name: Upload signed installer
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hragents-signed-nsis-${{ env.RELEASE_VERSION }}
           path: |

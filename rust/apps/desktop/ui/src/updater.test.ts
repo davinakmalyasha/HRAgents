@@ -24,6 +24,26 @@ describe("updater preferences", () => {
     expect(updater.isSnoozed("0.1.10")).toBe(false);
   });
 
+  it("pins the missing-feed error shapes masked on non-manual checks", async () => {
+    const updater = await import("./updater");
+    // Shapes Tauri/updater surfaces when no release feed exists yet.
+    for (const message of [
+      "could not fetch update information: 404 Not Found",
+      "error sending request: HTTP status client error (404 Not Found)",
+      "update feed not found",
+    ]) {
+      expect(updater.isMissingUpdateFeedError(message), message).toBe(true);
+    }
+    // Real failures must never be masked as "up to date".
+    for (const message of [
+      "signature verification failed",
+      "network timeout after 60s",
+      "invalid update manifest version",
+    ]) {
+      expect(updater.isMissingUpdateFeedError(message), message).toBe(false);
+    }
+  });
+
   it("reports the browser preview as unsupported instead of pretending", async () => {
     const updater = await import("./updater");
     await updater.checkForUpdate();

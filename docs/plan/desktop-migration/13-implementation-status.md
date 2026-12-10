@@ -17,7 +17,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
 | Database schema | **v22** — v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
-| Tauri commands | 248 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (registered = UI-invoked = mock-covered) |
+| Tauri commands | 249 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
 | UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
 
@@ -106,7 +106,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Deadline notifications | **Yes** — deterministic reminders persisted and deduplicated, bell/unread count, read/dismiss; scheduler refreshes them | migration `15`, `notifications`, `App.tsx`, `scheduler.rs` |
 | Local logs + diagnostic bundle | **Yes** — rolling protected log, panic hook, JSON bundle with versions/counts/audit head and an operator-reviewable log tail | `core/logging.rs`, `export_diagnostics` |
 | Packaged WebView2 smoke | **Host CDP pass; clean Windows CI smoke pass** — the clean-built MSVC release did setup → recovery key → Hire → review gate → packet export → table verify → named review → Bahasa switch → lock/unlock via Playwright CDP on this host. The clean `packaged-smoke` job passes the encrypted HR journey and a packaged launch/log check on `windows-latest`; WebView2 CDP cannot attach in the hosted session, so the full CDP journey remains host/self-hosted evidence | `e2e/packaged.spec.ts`, `scripts/run-packaged-e2e.mjs`, `desktop.yml` |
-| Signed automatic updates | **Yes** — `tauri-plugin-updater` reads `latest.json` from the latest GitHub release, verifies the minisign signature, and installs only before sign-in or while locked. The release workflow runs only after the full desktop gate succeeds. The top bar carries a one-click update control (spinner while checking, percentage while downloading, badge when ready); Settings → Updates adds the version, last check, release notes, and the auto-install preference. Live drills: 0.1.8 → 0.1.9 → 0.1.11 → 0.1.13 all installed themselves with company data intact | `updater.ts`, `UpdateHost.tsx`, `App.tsx`, `release-desktop.yml`, `17-updates.md` |
+| Signed automatic updates | **Yes** — `tauri-plugin-updater` reads `latest.json` from the latest GitHub release, verifies the minisign signature, and installs only after locking an unlocked session (lock-or-abort centralized inside `installUpdate`, all entry points); auto-install fires only while locked/closed with a settled session probe and re-checks snooze at fire time. The release workflow verifies the built artifacts BEFORE creating the release, then re-verifies the published assets by re-download. The top bar carries a one-click update control (spinner while checking, percentage while downloading, badge when ready); Settings → Updates adds the version, last check, release notes, and the auto-install preference. Live drills: 0.1.8 → 0.1.9 → 0.1.11 → 0.1.13 all installed themselves with company data intact | `updater.ts`, `UpdateHost.tsx`, `App.tsx`, `release-desktop.yml`, `17-updates.md` |
 | Opt-in 90-day stay signed in | **Yes** — off by default. Turning it on requires the password and writes a DPAPI-sealed record holding the SQLCipher key for this Windows user only (`hragents.remember.json`). The app then opens without the password for 90 days. Sign-out, key rotation (rewritten), restore, recovery, or expiry removes it; locking keeps it. Disclosed in the confirmation dialog and §3 | `remember.rs`, `set_stay_signed_in`, `try_remembered_sign_in`, Settings |
 | HR role-play acceptance | **Host packaged pass** — a fresh install hired, onboarded, paid, backed up, and locked a 3-person company through the real WebView2 app. The pass found and fixed a Pay card-header overlap. Recorded in `18-hr-acceptance.md`; the reviewer/accountant fixtures are explicitly not production | `e2e/packaged.spec.ts`, `18-hr-acceptance.md` |
 | Audit truncation anchor | **Yes** — HMAC-keyed sidecar + Windows Credential Manager, verified at login/scheduler, reset on restore/rotation; repair and explicit re-anchor are audited | `store/audit_anchor.rs`, `audit_anchor_status` |
@@ -129,7 +129,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
 | Frontend bundle | **469.65 kB / 141.10 kB gzip** initial; shared UI chunk 193.41 kB / 61.54 kB gzip (includes bundled Inter/JetBrains Mono); preview mock lazy ~76 kB | `npm run build` |
-| Ask with citations | **Yes** — full-LLM agent (`agent_act`): the model drives **47 read tools** (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the **52-kind catalogue**; deterministic code reads, validates, and — on Confirm — **re-validates and executes server-side** (`agent_execute_proposal`, canonical payload rebuild, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the `useAgent` hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, `mark_message_sent`, provider/operator/credential changes, restore/key flows | `agent_loop.rs`, `agent_helpers.rs`, `Ask.tsx`, `AskBubble.tsx`, `useAgent.ts`, `ProposalCard.tsx`, `tests/e2e_agent_loop.rs` |
+| Ask with citations | **Yes** — full-LLM agent (`agent_act`): the model drives **49 read tools** (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the **54-kind catalogue**; deterministic code reads, validates, and — on Confirm — **re-validates and executes server-side, bound to the persisted proposal record** (claim `pending → executing` by id, stored payload executes exactly once, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools, prompts (case-insensitive whole-prompt scrub), or queue/compliance surfaces, and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the `useAgent` hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, `mark_message_sent`, provider/operator/credential changes, restore/key flows | `agent_loop.rs`, `agent_helpers.rs`, `Ask.tsx`, `AskBubble.tsx`, `useAgent.ts`, `ProposalCard.tsx`, `tests/e2e_agent_loop.rs` |
 | Big-company UI pass (2026-12-06) | **Yes** — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; `window.prompt` eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (`E_EXIT_VIA_OFFBOARDING`), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (`E_SELF_APPROVAL`), single-operator self-sign-off is flagged in the audit payload | `components/ui.tsx`, `EmployeePicker.tsx`, `DocumentsVault.tsx`, screens above, `crates/hragents-ipc/src/lib.rs` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
@@ -532,7 +532,8 @@ invoked by the UI are present in the handler.
 Three read-only audits (agent loop safety, HR-task coverage, test coverage)
 drove this pass. The agent surface went from 14 read tools + 7 proposals
 executed by renderer-side field mapping to **47 read tools + 52 proposal
-kinds executed server-side**, with the live loop actually under test:
+kinds executed server-side** (49 + 54 at HEAD after the round-2 pass,
+§6h), with the live loop actually under test:
 
 - **Server-side Confirm execution.** New `agent_execute_proposal` command:
   the backend re-validates and canonically rebuilds the payload, refuses
@@ -626,7 +627,7 @@ Settings (audit anchor card + Verify chain). Assistant replies now render
 as markdown (`react-markdown`, raw HTML dropped, link clicks contained in
 the webview) instead of showing literal `**bold**` markers.
 
-## 6e. Deep-audit pass (2026-12-10)
+## 6g. Deep-audit pass (2026-12-10)
 
 A four-track read-only audit (backend/RBAC, agent layer, UI/design,
 tests/ops) followed by fixes in 6 batches. Headlines:
@@ -647,7 +648,7 @@ tests/ops) followed by fixes in 6 batches. Headlines:
   orphaned features were wired (operator role change, Ask retention,
   consent provenance, erasure blockers, employee archives + verify,
   employee file export, interview transcript read-back, import-batch
-  history). `npm run check:commands` guards parity in CI (248/248/248).
+  history). `npm run check:commands` guards parity in CI (249/249/249 at HEAD).
 - **Agents:** proposals persist (schema v22) and rehydrate after
   restart with executed/cancelled state; read tools propagate store
   errors; history fetch is SQL-bounded and retention purges on read;
@@ -666,24 +667,114 @@ tests/ops) followed by fixes in 6 batches. Headlines:
   unanswered; loading/error states replace silent empty-state actions
   in Pay/Hire/Growth; Recovery restore is Browse-then-Restore; fonts
   are actually bundled; hardcoded dates replaced with business dates.
-- **Ops:** `tauri-action` pinned by SHA; checkout tokens not persisted
-  in release/docs workflows; release verifies `latest.json` version and
-  the updater signature against the embedded pubkey; `SHA256SUMS`
-  upload failure now fails the publish; scheduler backups are full
-  `.hrbackup` sets with recorded health shown in Settings; the
-  fictional inbox-poll job (no transport exists) was removed; restore
-  journal and rotation copies are fsynced; desktop shell clippy+tests
-  run in CI; search/retention-preview/audit-export no longer load
-  whole tables.
+- **Ops:** checkout tokens not persisted in release/docs workflows;
+  scheduler backups are full `.hrbackup` sets with recorded health shown
+  in Settings; the fictional inbox-poll job (no transport exists) was
+  removed; restore journal and rotation copies are fsynced; desktop
+  shell clippy+tests run in CI; search/retention-preview/audit-export
+  no longer load whole tables. (Release ordering was hardened further
+  in §6h: build → verify → create release → re-verify.)
 
-Residuals, honestly: provider-calling commands still run synchronously
-under the service mutex (mitigated by the 240s turn deadline, not
-eliminated); token usage is accounted/audited but there is no hard
-spend cap; the CLI restore wrappers still lack dedicated integration
-tests; the packaged WebView2 CDP journey remains host evidence (hosted
-runner cannot attach); Windows Authenticode, external accountant
-attestation, native-speaker Bahasa review, and a real-company pilot
-remain outstanding (process gates, not code).
+Residuals at that date (several closed by §6h below): provider-calling
+commands ran synchronously under the service mutex; token usage was
+accounted/audited without a hard spend cap; CLI restore wrappers lacked
+dedicated integration tests; the packaged WebView2 CDP journey remains
+host evidence (hosted runner cannot attach); Windows Authenticode,
+external accountant attestation, native-speaker Bahasa review, and a
+real-company pilot remain outstanding (process gates, not code).
+
+## 6h. Production-readiness round-2 pass (2026-12-10)
+
+A six-track adversarial re-audit of the round-1 fixes (the plan is in the
+operator's plan archive as `2026-12-10-production-readiness-round2.md`).
+Round-1 mechanisms mostly held; the bypasses and majors are closed:
+
+- **Critical/blockers:** encrypted pre-migration snapshots no longer
+  recurse (backup verification uses a no-migrate open, so the snapshot
+  stays at the old schema); `cancel_import_batch` can no longer traverse
+  out of the staging root (validated `IB-<hex>` ids + existence +
+  canonical containment, and batch creation is one transaction);
+  `search_employees` limits are clamped (a `usize::MAX` limit wrapped to
+  SQL-unlimited); batch consent joins the single-consent admin lane;
+  archive verify/anonymize consume single-use dialog-approved paths with
+  a 512 MiB read cap; restore caps manifest/members/total bytes and
+  refuses raw-key or unlisted members; approved paths die at lock/logout.
+- **Rotation/restore/anchor:** `rotation::resume` no longer finishes the
+  journal or writes the legacy keyfile — custody transfer (vault rewrap,
+  rebuild, or legacy keyfile) finishes it explicitly in every caller;
+  recovery keys must match a pending journal's generations; damaged
+  journals quarantine only after the recovery key proves itself by
+  opening the database; vault resume re-establishes the audit anchor;
+  restore snapshots are copy-based with a completion sentinel, scoped
+  journal discovery, validated sibling paths, completed-restore
+  detection, and rotation-pending refusal; anchor writes fsync and a
+  torn two-slot write resolves as a verified prefix chain.
+- **Payroll:** JKK unmatched class, keyed-TER missing category ("annual
+  PTKP subtracted from one month" fixed — the legacy unkeyed fallback now
+  scales PTKP /12), unusable minimum-wage tables, garbage PTKP statuses
+  and table keys all block instead of silently pricing; proration uses
+  each employee's shift workweek (dangling shift = hard error); service
+  months stop at exit; THR absence counts unpaid leave only over
+  eligible days; mid-period compensation changes force confirmation;
+  Final per-employee and Adjustment↔Monthly duplicate guards; legacy
+  `computed_by = None` runs cannot self-approve beside a second
+  operator; loans starting after the period are excluded; THR cap prices
+  months/12 in one rounding; demo seeding validates and never overlaps;
+  provenance records every consulted table. The Python parity fixtures
+  were regenerated for the corrected PPh 21 values only (documented
+  intentional divergence in `payroll_parity.rs`).
+- **Agents:** canonical proposal payloads re-validate for all 54 kinds
+  (property test; `to_stage`/`to_status` + `decide_leave` fixes);
+  execution is claim-bound to the persisted record by id, ownership-
+  scoped for execute and cancel; proposals cascade-delete on clear,
+  purge, and erasure; consent filters cover today-queue, compliance,
+  notifications, and doc-health egress; the whole provider prompt
+  (history, live question, directory) is scrubbed case-insensitively;
+  prompts fence untrusted segments and citations require matching docs;
+  per-turn/per-day token ceilings with error-path receipts and an
+  8192-token provider output cap; extractor spans are registered
+  run-wide, fabricated quotes fail the extraction, keyword negation is
+  bidirectional and generic verbs no longer inflate every dimension;
+  guide basis quotes require collapsed equality and persist the stored
+  quote. Provider commands are async (`spawn_blocking`) with
+  cooperative turn cancellation registered in the operations registry.
+- **UI:** Ask store generation-guards in-flight work across teardown
+  (reset on lock/logout/expiry/recovery), cancel reverts on server
+  refusal, pending proposals rehydrate however old, rubric is
+  null-until-known (Extract disabled, floor pill hidden), provider
+  consent resets after save and on destination changes with a
+  sequence-guarded model fetch, App shortcuts go inert under modals,
+  the Tab trap recovers container focus, EmployeePicker combobox
+  semantics are corrected, and a render error boundary wraps both
+  Suspense surfaces.
+- **Data lifecycle:** employee erasure joins the retention-policy gate
+  anonymization enforces (candidate erasure stays rights-driven);
+  candidate purge deletes owned-but-unlinked documents and import-batch
+  items; residual-PII lists are derived from the tables actually
+  retained; malformed effects fail instead of silently completing and
+  dead-letter after 10 attempts (visible in Settings), drained hourly
+  by the scheduler; retention blockers count in SQL.
+- **Ops/tests:** parity guard rewritten AST-based (dynamic names fail);
+  release builds first, verifies signature/stamp locally, only then
+  creates the release (generated `latest.json`), uploads checksums,
+  re-downloads and re-verifies everything, and deletes the release on
+  any failure; signing key present only on the main publish path;
+  release-job actions SHA-pinned; cargo-audit version-pinned; gitleaks
+  tarball checksum-verified; minisign verifier gains small-order
+  rejection plus an in-repo test suite (RFC 8032, ED, tamper, forgery)
+  run in CI; CLI gains binary-level restore tests, read-only
+  verify/diag, rollback-on-verify-failure, and the supported
+  `restore-snapshot` procedure for lone pre-migration databases.
+
+Residuals, honestly: the lock-free agent loop (Phase 5.2) is NOT done —
+provider commands now run on blocking threads so the UI stays responsive,
+but the service mutex is still held for the turn (lock queues behind it;
+cooperative cancel between calls mitigates); rolling conversation
+summaries are not implemented (history window is bounded and fenced);
+scheduler jobs still execute inline on the scheduler task; docs pip
+tooling is range-pinned, not hash-pinned; Windows Authenticode, external
+accountant attestation, native-speaker Bahasa review, and a real-company
+pilot remain outstanding (process gates, not code).
 
 ## 7. Next, in order
 

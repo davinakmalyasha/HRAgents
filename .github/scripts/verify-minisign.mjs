@@ -76,6 +76,14 @@ function ed25519Verify(pubkey, message, signature) {
   } catch {
     return false;
   }
+  // Small-order points ([8]P = identity) make the verification equation
+  // forgeable — an identity pubkey accepts a signature of
+  // (identity R, S=0) for ANY message. Reject both points outright.
+  const isSmallOrder = (point) => {
+    const eight = pointMul(point, 8n);
+    return eight[0] === 0n && eight[1] === 1n;
+  };
+  if (isSmallOrder(aPoint) || isSmallOrder(rPoint)) return false;
   const h = BigInt(
     "0x" + Buffer.from(createHash("sha512").update(Buffer.concat([rBytes, pubkey, message])).digest()).reverse().toString("hex"),
   ) % L;

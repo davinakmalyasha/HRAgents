@@ -238,7 +238,7 @@ export async function checkForUpdate(options: { manual?: boolean; download?: boo
       // Before the first updater-enabled release exists, GitHub answers 404.
       // A launch check should say "up to date", not alarm the operator; a
       // manual check still reports the real failure.
-      if (!manual && /\b404\b|not found|could not fetch/i.test(message)) {
+      if (!manual && isMissingUpdateFeedError(message)) {
         publish({ phase: "current", error: null, lastChecked: new Date().toISOString() });
       } else {
         publish({ phase: "error", error: message });
@@ -250,11 +250,50 @@ export async function checkForUpdate(options: { manual?: boolean; download?: boo
   return checking;
 }
 
+/**
+ * Before the first updater-enabled release exists the feed answers 404.
+ * Pin the shapes Tauri surfaces for that (its error text is not a stable
+ * API, so this predicate is covered by unit tests and reviewed here):
+ * non-manual checks treat these as "no feed yet", never as an alarm.
+ */
+export function isMissingUpdateFeedError(message: string): boolean {
+  return /\b404\b|not found|could not fetch/i.test(message);
+}
+
 export async function installUpdate(): Promise<void> {
   if (!pending) {
     await checkForUpdate({ manual: true, download: true });
   }
   if (!pending) return;
+  // Lock-or-abort, centralized: installing over an unlocked session can
+  // cut a write mid-flight (the installer replaces files under SQLite).
+  // Every entry point (toast, top bar, Settings, auto-install) funnels
+  // through here, so the gate cannot be bypassed by a caller that forgot.
+  if (isDesktop) {
+    try {
+      const { command } = await import("./api");
+      // A probe that fails for anything other than "not authenticated"
+      // (closed database) aborts the install via the outer catch —
+      // never guess an unlocked database is closed.
+      const session = await command<{ locked: boolean }>("current_session").catch((caught) => {
+        if (
+          caught &&
+          typeof caught === "object" &&
+          "code" in caught &&
+          String((caught as { code: unknown }).code) === "E_UNAUTHENTICATED"
+        ) {
+          return null;
+        }
+        throw caught;
+      });
+      if (session && !session.locked) {
+        await command("lock");
+      }
+    } catch (caught) {
+      publish({ phase: "error", error: errorMessage(caught) });
+      return;
+    }
+  }
   publish({ phase: "installing", error: null });
   try {
     // On Windows this exits the app and NSIS restarts it. On macOS/Linux the

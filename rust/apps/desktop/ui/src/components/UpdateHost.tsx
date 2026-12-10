@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Download, RefreshCw, ShieldCheck } from "lucide-react";
 import { command, isDesktop } from "../api";
-import { errorMessage, useToast } from "./ui";
 import { useT } from "../i18n";
 import type { AppInfo, SessionView } from "../types";
 import {
@@ -21,8 +20,6 @@ const AUTO_INSTALL_DELAY_MS = 8_000;
 
 export function UpdateHost() {
   const t = useT();
-  const toast = useToast();
-  const queryClient = useQueryClient();
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
   const session = useQuery({
     queryKey: ["session"],
@@ -34,10 +31,10 @@ export function UpdateHost() {
   const autoTried = useRef<string | null>(null);
 
   const setupRequired = info.data?.setup_required ?? true;
-  // A login screen has no session and may report E_UNAUTHENTICATED. That is
-  // the safest moment to install: the database is closed. Only wait while the
-  // first session probe is still in flight.
-  const sessionSettled = !session.isLoading;
+  // Auto-install may only fire when the session state is KNOWN to be
+  // locked/closed. A probe error leaves the state unknown (the database
+  // could be open), so it must never count as settled for auto-install.
+  const sessionSettled = !session.isLoading && !session.isError;
   const unlocked = Boolean(session.data && !session.data.locked);
   const hasUpdate =
     update.phase === "available" ||
@@ -69,28 +66,20 @@ export function UpdateHost() {
     if (update.phase !== "ready" || !update.autoInstall || unlocked || !sessionSettled) return;
     if (!update.version || isSnoozed(update.version)) return;
     if (autoTried.current === update.version) return;
+    const version = update.version;
     const timer = window.setTimeout(() => {
-      autoTried.current = update.version;
+      // Re-check snooze/dismissal at fire time: "Not now" during the delay
+      // window must win over the already-scheduled auto-install.
+      if (isSnoozed(version)) return;
+      autoTried.current = version;
       void installUpdate();
     }, AUTO_INSTALL_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [update.phase, update.version, update.autoInstall, unlocked, sessionSettled]);
+  }, [update.phase, update.version, update.autoInstall, unlocked, sessionSettled, dismissed]);
 
   async function installNow() {
     setDismissed(false);
-    if (unlocked) {
-      // The installer terminates the process. Locking first closes SQLite and
-      // clears the in-memory session so no HR work is cut off mid-write.
-      try {
-        await command("lock");
-        queryClient.setQueryData<SessionView | null>(["session"], null);
-      } catch (caught) {
-        // Never install over an unlocked session: if locking failed the
-        // database may be mid-write. Abort and tell the operator.
-        toast.error(errorMessage(caught));
-        return;
-      }
-    }
+    // installUpdate centralizes lock-or-abort (see updater.ts).
     await installUpdate();
   }
 

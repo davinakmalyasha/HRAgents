@@ -724,11 +724,7 @@ function UpdateButton({ compact = false }: { compact?: boolean }) {
     setBusy(true);
     try {
       if (ready) {
-        try {
-          await command("lock");
-        } catch {
-          // The installer exits the process anyway.
-        }
+        // installUpdate locks-or-aborts centrally before installing.
         await installUpdate();
       } else {
         await checkForUpdate({ manual: true, download: true });

@@ -1767,9 +1767,7 @@ function UpdateChecker({ version }: { version: string | null }) {
   async function install() {
     setInstalling(true);
     try {
-      // The installer exits the process. Closing the database first keeps the
-      // last write and the audit chain checkpointed.
-      await command("lock").catch(() => undefined);
+      // installUpdate locks-or-aborts centrally before installing.
       await installUpdate();
     } finally {
       setInstalling(false);
