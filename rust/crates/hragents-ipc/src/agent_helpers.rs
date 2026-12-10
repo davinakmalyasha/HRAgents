@@ -1380,6 +1380,7 @@ impl AppService {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn persist_ask_turn(
         &mut self,
         question: &str,

@@ -323,7 +323,9 @@ fn ask_is_pure_live_llm_with_context_and_memory() {
         .unwrap();
     assert!(headcount.matched);
     assert!(headcount.provider_used);
-    assert!(!headcount.citations.is_empty());
+    // Headcount is a live company fact, not a policy claim: no policy doc
+    // matched, so no citation is fabricated for it.
+    assert!(headcount.citations.is_empty());
     // Memory: the second turn's prompt carries the first exchange.
     let balance = service
         .ask_assistant_with_handler(
@@ -333,6 +335,10 @@ fn ask_is_pure_live_llm_with_context_and_memory() {
         .unwrap();
     assert!(balance.matched);
     assert!(balance.provider_used);
+    // The leave question matches leave policy documents (score > 0), so
+    // those — and only those — are cited.
+    assert!(!balance.citations.is_empty());
+    assert!(balance.citations.iter().all(|hit| hit.score > 0));
     let prompts = captured.lock().unwrap();
     assert_eq!(prompts.len(), 2);
     assert!(

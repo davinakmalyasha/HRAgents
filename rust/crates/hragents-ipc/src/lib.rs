@@ -13016,8 +13016,10 @@ mod tests {
             .extract_and_evaluate(application.id, document.id, rubric)
             .unwrap();
         assert!(view.evaluation.overall_bp > 0);
-        // Up to two evidence sentences per dimension (2 dimensions × ≤2).
-        assert_eq!(view.evaluation.evidence.len(), 3);
+        // One evidence sentence per dimension here: sentence 1 evidences
+        // skills, sentence 2 evidences impact. (Generic verbs no longer
+        // manufacture cross-dimension evidence for every dimension.)
+        assert_eq!(view.evaluation.evidence.len(), 2);
         let actions: Vec<String> = service
             .audit_recent(20)
             .unwrap()
