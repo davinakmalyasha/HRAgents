@@ -539,8 +539,30 @@ impl AppService {
         let document_count = document_paths.len();
         let subject_id = request.subject_id.clone();
         let request_id = request.id.to_string();
+        // Persisted Ask proposal payloads embed subject names/ids; sweep
+        // them in the same transaction as the purge itself.
+        let subject_name = match request.subject_type {
+            hragents_core::compliance::SubjectType::Candidate => subject_id
+                .parse::<hragents_core::ids::CandidateId>()
+                .ok()
+                .and_then(|id| self.store().candidate(id).ok())
+                .map(|candidate| candidate.full_name),
+            hragents_core::compliance::SubjectType::Employee => subject_id
+                .parse::<hragents_core::ids::EmployeeId>()
+                .ok()
+                .and_then(|id| self.store().employee(id).ok())
+                .map(|employee| employee.full_name),
+        };
+        let mut proposal_needles = vec![subject_id.clone()];
+        if let Some(name) = subject_name.filter(|name| name.trim().len() >= 3) {
+            proposal_needles.push(name);
+        }
+        let mut proposals_purged = 0u64;
         let plan = self.store_mut().transact(|tx| {
             let plan = tx.execute_erasure(&mut request, operator_id, hold.as_ref())?;
+            for needle in &proposal_needles {
+                proposals_purged += tx.delete_ask_proposals_containing(needle)?;
+            }
             if !document_paths.is_empty() {
                 tx.enqueue_effect(
                     EFFECT_DELETE_DOCUMENTS,
@@ -561,6 +583,7 @@ impl AppService {
                     "purged": plan.purge,
                     "retained": plan.retained,
                     "documents_queued": document_count,
+                    "ask_proposals_purged": proposals_purged,
                     "reauth": true,
                     "single_operator_self_execution": single_operator_self_execution,
                     "executor_equals_approver": executor_equals_approver,

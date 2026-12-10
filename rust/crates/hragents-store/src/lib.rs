@@ -890,6 +890,13 @@ impl StoreTx<'_> {
         set_ask_proposal_status_on(self.conn, id, status, resolution, now)
     }
 
+    /// Delete persisted proposals whose stored JSON mentions `needle`
+    /// (a candidate/employee id or full name) — the erasure sweep for
+    /// proposal payloads that embedded the subject's identity.
+    pub fn delete_ask_proposals_containing(&mut self, needle: &str) -> StoreResult<u64> {
+        delete_ask_proposals_containing_on(self.conn, needle)
+    }
+
     /// Claim a pending proposal for execution (`pending -> executing`).
     /// Returns false when the record is not pending (already executed,
     /// cancelled, or claimed) — the atomic guard against replay.
@@ -8445,6 +8452,13 @@ fn save_chat_message_on(
 }
 
 fn clear_conversations_on(conn: &Connection, operator_id: &str) -> StoreResult<u64> {
+    // Proposals belong to conversations: clear them first or payload rows
+    // (with HR names/ids) would survive the clear forever.
+    conn.execute(
+        "DELETE FROM ask_proposals WHERE conversation_id IN
+         (SELECT id FROM chat_conversations WHERE operator_id = ?1)",
+        params![operator_id],
+    )?;
     let changed = conn.execute(
         "DELETE FROM chat_conversations WHERE operator_id = ?1",
         params![operator_id],
@@ -8462,7 +8476,30 @@ fn purge_chat_before_on(conn: &Connection, cutoff_ms: i64) -> StoreResult<u64> {
          WHERE id NOT IN (SELECT DISTINCT conversation_id FROM chat_messages)",
         [],
     )?;
+    // Sweep proposals by age and by orphaned conversation so no proposal
+    // payload outlives the chat retention window.
+    conn.execute(
+        "DELETE FROM ask_proposals
+         WHERE created_at < ?1
+            OR conversation_id NOT IN (SELECT id FROM chat_conversations)",
+        params![cutoff_ms],
+    )?;
     Ok(removed as u64)
+}
+
+fn delete_ask_proposals_containing_on(conn: &Connection, needle: &str) -> StoreResult<u64> {
+    if needle.is_empty() {
+        return Ok(0);
+    }
+    let escaped = needle
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let changed = conn.execute(
+        "DELETE FROM ask_proposals WHERE proposal_json LIKE ?1 ESCAPE '\\'",
+        params![format!("%{escaped}%")],
+    )?;
+    Ok(changed as u64)
 }
 
 fn save_leave_type_on(conn: &Connection, leave_type: &LeaveType) -> StoreResult<()> {
@@ -8717,6 +8754,99 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM ask_proposals", [], |row| row.get(0))
             .unwrap();
         assert_eq!(proposals, 0);
+    }
+
+    #[test]
+    fn ask_proposals_cascade_on_clear_purge_and_erasure_sweep() {
+        let mut store = store();
+        let conversation_id = store
+            .create_conversation("Ask", "hr", "op-1", now())
+            .unwrap();
+        let message_id = store
+            .save_chat_message(
+                &conversation_id,
+                "assistant",
+                "proposal",
+                &serde_json::json!([]),
+                None,
+                None,
+                now(),
+            )
+            .unwrap();
+        let proposal_id = store
+            .transact(|tx| {
+                tx.save_ask_proposal(
+                    &conversation_id,
+                    &message_id,
+                    r#"{"kind":"advance_application","payload":{"candidate_name":"Ayu Lestari","candidate_id":"cand-123"}}"#,
+                    now(),
+                )
+            })
+            .unwrap();
+        assert!(store.ask_proposal(&proposal_id).unwrap().is_some());
+
+        // Erasure sweep by subject id removes only matching payloads.
+        let other_id = store
+            .transact(|tx| {
+                tx.save_ask_proposal(
+                    &conversation_id,
+                    &message_id,
+                    r#"{"kind":"create_job","payload":{"title":"Other"}}"#,
+                    now(),
+                )
+            })
+            .unwrap();
+        let purged = store
+            .transact(|tx| tx.delete_ask_proposals_containing("cand-123"))
+            .unwrap();
+        assert_eq!(purged, 1);
+        assert!(store.ask_proposal(&proposal_id).unwrap().is_none());
+        assert!(store.ask_proposal(&other_id).unwrap().is_some());
+
+        // Purge by cutoff removes the rest (proposal created_at < cutoff).
+        store
+            .purge_chat_before(now().plus_seconds(10).millis())
+            .unwrap();
+        assert!(store.ask_proposal(&other_id).unwrap().is_none());
+        assert_eq!(
+            store
+                .conn
+                .query_row("SELECT COUNT(*) FROM chat_conversations", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn clear_conversations_removes_their_proposals() {
+        let mut store = store();
+        let conversation_id = store
+            .create_conversation("Ask", "hr", "op-1", now())
+            .unwrap();
+        let message_id = store
+            .save_chat_message(
+                &conversation_id,
+                "assistant",
+                "proposal",
+                &serde_json::json!([]),
+                None,
+                None,
+                now(),
+            )
+            .unwrap();
+        let proposal_id = store
+            .transact(|tx| {
+                tx.save_ask_proposal(
+                    &conversation_id,
+                    &message_id,
+                    r#"{"kind":"create_job","payload":{"title":"X"}}"#,
+                    now(),
+                )
+            })
+            .unwrap();
+        assert_eq!(store.clear_conversations("op-1").unwrap(), 1);
+        assert!(store.ask_proposal(&proposal_id).unwrap().is_none());
     }
 
     #[test]

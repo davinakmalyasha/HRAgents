@@ -474,12 +474,50 @@ impl AppService {
     /// Document health: expiring soon plus overdue requests. Read-only; the
     /// verify and sweep operations stay gated.
     pub fn document_health(&self) -> AppResult<DocumentHealth> {
+        self.document_health_inner(None)
+    }
+
+    /// Agent/provider-bound variant: filenames of documents owned by
+    /// candidates whose consent does not permit processing never leave
+    /// the device. Fails closed (empty grant set) if the directory load
+    /// fails.
+    pub fn document_health_for_agent(&self) -> AppResult<DocumentHealth> {
+        let granted: std::collections::BTreeMap<String, bool> = match self.store().list_candidates()
+        {
+            Ok(candidates) => candidates
+                .into_iter()
+                .map(|c| (c.id.to_string(), c.consent.permits_processing()))
+                .collect(),
+            Err(error) => {
+                hragents_core::logging::warn(
+                    "agent",
+                    &format!("consent directory load failed (failing closed): {error:?}"),
+                );
+                std::collections::BTreeMap::new()
+            }
+        };
+        self.document_health_inner(Some(&granted))
+    }
+
+    fn document_health_inner(
+        &self,
+        granted_candidates: Option<&std::collections::BTreeMap<String, bool>>,
+    ) -> AppResult<DocumentHealth> {
         self.require_session_pub()?;
         let limit = BusinessDate::today().add_days(30);
         let mut expiring: Vec<String> = self
             .store()
             .expiring_documents(limit)?
             .into_iter()
+            .filter(|(document, _owner)| match granted_candidates {
+                Some(granted)
+                    if document.owner_type
+                        == hragents_core::people::DocumentOwnerType::Candidate =>
+                {
+                    granted.get(&document.owner_id).copied().unwrap_or(false)
+                }
+                _ => true,
+            })
             .map(|(document, _owner)| {
                 format!(
                     "{} expires on {}.",
@@ -610,6 +648,43 @@ impl AppService {
         Ok(DailyBriefing { sentences, items })
     }
 
+    /// Identifiers of candidates whose consent does not permit processing:
+    /// full name, name tokens, candidate id, and email. These must never
+    /// reach the provider in any prompt segment (history, live question,
+    /// directory, tool transcript).
+    fn consent_scrub_needles(&self) -> Vec<String> {
+        let mut needles: Vec<String> = Vec::new();
+        if let Ok(candidates) = self.store().list_candidates() {
+            for candidate in candidates
+                .into_iter()
+                .filter(|candidate| !candidate.consent.permits_processing())
+            {
+                needles.push(candidate.id.to_string());
+                needles.push(candidate.full_name.clone());
+                for token in candidate.full_name.split_whitespace() {
+                    if token.trim().len() >= 3 {
+                        needles.push(token.trim().to_owned());
+                    }
+                }
+                if let Some(email) = candidate.email {
+                    needles.push(email);
+                }
+            }
+        }
+        needles.sort_by_key(|needle| std::cmp::Reverse(needle.len()));
+        needles.dedup();
+        needles
+    }
+
+    /// Scrub non-consented candidate identifiers (case-insensitive) from
+    /// provider-bound text. Best-effort on directory load failure: the
+    /// caller in `build_ask_context` propagates store errors first, so a
+    /// failure here only ever sees an empty needle set after that gate.
+    pub(crate) fn scrub_consent_text(&self, text: &str) -> String {
+        let needles = self.consent_scrub_needles();
+        scrub_needles(text, &needles)
+    }
+
     /// Build the live HR context injected into every Ask prompt: company,
     /// headcount, who is on leave today, the policy library text, and recent
     /// turns for memory. Pure data assembly — the LLM receiving it is the only
@@ -702,25 +777,12 @@ impl AppService {
             });
         }
         let recent = self.ask_history()?;
-        // Names of candidates whose consent does not currently permit
-        // processing must not ride along in replayed history: scrub them
-        // before anything leaves the device.
-        let mut withdrawn_names: Vec<String> = self
-            .store()
-            .list_candidates()?
-            .into_iter()
-            .filter(|candidate| !candidate.consent.permits_processing())
-            .map(|candidate| candidate.full_name)
-            .filter(|name| name.trim().len() >= 3)
-            .collect();
-        withdrawn_names.sort_by_key(|name| std::cmp::Reverse(name.len()));
-        let scrub = |text: &str| -> String {
-            let mut out = text.to_owned();
-            for name in &withdrawn_names {
-                out = out.replace(name.as_str(), "[candidate]");
-            }
-            out
-        };
+        // Identifiers of candidates whose consent does not currently permit
+        // processing must not ride along in replayed history OR the live
+        // question: scrub every provider-bound segment before it leaves
+        // the device (case-insensitive; names, tokens, ids, emails).
+        let needles = self.consent_scrub_needles();
+        let scrub = |text: &str| -> String { scrub_needles(text, &needles) };
         let take = history_limit.max(1);
         let mut memory = String::new();
         for turn in recent.iter().rev().take(take).rev() {
@@ -736,13 +798,14 @@ impl AppService {
         } else {
             on_leave.join(", ")
         };
+        let scrubbed_question = scrub(question);
         let context = format!(
-            "Company: {company}. Business date: {today}. Active employees ({}): {}. On approved leave today: {}. New question: {question}\n\nPolicy library:\n{policy_text}\nRecent conversation:\n{memory}",
+            "Company: {company}. Business date: {today}. Active employees ({}): {}. On approved leave today: {}. New question: {scrubbed_question}\n\nPolicy library:\n{policy_text}\nRecent conversation:\n{memory}",
             active.len(),
             if names.is_empty() {
                 "none recorded".into()
             } else {
-                names.join(", ")
+                scrub(&names.join(", "))
             },
             on_leave_text,
         );
@@ -936,10 +999,11 @@ impl AppService {
                 })
             }
         };
-        let directory = agent_loop::agent_directory(self);
+        let directory = self.scrub_consent_text(&agent_loop::agent_directory(self));
         let redact_key = self.provider_api_key(&config).unwrap_or_default();
+        let scrubbed_question = self.scrub_consent_text(question);
         let mut transcript = format!(
-            "Company context:\n{context}\n\nDirectory (copy exact IDs):\n{directory}\n\nOperator question: {question}"
+            "Company context:\n{context}\n\nDirectory (copy exact IDs):\n{directory}\n\nOperator question: {scrubbed_question}"
         );
         // Budget: at most MAX_TOOL_TURNS tool calls, then one last model call
         // that must answer or propose. The budget instruction is appended
@@ -1718,6 +1782,44 @@ impl AppService {
         })?;
         Ok(check)
     }
+}
+
+/// Replace every needle in `text`, case-insensitively, longest first
+/// (callers sort). ASCII-case folding is deliberate: identifiers in this
+/// system (names, emails, uuids) are ASCII in practice, and byte-wise
+/// matching keeps offsets on char boundaries for ASCII needles.
+fn scrub_needles(text: &str, needles: &[String]) -> String {
+    let mut out = text.to_owned();
+    for needle in needles {
+        if needle.trim().len() < 3 {
+            continue;
+        }
+        out = replace_case_insensitive(&out, needle, "[candidate]");
+    }
+    out
+}
+
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_owned();
+    }
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut last = 0usize;
+    let mut i = 0usize;
+    while i + nb.len() <= hb.len() {
+        if hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
+            out.push_str(&haystack[last..i]);
+            out.push_str(replacement);
+            i += nb.len();
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&haystack[last..]);
+    out
 }
 
 fn redact_provider_error(message: &str, key: &str) -> String {

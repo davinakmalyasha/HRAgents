@@ -656,7 +656,7 @@ pub fn execute_read_tool(
             Ok(serde_json::to_value(&briefing).unwrap_or(serde_json::Value::Null))
         }
         "doc_health" => {
-            let health = service.document_health()?;
+            let health = service.document_health_for_agent()?;
             Ok(serde_json::to_value(&health).unwrap_or(serde_json::Value::Null))
         }
         "policy_search" => {
@@ -706,20 +706,49 @@ pub fn execute_read_tool(
         }
         "today_queue" => {
             let today = service.today()?;
+            // Consent gate: approvals/documents touching a candidate whose
+            // consent does not permit processing lose their identifying
+            // title/summary/filename (and subject id) before egress; the
+            // operational fact (something candidate-related is pending)
+            // remains, the person's data does not.
+            let granted = consent_granted_ids(service);
+            let candidate_granted = |subject_type: &str, subject_id: &str| -> bool {
+                subject_type != "candidate" || granted.get(subject_id).copied().unwrap_or(false)
+            };
             Ok(serde_json::json!({
                 "headcount": today.headcount,
-                "approvals": today.approvals.iter().map(|a| serde_json::json!({
-                    "id": a.id,
-                    "kind": format!("{:?}", a.kind).to_lowercase(),
-                    "title": a.title,
-                    "summary": a.summary,
-                    "subject_type": a.subject_type,
-                    "subject_id": a.subject_id,
-                    "priority": format!("{:?}", a.priority).to_lowercase(),
-                    "due_on": a.due_on.map(|d| d.to_string()),
-                })).collect::<Vec<_>>(),
+                "approvals": today.approvals.iter().map(|a| {
+                    if candidate_granted(&a.subject_type, &a.subject_id) {
+                        serde_json::json!({
+                            "id": a.id,
+                            "kind": format!("{:?}", a.kind).to_lowercase(),
+                            "title": a.title,
+                            "summary": a.summary,
+                            "subject_type": a.subject_type,
+                            "subject_id": a.subject_id,
+                            "priority": format!("{:?}", a.priority).to_lowercase(),
+                            "due_on": a.due_on.map(|d| d.to_string()),
+                        })
+                    } else {
+                        serde_json::json!({
+                            "id": a.id,
+                            "kind": format!("{:?}", a.kind).to_lowercase(),
+                            "title": "Candidate record needs attention",
+                            "summary": "",
+                            "subject_type": a.subject_type,
+                            "subject_id": serde_json::Value::Null,
+                            "priority": format!("{:?}", a.priority).to_lowercase(),
+                            "due_on": a.due_on.map(|d| d.to_string()),
+                        })
+                    }
+                }).collect::<Vec<_>>(),
                 "open_onboarding": today.open_onboarding,
-                "expiring_documents": today.expiring_documents.iter().map(|d| serde_json::json!({
+                "expiring_documents": today.expiring_documents.iter()
+                    .filter(|d| {
+                        !(d.owner_type == hragents_core::people::DocumentOwnerType::Candidate
+                            && !granted.get(&d.owner_id).copied().unwrap_or(false))
+                    })
+                    .map(|d| serde_json::json!({
                     "id": d.id.to_string(),
                     "filename": d.filename,
                     "expires_on": d.expires_on.map(|x| x.to_string()),
@@ -728,7 +757,11 @@ pub fn execute_read_tool(
                     "seq": e.seq,
                     "action": e.action,
                     "subject_type": e.subject_type,
-                    "subject_id": e.subject_id,
+                    "subject_id": if candidate_granted(&e.subject_type, &e.subject_id) {
+                        serde_json::Value::String(e.subject_id.clone())
+                    } else {
+                        serde_json::Value::Null
+                    },
                 })).collect::<Vec<_>>(),
             }))
         }
@@ -1187,9 +1220,17 @@ pub fn execute_read_tool(
             }
         }
         "compliance_summary" => {
+            // Candidate rows (erasure reasons, hold reasons, due names) for
+            // people whose consent does not permit processing stay on the
+            // device entirely; only granted candidates' rows egress.
+            let granted = consent_granted_ids(service);
             let erasures: Vec<serde_json::Value> = service
                 .list_erasure_requests()?
                 .into_iter()
+                .filter(|e| {
+                    e.subject_type != hragents_core::compliance::SubjectType::Candidate
+                        || granted.get(&e.subject_id).copied().unwrap_or(false)
+                })
                 .take(20)
                 .map(|e| {
                     serde_json::json!({
@@ -1217,6 +1258,10 @@ pub fn execute_read_tool(
             let holds: Vec<serde_json::Value> = service
                 .list_retention_holds()?
                 .into_iter()
+                .filter(|h| {
+                    h.subject_type != hragents_core::compliance::SubjectType::Candidate
+                        || granted.get(&h.subject_id).copied().unwrap_or(false)
+                })
                 .take(20)
                 .map(|h| {
                     serde_json::json!({
@@ -1228,16 +1273,19 @@ pub fn execute_read_tool(
                 })
                 .collect();
             let due = service.retention_sweep(hragents_core::time::BusinessDate::today())?;
-            let due_count = due.len();
             // Retention-due *names* of withdrawn candidates stay on the
-            // device; counts remain operational truth.
-            let granted = consent_granted_ids(service);
-            let due_items: Vec<serde_json::Value> = due
+            // device, and the count is computed AFTER filtering so it
+            // cannot leak how many non-consented candidates are due.
+            let filtered_due: Vec<_> = due
                 .into_iter()
                 .filter(|d| {
                     d.subject_type != "candidate"
                         || granted.get(&d.subject_id).copied().unwrap_or(false)
                 })
+                .collect();
+            let due_count = filtered_due.len();
+            let due_items: Vec<serde_json::Value> = filtered_due
+                .into_iter()
                 .take(20)
                 .map(|d| {
                     serde_json::json!({
@@ -1265,6 +1313,18 @@ pub fn execute_read_tool(
                 .ok_or_else(|| invalid("subject_type must be candidate or employee"))?;
             if subject_id.trim().is_empty() {
                 return Err(invalid("consent_status needs subject_id"));
+            }
+            // Probing a non-granted candidate returns only the bare fact
+            // of non-grant — no source, dates, or record detail egresses.
+            if subject_type == hragents_core::compliance::SubjectType::Candidate
+                && let Ok(candidate_id) = subject_id.parse::<hragents_core::ids::CandidateId>()
+                && let Ok(candidate) = service.store().candidate(candidate_id)
+                && !candidate.consent.permits_processing()
+            {
+                return Ok(serde_json::json!({
+                    "subject_type": "candidate",
+                    "consent": "not_granted",
+                }));
             }
             let record = service.consent_for(subject_type, &subject_id)?;
             Ok(serde_json::json!({
@@ -1516,9 +1576,20 @@ pub fn execute_read_tool(
             Ok(serde_json::Value::Array(out))
         }
         "notifications_summary" => {
-            let unread = service.unread_notifications()?;
-            let items: Vec<serde_json::Value> = service
+            // Titles of non-consented candidates' notifications (which can
+            // embed names) stay on the device; the unread count is
+            // recomputed after filtering for the same reason.
+            let granted = consent_granted_ids(service);
+            let visible: Vec<_> = service
                 .notifications(false)?
+                .into_iter()
+                .filter(|n| {
+                    n.subject_type != "candidate"
+                        || granted.get(&n.subject_id).copied().unwrap_or(false)
+                })
+                .collect();
+            let unread = visible.iter().filter(|n| n.read_at.is_none()).count();
+            let items: Vec<serde_json::Value> = visible
                 .into_iter()
                 .take(15)
                 .map(|n| {
@@ -2237,6 +2308,12 @@ pub fn validate_proposal(
                     if matches!(m.status, hragents_core::hiring_comms::MessageStatus::Draft) => {}
                 _ => missing.push(miss("message")),
             }
+            if let Some(message) = &message
+                && let Ok(candidate) = service.store().candidate(message.candidate_id)
+                && !candidate.consent.permits_processing()
+            {
+                missing.push(miss("consent"));
+            }
             let (candidate_name, kind, channel, subject, body) = match &message {
                 Some(m) => (
                     service
@@ -2463,6 +2540,11 @@ pub fn validate_proposal(
             if found.is_none() {
                 missing.push(miss("application"));
             }
+            if let Some((_, candidate)) = &found
+                && !candidate.consent.permits_processing()
+            {
+                missing.push(miss("consent"));
+            }
             let evaluation = match &found {
                 Some((application, _)) => service
                     .store()
@@ -2496,6 +2578,11 @@ pub fn validate_proposal(
             let found = lookup_application(service, &application_id);
             if found.is_none() {
                 missing.push(miss("application"));
+            }
+            if let Some((_, candidate)) = &found
+                && !candidate.consent.permits_processing()
+            {
+                missing.push(miss("consent"));
             }
             let raw_slots = payload
                 .get("slots")
@@ -2592,6 +2679,13 @@ pub fn validate_proposal(
                 } else {
                     missing.push(miss("slot"));
                 }
+            }
+            if let Some(item) = &proposal
+                && let Some((_, candidate)) =
+                    lookup_application(service, &item.application_id.to_string())
+                && !candidate.consent.permits_processing()
+            {
+                missing.push(miss("consent"));
             }
             Ok(view(
                 "Confirm interview slot",

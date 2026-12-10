@@ -1012,6 +1012,50 @@ fn withdrawn_consent_blocks_agent_candidate_paths() {
         )
         .is_err()
     );
+    // Queue/compliance/notification/doc surfaces must not leak the
+    // withdrawn candidate's name or id to the provider either.
+    for tool in [
+        "today_queue",
+        "compliance_summary",
+        "notifications_summary",
+        "doc_health",
+    ] {
+        let out = execute_read_tool(&mut service, tool, &serde_json::json!({}))
+            .unwrap()
+            .to_string();
+        assert!(!out.contains("Dimas"), "{tool} leaked name: {out}");
+        assert!(
+            !out.contains(&candidate.id.to_string()),
+            "{tool} leaked candidate id: {out}"
+        );
+    }
+    // Consent probing a withdrawn candidate returns only the bare fact.
+    let consent = execute_read_tool(
+        &mut service,
+        "consent_status",
+        &serde_json::json!({
+            "subject_type": "candidate",
+            "subject_id": candidate.id.to_string(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(consent["consent"], "not_granted", "{consent}");
+    assert!(consent.get("record").is_none(), "{consent}");
+    // Feedback/schedule proposals refuse at validation on consent too.
+    for kind in ["generate_feedback", "propose_schedule"] {
+        let view = validate_proposal(
+            &service,
+            kind,
+            "",
+            "",
+            &serde_json::json!({ "application_id": application.id.to_string() }),
+        )
+        .unwrap();
+        assert!(
+            view.missing.contains(&"consent".to_owned()),
+            "{kind}: {view:?}"
+        );
+    }
     // Proposals refuse at validation; execution refuses before any write.
     let advance = validate_proposal(
         &service,
@@ -1059,6 +1103,35 @@ fn withdrawn_consent_blocks_agent_candidate_paths() {
         .advance_application(application.id, "screening")
         .unwrap_err();
     assert_eq!(direct.code(), "E_CONSENT_REQUIRED");
+}
+
+/// The assembled agent prompt (context + directory + live question) must
+/// not contain a non-consented candidate's name (any case), id, or email.
+#[test]
+fn agent_prompt_scrubs_non_consented_candidate_identifiers() {
+    let mut service = service_with_provider();
+    let (_ayu, _lt, job) = seed_company(&mut service);
+    let (candidate, _application) = add_candidate(
+        &mut service,
+        job.id,
+        "Zafira Qonitah",
+        ConsentStatus::Pending,
+    );
+    let (handler, users, _s) = scripted(vec![final_reply("Understood.")]);
+    let question = format!(
+        "what about zafira qonitah ({}) — canary-candidate@example.com?",
+        candidate.id
+    );
+    service.agent_act_with_handler(&question, handler).unwrap();
+    let joined = users.lock().unwrap().join("\n").to_lowercase();
+    for needle in [
+        "zafira",
+        "qonitah",
+        &candidate.id.to_string().to_lowercase(),
+        "canary-candidate@example.com",
+    ] {
+        assert!(!joined.contains(needle), "prompt leaked {needle}: {joined}");
+    }
 }
 
 /// The payload on a confirmation card is the CANONICAL payload produced by
