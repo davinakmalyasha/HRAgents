@@ -42,6 +42,11 @@ pub trait JobBackend: Send {
     /// Report queued outbound messages waiting for manual send; returns count.
     /// Dispatch itself needs a configured transport, so the sweep never sends.
     fn run_outbox(&mut self) -> Result<usize, String>;
+    /// Drain queued post-commit effects (document blob deletions);
+    /// returns how many completed. Default: nothing to do.
+    fn run_effect_drain(&mut self) -> Result<usize, String> {
+        Ok(0)
+    }
 }
 
 impl JobBackend for AppService {
@@ -75,6 +80,11 @@ impl JobBackend for AppService {
 
     fn run_reminders(&mut self) -> Result<usize, String> {
         self.sync_notifications().map_err(|error| error.to_string())
+    }
+
+    fn run_effect_drain(&mut self) -> Result<usize, String> {
+        self.drain_pending_effects(hragents_core::time::UtcInstant::now())
+            .map_err(|error| error.to_string())
     }
 
     fn run_outbox(&mut self) -> Result<usize, String> {
@@ -243,6 +253,19 @@ async fn run_loop(
                     Err(error) => hragents_core::logging::error(
                         "scheduler",
                         &format!("offer_sweep failed: {error}"),
+                    ),
+                }
+                // Post-commit effects (erased-document blob deletion) drain
+                // hourly too, not only at sign-in/erasure time.
+                match backend.run_effect_drain() {
+                    Ok(done) if done > 0 => hragents_core::logging::info(
+                        "scheduler",
+                        &format!("effect_drain: {done} completed"),
+                    ),
+                    Ok(_) => {}
+                    Err(error) => hragents_core::logging::error(
+                        "scheduler",
+                        &format!("effect_drain failed: {error}"),
                     ),
                 }
             }

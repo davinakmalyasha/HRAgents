@@ -1310,6 +1310,19 @@ export interface AuditAnchorStatus {
   repairable: boolean;
 }
 
+export interface DeadLetterEffectView {
+  id: string;
+  kind: string;
+  attempts: number;
+  last_error: string | null;
+  created_at: string;
+}
+
+export interface EffectStatusView {
+  pending: number;
+  dead: DeadLetterEffectView[];
+}
+
 export interface AnnualTaxReconciliation {
   year: number;
   lines: AnnualTaxLine[];

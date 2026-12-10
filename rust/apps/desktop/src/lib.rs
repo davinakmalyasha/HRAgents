@@ -4738,6 +4738,7 @@ pub fn run() {
             reject_erasure,
             execute_erasure,
             list_erasure_requests,
+            effect_status,
             erasure_blockers,
             report_breach,
             contain_breach,

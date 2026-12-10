@@ -50,6 +50,7 @@ mod offer_letter;
 pub mod scheduler;
 
 pub use compliance_services::RetentionDueItem;
+pub use compliance_services::{DeadLetterEffectView, EffectStatusView};
 pub use employee_retention::{
     AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
     EmployeeRetentionPreview, EmployeeRetentionResult,
@@ -10751,6 +10752,39 @@ mod tests {
             .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
             .unwrap();
         assert_eq!(preview.lines[0].active_loan_id, None);
+    }
+
+    #[test]
+    fn malformed_effect_dead_letters_after_the_attempt_cap() {
+        let mut service = service();
+        service
+            .store_mut()
+            .transact(|tx| {
+                tx.enqueue_effect(
+                    hragents_store::EFFECT_DELETE_DOCUMENTS,
+                    &serde_json::json!({"no_paths_here": true}),
+                    UtcInstant::now(),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(service.effect_status().unwrap().pending, 1);
+        for _ in 0..compliance_services::MAX_EFFECT_ATTEMPTS {
+            assert_eq!(service.drain_pending_effects(UtcInstant::now()).unwrap(), 0);
+        }
+        let status = service.effect_status().unwrap();
+        assert_eq!(status.pending, 0);
+        assert_eq!(status.dead.len(), 1);
+        assert_eq!(status.dead[0].kind, hragents_store::EFFECT_DELETE_DOCUMENTS);
+        assert!(
+            status.dead[0]
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("malformed"))
+        );
+        // Dead-lettered effects stay out of the retry queue.
+        assert_eq!(service.drain_pending_effects(UtcInstant::now()).unwrap(), 0);
+        assert_eq!(service.effect_status().unwrap().dead.len(), 1);
     }
 
     #[test]

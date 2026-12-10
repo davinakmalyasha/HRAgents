@@ -241,6 +241,11 @@ pub fn execute_erasure(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn effect_status(state: State<'_, AppState>) -> CmdResult<hragents_ipc::EffectStatusView> {
+    with_service(&state, |service| service.effect_status())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_erasure_requests(state: State<'_, AppState>) -> CmdResult<Vec<ErasureRequest>> {
     with_service(&state, |service| service.list_erasure_requests())
 }

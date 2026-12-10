@@ -125,14 +125,19 @@ struct EmployeeArchivePayload {
     manifest_hash: String,
 }
 
+/// What anonymization deliberately does NOT erase, derived from the
+/// tables the anonymize path actually touches. Shown in the preview and
+/// result so the operator signs off on the real remainder.
 fn residual_pii() -> Vec<String> {
     vec![
         "Signed payroll snapshots retain the employee name and amounts.".into(),
-        "The append-only audit chain may retain names in historical payloads.".into(),
-        "Employee number, job, unit, and hire/end dates remain for statutory reconciliation."
-            .into(),
-        "Pre-migration snapshots and auto-backups in the backups folder retain full copies until they are pruned or rotated; purge backups containing erased subjects."
-            .into(),
+        "The append-only audit chain may retain names in historical payloads (including the anonymization receipts).".into(),
+        "Employee number, job, unit, and hire/end dates remain for statutory reconciliation.".into(),
+        "Compensation rows, contracts, leave balances/requests (including reasons), and the offboarding plan remain linked to the retained employee number.".into(),
+        "Notifications and growth/review records may still mention the employee or their id.".into(),
+        "A candidate record for the same person, if one exists, is separate and is governed by candidate erasure, not this anonymization.".into(),
+        "Import-batch items may retain the original document filename.".into(),
+        "Pre-migration snapshots, auto-backups, and pre-restore snapshot folders retain full copies until they are pruned or rotated; purge backups containing erased subjects.".into(),
     ]
 }
 
@@ -164,15 +169,11 @@ impl AppService {
         {
             blockers.push("an active retention hold blocks anonymization".into());
         }
-        let unresolved = self
-            .store()
-            .list_payroll_runs()?
-            .into_iter()
-            .filter(|run| {
-                matches!(run.status, RunStatus::Draft | RunStatus::Computed)
-                    && run.lines.iter().any(|line| line.employee_id == employee.id)
-            })
-            .count();
+        let unresolved = usize::try_from(
+            self.store()
+                .count_unresolved_payroll_runs_for_employee(employee.id)?,
+        )
+        .unwrap_or(usize::MAX);
         if unresolved > 0 {
             blockers.push(format!(
                 "{unresolved} draft/computed payroll run(s) still include this employee"
@@ -181,7 +182,10 @@ impl AppService {
         Ok(blockers)
     }
 
-    fn employee_retention_policy_blocker(&self, employee: &Employee) -> AppResult<Option<String>> {
+    pub(crate) fn employee_retention_policy_blocker(
+        &self,
+        employee: &Employee,
+    ) -> AppResult<Option<String>> {
         let today = BusinessDate::today();
         let policy = self
             .store()
@@ -439,6 +443,11 @@ impl AppService {
         let actor = self.actor()?;
         let paths = self.employee_document_paths(employee_id)?;
         let document_count = paths.len();
+        let subject_name = self
+            .store()
+            .employee(employee_id)
+            .map(|employee| employee.full_name)
+            .unwrap_or_default();
         let subject_id = employee_id.to_string();
         let archive_name = archive.as_ref().map(|item| item.archive_name.clone());
         let archive_hash = archive.as_ref().map(|item| item.archive_sha256.clone());
@@ -461,6 +470,12 @@ impl AppService {
                 )?;
             }
             tx.anonymize_employee(employee_id, now)?;
+            // Sweep persisted Ask proposal payloads naming this employee,
+            // in the same transaction as the anonymization itself.
+            tx.delete_ask_proposals_containing(&subject_id)?;
+            if subject_name.trim().len() >= 3 {
+                tx.delete_ask_proposals_containing(&subject_name)?;
+            }
             if !paths.is_empty() {
                 tx.enqueue_effect(
                     EFFECT_DELETE_DOCUMENTS,

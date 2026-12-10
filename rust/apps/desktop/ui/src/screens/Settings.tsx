@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   Database,
@@ -19,6 +20,7 @@ import type {
   AuditEntry,
   AuditVerification,
   CompanyProfileView,
+  EffectStatusView,
   EmployeeCsvOutcome,
   ImportOutcome,
   OperatorView,
@@ -113,6 +115,10 @@ export function Settings({ session }: { session: SessionView }) {
   const anchor = useQuery({
     queryKey: ["audit-anchor"],
     queryFn: () => command<AuditAnchorStatus>("audit_anchor_status"),
+  });
+  const effects = useQuery({
+    queryKey: ["effect-status"],
+    queryFn: () => command<EffectStatusView>("effect_status"),
   });
   const backupHealth = useQuery({
     queryKey: ["backup-health"],
@@ -482,6 +488,25 @@ export function Settings({ session }: { session: SessionView }) {
                   void queryClient.invalidateQueries({ queryKey: ["audit-recent", 200] });
                 }}
               />
+              {effects.data && effects.data.dead.length > 0 ? (
+                <div className="notice">
+                  <AlertTriangle size={15} />
+                  <div>
+                    <div>{t("settings_effects_dead", { count: effects.data.dead.length })}</div>
+                    {effects.data.dead.slice(0, 5).map((effect) => (
+                      <div className="small mono" key={effect.id} style={{ marginTop: 4 }}>
+                        {effect.kind} · {t("settings_effects_attempts", { count: effect.attempts })}
+                        {effect.last_error ? ` — ${effect.last_error}` : ""}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {effects.data && effects.data.pending > 0 ? (
+                <div className="small muted">
+                  {t("settings_effects_pending", { count: effects.data.pending })}
+                </div>
+              ) : null}
               <div className="row" style={{ gap: 8 }}>
                 <input
                   value={diagnosticPath}

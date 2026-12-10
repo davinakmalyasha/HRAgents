@@ -303,8 +303,13 @@ impl ErasureRequest {
         self.executed_at = Some(now);
         self.executed_by = Some(operator_id);
         self.retained = vec![
-            "audit_log (hash-chained evidence, never erased)".to_owned(),
-            "payroll_runs (statutory payroll retention)".to_owned(),
+            "audit_log (hash-chained evidence, never erased; historical payloads may mention the subject)".to_owned(),
+            "payroll_runs and signed payroll snapshots (statutory payroll retention)".to_owned(),
+            "erasure_requests (the request/approval/execution receipts, including subject id and reason)".to_owned(),
+            "retention_holds referencing the subject".to_owned(),
+            "chat history mentioning the subject, until the chat retention purge".to_owned(),
+            "notifications referencing the subject, until dismissed or purged".to_owned(),
+            "backups, pre-migration snapshots, and pre-restore folders (full copies until pruned or rotated)".to_owned(),
             "aggregate_counts (no personal data)".to_owned(),
         ];
         Ok(ErasurePlan {

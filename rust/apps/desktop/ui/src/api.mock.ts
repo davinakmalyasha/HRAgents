@@ -3271,6 +3271,9 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       }
       return done as T;
     }
+    case "effect_status":
+      requireSession();
+      return { pending: 0, dead: [] } as T;
     case "ask_proposal_cancel": {
       requireSession();
       const record = state.askProposals.find((item) => item.id === String(args.proposal_id));

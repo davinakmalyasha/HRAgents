@@ -13,6 +13,24 @@ use hragents_core::ids::OperatorId;
 use hragents_core::time::{BusinessDate, UtcInstant};
 use hragents_store::EFFECT_DELETE_DOCUMENTS;
 
+/// Drain attempts before an effect is dead-lettered for operator review.
+pub const MAX_EFFECT_ATTEMPTS: i64 = 10;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeadLetterEffectView {
+    pub id: String,
+    pub kind: String,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    pub created_at: UtcInstant,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct EffectStatusView {
+    pub pending: usize,
+    pub dead: Vec<DeadLetterEffectView>,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RetentionDueItem {
     pub record_type: String,
@@ -521,6 +539,18 @@ impl AppService {
                     blockers.join("; "),
                 )));
             }
+            // Lane parity with anonymization: the employee-contact
+            // retention policy (statutory retention) gates this lane too,
+            // so erasure cannot quietly bypass the schedule the preview
+            // enforces. (Candidate erasure is deliberately NOT policy-
+            // gated: a subject's erasure right overrides the proactive
+            // purge schedule, which exists to purge without a request.)
+            if let Some(policy_blocker) = self.employee_retention_policy_blocker(&employee)? {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_EMPLOYEE_RETENTION_BLOCKED",
+                    policy_blocker,
+                )));
+            }
         }
         let owner_type = match request.subject_type {
             hragents_core::compliance::SubjectType::Candidate => {
@@ -611,7 +641,10 @@ impl AppService {
 
     /// Complete queued post-commit effects. Returns how many effects finished.
     /// Blob paths are checked against the documents directory so a corrupted
-    /// outbox row cannot delete an arbitrary file.
+    /// outbox row cannot delete an arbitrary file. A malformed payload is a
+    /// failure (never a silent success: the blobs would otherwise leak
+    /// forever behind a completed marker), and effects that exhaust
+    /// [`MAX_EFFECT_ATTEMPTS`] are dead-lettered for operator visibility.
     pub fn drain_pending_effects(&mut self, now: UtcInstant) -> AppResult<usize> {
         let effects = self.store().pending_effects()?;
         let root = self
@@ -620,15 +653,17 @@ impl AppService {
             .unwrap_or_else(|_| self.documents_dir.clone());
         let mut completed = 0_usize;
         for effect in effects {
-            if effect.kind != EFFECT_DELETE_DOCUMENTS {
-                continue;
-            }
             let mut errors = Vec::new();
-            if let Some(paths) = effect
+            if effect.kind != EFFECT_DELETE_DOCUMENTS {
+                errors.push(format!("unknown effect kind {:?}", effect.kind));
+            } else if let Some(paths) = effect
                 .payload
                 .get("paths")
                 .and_then(|value| value.as_array())
             {
+                if paths.iter().any(|value| !value.is_string()) {
+                    errors.push("malformed payload: paths entries must be strings".into());
+                }
                 for path in paths.iter().filter_map(|value| value.as_str()) {
                     let candidate = std::path::Path::new(path);
                     let canonical = candidate
@@ -644,16 +679,53 @@ impl AppService {
                         Err(error) => errors.push(format!("{path}: {error}")),
                     }
                 }
+            } else {
+                errors.push("malformed payload: missing paths array".into());
             }
             if errors.is_empty() {
                 self.store_mut().complete_effect(&effect.id, now)?;
                 completed += 1;
+            } else if effect.attempts + 1 >= MAX_EFFECT_ATTEMPTS {
+                // Record the final error, then dead-letter: the row leaves
+                // the retry queue but stays visible in Settings.
+                self.store_mut()
+                    .fail_effect(&effect.id, &errors.join("; "))?;
+                self.store_mut().dead_letter_effect(&effect.id, now)?;
+                hragents_core::logging::error(
+                    "retention",
+                    &format!(
+                        "effect {} dead-lettered after {} attempts: {}",
+                        effect.id,
+                        effect.attempts + 1,
+                        errors.join("; ")
+                    ),
+                );
             } else {
                 self.store_mut()
                     .fail_effect(&effect.id, &errors.join("; "))?;
             }
         }
         Ok(completed)
+    }
+
+    /// Pending/dead-lettered effect counts for Settings. Payloads (which
+    /// contain document paths) never leave through this view.
+    pub fn effect_status(&self) -> AppResult<EffectStatusView> {
+        self.require_session_pub()?;
+        let pending = self.store().pending_effects()?.len();
+        let dead = self
+            .store()
+            .failed_effects()?
+            .into_iter()
+            .map(|effect| DeadLetterEffectView {
+                id: effect.id,
+                kind: effect.kind,
+                attempts: effect.attempts,
+                last_error: effect.last_error,
+                created_at: effect.created_at,
+            })
+            .collect();
+        Ok(EffectStatusView { pending, dead })
     }
 
     pub fn list_erasure_requests(&self) -> AppResult<Vec<ErasureRequest>> {

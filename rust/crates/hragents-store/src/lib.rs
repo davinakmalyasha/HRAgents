@@ -3149,6 +3149,21 @@ impl Store {
     }
 
     /// Distinct payroll runs containing a line for this employee.
+    /// Draft/computed runs still containing this employee (retention
+    /// blocker count), computed in SQL without hydrating every run/line.
+    pub fn count_unresolved_payroll_runs_for_employee(
+        &self,
+        employee_id: EmployeeId,
+    ) -> StoreResult<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(DISTINCT l.run_id) FROM payroll_lines l
+             JOIN payroll_runs r ON r.id = l.run_id
+             WHERE l.employee_id = ?1 AND r.status IN ('draft', 'computed')",
+            params![employee_id.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn count_payroll_runs_for_employee(&self, employee_id: EmployeeId) -> StoreResult<i64> {
         Ok(self.conn.query_row(
             "SELECT COUNT(DISTINCT run_id) FROM payroll_lines WHERE employee_id = ?1",
@@ -6552,6 +6567,54 @@ impl Store {
         Ok(())
     }
 
+    /// Move an exhausted effect to the dead-letter set: completed_at is
+    /// stamped (so it leaves the pending queue) while last_error is kept
+    /// for operator visibility in Settings.
+    pub fn dead_letter_effect(&mut self, id: &str, now: UtcInstant) -> StoreResult<()> {
+        let changed = self.conn.execute(
+            "UPDATE pending_effects
+             SET attempts = attempts + 1, completed_at = ?2
+             WHERE id = ?1 AND completed_at IS NULL",
+            params![id, now.millis()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound {
+                entity: "pending_effect",
+                id: id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Dead-lettered effects (completed with an error retained), newest
+    /// failure first, for the Settings visibility surface.
+    pub fn failed_effects(&self) -> StoreResult<Vec<PendingEffect>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, kind, payload_json, created_at, attempts, last_error, completed_at
+             FROM pending_effects
+             WHERE completed_at IS NOT NULL AND last_error IS NOT NULL
+             ORDER BY completed_at DESC, id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(PendingEffect {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                payload: serde_json::from_str(&row.get::<_, String>(2)?).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?,
+                created_at: instant(row.get(3)?)?,
+                attempts: row.get(4)?,
+                last_error: row.get(5)?,
+                completed_at: row.get::<_, Option<i64>>(6)?.map(instant).transpose()?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn fail_effect(&mut self, id: &str, error: &str) -> StoreResult<()> {
         let changed = self.conn.execute(
             "UPDATE pending_effects
@@ -7632,17 +7695,27 @@ fn execute_erasure_on(
                 .parse()
                 .map_err(|_| StoreError::Corrupt("invalid candidate id".into()))?;
             // Purge order respects FKs: documents/links, messages, feedback, then candidate.
-            let documents: Vec<String> = conn
-                .prepare("SELECT document_id FROM candidate_documents WHERE candidate_id = ?1")?
-                .query_map(params![request.subject_id], |row| row.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
+            // Documents are deleted by link AND by ownership: offer letters
+            // and other vault files owned by the candidate but never linked
+            // into candidate_documents must not survive as orphan rows
+            // (their blobs are queued for deletion by the command layer).
+            conn.execute(
+                "DELETE FROM documents WHERE id IN
+                 (SELECT document_id FROM candidate_documents WHERE candidate_id = ?1)
+                 OR (owner_type = 'candidate' AND owner_id = ?1)",
+                params![request.subject_id],
+            )?;
             conn.execute(
                 "DELETE FROM candidate_documents WHERE candidate_id = ?1",
                 params![request.subject_id],
             )?;
-            for document_id in &documents {
-                conn.execute("DELETE FROM documents WHERE id = ?1", params![document_id])?;
-            }
+            // Batch-intake provenance rows naming this candidate (filename,
+            // sha256, ids) go with the candidate.
+            conn.execute(
+                "DELETE FROM import_batch_items WHERE candidate_id = ?1
+                 OR application_id IN (SELECT id FROM applications WHERE candidate_id = ?1)",
+                params![request.subject_id],
+            )?;
             conn.execute(
                 "DELETE FROM candidate_communications WHERE candidate_id = ?1",
                 params![request.subject_id],

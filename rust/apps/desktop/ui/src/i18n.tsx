@@ -2226,6 +2226,15 @@ const STRINGS = {
   },
   settings_diagnostics_aria: { en: "Diagnostic bundle path", id: "Lokasi bundel diagnostik" },
   settings_diagnostics_export: { en: "Export diagnostics", id: "Ekspor diagnostik" },
+  settings_effects_dead: {
+    en: "{count} background cleanup job(s) could not finish and were set aside. Their files may still exist on disk — check the documents folder:",
+    id: "{count} pekerjaan pembersihan latar belakang tidak dapat selesai dan disisihkan. Berkasnya mungkin masih ada di disk — periksa folder dokumen:",
+  },
+  settings_effects_attempts: { en: "{count} attempts", id: "{count} percobaan" },
+  settings_effects_pending: {
+    en: "{count} background cleanup job(s) pending.",
+    id: "{count} pekerjaan pembersihan latar belakang tertunda.",
+  },
   settings_audit_export_aria: { en: "Audit export path", id: "Lokasi ekspor audit" },
   settings_audit_export: { en: "Export audit JSON", id: "Ekspor audit JSON" },
   settings_audit_filter_placeholder: {
