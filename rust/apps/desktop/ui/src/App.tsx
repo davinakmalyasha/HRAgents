@@ -48,7 +48,7 @@ const Today = lazy(() => import("./screens/Today").then((module) => ({ default: 
 const Recovery = lazy(() =>
   import("./screens/Recovery").then((module) => ({ default: module.Recovery })),
 );
-import { Avatar, ErrorBox, Field, Modal, errorMessage, PasswordField, useToast } from "./components/ui";
+import { Avatar, ErrorBoundary, ErrorBox, Field, Modal, anyModalOpen, errorMessage, PasswordField, useToast } from "./components/ui";
 import { resetAgentStore } from "./components/useAgent";
 import { VirtualList } from "./components/VirtualList";
 
@@ -208,6 +208,9 @@ export function App() {
     }
 
     function onKey(event: KeyboardEvent) {
+      // Global shortcuts are inert while a dialog is open: the modal owns
+      // the keyboard (Escape/Tab) until it closes.
+      if (anyModalOpen()) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         searchRef.current?.focus();
@@ -300,6 +303,7 @@ export function App() {
 
   if (info.data?.recovery_required || info.data?.restore_interrupted || showRecovery) {
     return (
+      <ErrorBoundary title={t("app_render_error")} retryLabel={t("retry")}>
       <Suspense fallback={<div className="empty" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>{t("app_opening")}</div>}>
         <Recovery
           interruptedSnapshot={info.data?.restore_interrupted ?? null}
@@ -314,6 +318,7 @@ export function App() {
           }}
         />
       </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -547,6 +552,7 @@ export function App() {
         </header>
 
         <div className="content" onClick={() => setSearchOpen(false)}>
+          <ErrorBoundary key={surface} title={t("app_render_error")} retryLabel={t("retry")}>
           <Suspense fallback={<div className="empty">{t("loading")}</div>}>
             {surface === "today" ? <Today session={session.data} onNavigate={navigate} /> : null}
             {surface === "hire" ? <Hire session={session.data} focusId={focus?.surface === "hire" ? focus.id : undefined} /> : null}
@@ -558,6 +564,7 @@ export function App() {
             {surface === "ask" ? <Ask onNavigate={navigate} /> : null}
             {surface === "settings" ? <Settings session={session.data} /> : null}
           </Suspense>
+          </ErrorBoundary>
         </div>
       </main>
 

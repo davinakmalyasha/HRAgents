@@ -1,4 +1,4 @@
-import { cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { Component, cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Circle, Eye, EyeOff, Info, RotateCcw, X } from "lucide-react";
 import { useT } from "../i18n";
@@ -7,6 +7,51 @@ import { useStatusLabel } from "../status";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Render-error boundary: a crashing screen shows a recoverable notice
+ *  (with retry) instead of a blank window. Parents key it by surface so
+ *  navigating away always resets it. */
+export class ErrorBoundary extends Component<
+  { children: ReactNode; title: string; retryLabel: string },
+  { error: Error | null }
+> {
+  state = { error: null as Error | null };
+
+  static getDerivedStateFromError(error: Error): { error: Error } {
+    return { error };
+  }
+
+  componentDidCatch(error: Error): void {
+    // eslint-disable-next-line no-console
+    console.error("render error:", error);
+  }
+
+  render(): ReactNode {
+    if (this.state.error) {
+      return (
+        <div className="empty" role="alert" style={{ padding: 24 }}>
+          <div className="notice" style={{ maxWidth: 520, margin: "0 auto" }}>
+            <AlertTriangle size={15} />
+            <div className="grid" style={{ gap: 8 }}>
+              <div>{this.props.title}</div>
+              <div className="small faint">{this.state.error.message}</div>
+              <div>
+                <button
+                  className="btn sm"
+                  type="button"
+                  onClick={() => this.setState({ error: null })}
+                >
+                  <RotateCcw size={13} /> {this.props.retryLabel}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export function errorMessage(error: unknown): string {
   if (typeof error === "object" && error && "message" in error) {
@@ -159,6 +204,12 @@ function cloneWithId(
 // dialog responds to Escape/Tab so nested dialogs close one at a time.
 const modalStack: object[] = [];
 
+/** True while any Modal is mounted; global shortcut handlers (App.tsx)
+ *  stay inert underneath an open dialog. */
+export function anyModalOpen(): boolean {
+  return modalStack.length > 0;
+}
+
 export function Modal({
   title,
   subtitle,
@@ -212,7 +263,13 @@ export function Modal({
       if (items.length === 0) return;
       const first = items[0];
       const last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      // Focus on the dialog container/body itself (e.g. right after open,
+      // before any control takes focus): pull Tab back into the trap
+      // instead of letting it escape to the page behind.
+      if (!items.includes(document.activeElement as HTMLElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {

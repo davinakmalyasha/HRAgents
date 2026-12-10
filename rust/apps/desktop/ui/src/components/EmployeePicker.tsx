@@ -31,14 +31,26 @@ export function EmployeePicker({
   const [activeIndex, setActiveIndex] = useState(0);
   const timer = useRef<number | null>(null);
   const seq = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const clearRef = useRef<HTMLButtonElement>(null);
   const listId = useRef(`emp-picker-${Math.random().toString(36).slice(2, 8)}`).current;
 
   useEffect(() => {
     if (value) {
       setText("");
       setOpen(false);
+      clearRef.current?.focus();
     }
   }, [value]);
+
+  // A pending debounce must not fire (or set state) after unmount.
+  useEffect(
+    () => () => {
+      if (timer.current) window.clearTimeout(timer.current);
+      seq.current += 1;
+    },
+    [],
+  );
 
   function onType(next: string) {
     setText(next);
@@ -78,6 +90,7 @@ export function EmployeePicker({
           {value.full_name} <span className="faint">· {value.employee_no}</span>
         </span>
         <button
+          ref={clearRef}
           className="btn ghost sm"
           type="button"
           aria-label={t("people_picker_clear")}
@@ -85,6 +98,7 @@ export function EmployeePicker({
             onChange(null);
             setText("");
             setResults([]);
+            window.setTimeout(() => inputRef.current?.focus(), 0);
           }}
         >
           <X size={13} />
@@ -96,6 +110,7 @@ export function EmployeePicker({
   return (
     <span style={{ position: "relative", display: "inline-block", minWidth: 220, flex: 1 }}>
       <input
+        ref={inputRef}
         type="search"
         value={text}
         autoFocus={autoFocus}
@@ -106,7 +121,7 @@ export function EmployeePicker({
         onBlur={() => window.setTimeout(() => setOpen(false), 150)}
         role="combobox"
         aria-haspopup="listbox"
-        aria-expanded={open}
+        aria-expanded={open && text.trim().length >= 2}
         aria-controls={listId}
         aria-activedescendant={open && results[activeIndex] ? `${listId}-opt-${results[activeIndex].id}` : undefined}
         onKeyDown={(event) => {
@@ -116,11 +131,14 @@ export function EmployeePicker({
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
             setActiveIndex((current) => Math.max(current - 1, 0));
-          } else if (event.key === "Enter" && results.length > 0) {
+          } else if (event.key === "Enter" && open && results.length > 0) {
             event.preventDefault();
             onChange(results[activeIndex] ?? results[0]);
           }
-          if (event.key === "Escape") setOpen(false);
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            setOpen(false);
+          }
         }}
         style={{ width: "100%" }}
       />
@@ -153,6 +171,7 @@ export function EmployeePicker({
                 key={employee.id}
                 id={`${listId}-opt-${employee.id}`}
                 type="button"
+                tabIndex={-1}
                 role="option"
                 aria-selected={index === activeIndex}
                 className="list-row"

@@ -17,6 +17,10 @@ const STRINGS = {
     id: "Kokpit HR lokal. Tanpa cloud, tanpa telemetri.",
   },
   app_opening: { en: "Opening HRAgents…", id: "Membuka HRAgents…" },
+  app_render_error: {
+    en: "This screen hit an unexpected error. Your data is untouched — try again, or navigate elsewhere.",
+    id: "Layar ini mengalami kesalahan tak terduga. Data Anda tidak terpengaruh — coba lagi, atau berpindah ke layar lain.",
+  },
   nav_today: { en: "Today", id: "Hari ini" },
   nav_hire: { en: "Hire", id: "Rekrut" },
   nav_people: { en: "People", id: "Karyawan" },

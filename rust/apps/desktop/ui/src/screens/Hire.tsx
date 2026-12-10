@@ -77,11 +77,11 @@ function useJobRubric(jobId: string | null) {
     enabled: Boolean(jobId),
   });
   // `data === null` means the backend found no saved rubric (the
-  // standard rubric applies). `undefined` means loading or error —
-  // and the old code silently substituted DEFAULT_RUBRIC in both
-  // cases, displaying a merit floor that might not be this job's.
+  // standard rubric applies). `undefined` means loading or error:
+  // rubric is null then, so no surface can display or submit a floor
+  // that might not be this job's.
   return {
-    rubric: (query.data ?? DEFAULT_RUBRIC) as Rubric,
+    rubric: (query.data === undefined ? null : (query.data ?? DEFAULT_RUBRIC)) as Rubric | null,
     hasSavedRubric: Boolean(query.data),
     isCustom: Boolean(query.data),
     isLoading: query.isLoading,
@@ -413,7 +413,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                       {t("retry")}
                     </button>
                   </span>
-                ) : activeRubricQuery.hasSavedRubric ? (
+                ) : activeRubricQuery.hasSavedRubric && activeRubric ? (
                   <span className="small faint">{t("hire_rubric_summary", { name: activeRubric.name, floor: (activeRubric.merit_floor_bp / 100).toFixed(0) })}</span>
                 ) : (
                   <span className="small faint">{t("hire_rubric_none")}</span>
@@ -489,7 +489,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                         ));
                       })()}
                     </select>
-                    <button className="btn sm" style={{ marginTop: 8 }} onClick={() => setExtractOpen(true)} disabled={busy}>
+                    <button className="btn sm" style={{ marginTop: 8 }} onClick={() => setExtractOpen(true)} disabled={busy || !activeRubric}>
                       <Sparkles size={13} /> {evaluation.data ? t("hire_reextract") : t("hire_extract")}
                     </button>
                   </div>
@@ -501,7 +501,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                   <>
                     <EvaluationPanel
                       evaluation={evaluation.data}
-                      meritFloorBp={activeRubric.merit_floor_bp}
+                      meritFloorBp={activeRubric?.merit_floor_bp ?? null}
                     />
                     <InterviewKit evaluation={evaluation.data} />
                   </>
@@ -667,7 +667,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
         />
       ) : null}
 
-      {extractOpen && activeApplication ? (
+      {extractOpen && activeApplication && activeRubric ? (
         <ExtractDialog
           applicationId={activeApplication.id}
           candidateId={candidate?.id ?? activeApplication.candidate_id}
@@ -701,11 +701,11 @@ function EvaluationPanel({
   meritFloorBp,
 }: {
   evaluation: Evaluation;
-  meritFloorBp: number;
+  meritFloorBp: number | null;
 }) {
   const t = useT();
   const score = evaluation.overall_bp / 100;
-  const floor = meritFloorBp / 100;
+  const floor = meritFloorBp === null ? null : meritFloorBp / 100;
   const sigma = evaluation.sigma_bp / 100;
   return (
     <div className="grid" style={{ gap: 14 }}>
@@ -715,10 +715,12 @@ function EvaluationPanel({
           <span className="pct">%</span>
         </div>
         <div style={{ paddingBottom: 6 }}>
-          <StatusPill
-            tone={score >= floor ? "ok" : "warn"}
-            label={score >= floor ? t("hire_eval_above", { floor: floor.toFixed(0) }) : t("hire_eval_review", { floor: floor.toFixed(0) })}
-          />
+          {floor !== null ? (
+            <StatusPill
+              tone={score >= floor ? "ok" : "warn"}
+              label={score >= floor ? t("hire_eval_above", { floor: floor.toFixed(0) }) : t("hire_eval_review", { floor: floor.toFixed(0) })}
+            />
+          ) : null}
           <div className="small muted" style={{ marginTop: 4 }}>
             {t("hire_sigma", { sigma: sigma.toFixed(1), count: evaluation.runs })}
           </div>
@@ -1428,18 +1430,25 @@ export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promis
   const [sigma, setSigma] = useState("5");
   const [preset, setPreset] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
     setError(null);
+    setLoading(true);
+    setLoaded(false);
     try {
       const existing = await command<Rubric | null>("job_rubric", { job_id: job.id });
       const base = existing ?? DEFAULT_RUBRIC;
       setDimensions(base.dimensions.map((d) => ({ ...d })));
       setMerit(String(base.merit_floor_bp / 100));
       setSigma(String(base.sigma_limit_bp / 100));
+      setLoaded(true);
     } catch (caught) {
       setError(errorMessage(caught));
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -1472,8 +1481,9 @@ export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promis
       <button className="btn sm" onClick={() => { setOpen(true); void load(); }}>{t("hire_edit_rubric")}</button>
       {open ? (
         <Modal title={t("hire_rubric_title", { name: job.title })} subtitle={t("hire_rubric_subtitle")} onClose={() => setOpen(false)}
-          footer={<><button className="btn" onClick={() => setOpen(false)}>{t("cancel")}</button><button className="btn primary" onClick={save} disabled={busy || total !== 10_000 || dimensions.length === 0}>{busy ? t("common_saving") : t("hire_save_percent", { percent: (total / 100).toFixed(0) })}</button></>}>
-          <div className="grid" style={{ gap: 10 }}>
+          footer={<><button className="btn" onClick={() => setOpen(false)}>{t("cancel")}</button><button className="btn primary" onClick={save} disabled={busy || loading || !loaded || total !== 10_000 || dimensions.length === 0}>{busy ? t("common_saving") : t("hire_save_percent", { percent: (total / 100).toFixed(0) })}</button></>}>
+          {loading ? <div className="small faint">{t("common_loading")}</div> : null}
+          <div className="grid" style={{ gap: 10, opacity: loading || !loaded ? 0.5 : 1, pointerEvents: loading || !loaded ? "none" : "auto" }}>
             <Field label={t("hire_preset")} hint={t("hire_preset_hint")}>
               <select value={preset} onChange={(e) => {
                 setPreset(e.target.value);
