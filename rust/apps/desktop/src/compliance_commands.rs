@@ -105,8 +105,12 @@ pub fn anonymize_employee(
 #[tauri::command(rename_all = "snake_case")]
 pub fn archive_and_anonymize_employee(
     state: State<'_, AppState>,
-    input: ArchiveEmployeeInput,
+    mut input: ArchiveEmployeeInput,
 ) -> CmdResult<EmployeeRetentionResult> {
+    // The archive destination is a native save-dialog choice, consumed
+    // single-use like every other export path — never a renderer string.
+    let approved = state.take_approved_path(&input.path)?;
+    input.path = approved.to_string_lossy().into_owned();
     with_service(&state, |service| {
         service.archive_and_anonymize_employee(input)
     })
@@ -118,8 +122,9 @@ pub fn verify_employee_archive(
     path: String,
     passphrase: String,
 ) -> CmdResult<EmployeeArchiveVerification> {
+    let approved = state.take_approved_path(&path)?;
     with_service(&state, |service| {
-        service.verify_employee_archive(std::path::Path::new(&path), &passphrase)
+        service.verify_employee_archive(&approved, &passphrase)
     })
 }
 

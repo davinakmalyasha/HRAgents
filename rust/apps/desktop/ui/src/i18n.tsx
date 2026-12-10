@@ -2694,9 +2694,10 @@ const STRINGS = {
   retention_archive_verified: { en: "Verified: {name} — {documents} documents, {payroll} payroll runs in the sealed archive.", id: "Terverifikasi: {name} — {documents} dokumen, {payroll} run penggajian dalam arsip tersegel." },
   compliance_execute_blocked: { en: "Active retention holds block this erasure. Release them first:", id: "Penangguhan retensi aktif memblokir penghapusan ini. Lepaskan terlebih dahulu:" },
   retention_archive_path_hint: {
-    en: "The encrypted .hrarchive file must not already exist.",
-    id: "Berkas .hrarchive terenkripsi belum boleh ada.",
+    en: "Chosen with the file dialog; the encrypted .hrarchive file must not already exist.",
+    id: "Dipilih dengan dialog berkas; berkas .hrarchive terenkripsi belum boleh ada.",
   },
+  retention_archive_choose: { en: "Choose destination…", id: "Pilih tujuan…" },
   retention_passphrase: { en: "Archive passphrase", id: "Frasa sandi arsip" },
   retention_passphrase_hint: {
     en: "At least 12 characters. Store it with the archive; HRAgents cannot recover it.",

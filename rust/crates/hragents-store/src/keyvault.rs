@@ -23,6 +23,13 @@ const KEY_LEN: usize = 32;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const MAX_OPERATORS: usize = 3;
+/// Bounds on KDF parameters accepted from a key file. The parameters are
+/// file-supplied (a restored backup can contain a crafted vault), and
+/// Argon2 work/memory scale with them — an unbounded file would force
+/// huge memory/CPU at every login attempt.
+const MAX_M_COST_KIB: u32 = 256 * 1024;
+const MAX_T_COST: u32 = 10;
+const MAX_P_COST: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KdfParams {
@@ -138,6 +145,14 @@ impl KeyVault {
         }
         if file.operators.is_empty() {
             return Err(StoreError::Key("key file has no operators".into()));
+        }
+        if file.kdf.m_cost > MAX_M_COST_KIB
+            || file.kdf.t_cost > MAX_T_COST
+            || file.kdf.p_cost > MAX_P_COST
+        {
+            return Err(StoreError::Key(
+                "key file KDF parameters exceed supported bounds".into(),
+            ));
         }
         Ok(Some(Self {
             data_dir: data_dir.to_path_buf(),
@@ -269,7 +284,15 @@ impl KeyVault {
             Ok(unlocked) => {
                 self.file.operators[index].failed_attempts = 0;
                 self.file.operators[index].locked_until_ms = None;
-                self.write()?;
+                // Counter reset is bookkeeping, not authentication: a
+                // failed write (disk full, AV lock) must not fail a login
+                // whose password just verified.
+                if let Err(error) = self.write() {
+                    hragents_core::logging::warn(
+                        "keyvault",
+                        &format!("persist counter reset after unlock failed: {error}"),
+                    );
+                }
                 Ok(unlocked)
             }
             Err(error) => {
@@ -767,6 +790,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut vault, _) = vault(dir.path());
         assert!(vault.remove_operator("op-1").is_err());
+    }
+
+    #[test]
+    fn load_rejects_unbounded_kdf_parameters() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_vault, _) = vault(dir.path());
+        let path = KeyVault::path(dir.path());
+        let raw = fs::read_to_string(&path).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        value["kdf"]["m_cost"] = serde_json::json!(u32::MAX);
+        fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        let error = KeyVault::load(dir.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("KDF parameters exceed"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{Application, ApplicationStage, Candidate, ConsentStatus, Evaluation};
 use hragents_core::ids::{DocumentId, JobId};
+use hragents_core::Role;
 use hragents_core::people::{Document, DocumentOwnerType, DocumentStatus};
 use hragents_core::time::UtcInstant;
 use hragents_store::document_crypto;
@@ -89,43 +90,65 @@ impl AppService {
             }
         }
         let operator = self.require_active()?.operator_name.clone();
-        let batch_id = self.store.create_import_batch(
-            "cv",
-            &job_id.to_string(),
-            &operator,
-            files.len() as i64,
-            total,
-            now,
-        )?;
-        let batch_dir = self.import_staging_dir(&batch_id);
+        let actor = self.actor()?;
+        let batch_id = format!("IB-{}", uuid::Uuid::new_v4().simple());
+        let batch_dir = self.import_staging_dir(&batch_id)?;
         hragents_store::security::protect_dir(&batch_dir).map_err(AppError::Export)?;
-        for (position, file) in files.iter().enumerate() {
-            let item_dir = batch_dir.join(format!("{position:04}"));
-            self.store.add_staged_import_batch_item(
+        let total_files = files.len();
+        let job_ref = job_id.to_string();
+        let staged: Vec<(usize, String, String)> = files
+            .iter()
+            .enumerate()
+            .map(|(position, file)| {
+                (
+                    position,
+                    file.filename.clone(),
+                    batch_dir
+                        .join(format!("{position:04}"))
+                        .display()
+                        .to_string(),
+                )
+            })
+            .collect();
+        // Batch row, item rows, and the audit receipt commit together: a
+        // failure part-way cannot leave a half-created committable batch.
+        let created = self.store.transact(|tx| {
+            tx.create_import_batch(
                 &batch_id,
-                &file.filename,
-                &item_dir.display().to_string(),
-                position as i64,
+                "cv",
+                &job_ref,
+                &operator,
+                total_files as i64,
+                total,
                 now,
             )?;
-        }
-        let actor = self.actor()?;
-        let total_files = files.len();
-        self.store.transact(|tx| {
+            for (position, filename, staged_path) in &staged {
+                tx.add_staged_import_batch_item(
+                    &batch_id,
+                    filename,
+                    staged_path,
+                    *position as i64,
+                    now,
+                )?;
+            }
             tx.append_audit(
                 &actor,
                 "candidates.batch_started",
                 "import_batch",
                 &batch_id,
                 serde_json::json!({
-                    "job_id": job_id.to_string(),
+                    "job_id": job_ref,
                     "files": total_files,
                     "bytes": total,
                 }),
                 now,
             )?;
             Ok(())
-        })?;
+        });
+        if let Err(error) = created {
+            let _ = self.remove_staging_tree(&batch_id);
+            return Err(error.into());
+        }
         Ok(batch_id)
     }
 
@@ -140,6 +163,15 @@ impl AppService {
         last: bool,
     ) -> AppResult<BatchStageProgress> {
         use base64::Engine;
+        // Session and size gates run before decoding: a locked app must not
+        // allocate for a giant base64 argument it is going to refuse.
+        self.require_active()?;
+        if chunk_base64.len() > MAX_CHUNK_BYTES * 4 / 3 + 8 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_DOCUMENT_SIZE",
+                "a batch chunk must be between 1 byte and 25 MB",
+            )));
+        }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(chunk_base64)
             .map_err(|_| {
@@ -210,7 +242,7 @@ impl AppService {
         // Derive the item directory from the trusted batch id and position,
         // not from the database's informational staged_path column.
         let item_dir = self
-            .import_staging_dir(batch_id)
+            .import_staging_dir(batch_id)?
             .join(format!("{position:04}"));
         hragents_store::security::protect_dir(&item_dir).map_err(AppError::Export)?;
         let chunk_path = item_dir.join(format!("{offset:012}.chunk"));
@@ -276,10 +308,10 @@ impl AppService {
             });
             match result {
                 Ok((candidate, application, document_id, _sha256)) => {
-                    let _ = std::fs::remove_dir_all(
-                        self.import_staging_dir(batch_id)
-                            .join(format!("{:04}", item.position)),
-                    );
+                    if let Ok(staging) = self.import_staging_dir(batch_id) {
+                        let _ =
+                            std::fs::remove_dir_all(staging.join(format!("{:04}", item.position)));
+                    }
                     outcomes.push(BatchItemOutcome {
                         filename: item.filename,
                         status: "imported".into(),
@@ -344,7 +376,7 @@ impl AppService {
             )?;
             Ok(())
         })?;
-        let _ = std::fs::remove_dir_all(self.import_staging_dir(batch_id));
+        let _ = self.remove_staging_tree(batch_id);
         Ok(BatchOutcome {
             batch_id: batch_id.to_owned(),
             imported,
@@ -381,9 +413,14 @@ impl AppService {
     pub fn cancel_import_batch(&mut self, batch_id: &str) -> AppResult<()> {
         let now = UtcInstant::now();
         self.require_active()?;
+        // The batch must exist (and the id must be a well-formed single path
+        // component) before anything is deleted: `batch_id` is renderer-
+        // supplied, so `../../documents` must never reach `remove_dir_all`.
+        let _ = self.import_staging_dir(batch_id)?;
+        let _ = self.store.import_batch_status(batch_id)?;
         self.store
             .set_import_batch_status(batch_id, "cancelled", now)?;
-        let _ = std::fs::remove_dir_all(self.import_staging_dir(batch_id));
+        let _ = self.remove_staging_tree(batch_id);
         let actor = self.actor()?;
         self.store.transact(|tx| {
             tx.append_audit(
@@ -399,13 +436,56 @@ impl AppService {
         Ok(())
     }
 
-    fn import_staging_dir(&self, batch_id: &str) -> PathBuf {
+    fn import_staging_root(&self) -> PathBuf {
         let data_dir = self
             .documents_dir
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        data_dir.join("import-staging").join(batch_id)
+        data_dir.join("import-staging")
+    }
+
+    /// The staging directory for a batch. Batch ids are `IB-<32 hex>` —
+    /// a single path component. Anything else (traversal sequences,
+    /// absolute paths, separators) is refused before it can be joined.
+    fn import_staging_dir(&self, batch_id: &str) -> AppResult<PathBuf> {
+        let valid = batch_id
+            .strip_prefix("IB-")
+            .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if !valid {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_BATCH_ID",
+                "import batch id is not well-formed",
+            )));
+        }
+        Ok(self.import_staging_root().join(batch_id))
+    }
+
+    /// Remove a batch staging tree, refusing anything that does not
+    /// canonicalize inside the import-staging root.
+    fn remove_staging_tree(&self, batch_id: &str) -> AppResult<()> {
+        let dir = self.import_staging_dir(batch_id)?;
+        let canonical_root = match self.import_staging_root().canonicalize() {
+            Ok(root) => root,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(AppError::Export(format!("read staging root: {error}"))),
+        };
+        match dir.canonicalize() {
+            Ok(canonical) => {
+                if !canonical.starts_with(&canonical_root) || canonical == canonical_root {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_BATCH_PATH",
+                        "batch staging path escapes the staging directory",
+                    )));
+                }
+                std::fs::remove_dir_all(&canonical)
+                    .map_err(|error| AppError::Export(format!("remove batch staging: {error}")))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(AppError::Export(format!(
+                "read batch staging path: {error}"
+            ))),
+        }
     }
 
     fn read_staged_bytes(
@@ -414,7 +494,7 @@ impl AppService {
         item: &hragents_store::ImportBatchItem,
     ) -> AppResult<Vec<u8>> {
         let dir = self
-            .import_staging_dir(batch_id)
+            .import_staging_dir(batch_id)?
             .join(format!("{:04}", item.position));
         let mut chunks: Vec<(i64, PathBuf)> = std::fs::read_dir(&dir)
             .map_err(|error| AppError::Export(format!("read batch staging: {error}")))?
@@ -622,6 +702,9 @@ impl AppService {
     /// per candidate, never implied by importing a file.
     pub fn grant_batch_consent(&mut self, batch_id: &str) -> AppResult<usize> {
         let now = UtcInstant::now();
+        // Same admin lane as single-record `grant_consent`: flipping a
+        // candidate's processing switch is an HR/full-access act.
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let items = self
             .store

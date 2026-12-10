@@ -190,6 +190,18 @@ impl AppStateInner {
     /// webview is frozen and cannot receive an event. The lock state is set
     /// before the audit receipt; an audit failure must never leave the app
     /// unlocked.
+    /// Single-use dialog approvals and the pending legacy-import pick belong
+    /// to the session that created them: a path approved before lock/logout
+    /// must not be spendable by the next session or operator.
+    fn clear_session_transients(&self) {
+        if let Ok(mut approved) = self.approved_paths.lock() {
+            approved.clear();
+        }
+        if let Ok(mut pending) = self.pending_legacy_import.lock() {
+            *pending = None;
+        }
+    }
+
     pub(crate) fn lock_now(&self, reason: &str) -> Result<(), String> {
         let mut guard = self
             .service
@@ -205,6 +217,7 @@ impl AppStateInner {
             if let Ok(mut operations) = self.operations.lock() {
                 operations.clear();
             }
+            self.clear_session_transients();
             if self.mode() == AppMode::Unlocked {
                 self.set_mode(AppMode::Login);
             }
@@ -242,6 +255,7 @@ impl AppStateInner {
         if let Ok(mut operations) = self.operations.lock() {
             operations.clear();
         }
+        self.clear_session_transients();
         drop(service);
         drop(guard);
         self.emit_locked(reason, !locked);
@@ -697,7 +711,9 @@ impl From<AppError> for CommandError {
     fn from(error: AppError) -> Self {
         let code = error.code().to_owned();
         // Raw store/SQL messages leak paths, SQL text, and table names to
-        // the renderer. Log the detail locally; show a generic message.
+        // the renderer. Export/agent errors likewise embed filesystem
+        // paths and expected/got hashes. Log details locally; show a
+        // generic message keyed by the (localized) error code.
         let message = match &error {
             AppError::Store(_) => {
                 hragents_core::logging::error(
@@ -705,6 +721,20 @@ impl From<AppError> for CommandError {
                     &format!("store error (redacted for renderer): {error}"),
                 );
                 "the database operation failed; see the local log for details".to_owned()
+            }
+            AppError::Export(_) => {
+                hragents_core::logging::error(
+                    "export",
+                    &format!("export error (redacted for renderer): {error}"),
+                );
+                "the file operation failed; see the local log for details".to_owned()
+            }
+            AppError::Agent(_) => {
+                hragents_core::logging::error(
+                    "agent",
+                    &format!("agent error (redacted for renderer): {error}"),
+                );
+                "the assistant operation failed; see the local log for details".to_owned()
             }
             _ => error.to_string(),
         };
@@ -1715,6 +1745,7 @@ fn logout(state: State<'_, AppState>) -> CmdResult<()> {
     if let Ok(mut operations) = state.operations.lock() {
         operations.clear();
     }
+    state.clear_session_transients();
     // Signing out is an explicit "do not open this install without me": the
     // stay-signed-in record goes with it. Locking does not, so a relaunch
     // stays passwordless while the operator is still on shift.
@@ -3859,10 +3890,15 @@ fn export_diagnostics(state: State<'_, AppState>, path: String) -> CmdResult<u64
             .map_err(|error| AppError::Export(error.to_string()))?;
         std::fs::write(&path, &bytes).map_err(|error| AppError::Export(error.to_string()))?;
         hragents_store::security::protect_path(&path).map_err(AppError::Export)?;
-        service.record_security_event(
+        // An export that cannot be audited must not survive on disk
+        // (parity with `export_audit`): remove the file and fail.
+        if let Err(error) = service.record_security_event(
             "diagnostics.exported",
             serde_json::json!({"bytes": bytes.len(), "path": path.display().to_string()}),
-        )?;
+        ) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
         Ok(bytes.len() as u64)
     })
 }
@@ -3902,6 +3938,22 @@ async fn upload_document(
             })
         })
         .transpose()?;
+    // Length pre-check before decoding: a locked app must not allocate for
+    // a giant base64 argument it is going to refuse (25 MB document cap,
+    // base64 expands by 4/3).
+    const MAX_DOCUMENT_BYTES: usize = 25 * 1024 * 1024;
+    if base64.len() > MAX_DOCUMENT_BYTES * 4 / 3 + 8 {
+        return Err(CommandError {
+            code: "E_DOCUMENT_TOO_LARGE".into(),
+            message: "documents are capped at 25 MB".into(),
+        });
+    }
+    if state.mode() != AppMode::Unlocked {
+        return Err(CommandError {
+            code: "E_UNAUTHENTICATED".into(),
+            message: "sign in to upload documents".into(),
+        });
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&base64)
         .map_err(|error| CommandError {
@@ -4525,6 +4577,37 @@ mod tests {
             restore_interrupted: Mutex::new(None),
             approved_paths: Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    #[test]
+    fn export_and_agent_errors_are_redacted_before_the_renderer() {
+        let export: CommandError =
+            AppError::Export("write C:\\Users\\rina\\secret\\file.json: hash abc".into()).into();
+        assert_eq!(export.code, "E_EXPORT");
+        assert!(!export.message.contains("secret"), "{}", export.message);
+        assert!(!export.message.contains("hash abc"), "{}", export.message);
+
+        let agent: CommandError =
+            AppError::Agent("provider at https://example.invalid failed".into()).into();
+        assert_eq!(agent.code, "E_AGENT");
+        assert!(!agent.message.contains("example.invalid"), "{}", agent.message);
+    }
+
+    #[test]
+    fn lock_clears_approved_paths_and_pending_legacy_import() {
+        let state = unlocked_state();
+        state
+            .approved_paths
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from("C:\\approved\\file.xlsx"));
+        *state.pending_legacy_import.lock().unwrap() =
+            Some(PathBuf::from("C:\\approved\\legacy.json"));
+
+        state.lock_now("manual").unwrap();
+
+        assert!(state.approved_paths.lock().unwrap().is_empty());
+        assert!(state.pending_legacy_import.lock().unwrap().is_none());
     }
 
     #[test]

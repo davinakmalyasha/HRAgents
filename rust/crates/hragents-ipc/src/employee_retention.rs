@@ -21,6 +21,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const ARCHIVE_FORMAT: &str = "hragents.employee-archive.v1";
+/// Upper bound for an archive accepted for verification: the file is read
+/// fully into memory (and every embedded document decoded), so an
+/// unbounded path is a memory-exhaustion vector.
+const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmployeeRetentionPreview {
@@ -575,6 +579,15 @@ impl AppService {
         passphrase: &str,
     ) -> AppResult<EmployeeArchiveVerification> {
         self.require_session_pub()?;
+        let size = std::fs::metadata(path)
+            .map_err(|error| AppError::Export(error.to_string()))?
+            .len();
+        if size > MAX_ARCHIVE_BYTES {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ARCHIVE_SIZE",
+                "the archive file exceeds the 512 MB verification limit",
+            )));
+        }
         let stored = std::fs::read(path).map_err(|error| AppError::Export(error.to_string()))?;
         let plaintext = archive_crypto::open(passphrase, &stored)?;
         let payload: EmployeeArchivePayload = serde_json::from_slice(&plaintext)

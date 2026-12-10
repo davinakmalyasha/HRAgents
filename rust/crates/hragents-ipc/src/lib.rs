@@ -2784,6 +2784,9 @@ impl AppService {
 
     pub fn search_employees(&self, query: &str, limit: usize) -> AppResult<Vec<Employee>> {
         self.require_read()?;
+        // Clamp like `list_employees_page`: an unclamped `usize::MAX` limit
+        // wraps negative in SQL, where LIMIT -1 means "no limit".
+        let limit = limit.clamp(1, 1_000);
         Ok(self.store.search_employees(query, limit)?)
     }
 
@@ -6442,6 +6445,15 @@ impl AppService {
         packet["packet_hash"] = serde_json::json!(packet_hash);
         let json_bytes = serde_json::to_vec_pretty(&packet)
             .map_err(|error| AppError::Export(error.to_string()))?;
+        // The JSON sibling is derived from the approved XLSX path, so it
+        // was never itself dialog-approved: refuse to overwrite an
+        // existing file there instead of silently replacing it.
+        if json_path.exists() {
+            return Err(AppError::Export(format!(
+                "packet JSON destination already exists: {}; choose a fresh packet file name",
+                json_path.display()
+            )));
+        }
         let json_temporary = json_path.with_extension("json.tmp");
         std::fs::write(&json_temporary, &json_bytes)
             .map_err(|error| AppError::Export(error.to_string()))?;
@@ -6591,7 +6603,9 @@ impl AppService {
         let xlsx_bytes = std::fs::metadata(&xlsx_path)
             .map(|metadata| metadata.len())
             .map_err(|error| AppError::Export(error.to_string()))?;
-        self.append_audit_pub(
+        // Unaudited exports must not survive: if the receipt cannot be
+        // written, remove both packet files and fail.
+        if let Err(error) = self.append_audit_pub(
             "statutory.packet_exported",
             "system",
             "statutory-review",
@@ -6602,7 +6616,11 @@ impl AppService {
                 "json_path": json_path.display().to_string(),
             }),
             now,
-        )?;
+        ) {
+            let _ = std::fs::remove_file(&xlsx_path);
+            let _ = std::fs::remove_file(&json_path);
+            return Err(error);
+        }
         Ok(StatutoryPacketExport {
             xlsx_path: xlsx_path.display().to_string(),
             json_path: json_path.display().to_string(),
@@ -10736,6 +10754,45 @@ mod tests {
     }
 
     #[test]
+    fn cancel_import_batch_refuses_traversal_and_unknown_batches() {
+        let mut service = service();
+        // Renderer-supplied traversal must never reach `remove_dir_all`.
+        let traversal = service
+            .cancel_import_batch("../../documents")
+            .unwrap_err();
+        assert_eq!(traversal.code(), "E_BATCH_ID");
+        let absolute = service
+            .cancel_import_batch("IB-../../documents")
+            .unwrap_err();
+        assert_eq!(absolute.code(), "E_BATCH_ID");
+        // A well-formed but unknown id fails on existence, not silently OK.
+        assert!(
+            service
+                .cancel_import_batch(&format!("IB-{}", "0".repeat(32)))
+                .is_err()
+        );
+
+        // A real batch still cancels through the validated path.
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let batch_id = service
+            .begin_import_batch(
+                job.id,
+                vec![BatchFileMeta {
+                    filename: "ayu.pdf".into(),
+                    mime_type: "application/pdf".into(),
+                    size_bytes: 10,
+                }],
+            )
+            .unwrap();
+        service.cancel_import_batch(&batch_id).unwrap();
+        let batches = service.list_import_batches().unwrap();
+        assert_eq!(
+            batches.iter().find(|b| b.id == batch_id).unwrap().status,
+            "cancelled"
+        );
+    }
+
+    #[test]
     fn provider_config_is_validated_and_audited() {
         use crate::agent_helpers::SetProviderRequest;
         let mut service = service();
@@ -11672,6 +11729,12 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "statutory.packet_exported")
         );
+        // The derived JSON sibling is not dialog-approved, so a second
+        // export to the same packet name refuses instead of overwriting.
+        assert!(service.export_statutory_review_packet(&path).is_err());
+        let intact: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&exported.json_path).unwrap()).unwrap();
+        assert_eq!(intact["packet_hash"], serde_json::json!(exported.packet_hash));
     }
 
     #[test]

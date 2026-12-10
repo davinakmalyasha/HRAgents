@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 22;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -958,6 +958,60 @@ impl StoreTx<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_import_batch(
+        &mut self,
+        id: &str,
+        kind: &str,
+        source: &str,
+        created_by: &str,
+        total_files: i64,
+        total_bytes: i64,
+        now: UtcInstant,
+    ) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO import_batches
+             (id, kind, source, status, created_by, created_at, summary_json,
+              total_files, total_bytes, updated_at)
+             VALUES (?1, ?2, ?3, 'staging', ?4, ?5, '{}', ?6, ?7, ?5)",
+            params![
+                id,
+                kind,
+                source,
+                created_by,
+                now.millis(),
+                total_files,
+                total_bytes,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_staged_import_batch_item(
+        &mut self,
+        batch_id: &str,
+        filename: &str,
+        staged_path: &str,
+        position: i64,
+        now: UtcInstant,
+    ) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO import_batch_items
+             (id, batch_id, filename, sha256, status, error_code, error_detail,
+              document_id, candidate_id, application_id, position, staged_path, bytes, updated_at)
+             VALUES (?1, ?2, ?3, NULL, 'staged', NULL, NULL, NULL, NULL, NULL, ?4, ?5, 0, ?6)",
+            params![
+                format!("IBI-{}", uuid::Uuid::new_v4().simple()),
+                batch_id,
+                filename,
+                position,
+                staged_path,
+                now.millis(),
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn save_leave_request(&mut self, request: &LeaveRequest) -> StoreResult<()> {
         save_leave_request_on(self.conn, request)
     }
@@ -1220,11 +1274,14 @@ impl Store {
         // existing database, keep a byte-exact copy beside it so a faulty
         // migration can be rolled back by restoring the file. Fresh
         // installs (version 0) and in-memory stores are exempt.
-        if version > 0
-            && self.path.as_os_str() != ":memory:"
-            && let Some(parent) = self.path.parent()
-            && !parent.as_os_str().is_empty()
-        {
+        if version > 0 && self.path.as_os_str() != ":memory:" {
+            // A bare filename has an empty parent; it still gets a snapshot
+            // under `./backups` rather than migrating the only copy bare.
+            let parent = self
+                .path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
             let backups = parent.join("backups");
             let _ = std::fs::create_dir_all(&backups);
             let snapshot = backups.join(format!(
@@ -2974,7 +3031,7 @@ impl Store {
                     payload_json, prev_hash, entry_hash
              FROM audit_log ORDER BY seq DESC LIMIT ?1",
         )?;
-        let rows = statement.query_map(params![limit as i64], |row| {
+        let rows = statement.query_map(params![sql_limit(limit)], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -3016,7 +3073,7 @@ impl Store {
                     payload_json, prev_hash, entry_hash
              FROM audit_log ORDER BY seq LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = statement.query_map(params![limit as i64, offset as i64], |row| {
+        let rows = statement.query_map(params![sql_limit(limit), sql_limit(offset)], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -3240,7 +3297,7 @@ impl Store {
              WHERE employees_fts MATCH ?1
              ORDER BY bm25(employees_fts) LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![fts, limit as i64], employee_row)?;
+        let rows = statement.query_map(params![fts, sql_limit(limit)], employee_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -3736,10 +3793,16 @@ impl Store {
         status: &str,
         now: UtcInstant,
     ) -> StoreResult<()> {
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE import_batches SET status = ?2, updated_at = ?3 WHERE id = ?1",
             params![batch_id, status, now.millis()],
         )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound {
+                entity: "import_batch",
+                id: batch_id.to_owned(),
+            });
+        }
         Ok(())
     }
 
@@ -4049,7 +4112,7 @@ impl Store {
              WHERE lower(title) LIKE ?1 ESCAPE '\\' OR lower(org_unit) LIKE ?1 ESCAPE '\\'
              ORDER BY created_at DESC LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![pattern, limit as i64], |row| {
+        let rows = statement.query_map(params![pattern, sql_limit(limit)], |row| {
             let raw: Option<String> = row.get(7)?;
             Ok(Job {
                 id: parse_id(&row.get::<_, String>(0)?, "job")?,
@@ -4078,7 +4141,7 @@ impl Store {
              WHERE lower(title) LIKE ?1 ESCAPE '\\' OR lower(body) LIKE ?1 ESCAPE '\\'
              ORDER BY slug LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![pattern, limit as i64], |row| {
+        let rows = statement.query_map(params![pattern, sql_limit(limit)], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -4235,7 +4298,7 @@ impl Store {
              FROM documents_fts f JOIN documents d ON d.rowid = f.rowid
              WHERE documents_fts MATCH ?1 ORDER BY bm25(documents_fts) LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![fts, limit as i64], |row| {
+        let rows = statement.query_map(params![fts, sql_limit(limit)], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -4251,7 +4314,7 @@ impl Store {
              FROM candidates_fts f JOIN candidates c ON c.rowid = f.rowid
              WHERE candidates_fts MATCH ?1 ORDER BY bm25(candidates_fts) LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![fts, limit as i64], |row| {
+        let rows = statement.query_map(params![fts, sql_limit(limit)], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -6187,7 +6250,7 @@ impl Store {
                     expires_on, uploaded_at, verified_at, verified_by, rejection_reason, tags_json
              FROM documents ORDER BY uploaded_at DESC LIMIT ?1",
         )?;
-        let rows = statement.query_map(params![limit as i64], document_from_row)?;
+        let rows = statement.query_map(params![sql_limit(limit)], document_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -6206,7 +6269,7 @@ impl Store {
              WHERE documents_fts MATCH ?1
              ORDER BY d.uploaded_at DESC LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![fts, limit as i64], document_from_row)?;
+        let rows = statement.query_map(params![fts, sql_limit(limit)], document_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -6301,7 +6364,11 @@ impl Store {
             let _ = self.conn.execute_batch("DETACH DATABASE hrbackup;");
             return Err(StoreError::Backup(format!("export backup: {error}")));
         }
-        let backup = Store::open_encrypted(path, key)?;
+        // Verify through the no-migrate read-only open: opening the copy with
+        // `open_encrypted` would migrate it (and snapshot again, recursing
+        // through `backups/backups/...`), silently turning a pre-migration
+        // rollback snapshot into a migrated database.
+        let backup = Store::open_read_only_encrypted(path, key)?;
         if backup.integrity_check()? != "ok" {
             return Err(StoreError::Backup(
                 "encrypted backup failed its integrity check".into(),
@@ -6699,6 +6766,13 @@ fn like_pattern(query: &str) -> String {
         .replace('%', "\\%")
         .replace('_', "\\_");
     format!("%{escaped}%")
+}
+
+/// Bind a caller-supplied limit/offset without wrapping: `usize::MAX as i64`
+/// is -1 in SQLite, which means "no limit" — a renderer-supplied limit must
+/// never silently unbound a query.
+fn sql_limit(limit: usize) -> i64 {
+    limit.min(i64::MAX as usize) as i64
 }
 
 fn fts_query(input: &str) -> String {
@@ -8518,6 +8592,57 @@ mod tests {
     }
 
     #[test]
+    fn v19_operator_rebuild_preserves_populated_rows() {
+        let mut store = store_at_version(18);
+        let operator = Operator::new(
+            "rina",
+            "Rina",
+            hash_password("correct horse battery staple").unwrap(),
+            now(),
+        );
+        store.insert_operator(&operator).unwrap();
+        store.set_company("Nusantara Labs", None, None, now()).unwrap();
+
+        store.migrate().unwrap();
+
+        assert_eq!(store.schema_version().unwrap(), 22);
+        let loaded = store.operator_by_username("rina").unwrap().unwrap();
+        assert_eq!(loaded.id, operator.id);
+        assert_eq!(loaded.role, Role::HrOperator);
+        assert_eq!(
+            store.company_name().unwrap().as_deref(),
+            Some("Nusantara Labs")
+        );
+    }
+
+    #[test]
+    fn v21_upgrade_preserves_populated_rows_and_creates_ask_proposals() {
+        let mut store = store_at_version(21);
+        store.save_employee(&employee(&store)).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO holidays (id, date, name, is_joint)
+                 VALUES ('hol_seed', '2026-12-25', 'Christmas', 0)",
+                [],
+            )
+            .unwrap();
+
+        store.migrate().unwrap();
+
+        assert_eq!(store.schema_version().unwrap(), 22);
+        let employees = store.list_employees().unwrap();
+        assert_eq!(employees.len(), 1);
+        assert_eq!(employees[0].full_name, "Ayu Lestari");
+        assert_eq!(store.list_public_holidays().unwrap().len(), 1);
+        let proposals: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM ask_proposals", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(proposals, 0);
+    }
+
+    #[test]
     fn v11_migration_preserves_chat_messages() {
         let mut store = store_at_version(10);
         store
@@ -9388,6 +9513,65 @@ mod tests {
             Some("Nusantara Labs")
         );
         assert!(Store::open_encrypted(&backup_path, "wrong key").is_err());
+    }
+
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn encrypted_v21_database_migrates_to_v22_and_snapshot_stays_at_v21() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hragents.db");
+        let key = keyfile::generate_key().unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_key(&conn, &key).unwrap();
+            let mut store = Store {
+                conn,
+                path: path.clone(),
+                key: Some(key.clone()),
+            };
+            store.configure().unwrap();
+            store.migrate_to(21).unwrap();
+            store.set_company("Nusantara Labs", None, None, now()).unwrap();
+            store.save_employee(&employee(&store)).unwrap();
+            store.checkpoint().unwrap();
+        }
+
+        let reopened = Store::open_encrypted(&path, &key).unwrap();
+        assert_eq!(reopened.schema_version().unwrap(), 22);
+        assert_eq!(
+            reopened.company_name().unwrap().as_deref(),
+            Some("Nusantara Labs")
+        );
+        assert_eq!(reopened.list_employees().unwrap().len(), 1);
+        drop(reopened);
+
+        let backups = dir.path().join("backups");
+        assert!(
+            !backups.join("backups").exists(),
+            "snapshot verification must not recurse into backups/backups"
+        );
+        let snapshots: Vec<PathBuf> = std::fs::read_dir(&backups)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|name| name.starts_with("pre-migration-v21-"))
+            })
+            .collect();
+        assert_eq!(snapshots.len(), 1, "exactly one pre-migration snapshot");
+        let snapshot = Store::open_read_only_encrypted(&snapshots[0], &key).unwrap();
+        assert_eq!(
+            snapshot.schema_version().unwrap(),
+            21,
+            "the rollback snapshot must remain at v21, not be migrated in place"
+        );
+        assert_eq!(
+            snapshot.company_name().unwrap().as_deref(),
+            Some("Nusantara Labs")
+        );
+        assert_eq!(snapshot.list_employees().unwrap().len(), 1);
     }
 
     #[test]

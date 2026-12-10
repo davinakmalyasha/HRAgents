@@ -283,3 +283,19 @@ fn payroll_seats_cannot_run_hr_or_compliance_mutations() {
         .unwrap_err();
     assert_eq!(err.code(), "E_FORBIDDEN");
 }
+
+#[test]
+fn payroll_preparer_cannot_grant_batch_consent() {
+    let mut service = service();
+    add_operator(&mut service, "prep", Role::PayrollPreparer);
+
+    service.logout().ok();
+    service.login("prep", "second operator password").unwrap();
+
+    // Batch consent flips every imported candidate's processing switch, so it
+    // sits in the same HrOperator/HrAdmin lane as single-record grant_consent.
+    let err = service
+        .grant_batch_consent(&format!("IB-{}", "0".repeat(32)))
+        .unwrap_err();
+    assert_eq!(err.code(), "E_FORBIDDEN");
+}

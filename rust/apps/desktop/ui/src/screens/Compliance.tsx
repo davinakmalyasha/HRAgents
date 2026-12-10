@@ -630,7 +630,10 @@ function EmployeeRetentionModal({
     queryKey: ["employee-retention-preview", item.subject_id],
     queryFn: () => command<EmployeeRetentionPreview>("employee_retention_preview", { employee_id: item.subject_id }),
   });
-  const [path, setPath] = useState(`employee-${item.subject_id.slice(0, 8)}.hrarchive`);
+  const defaultArchiveName = `employee-${item.subject_id.slice(0, 8)}.hrarchive`;
+  // The destination is a native save-dialog choice (single-use approved
+  // path in the shell); there is deliberately no free-text path field.
+  const [path, setPath] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [passphraseConfirmation, setPassphraseConfirmation] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -647,12 +650,31 @@ function EmployeeRetentionModal({
   });
   const data = preview.data;
 
+  async function chooseArchivePath() {
+    setError(null);
+    try {
+      const picked = await command<string | null>("pick_save_file", {
+        default_name: path || defaultArchiveName,
+        filter_name: "HRAgents employee archive",
+        extension: "hrarchive",
+      });
+      if (picked) setPath(picked);
+    } catch (caught) {
+      setError(message(caught));
+    }
+  }
+
   async function verifyArchive() {
     setVerifyState(null);
     setError(null);
     try {
+      const picked = await command<string | null>("pick_open_file", {
+        filter_name: "HRAgents employee archive",
+        extension: "hrarchive",
+      });
+      if (!picked) return;
       const verification = await command<EmployeeArchiveVerification>("verify_employee_archive", {
-        path,
+        path: picked,
         passphrase,
       });
       setVerifyState(
@@ -793,7 +815,12 @@ function EmployeeRetentionModal({
               <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} />
             </Field>
             <Field label={t("retention_archive_path")} hint={t("retention_archive_path_hint")}>
-              <input value={path} onChange={(event) => setPath(event.target.value)} />
+              <div className="row" style={{ gap: 8 }}>
+                <input value={path} readOnly placeholder={defaultArchiveName} style={{ flex: 1 }} />
+                <button className="btn sm" type="button" onClick={() => void chooseArchivePath()} disabled={busy}>
+                  {t("retention_archive_choose")}
+                </button>
+              </div>
             </Field>
             <div className="form-grid">
               <Field label={t("retention_passphrase")} hint={t("retention_passphrase_hint")}>

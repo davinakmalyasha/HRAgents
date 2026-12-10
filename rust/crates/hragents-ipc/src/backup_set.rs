@@ -22,6 +22,12 @@ const DB_MEMBER: &str = "hragents.db";
 const KEY_MEMBER: &str = "hragents.key";
 const KEYS_MEMBER: &str = "hragents.keys.json";
 const DOCS_PREFIX: &str = "documents/";
+/// Restore-side resource ceilings. A `.hrbackup` can come from another
+/// machine, so its manifest must not be able to force unbounded memory or
+/// disk use before any hash is checked.
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_DOCUMENT_MEMBERS: usize = 1_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -195,11 +201,22 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
         let mut manifest = zip
             .by_name(MANIFEST)
             .map_err(|error| AppError::Export(format!("manifest missing: {error}")))?;
-        let mut raw = String::new();
+        if manifest.size() > MAX_MANIFEST_BYTES {
+            return Err(AppError::Export(format!(
+                "backup manifest exceeds the {} MiB restore limit",
+                MAX_MANIFEST_BYTES / (1024 * 1024)
+            )));
+        }
+        let mut raw = Vec::new();
         manifest
-            .read_to_string(&mut raw)
+            .by_ref()
+            .take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut raw)
             .map_err(|error| AppError::Export(format!("read manifest: {error}")))?;
-        serde_json::from_str(&raw)
+        if raw.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(AppError::Export("backup manifest exceeds the restore limit".into()));
+        }
+        serde_json::from_slice(&raw)
             .map_err(|error| AppError::Export(format!("parse manifest: {error}")))?
     };
     if manifest.format != FORMAT {
@@ -208,6 +225,67 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
             manifest.format
         )));
     }
+    // The manifest is attacker-controlled until the hashes verify, so
+    // cross-check it against itself and the physical zip before extracting
+    // anything: no raw-key member (ever), no unlisted zip members, and
+    // counts that agree with the file table.
+    if manifest.key_included || manifest.files.contains_key(KEY_MEMBER) {
+        return Err(AppError::Export(
+            "backup set contains the raw install key; refusing to restore it".into(),
+        ));
+    }
+    if zip.by_name(KEY_MEMBER).is_ok() {
+        return Err(AppError::Export(
+            "backup set contains the raw install key; refusing to restore it".into(),
+        ));
+    }
+    for index in 0..zip.len() {
+        let member = zip
+            .by_index(index)
+            .map_err(|error| AppError::Export(format!("read backup member: {error}")))?;
+        let name = member
+            .name()
+            .map_err(|error| AppError::Export(format!("read backup member name: {error}")))?
+            .into_owned();
+        if name != MANIFEST && !manifest.files.contains_key(&name) {
+            return Err(AppError::Export(format!(
+                "backup contains unlisted member {name}"
+            )));
+        }
+    }
+    if !manifest.files.contains_key(DB_MEMBER) {
+        return Err(AppError::Export("backup manifest has no database member".into()));
+    }
+    if manifest.keys_included != manifest.files.contains_key(KEYS_MEMBER) {
+        return Err(AppError::Export(
+            "backup manifest key-vault flag disagrees with its file table".into(),
+        ));
+    }
+    if manifest.documents > MAX_DOCUMENT_MEMBERS {
+        return Err(AppError::Export(
+            "backup manifest document count exceeds the restore limit".into(),
+        ));
+    }
+    let document_members = manifest
+        .files
+        .keys()
+        .filter(|name| name.starts_with(DOCS_PREFIX))
+        .count();
+    let keys_members = usize::from(manifest.keys_included);
+    if document_members != manifest.documents
+        || manifest.files.len() != manifest.documents + 1 + keys_members
+    {
+        return Err(AppError::Export(
+            "backup manifest counts disagree with its file table".into(),
+        ));
+    }
+    if !(1..=hragents_store::SCHEMA_VERSION).contains(&manifest.schema_version) {
+        return Err(AppError::Export(format!(
+            "backup manifest schema version {} is not supported by this binary",
+            manifest.schema_version
+        )));
+    }
+    let mut total_written: u64 = 0;
     for (name, expected) in &manifest.files {
         if !valid_member_name(name) {
             return Err(AppError::Export(format!("unexpected backup member {name}")));
@@ -243,10 +321,16 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
                 break;
             }
             written += read as u64;
+            total_written += read as u64;
             if written > MAX_MEMBER_BYTES {
                 return Err(AppError::Export(format!(
                     "backup member {name} exceeds the 2 GiB restore limit"
                 )));
+            }
+            if total_written > MAX_TOTAL_EXTRACTED_BYTES {
+                return Err(AppError::Export(
+                    "backup set exceeds the 4 GiB total restore limit".into(),
+                ));
             }
             hasher.update(&buffer[..read]);
             handle
@@ -262,19 +346,15 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
     }
 
     let db = staging.join(DB_MEMBER);
-    let key_file = staging.join(KEY_MEMBER);
     let keys_file = staging.join(KEYS_MEMBER);
     let plaintext = keyfile::is_plaintext_sqlite(&db)?;
+    // The raw-key member is refused above, so an encrypted database can
+    // only open with the operator-supplied recovery key.
     let key = if plaintext {
         None
     } else {
         match key_override {
             Some(key) => Some(key.to_owned()),
-            None if key_file.is_file() => Some(keyfile::read_key(&key_file).map_err(|error| {
-                AppError::Export(format!(
-                    "{error}; restore with the exported recovery key instead"
-                ))
-            })?),
             None if keys_file.is_file() => {
                 return Err(AppError::Export(
                     "this backup uses a password-bound key vault; restore with the 64-hex recovery key"
@@ -284,6 +364,19 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
             None => None,
         }
     };
+    // Cross-check the manifest's schema claim against the restored file
+    // through a no-migrate open (a migrating open would rewrite the very
+    // version being checked).
+    let restored_version = match key.as_deref() {
+        Some(key) => Store::open_read_only_encrypted(&db, key)?.schema_version()?,
+        None => Store::open_read_only(&db)?.schema_version()?,
+    };
+    if restored_version != manifest.schema_version {
+        return Err(AppError::Export(format!(
+            "restored database schema {restored_version} disagrees with the backup manifest ({})",
+            manifest.schema_version
+        )));
+    }
     let store = match key.as_deref() {
         Some(key) => Store::open_encrypted(&db, key)?,
         None => Store::open(&db)?,
@@ -380,7 +473,9 @@ fn create_private_file(path: &Path) -> AppResult<fs::File> {
 }
 
 fn valid_member_name(name: &str) -> bool {
-    if name == DB_MEMBER || name == KEY_MEMBER || name == KEYS_MEMBER {
+    // The raw key member is never valid on restore (see the manifest
+    // cross-checks in `restore`); this validator is defense in depth.
+    if name == DB_MEMBER || name == KEYS_MEMBER {
         return true;
     }
     let Some(document) = name.strip_prefix(DOCS_PREFIX) else {
@@ -478,9 +573,12 @@ pub fn rollback_snapshot(data_dir: &Path, snapshot: &Path) -> AppResult<Vec<Stri
         }
     }
     let live_docs = data_dir.join("documents");
-    remove_dir_if_exists(&live_docs)?;
     let snapshot_docs = snapshot.join("documents");
+    // Never delete the live document vault unless the snapshot holds a
+    // copy to put back: a snapshot taken before any documents existed
+    // (or an interrupted snapshot) must not turn rollback into data loss.
     if snapshot_docs.exists() {
+        remove_dir_if_exists(&live_docs)?;
         fs::rename(&snapshot_docs, &live_docs)
             .map_err(|error| AppError::Export(format!("restore rollback documents: {error}")))?;
         security::protect_dir(&live_docs).map_err(AppError::Export)?;
@@ -606,6 +704,102 @@ mod tests {
             assert!(security::dacl_is_protected(&restored.join(KEYS_MEMBER)).unwrap());
             assert!(security::dacl_is_protected(&restored.join(DOCS_PREFIX)).unwrap());
         }
+    }
+
+    fn craft_archive(dir: &Path, manifest: &Manifest, extra_members: &[&str]) -> PathBuf {
+        let archive = dir.join("crafted.hrbackup");
+        let file = fs::File::create(&archive).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file(MANIFEST, options).unwrap();
+        zip.write_all(&serde_json::to_vec_pretty(manifest).unwrap()).unwrap();
+        zip.start_file(DB_MEMBER, options).unwrap();
+        zip.write_all(b"dummy database").unwrap();
+        for name in extra_members {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(b"payload").unwrap();
+        }
+        zip.finish().unwrap();
+        archive
+    }
+
+    fn dummy_manifest() -> Manifest {
+        let mut files = BTreeMap::new();
+        files.insert(DB_MEMBER.to_owned(), "0".repeat(64));
+        Manifest {
+            format: FORMAT.into(),
+            created_at_ms: 0,
+            schema_version: 22,
+            audit_entries: 0,
+            key_included: false,
+            keys_included: false,
+            key_protection: "omitted".into(),
+            documents: 0,
+            files,
+        }
+    }
+
+    #[test]
+    fn restore_rejects_a_manifest_that_claims_the_raw_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = dummy_manifest();
+        manifest.key_included = true;
+        let archive = craft_archive(dir.path(), &manifest, &[]);
+        let error = restore(&archive, &dir.path().join("out"), None).unwrap_err();
+        assert!(error.to_string().contains("raw install key"), "{error}");
+    }
+
+    #[test]
+    fn restore_rejects_a_key_member_and_unlisted_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = dummy_manifest();
+        manifest.files.insert(KEY_MEMBER.to_owned(), "0".repeat(64));
+        let archive = craft_archive(dir.path(), &manifest, &[KEY_MEMBER]);
+        let error = restore(&archive, &dir.path().join("out"), None).unwrap_err();
+        assert!(error.to_string().contains("raw install key"), "{error}");
+
+        let manifest = dummy_manifest();
+        let archive = craft_archive(dir.path(), &manifest, &["evil.txt"]);
+        let error = restore(&archive, &dir.path().join("out2"), None).unwrap_err();
+        assert!(error.to_string().contains("unlisted member"), "{error}");
+    }
+
+    #[test]
+    fn restore_rejects_manifest_counts_that_disagree_with_the_file_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = dummy_manifest();
+        manifest.documents = 3;
+        let archive = craft_archive(dir.path(), &manifest, &[]);
+        let error = restore(&archive, &dir.path().join("out"), None).unwrap_err();
+        assert!(error.to_string().contains("counts disagree"), "{error}");
+
+        let mut manifest = dummy_manifest();
+        manifest.schema_version = 99;
+        let archive = craft_archive(dir.path(), &manifest, &[]);
+        let error = restore(&archive, &dir.path().join("out2"), None).unwrap_err();
+        assert!(error.to_string().contains("not supported"), "{error}");
+    }
+
+    #[test]
+    fn rollback_without_snapshot_documents_preserves_live_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let snapshot = dir.path().join("snapshot");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(snapshot.join(DB_MEMBER), b"old database").unwrap();
+        let live_docs = live.join("documents");
+        fs::create_dir_all(&live_docs).unwrap();
+        fs::write(live_docs.join("keep.txt"), b"precious").unwrap();
+
+        let restored = rollback_snapshot(&live, &snapshot).unwrap();
+        assert!(restored.contains(&DB_MEMBER.to_owned()));
+        assert!(!restored.contains(&"documents".to_owned()));
+        assert_eq!(
+            fs::read(live.join("documents").join("keep.txt")).unwrap(),
+            b"precious"
+        );
     }
 
     #[test]

@@ -91,6 +91,10 @@ pub fn rotate_documents(
         if !path.is_file() {
             continue;
         }
+        // Stale staging files from an interrupted rotation are not documents.
+        if path.extension().and_then(std::ffi::OsStr::to_str) == Some("rotate-tmp") {
+            continue;
+        }
         let stored = fs::read(&path)
             .map_err(|error| StoreError::Key(format!("read {}: {error}", path.display())))?;
         let plaintext = if document_crypto::is_encrypted(&stored) {
@@ -204,9 +208,11 @@ fn probe_opens(db_path: &Path, key: &str) -> bool {
     if !db_path.exists() {
         return false;
     }
-    match Store::open_encrypted(db_path, key) {
+    // No-migrate read-only probe: `open_encrypted` would migrate (and
+    // snapshot) the database as a side effect of merely testing a key.
+    match Store::open_read_only_encrypted(db_path, key) {
         Ok(store) => {
-            let has_operator = store.query_count("operators").is_ok_and(|count| count > 0);
+            let has_operator = store.query_count("operator").is_ok_and(|count| count > 0);
             let has_company = store.company_name().is_ok_and(|name| name.is_some());
             has_operator || has_company
         }
