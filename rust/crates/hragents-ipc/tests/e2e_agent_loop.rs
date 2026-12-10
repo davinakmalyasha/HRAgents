@@ -563,7 +563,9 @@ fn ask_with_handler_recovers_after_error_and_redacts() {
         .ask_assistant_with_handler("headcount?", handler)
         .unwrap();
     assert_eq!(ok.body, "Hello, two employees.");
-    assert_eq!(service.ask_history().unwrap().len(), 1);
+    // Both turns persist: the failed call leaves an audited error receipt
+    // (with its usage), the successful one the answer.
+    assert_eq!(service.ask_history().unwrap().len(), 2);
 }
 
 #[test]
@@ -1132,6 +1134,16 @@ fn agent_prompt_scrubs_non_consented_candidate_identifiers() {
     ] {
         assert!(!joined.contains(needle), "prompt leaked {needle}: {joined}");
     }
+    // Untrusted segments are fenced so injected instructions in tool
+    // results, policy text, directory, or history stay data.
+    assert!(
+        joined.contains("<untrusted"),
+        "prompt missing fences: {joined}"
+    );
+    assert!(
+        joined.contains("</untrusted>"),
+        "prompt missing fence ends: {joined}"
+    );
 }
 
 /// The payload on a confirmation card is the CANONICAL payload produced by

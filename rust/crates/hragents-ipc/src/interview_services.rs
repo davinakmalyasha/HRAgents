@@ -1257,23 +1257,24 @@ fn parse_guide_questions(
         let basis_quote = match basis_quote {
             Some(quote) => {
                 let collapsed = collapse_whitespace(quote);
-                // Grounded means a substantive (>= 20 chars) verbatim
-                // overlap with a stored evidence quote — a 4-char
-                // fragment like "Rust" must not validate against every
-                // quote that merely contains it.
-                let known = collapsed.chars().count() >= 20
-                    && stored_quotes.iter().any(|stored| {
-                        let stored_collapsed = collapse_whitespace(stored);
-                        (stored_collapsed.contains(&collapsed) && collapsed.chars().count() >= 20)
-                            || (collapsed.contains(&stored_collapsed)
-                                && stored_collapsed.chars().count() >= 20)
-                    });
-                if !known {
+                // Grounded means collapsed-EQUALITY with a stored evidence
+                // quote (case-insensitive): substring/containment matches
+                // let the model mint a "basis" the evidence never stated.
+                // The CANONICAL stored quote is persisted, not the model's
+                // rendering of it.
+                let canonical = if collapsed.chars().count() >= 20 {
+                    stored_quotes
+                        .iter()
+                        .find(|stored| collapse_whitespace(stored).eq_ignore_ascii_case(&collapsed))
+                } else {
+                    None
+                };
+                let Some(canonical) = canonical else {
                     return Err(AppError::Agent(
                         "guide basis_quote was not found in the stored CV evidence; the guide was rejected".into(),
                     ));
-                }
-                Some(quote.to_owned())
+                };
+                Some(canonical.clone())
             }
             None => None,
         };
@@ -1297,5 +1298,74 @@ fn truncate(text: &str, max_chars: usize) -> String {
     } else {
         let cut: String = text.chars().take(max_chars).collect();
         format!("{cut}…")
+    }
+}
+
+#[cfg(test)]
+mod guide_grounding_tests {
+    use super::*;
+    use hragents_core::hiring::{Dimension, Evaluation, Evidence, Rubric};
+    use hragents_core::ids::{ApplicationId, DocumentId, EvaluationId};
+    use std::collections::BTreeMap;
+
+    fn rubric() -> Rubric {
+        Rubric {
+            id: "r1".into(),
+            name: "Backend".into(),
+            dimensions: vec![Dimension {
+                key: "skills".into(),
+                label: "Skills".into(),
+                weight_bp: 10_000,
+            }],
+            merit_floor_bp: 5_000,
+            sigma_limit_bp: 1_000,
+        }
+    }
+
+    fn evaluation_with_quote(quote: &str) -> Evaluation {
+        Evaluation {
+            id: EvaluationId::new(),
+            application_id: ApplicationId::new(),
+            rubric_id: "r1".into(),
+            dimension_scores: BTreeMap::new(),
+            overall_bp: 8_000,
+            sigma_bp: 0,
+            runs: 1,
+            evidence: vec![Evidence {
+                dimension: "skills".into(),
+                quote: quote.to_owned(),
+                source_document_id: DocumentId::new(),
+                confidence_bp: 9_000,
+                page: None,
+            }],
+            flags: Vec::new(),
+            created_at: UtcInstant::now(),
+        }
+    }
+
+    fn guide_json(basis_quote: &str) -> serde_json::Value {
+        serde_json::json!({
+            "questions": [{
+                "dimension_key": "skills",
+                "question": "Tell me about the pipeline you built.",
+                "basis_quote": basis_quote
+            }]
+        })
+    }
+
+    #[test]
+    fn substring_basis_quote_is_rejected_and_canonical_quote_persisted() {
+        let stored = "Built a Rust ingestion pipeline handling 2M events per day.";
+        let evaluation = evaluation_with_quote(stored);
+
+        // A 20+ char substring of the stored quote is NOT grounded.
+        let substring = guide_json("Rust ingestion pipeline handling 2M");
+        assert!(parse_guide_questions(&substring, &rubric(), Some(&evaluation)).is_err());
+
+        // Collapsed-equality (extra whitespace, different case) grounds,
+        // and the persisted basis_quote is the canonical stored quote.
+        let equal = guide_json("built a  rust ingestion pipeline handling 2m events per day.");
+        let questions = parse_guide_questions(&equal, &rubric(), Some(&evaluation)).unwrap();
+        assert_eq!(questions[0].basis_quote.as_deref(), Some(stored));
     }
 }

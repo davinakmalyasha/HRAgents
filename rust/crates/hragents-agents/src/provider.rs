@@ -407,6 +407,10 @@ impl LlmClient for ReplayLlmClient {
     }
 }
 
+/// Hard cap on provider output tokens per call: bounds runaway spend and
+/// rambling replies while leaving ample room for extraction JSON.
+pub const MAX_OUTPUT_TOKENS: u64 = 8192;
+
 /// Live provider client backed by `rig`. Constructed from a validated
 /// `ProviderConfig`; the key is read from the environment at call time.
 /// "opencode_go" routes through the OpenCode Go gateway with the catalog's
@@ -476,6 +480,7 @@ impl LlmClient for RigLlmClient {
                 let agent =
                     AgentBuilder::new(rig::providers::opencode::go_new(api_key).completion(&model))
                         .preamble(&system)
+                        .max_tokens(MAX_OUTPUT_TOKENS)
                         .additional_params(serde_json::json!({"reasoning_effort": "low"}))
                         .build();
                 return match tokio::time::timeout(
@@ -505,6 +510,7 @@ impl LlmClient for RigLlmClient {
                 let client = rig::providers::anthropic::Anthropic::new(api_key);
                 let agent = AgentBuilder::new(client.completion(&model))
                     .preamble(&system)
+                    .max_tokens(MAX_OUTPUT_TOKENS)
                     .build();
                 return match tokio::time::timeout(
                     std::time::Duration::from_secs(60),
@@ -533,6 +539,7 @@ impl LlmClient for RigLlmClient {
                 let client = rig::providers::gemini::Gemini::new(api_key);
                 let agent = AgentBuilder::new(client.completion(&model))
                     .preamble(&system)
+                    .max_tokens(MAX_OUTPUT_TOKENS)
                     .build();
                 return match tokio::time::timeout(
                     std::time::Duration::from_secs(60),
@@ -568,6 +575,7 @@ impl LlmClient for RigLlmClient {
             };
             let agent = AgentBuilder::new(client.completion(&model))
                 .preamble(&system)
+                .max_tokens(MAX_OUTPUT_TOKENS)
                 .build();
             match tokio::time::timeout(std::time::Duration::from_secs(60), agent.prompt(user)).await
             {
@@ -631,12 +639,13 @@ impl<C: LlmClient> ProviderExtractor<C> {
 
     /// Run the provider `runs` times and merge into one `ExtractionResult`.
     /// Parsing/validation is identical for every run. A single failed run
-    /// (bad JSON, one fabricated quote) does not abort the extraction when
-    /// other runs succeed — its evidence is discarded whole — but if every
-    /// run fails, the first error surfaces. A dimension the model omits
-    /// scores 0 with no evidence instead of failing the whole extraction:
-    /// a legitimate CV gap is data, not a provider malfunction. A quote
-    /// that is not in the document still fails that run outright.
+    /// (bad JSON, transport) does not abort the extraction when other runs
+    /// succeed — its evidence is discarded whole — but if every run fails,
+    /// the first error surfaces. A fabricated quote in any run fails the
+    /// WHOLE extraction (invented evidence is not partially trustworthy).
+    /// A dimension the model omits scores 0 with no evidence instead of
+    /// failing the whole extraction: a legitimate CV gap is data, not a
+    /// provider malfunction.
     pub fn extract_structured(
         &self,
         document_text: &str,
@@ -673,6 +682,10 @@ impl<C: LlmClient> ProviderExtractor<C> {
                 let raw = self.client.complete(SYSTEM_PROMPT, &user)?;
                 let parsed: LlmExtraction = parse_json(&raw)?;
                 let mut scores = BTreeMap::new();
+                // Accepted spans are registered for the WHOLE run, across
+                // dimensions: the same sentence slices counted under two
+                // dimensions would double-count one piece of evidence.
+                let mut spans: Vec<(usize, usize)> = Vec::new();
                 for dimension in dimensions {
                     let mut quotes: Vec<&LlmDimension> = parsed
                         .dimensions
@@ -691,11 +704,8 @@ impl<C: LlmClient> ProviderExtractor<C> {
                     // evidence, never the number; an invented quote fails
                     // the substring check and fails this run.
                     let mut distinct: Vec<&LlmDimension> = Vec::new();
-                    // Accepted spans in the normalized document: quotes are
-                    // independent evidence only when their spans do not
-                    // overlap. Three substrings of one sentence are one piece
-                    // of evidence, however the model slices them.
-                    let mut spans: Vec<(usize, usize)> = Vec::new();
+                    // Quotes are independent evidence only when their spans
+                    // do not overlap (registry is run-wide, see above).
                     for found in quotes.drain(..) {
                         let quote = found.evidence_quote.trim();
                         if quote.chars().count() < 3 {
@@ -761,6 +771,17 @@ impl<C: LlmClient> ProviderExtractor<C> {
             match outcome {
                 Ok(scores) => runs.push(scores),
                 Err(error) => {
+                    // A fabricated quote in ANY run fails the whole
+                    // extraction: a model that invents evidence once is
+                    // not partially trustworthy, and silently keeping the
+                    // surviving runs would hide the invention. (Ordinary
+                    // parse/transport failures still discard only that run.)
+                    if error
+                        .to_string()
+                        .contains("returned a quote that is not in the document")
+                    {
+                        return Err(error);
+                    }
                     evidence.truncate(evidence_before);
                     seen_quotes = seen_before;
                     if first_error.is_none() {
@@ -940,6 +961,48 @@ mod tests {
             ),
             Err(AgentError::Provider(_))
         ));
+    }
+
+    #[test]
+    fn fabricated_quote_in_one_run_fails_the_whole_extraction() {
+        let fabricated = r#"{"dimensions": [{"key": "skills", "evidence_quote": "invented quote", "confidence_bp": 1}]}"#;
+        let client = ReplayLlmClient::new().with_sequence([
+            fabricated.to_string(),
+            FIXTURE.to_string(),
+            FIXTURE.to_string(),
+        ]);
+        let extractor = ProviderExtractor::new(client).with_runs(3);
+        assert!(
+            extractor
+                .extract_structured(
+                    "Built a Rust ingestion pipeline handling 2M events per day. Reduced p99 latency from 900ms to 180ms.",
+                    Some(hragents_core::ids::DocumentId::new()),
+                    &dimensions()
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn same_sentence_counted_once_across_dimensions() {
+        let both = r#"{"dimensions": [
+            {"key": "skills", "evidence_quote": "Built a Rust ingestion pipeline handling 2M events per day.", "confidence_bp": 9000},
+            {"key": "impact", "evidence_quote": "Built a Rust ingestion pipeline handling 2M events per day.", "confidence_bp": 9000}
+        ]}"#;
+        let client = ReplayLlmClient::new().with_fallback(both);
+        let extractor = ProviderExtractor::new(client).with_runs(1);
+        let result = extractor
+            .extract_structured(
+                "Built a Rust ingestion pipeline handling 2M events per day.",
+                Some(hragents_core::ids::DocumentId::new()),
+                &dimensions(),
+            )
+            .unwrap();
+        // One span of evidence: the first dimension claims it, the second
+        // gets no independent quote and scores zero.
+        assert_eq!(result.runs[0].dimension_scores["skills"], 6_000);
+        assert_eq!(result.runs[0].dimension_scores["impact"], 0);
+        assert_eq!(result.evidence.len(), 1);
     }
 
     #[test]

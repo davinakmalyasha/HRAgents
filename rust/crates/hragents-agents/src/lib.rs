@@ -162,13 +162,10 @@ impl KeywordExtractor {
             .into_iter()
             .map(str::to_owned),
         );
-        // Generic verbs apply to every dimension so a finance or nursing CV
-        // with action language still matches even when the rubric key is new.
-        for term in GENERIC {
-            if !keywords.contains(&term.to_string()) {
-                keywords.push(term.to_string());
-            }
-        }
+        // NOTE: generic verbs are NOT added to dimensions with their own
+        // vocabulary — they would inflate every dimension identically from
+        // any action-verb sentence and destroy discrimination. Unknown
+        // dimension keys still fall back to GENERIC above.
         keywords.sort();
         keywords.dedup();
         keywords
@@ -220,12 +217,16 @@ impl Extractor for KeywordExtractor {
                     else {
                         continue;
                     };
-                    // Negation window: "no experience with Rust" must not
-                    // score Rust positively.
+                    // Bidirectional negation window: "no experience with
+                    // Rust" (negation before) and "Rust experience: none"
+                    // (negation after) must both score nothing.
                     let window_start = position.saturating_sub(4);
-                    let negated = tokens[window_start..position]
-                        .iter()
-                        .any(|token| NEGATIONS.contains(token));
+                    let window_end = (position + 5).min(tokens.len());
+                    let negated = tokens[window_start..window_end].iter().enumerate().any(
+                        |(offset, token)| {
+                            window_start + offset != position && NEGATIONS.contains(token)
+                        },
+                    );
                     if !negated {
                         hits.push(keyword);
                     }
@@ -372,6 +373,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(negated.runs[0].dimension_scores["skills"], 0);
+        // Forward negation counts too: "Rust experience: none" is not Rust evidence.
+        let forward_negated = extractor
+            .extract(&ExtractionRequest {
+                document_text: "Rust experience: none whatsoever.".into(),
+                document_id: Some(DocumentId::new()),
+                dimensions: dimensions(),
+            })
+            .unwrap();
+        assert_eq!(forward_negated.runs[0].dimension_scores["skills"], 0);
         // Repeating one keyword in ten sentences must not saturate:
         // distinct-match scoring caps stuffed repetition.
         let stuffed = extractor

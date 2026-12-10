@@ -66,7 +66,9 @@ fn recorded_provider_replay_matches_expected() {
     // One validated quote per dimension is the deterministic 50% floor; the
     // recorded model's score_bp values are ignored entirely.
     assert_eq!(result.runs[0].dimension_scores["technical_depth"], 6_000);
-    assert_eq!(result.runs[0].dimension_scores["stack_alignment"], 6_000);
+    // The recorded model quotes the SAME sentence for stack_alignment:
+    // one span is one piece of evidence, claimed by the first dimension.
+    assert_eq!(result.runs[0].dimension_scores["stack_alignment"], 0);
     assert!(
         result
             .evidence
@@ -90,7 +92,9 @@ fn recorded_provider_replay_matches_expected() {
     )
     .expect("merged provider runs are valid");
     assert_eq!(evaluation.dimension_scores["technical_depth"], 6_000);
-    assert_eq!(evaluation.overall_bp, 6_000);
+    // Weighted: technical 6000 (40%), stack 0 (30%), systems 6000 (20%),
+    // certifications 6000 (10%) = 4200.
+    assert_eq!(evaluation.overall_bp, 4_200);
     assert_eq!(evaluation.sigma_bp, 0, "the model never controls the score");
     assert!(
         !evaluation
