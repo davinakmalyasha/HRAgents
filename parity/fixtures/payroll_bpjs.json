@@ -17,7 +17,7 @@
         "kes_employee_sen": 12000000,
         "kes_employer_sen": 48000000,
         "name": "uncapped_12m",
-        "net_sen": 1152000000,
+        "net_sen": 1148250000,
         "overtime_hours": 0,
         "working_days": 22
       },
@@ -37,32 +37,32 @@
         "kes_employee_sen": 12000000,
         "kes_employer_sen": 48000000,
         "name": "capped_jp_10m",
-        "net_sen": 1154000000,
+        "net_sen": 1150250000,
         "overtime_hours": 0,
         "working_days": 22
       }
     ],
     "shares": [
       {
-        "employee_share_percent": 1.0,
+        "employee_share_percent": 1,
         "employer": false,
-        "employer_share_percent": 4.0,
+        "employer_share_percent": 4,
         "name": "kes_employee",
         "sen": 12000000,
         "wage": "12000000",
         "wage_cap": null
       },
       {
-        "employee_share_percent": 1.0,
+        "employee_share_percent": 1,
         "employer": true,
-        "employer_share_percent": 4.0,
+        "employer_share_percent": 4,
         "name": "kes_employer",
         "sen": 48000000,
         "wage": "12000000",
         "wage_cap": null
       },
       {
-        "employee_share_percent": 2.0,
+        "employee_share_percent": 2,
         "employer": false,
         "employer_share_percent": 3.7,
         "name": "jht_employee",
@@ -71,7 +71,7 @@
         "wage_cap": null
       },
       {
-        "employee_share_percent": 2.0,
+        "employee_share_percent": 2,
         "employer": true,
         "employer_share_percent": 3.7,
         "name": "jht_employer",
@@ -80,18 +80,18 @@
         "wage_cap": null
       },
       {
-        "employee_share_percent": 1.0,
+        "employee_share_percent": 1,
         "employer": false,
-        "employer_share_percent": 2.0,
+        "employer_share_percent": 2,
         "name": "jp_employee",
         "sen": 12000000,
         "wage": "12000000",
         "wage_cap": null
       },
       {
-        "employee_share_percent": 1.0,
+        "employee_share_percent": 1,
         "employer": true,
-        "employer_share_percent": 2.0,
+        "employer_share_percent": 2,
         "name": "jp_employer",
         "sen": 24000000,
         "wage": "12000000",
@@ -116,18 +116,18 @@
         "wage_cap": null
       },
       {
-        "employee_share_percent": 1.0,
+        "employee_share_percent": 1,
         "employer": false,
-        "employer_share_percent": 2.0,
+        "employer_share_percent": 2,
         "name": "jp_capped_employee",
         "sen": 10000000,
         "wage": "12000000",
         "wage_cap": "10000000"
       },
       {
-        "employee_share_percent": 1.0,
+        "employee_share_percent": 1,
         "employer": true,
-        "employer_share_percent": 2.0,
+        "employer_share_percent": 2,
         "name": "jp_capped_employer",
         "sen": 20000000,
         "wage": "12000000",

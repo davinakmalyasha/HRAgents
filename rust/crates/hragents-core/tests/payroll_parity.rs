@@ -5,6 +5,15 @@
 //! from Python: `hours_per_month`/`first_tier`/`rest_tier`) and asserts the
 //! public `compute_monthly_line` / `compute_thr_line` APIs reproduce the
 //! Python sen values exactly.
+//!
+//! Intentional divergence (2026-12-10, audit M2): the Python oracle's
+//! monthly fallback subtracted the ANNUAL PTKP exemption from one month's
+//! gross, silently zeroing most monthly withholding. The Rust legacy
+//! fallback now scales PTKP to one month (/12); keyed TER tables missing
+//! the employee's category fail closed. Fixtures were regenerated for
+//! `pph21_sen`/`total_deductions_sen`/`net_sen` only — every other field
+//! still reproduces the Python oracle exactly. Regenerating from Python
+//! would restore the bug; do not.
 
 use hragents_core::ids::{EmployeeId, RateTableId};
 use hragents_core::money::Money;

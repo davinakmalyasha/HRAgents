@@ -7,7 +7,7 @@
     "fixed_allowances": "2000000",
     "gross_sen": 1200000000,
     "name": "absence_0",
-    "net_sen": 1152000000,
+    "net_sen": 1148250000,
     "working_days": 22
   },
   {
@@ -18,7 +18,7 @@
     "fixed_allowances": "2000000",
     "gross_sen": 1090909091,
     "name": "absence_2",
-    "net_sen": 1047272727,
+    "net_sen": 1044068182,
     "working_days": 22
   },
   {
@@ -29,7 +29,7 @@
     "fixed_allowances": "2000000",
     "gross_sen": 600000000,
     "name": "absence_11",
-    "net_sen": 576000000,
+    "net_sen": 575250000,
     "working_days": 22
   },
   {

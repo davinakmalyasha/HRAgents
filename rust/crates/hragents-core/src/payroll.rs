@@ -872,8 +872,20 @@ pub fn reconcile_annual_pph21(
             .ok_or_else(|| DomainError::RateTableUnverified {
                 message: "the pph21_annual table has no 'occupational' row".into(),
             })?;
-    let occupational_rate_bp = occupational.multiplier_bp.unwrap_or(0);
-    let occupational_cap = occupational.flat_amount.unwrap_or(Money::ZERO);
+    // Both occupational fields are required: a missing rate or cap would
+    // silently price the occupational allowance at zero.
+    let occupational_rate_bp =
+        occupational
+            .multiplier_bp
+            .ok_or_else(|| DomainError::RateTableUnverified {
+                message: "the pph21_annual 'occupational' row has no multiplier_bp".into(),
+            })?;
+    let occupational_cap =
+        occupational
+            .flat_amount
+            .ok_or_else(|| DomainError::RateTableUnverified {
+                message: "the pph21_annual 'occupational' row has no flat_amount cap".into(),
+            })?;
 
     #[derive(Default)]
     struct Totals {
@@ -902,7 +914,7 @@ pub fn reconcile_annual_pph21(
         } else {
             allowance
         };
-        let exemption = ptkp_exemption(employees.get(&employee_id), ptkp_table);
+        let exemption = ptkp_exemption(employees.get(&employee_id), ptkp_table)?;
         let deductions = Money::sum([allowance, total.jht, total.jp, exemption])?;
         let taxable = total.gross.checked_sub(deductions)?.max(Money::ZERO);
         let tax_due = compute_annual_pph21(annual, taxable)?;
@@ -1004,12 +1016,12 @@ fn share(entry: Option<&RateEntry>, employer: bool, wage: Money) -> DomainResult
     effective.percent_bp(bp).map_err(Into::into)
 }
 
-fn ptkp_exemption(employee: Option<&Employee>, table: &RateTable) -> Money {
+fn ptkp_exemption(employee: Option<&Employee>, table: &RateTable) -> DomainResult<Money> {
     let personal = table
         .entry(Some("personal"))
         .and_then(|entry| entry.flat_amount);
     let Some(personal) = personal else {
-        return Money::ZERO;
+        return Ok(Money::ZERO);
     };
     // Recognized dependents come from the PTKP status suffix when a
     // status is set (TK/0 counts none regardless of the raw family-count
@@ -1033,9 +1045,9 @@ fn ptkp_exemption(employee: Option<&Employee>, table: &RateTable) -> Money {
         .entry(Some("dependent"))
         .and_then(|entry| entry.flat_amount)
         .unwrap_or(Money::ZERO);
-    personal
-        .checked_add(dependent.checked_mul_int(dependents).unwrap_or(Money::ZERO))
-        .unwrap_or(personal)
+    // Overflow must surface as an error, never as a silently smaller
+    // exemption (the previous unwrap_or dropped the dependent amount).
+    Ok(personal.checked_add(dependent.checked_mul_int(dependents)?)?)
 }
 
 /// PMK 168/2023 monthly TER categories. Unknown statuses fall back to A, the
@@ -1204,6 +1216,62 @@ fn thr_months_bp(service_months: u32, table: &RateTable) -> Option<i64> {
     entry.multiplier_bp
 }
 
+/// Compute-time guards for PTKP-bearing inputs that write-path validation
+/// cannot cover (legacy rows, directly constructed employees, tables
+/// stored before shape validation existed): an unrecognized PTKP status
+/// or garbage table keys must block the run instead of silently pricing
+/// through fallback parsing.
+fn ptkp_status_anomalies(
+    employee: Option<&Employee>,
+    tables: &RateTableSet,
+    on: BusinessDate,
+    employee_id: crate::ids::EmployeeId,
+) -> Vec<PayrollAnomaly> {
+    let mut anomalies = Vec::new();
+    if let Some(status) = employee.and_then(|e| e.ptkp_status.as_deref()) {
+        let normalized = status.replace(' ', "").to_uppercase();
+        let recognized = ["TK/0", "TK/1", "TK/2", "TK/3", "K/0", "K/1", "K/2", "K/3"];
+        if !recognized.contains(&normalized.as_str()) {
+            anomalies.push(PayrollAnomaly::error(
+                "ptkp_status_invalid",
+                Some(employee_id),
+                format!(
+                    "PTKP status {status:?} is not a recognized TK/K status; correct the employee record before paying"
+                ),
+            ));
+        }
+    }
+    if let Some(ptkp) = usable_on(tables.get(RateTableKind::Pph21Ptkp), on)
+        && ptkp.entries.iter().any(|entry| {
+            entry
+                .key
+                .as_deref()
+                .is_some_and(|k| !matches!(k, "personal" | "dependent"))
+        })
+    {
+        anomalies.push(PayrollAnomaly::error(
+            "ptkp_table_keys_invalid",
+            Some(employee_id),
+            "the pph21_ptkp table contains keys other than 'personal'/'dependent'; complete and verify the table before paying",
+        ));
+    }
+    if let Some(ter) = usable_on(tables.get(RateTableKind::Pph21Ter), on)
+        && ter.entries.iter().any(|entry| {
+            entry
+                .key
+                .as_deref()
+                .is_some_and(|k| !matches!(k, "A" | "B" | "C"))
+        })
+    {
+        anomalies.push(PayrollAnomaly::error(
+            "pph21_ter_keys_invalid",
+            Some(employee_id),
+            "the pph21_ter table contains category keys other than A/B/C; complete and verify the table before paying",
+        ));
+    }
+    anomalies
+}
+
 /// Compute one monthly line. This is the port of
 /// `src/hr_agents/services/payroll.py::_compute_line`, with the known gaps fixed
 /// rather than copied (see `FINAL` below).
@@ -1215,7 +1283,7 @@ pub fn compute_monthly_line(
 ) -> DomainResult<(PayrollLine, Vec<PayrollAnomaly>)> {
     input.validate()?;
     tables.require_monthly(on)?;
-    let mut anomalies = Vec::new();
+    let mut anomalies = ptkp_status_anomalies(employee, tables, on, input.employee_id);
 
     let paid_fraction_num = i64::from(input.working_days) * 2
         - i64::from(input.absence_days) * 2
@@ -1239,7 +1307,11 @@ pub fn compute_monthly_line(
         Some(table) if table.is_usable(on) => {
             match (monthly_hours(table), overtime_multipliers(table)) {
                 (Some(hours), Some((first_bp, rest_bp))) => {
-                    let days_worked = i64::max(1, (paid_fraction_num + 1) / 2);
+                    // Ceiling of paid half-days: a half day worked earns one
+                    // first-tier day; zero paid days earn none (the old
+                    // `max(1, ..)` priced a phantom first hour for a fully
+                    // absent employee).
+                    let days_worked = (paid_fraction_num + 1) / 2;
                     let first_minutes = input.overtime_minutes.min(days_worked * 60);
                     let rest_minutes = input.overtime_minutes - first_minutes;
                     // Round once at the end, like the Python oracle. Quantising
@@ -1294,24 +1366,42 @@ pub fn compute_monthly_line(
         input.additional_allowance,
     ])?;
 
-    if let Some(minimum_table) = tables
-        .get(RateTableKind::MinimumWage)
-        .filter(|table| table.is_usable(on))
-        && let Some(minimum) = minimum_table
-            .entry(None)
-            .and_then(|entry| entry.flat_amount.or(entry.wage_cap))
-        && wage < minimum
-    {
-        // Compare the full monthly wage, not the prorated paid fraction:
-        // a mid-month hire or unpaid leave prorates lawful pay below the
-        // monthly minimum without breaching it.
-        anomalies.push(PayrollAnomaly::error(
-            "below_minimum_wage",
-            Some(input.employee_id),
-            format!(
-                "monthly wage {wage} is below the configured minimum {minimum}; paying it is a labour-law breach"
-            ),
-        ));
+    match tables.get(RateTableKind::MinimumWage) {
+        Some(minimum_table) if minimum_table.is_usable(on) => {
+            match minimum_table
+                .entry(None)
+                .and_then(|entry| entry.flat_amount.or(entry.wage_cap))
+            {
+                Some(minimum) if wage < minimum => {
+                    // Compare the full monthly wage, not the prorated paid
+                    // fraction: a mid-month hire or unpaid leave prorates
+                    // lawful pay below the monthly minimum without breaching it.
+                    anomalies.push(PayrollAnomaly::error(
+                        "below_minimum_wage",
+                        Some(input.employee_id),
+                        format!(
+                            "monthly wage {wage} is below the configured minimum {minimum}; paying it is a labour-law breach"
+                        ),
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    anomalies.push(PayrollAnomaly::error(
+                        "minimum_wage_unusable",
+                        Some(input.employee_id),
+                        "a minimum_wage table is present but has no usable entry for this period; complete and verify it or remove the table before paying",
+                    ));
+                }
+            }
+        }
+        Some(_) => {
+            anomalies.push(PayrollAnomaly::error(
+                "minimum_wage_unusable",
+                Some(input.employee_id),
+                "a minimum_wage table is present but is not verified/effective for this period; verify it or remove the table before paying",
+            ));
+        }
+        None => {}
     }
 
     let kes = tables.get(RateTableKind::BpjsKesehatan);
@@ -1386,6 +1476,19 @@ pub fn compute_monthly_line(
              BPJS JKK risk class before paying",
         ));
         jkk_employer = Money::ZERO;
+    } else if let (Some(table), Some(key)) = (usable_on(jkk, on), risk_key.as_deref())
+        && table.entry(Some(key)).is_none()
+    {
+        // The employee HAS a risk class but the table has no row for it:
+        // pricing at zero silently would understate the employer premium.
+        anomalies.push(PayrollAnomaly::error(
+            "jkk_risk_class_not_in_table",
+            Some(input.employee_id),
+            format!(
+                "the JKK table has no '{key}' row for this employee's risk class; complete and verify the table before paying"
+            ),
+        ));
+        jkk_employer = Money::ZERO;
     }
 
     let pph_table = tables.get(RateTableKind::Pph21Ter);
@@ -1393,11 +1496,34 @@ pub fn compute_monthly_line(
         Some(table) if table.is_usable(on) => {
             if let Some(tax) = compute_pph21_ter(table, gross, ter_category(employee))? {
                 tax
+            } else if table
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.key.as_deref(), Some("A" | "B" | "C")))
+            {
+                // A keyed TER table that lacks THIS employee's category must
+                // fail closed (parity with THR): falling back to a
+                // progressive computation would silently misprice the tax.
+                anomalies.push(PayrollAnomaly::error(
+                    "pph21_categories_missing",
+                    Some(input.employee_id),
+                    format!(
+                        "the pph21_ter table has no {} category rows for this employee; complete and verify the keyed TER table before paying",
+                        ter_category(employee)
+                    ),
+                ));
+                Money::ZERO
             } else {
-                let exemption = match tables.get(RateTableKind::Pph21Ptkp) {
-                    Some(ptkp) if ptkp.is_usable(on) => ptkp_exemption(employee, ptkp),
+                // Legacy unkeyed progressive table: the exemption is the
+                // ANNUAL PTKP amount, so scale it to one month first —
+                // subtracting a full year of PTKP from one month's gross
+                // (the previous behaviour) understated withholding to zero
+                // for most monthly salaries.
+                let annual_exemption = match tables.get(RateTableKind::Pph21Ptkp) {
+                    Some(ptkp) if ptkp.is_usable(on) => ptkp_exemption(employee, ptkp)?,
                     _ => Money::ZERO,
                 };
+                let exemption = annual_exemption.mul_ratio(1, 12)?;
                 let tax = compute_pph21(table, gross, exemption)?;
                 anomalies.push(PayrollAnomaly::warning(
                     "pph21_simplified_method",
@@ -1406,7 +1532,7 @@ pub fn compute_monthly_line(
                      method is an estimate, not the official monthly TER lookup. Verify with an \
                      accountant",
                 ));
-                if exemption.is_zero() {
+                if annual_exemption.is_zero() {
                     anomalies.push(PayrollAnomaly::error(
                         "pph21_ptkp_missing",
                         Some(input.employee_id),
@@ -1520,6 +1646,12 @@ pub fn compute_thr_line(
         "BPJS contributions are not computed on this THR payout. THR is normally outside the \
          BPJS wage base; confirm the employer's arrangement before sign-off",
     )];
+    anomalies.extend(ptkp_status_anomalies(
+        employee,
+        tables,
+        on,
+        input.employee_id,
+    ));
     let monthly_wage = input.base_salary.checked_add(input.fixed_allowances)?;
     let table_months_bp = thr_months_bp(input.service_months, table).ok_or_else(|| {
         DomainError::RateTableUnverified {
@@ -1556,7 +1688,14 @@ pub fn compute_thr_line(
         - i64::from(input.absence_days) * 2
         - i64::from(input.absence_half_days);
     let paid_fraction_den = i64::from(input.working_days) * 2;
-    let entitlement = monthly_wage.mul_ratio(months_bp, 10_000)?;
+    // When the statutory cap binds, price months/12 directly with a single
+    // rounding instead of routing through the truncated cap bp (which
+    // understated e.g. 5 months as 41.66% instead of exactly 5/12).
+    let entitlement = if table_months_bp > statutory_cap_bp {
+        monthly_wage.mul_ratio(i64::from(input.service_months.min(12)), 12)?
+    } else {
+        monthly_wage.mul_ratio(months_bp, 10_000)?
+    };
     let thr_pay = if input.thr_absence_proration {
         entitlement.mul_ratio(paid_fraction_num, paid_fraction_den)?
     } else {
@@ -1723,6 +1862,12 @@ pub fn compute_final_line(
         "final-settlement tax treatment (severance and leave payout) must be reviewed by a \
          named human before the run is signed off",
     ));
+    anomalies.push(PayrollAnomaly::warning(
+        "final_bpjs_exclusion",
+        Some(input.employee_id),
+        "BPJS contributions were not computed on the severance/leave-payout components of \
+         this final settlement; confirm the BPJS wage-base treatment before sign-off",
+    ));
     Ok((line, anomalies))
 }
 
@@ -1774,8 +1919,37 @@ pub fn compute_run(
         run.anomalies.append(&mut anomalies);
     }
     run.totals = PayrollTotals::from_lines(&run.lines)?;
-    for kind in RateTableKind::REQUIRED_MONTHLY {
-        if let Some(table) = tables.get(kind) {
+    // Provenance: record every table this run kind actually consulted
+    // (present in the set, usable or not — an unusable consulted table is
+    // exactly what the anomalies are about), not a fixed monthly list.
+    let consulted: &[RateTableKind] = match kind {
+        PayrollKind::Monthly | PayrollKind::Adjustment => &[
+            RateTableKind::BpjsKesehatan,
+            RateTableKind::BpjsKetenagakerjaanJht,
+            RateTableKind::BpjsKetenagakerjaanJp,
+            RateTableKind::BpjsJkk,
+            RateTableKind::BpjsJkm,
+            RateTableKind::Pph21Ter,
+            RateTableKind::Pph21Ptkp,
+            RateTableKind::OvertimePremium,
+            RateTableKind::MinimumWage,
+        ],
+        PayrollKind::Thr => &[RateTableKind::ThrFormula, RateTableKind::Pph21Ter],
+        PayrollKind::Final => &[
+            RateTableKind::BpjsKesehatan,
+            RateTableKind::BpjsKetenagakerjaanJht,
+            RateTableKind::BpjsKetenagakerjaanJp,
+            RateTableKind::BpjsJkk,
+            RateTableKind::BpjsJkm,
+            RateTableKind::Pph21Ter,
+            RateTableKind::Pph21Ptkp,
+            RateTableKind::OvertimePremium,
+            RateTableKind::MinimumWage,
+            RateTableKind::SeveranceFormula,
+        ],
+    };
+    for table_kind in consulted {
+        if let Some(table) = tables.get(*table_kind) {
             run.rate_table_ids.push(table.id);
         }
     }
@@ -2103,15 +2277,20 @@ mod tests {
         let line = &run.lines[0];
         line.check_invariants().unwrap();
         assert_eq!(line.gross, Money::from_rupiah(12_000_000).unwrap());
-        // 1% + 2% + 1% employee BPJS = 480,000; PPh 21 0.5% of 12m less PTKP 58.5m = 0.
+        // 1% + 2% + 1% employee BPJS = 480,000. The fixture TER table is
+        // unkeyed (legacy progressive), so PPh 21 prices on gross less the
+        // MONTHLY PTKP exemption (58.5m annual / 12 = 4.875m): 0.5% of
+        // 7.125m taxable = 35,625. (Subtracting the full annual PTKP from
+        // one month — the old behaviour — silently zeroed this tax.)
         assert_eq!(
             line.bpjs_kesehatan_employee,
             Money::from_rupiah(120_000).unwrap()
         );
-        assert_eq!(line.total_deductions, Money::from_rupiah(480_000).unwrap());
-        assert_eq!(line.net, Money::from_rupiah(11_520_000).unwrap());
+        assert_eq!(line.pph21, Money::from_rupiah(35_625).unwrap());
+        assert_eq!(line.total_deductions, Money::from_rupiah(515_625).unwrap());
+        assert_eq!(line.net, Money::from_rupiah(11_484_375).unwrap());
         assert_eq!(line.employer_cost, Money::from_rupiah(1_228_800).unwrap());
-        assert_eq!(run.totals.net, Money::from_rupiah(11_520_000).unwrap());
+        assert_eq!(run.totals.net, Money::from_rupiah(11_484_375).unwrap());
     }
 
     #[test]
@@ -2145,21 +2324,21 @@ mod tests {
         employee.ptkp_status = Some("TK/0".into());
         employee.dependents = 3;
         assert_eq!(
-            ptkp_exemption(Some(&employee), table),
+            ptkp_exemption(Some(&employee), table).unwrap(),
             Money::from_rupiah(54_000_000).unwrap()
         );
         // K/3 = married unit + 3 recognized dependents, whatever the raw count.
         employee.ptkp_status = Some("K/3".into());
         employee.dependents = 9;
         assert_eq!(
-            ptkp_exemption(Some(&employee), table),
+            ptkp_exemption(Some(&employee), table).unwrap(),
             Money::from_rupiah(72_000_000).unwrap()
         );
         // No status: fall back to the dependents field, capped at three.
         employee.ptkp_status = None;
         employee.dependents = 10;
         assert_eq!(
-            ptkp_exemption(Some(&employee), table),
+            ptkp_exemption(Some(&employee), table).unwrap(),
             Money::from_rupiah(67_500_000).unwrap()
         );
     }
@@ -2268,8 +2447,220 @@ mod tests {
         )
         .unwrap();
         let line = &run.lines[0];
+        // Display bp stays the truncated cap, but the amount is priced as
+        // exactly 5/12 of the 12m wage with a single rounding.
         assert_eq!(line.thr_months_bp, Some(4_166));
-        assert_eq!(line.gross, Money::from_rupiah(4_999_200).unwrap());
+        assert_eq!(line.gross, Money::from_rupiah(5_000_000).unwrap());
+    }
+
+    #[test]
+    fn jkk_unmatched_risk_class_blocks_instead_of_pricing_zero() {
+        let input = input();
+        let mut employee = employee(&input);
+        employee.jkk_risk_class = Some(5); // fixture table only has class_1
+        let employees = BTreeMap::from([(input.employee_id, employee)]);
+        let run = compute_run(
+            PayrollKind::Monthly,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
+        assert!(run.has_blocking_anomalies());
+        assert!(
+            run.anomalies
+                .iter()
+                .any(|a| a.code == "jkk_risk_class_not_in_table"),
+            "{:?}",
+            run.anomalies
+        );
+        assert_eq!(run.lines[0].bpjs_jkk_employer, Money::ZERO);
+    }
+
+    #[test]
+    fn ter_keyed_table_missing_employee_category_blocks() {
+        let input = input();
+        let mut employee = employee(&input);
+        employee.ptkp_status = Some("TK/2".into()); // category B
+        let employees = BTreeMap::from([(input.employee_id, employee)]);
+        let mut set = tables();
+        let mut rows = entries(RateTableKind::Pph21Ter);
+        for row in &mut rows {
+            row.key = Some("A".into()); // keyed, but only category A exists
+        }
+        set.insert(table(RateTableKind::Pph21Ter, rows));
+        let run = compute_run(
+            PayrollKind::Monthly,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &set,
+            now(),
+        )
+        .unwrap();
+        assert!(run.has_blocking_anomalies());
+        assert!(
+            run.anomalies
+                .iter()
+                .any(|a| a.code == "pph21_categories_missing"),
+            "{:?}",
+            run.anomalies
+        );
+        assert_eq!(run.lines[0].pph21, Money::ZERO);
+    }
+
+    #[test]
+    fn overtime_has_no_phantom_first_tier_for_a_fully_absent_employee() {
+        let mut input = input();
+        input.absence_days = 22;
+        input.overtime_minutes = 120;
+        let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
+        let run = compute_run(
+            PayrollKind::Monthly,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
+        // Zero paid days: no first-tier minutes exist, so all 120 minutes
+        // price at the rest tier (the old max(1, ..) priced the first hour
+        // at 1.5x for an employee who worked no days at all).
+        assert_eq!(run.lines[0].overtime_pay, Money::from_sen(27_745_665));
+    }
+
+    #[test]
+    fn present_but_unusable_minimum_wage_table_blocks() {
+        let input = input();
+        let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
+        for replacement in [
+            table(
+                RateTableKind::MinimumWage,
+                vec![RateEntry::shares(None, 0, 0)],
+            ),
+            {
+                let mut unverified = table(
+                    RateTableKind::MinimumWage,
+                    entries(RateTableKind::MinimumWage),
+                );
+                unverified.verified = false;
+                unverified
+            },
+        ] {
+            let mut set = tables();
+            set.insert(replacement);
+            let run = compute_run(
+                PayrollKind::Monthly,
+                day(),
+                std::slice::from_ref(&input),
+                &employees,
+                &set,
+                now(),
+            )
+            .unwrap();
+            assert!(
+                run.anomalies
+                    .iter()
+                    .any(|a| a.code == "minimum_wage_unusable"),
+                "{:?}",
+                run.anomalies
+            );
+        }
+    }
+
+    #[test]
+    fn garbage_ptkp_status_blocks_and_ptkp_overflow_errors() {
+        let input = input();
+        let mut bad_employee = employee(&input);
+        bad_employee.ptkp_status = Some("K/9".into());
+        let employees = BTreeMap::from([(input.employee_id, bad_employee)]);
+        let run = compute_run(
+            PayrollKind::Monthly,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
+        assert!(
+            run.anomalies
+                .iter()
+                .any(|a| a.code == "ptkp_status_invalid"),
+            "{:?}",
+            run.anomalies
+        );
+
+        let set = tables();
+        let mut ptkp = set.get(RateTableKind::Pph21Ptkp).unwrap().clone();
+        ptkp.entries[1].flat_amount = Some(Money::from_sen(i64::MAX / 2));
+        let mut married = employee(&input);
+        married.ptkp_status = Some("K/3".into());
+        assert!(ptkp_exemption(Some(&married), &ptkp).is_err());
+    }
+
+    #[test]
+    fn provenance_records_tables_each_kind_consults() {
+        let input = input();
+        let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
+        let set = tables();
+        let monthly = compute_run(
+            PayrollKind::Monthly,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &set,
+            now(),
+        )
+        .unwrap();
+        for kind in [RateTableKind::OvertimePremium, RateTableKind::MinimumWage] {
+            assert!(
+                monthly.rate_table_ids.contains(&set.get(kind).unwrap().id),
+                "monthly provenance missing {kind:?}"
+            );
+        }
+        let thr = compute_run(
+            PayrollKind::Thr,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &set,
+            now(),
+        )
+        .unwrap();
+        assert!(
+            thr.rate_table_ids
+                .contains(&set.get(RateTableKind::ThrFormula).unwrap().id)
+        );
+        assert!(
+            !thr.rate_table_ids
+                .contains(&set.get(RateTableKind::BpjsKesehatan).unwrap().id)
+        );
+    }
+
+    #[test]
+    fn final_line_names_the_bpjs_exclusion() {
+        let input = input();
+        let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
+        let run = compute_run(
+            PayrollKind::Final,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
+        assert!(
+            run.anomalies
+                .iter()
+                .any(|a| a.code == "final_bpjs_exclusion" && a.detail.contains("BPJS")),
+            "{:?}",
+            run.anomalies
+        );
     }
 
     #[test]

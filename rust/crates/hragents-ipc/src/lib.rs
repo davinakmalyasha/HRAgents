@@ -2291,6 +2291,15 @@ impl AppService {
                         ),
                     )));
                 }
+                if loan.start_date > period.end_of_month() {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_LOAN_START",
+                        format!(
+                            "{}: the selected loan starts after this payroll period",
+                            line.input.employee_name
+                        ),
+                    )));
+                }
                 if loan.status != hragents_core::loans::LoanStatus::Active {
                     return Err(AppError::Domain(DomainError::conflict(
                         "E_LOAN_CLOSED",
@@ -2351,8 +2360,16 @@ impl AppService {
             };
             input.leave_payout_divisor_days = leave_divisor;
             input.thr_pph21_withhold = thr_pph21_withhold;
-            let deterministic_x2 =
-                i64::from(input.absence_days) * 2 + i64::from(input.absence_half_days);
+            // THR absence proration counts only unpaid-leave absences
+            // (plus the operator-confirmed deduction): days before hire or
+            // after exit are not absences. The proration denominator is
+            // the employee's eligible workdays, not the full month.
+            let deterministic_x2 = if kind == PayrollKind::Thr {
+                input.working_days = line.eligible_workdays;
+                i64::from(line.unpaid_leave_x2)
+            } else {
+                i64::from(input.absence_days) * 2 + i64::from(input.absence_half_days)
+            };
             let total_x2 = deterministic_x2 + i64::from(deduct);
             if total_x2 > i64::from(input.working_days) * 2 {
                 return Err(AppError::Domain(DomainError::validation(
@@ -4795,6 +4812,10 @@ impl AppService {
                     id: id.to_string(),
                 })
             })?;
+        // Shape is re-checked at verification time too: tables stored
+        // before a shape rule existed (or seeded directly) must not become
+        // verified without meeting it.
+        validate_rate_table_shape(&table)?;
         table.verify(operator_name, source_note, now)?;
         let actor = self.actor()?;
         let subject_id = table.id.to_string();
@@ -4964,9 +4985,9 @@ impl AppService {
         let leave_balances = self.store.list_leave_balances(period.year())?;
         let loans = self.store.loans(None)?;
         let calendar = self.work_calendar()?;
+        let holidays: Vec<BusinessDate> = calendar.holidays().iter().copied().collect();
         let month_start = period.start_of_month();
         let month_end = period.end_of_month();
-        let working_days = calendar.working_days_in_month(month_start);
         let shifts = self.store.list_shifts()?;
         let leave_types: HashMap<LeaveTypeId, LeaveType> = self
             .store
@@ -4979,6 +5000,7 @@ impl AppService {
             .list_leave_requests(Some(LeaveStatus::Approved))?;
         let mut lines = Vec::new();
         let mut missing_compensation = Vec::new();
+        let mut missing_shift = Vec::new();
         for employee in self.store.list_employees()? {
             if employee.hire_date > month_end {
                 continue;
@@ -4997,8 +5019,27 @@ impl AppService {
                 missing_compensation.push(employee.full_name.clone());
                 continue;
             };
-            let eligible_workdays = calendar.working_days_between(eligible_start, eligible_end);
-            let non_employed_workdays = working_days.saturating_sub(eligible_workdays);
+            // Per-employee calendar: the assigned shift's workweek (plus
+            // company holidays) drives proration for this employee; an
+            // unassigned employee keeps the company workweek. A dangling
+            // shift reference is a hard error below, never a silent
+            // fallthrough to some other shift's calendar.
+            let assigned_shift = employee
+                .shift_id
+                .and_then(|sid| shifts.iter().find(|s| s.id == sid));
+            if employee.shift_id.is_some() && assigned_shift.is_none() {
+                missing_shift.push(employee.full_name.clone());
+                continue;
+            }
+            let employee_calendar = hragents_core::calendar::WorkCalendar::new(
+                assigned_shift
+                    .map_or_else(|| calendar.workweek_mask(), |shift| shift.workdays_mask),
+                holidays.iter().copied(),
+            );
+            let employee_working_days = employee_calendar.working_days_in_month(month_start);
+            let eligible_workdays =
+                employee_calendar.working_days_between(eligible_start, eligible_end);
+            let non_employed_workdays = employee_working_days.saturating_sub(eligible_workdays);
 
             let checkins = self
                 .store
@@ -5009,7 +5050,7 @@ impl AppService {
                 // check-in must not offset a weekday absence (matching
                 // `attendance_summary`), or missing-check-in deductions
                 // silently vanish.
-                if !calendar.is_workday(checkin.date) {
+                if !employee_calendar.is_workday(checkin.date) {
                     continue;
                 }
                 per_day
@@ -5021,13 +5062,11 @@ impl AppService {
                     .or_insert((checkin.in_minute, checkin.out_minute));
             }
             let present_days = per_day.len() as u32;
-            // Per-employee shift when assigned, otherwise the company
-            // default (first defined shift) — single-shift installs are
-            // unchanged.
-            let employee_shift = employee
-                .shift_id
-                .and_then(|sid| shifts.iter().find(|s| s.id == sid))
-                .or_else(|| shifts.first());
+            // Overtime measurement shift: the assigned shift, otherwise
+            // the company default (first defined shift) — single-shift
+            // installs are unchanged. (Dangling references already
+            // continued above with a hard error pending.)
+            let employee_shift = assigned_shift.or_else(|| shifts.first());
             let proposed_overtime_minutes = match employee_shift {
                 Some(shift) => per_day
                     .values()
@@ -5051,6 +5090,7 @@ impl AppService {
                     row.effective_from > eligible_start && row.effective_from <= eligible_end
                 })
                 .min_by_key(|row| row.effective_from);
+            let has_mid_period_comp_change = later_compensation.is_some();
             if let Some(later) = later_compensation {
                 anomalies.push(format!(
                     "compensation changes on {} inside this period; preview prices the whole period at the rate effective {} — confirm any mid-period adjustment in the decision",
@@ -5070,13 +5110,13 @@ impl AppService {
                 // the overlap is clamped to this period's window, the
                 // original start/end flag must not migrate to the clamped
                 // edge (that misstates pay by half a day at month bounds).
-                let overlap_x2 = calendar.leave_workdays_x2(
+                let overlap_x2 = employee_calendar.leave_workdays_x2(
                     overlap_start,
                     overlap_end,
                     request.half_day_start && overlap_start == request.start_date,
                     request.half_day_end && overlap_end == request.end_date,
                 );
-                let full_x2 = calendar.leave_workdays_x2(
+                let full_x2 = employee_calendar.leave_workdays_x2(
                     request.start_date,
                     request.end_date,
                     request.half_day_start,
@@ -5145,6 +5185,7 @@ impl AppService {
                 .filter(|loan| {
                     loan.employee_id == employee.id
                         && loan.status == hragents_core::loans::LoanStatus::Active
+                        && loan.start_date <= eligible_end
                 })
                 .collect();
             employee_loans.sort_by_key(|loan| loan.start_date);
@@ -5168,10 +5209,13 @@ impl AppService {
             );
             input.fixed_allowances = compensation.fixed_allowances;
             input.variable_allowances = compensation.variable_allowances;
-            input.working_days = working_days;
+            input.working_days = employee_working_days;
             input.absence_days = u32::try_from(deterministic_absence_x2 / 2).unwrap_or(u32::MAX);
             input.absence_half_days = u32::try_from(deterministic_absence_x2 % 2).unwrap_or(0);
-            input.service_months = employee.hire_date.months_between(period.end_of_month());
+            // Service measured to the eligible end (exit date when the
+            // employee leaves mid-period), not to month-end: a mid-month
+            // leaver must not gain a phantom month of THR/severance service.
+            input.service_months = employee.hire_date.months_between(eligible_end);
             input.unused_leave_days_x2 = unused_leave_x2;
             input.leave_payout_per_day = leave_payout_per_day;
             input.leave_payout_divisor_days = leave_divisor;
@@ -5183,12 +5227,14 @@ impl AppService {
                 suggested_severance(monthly_wage, input.service_months, &rate_tables, period)
                     .unwrap_or(Money::ZERO);
 
-            let requires_confirmation = missing_checkin_x2 > 0 || proposed_overtime_minutes > 0;
+            let requires_confirmation = missing_checkin_x2 > 0
+                || proposed_overtime_minutes > 0
+                || has_mid_period_comp_change;
             lines.push(PayrollPreviewLine {
                 input,
                 employee_no: employee.employee_no.clone(),
                 job_title: employee.job_title.clone(),
-                working_days,
+                working_days: employee_working_days,
                 eligible_workdays,
                 non_employed_workdays,
                 present_days,
@@ -5212,6 +5258,15 @@ impl AppService {
                 format!(
                     "set compensation before previewing payroll for: {}",
                     missing_compensation.join(", ")
+                ),
+            )));
+        }
+        if !missing_shift.is_empty() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_SHIFT_NOT_FOUND",
+                format!(
+                    "assigned shift no longer exists for: {}; reassign a shift or clear the assignment before previewing payroll",
+                    missing_shift.join(", ")
                 ),
             )));
         }
@@ -5338,6 +5393,49 @@ impl AppService {
         )
     }
 
+    /// An approved run that would double-pay `kind`/`period` for these
+    /// employees. Monthly/THR compare by normalized period; Adjustment is
+    /// grouped with Monthly by calendar month (it prices a full monthly
+    /// line); Final is per-employee by calendar month — a second Final for
+    /// the same employee in one month must never approve, whatever the
+    /// exact period day stored on the run.
+    fn approved_duplicate_conflict(
+        &self,
+        kind: PayrollKind,
+        period: BusinessDate,
+        employee_ids: &[EmployeeId],
+        exclude_run: Option<PayrollRunId>,
+    ) -> AppResult<Option<PayrollRun>> {
+        let runs = self.store.list_payroll_runs()?;
+        Ok(runs.into_iter().find(|other| {
+            if other.status != hragents_core::payroll::RunStatus::Approved
+                || Some(other.id) == exclude_run
+            {
+                return false;
+            }
+            match kind {
+                PayrollKind::Monthly => {
+                    (other.kind == PayrollKind::Monthly && other.period == period)
+                        || (other.kind == PayrollKind::Adjustment
+                            && other.period.start_of_month() == period.start_of_month())
+                }
+                PayrollKind::Thr => other.kind == PayrollKind::Thr && other.period == period,
+                PayrollKind::Adjustment => {
+                    matches!(other.kind, PayrollKind::Monthly | PayrollKind::Adjustment)
+                        && other.period.start_of_month() == period.start_of_month()
+                }
+                PayrollKind::Final => {
+                    other.kind == PayrollKind::Final
+                        && other.period.start_of_month() == period.start_of_month()
+                        && other
+                            .lines
+                            .iter()
+                            .any(|line| employee_ids.contains(&line.employee_id))
+                }
+            }
+        }))
+    }
+
     fn compute_payroll_with_confirmations(
         &mut self,
         kind: PayrollKind,
@@ -5362,16 +5460,15 @@ impl AppService {
             PayrollKind::Monthly | PayrollKind::Thr => period.start_of_month(),
             PayrollKind::Final | PayrollKind::Adjustment => period,
         };
-        if let Some(existing) = self.store.list_payroll_runs()?.into_iter().find(|run| {
-            run.kind == kind
-                && run.period == period
-                && run.status == hragents_core::payroll::RunStatus::Approved
-        }) {
+        let candidate_ids: Vec<EmployeeId> = inputs.iter().map(|input| input.employee_id).collect();
+        if let Some(existing) =
+            self.approved_duplicate_conflict(kind, period, &candidate_ids, None)?
+        {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_PAYROLL_ALREADY_APPROVED",
                 format!(
                     "a {:?} payroll run for {} is already approved ({}); refusing to pay twice — supersede the approved run before recomputing",
-                    kind, period, existing.id
+                    existing.kind, existing.period, existing.id
                 ),
             )));
         }
@@ -5478,6 +5575,14 @@ impl AppService {
                 "resolving a blocking anomaly needs a reason of at least 10 characters",
             )));
         }
+        // Adjustment runs price a full monthly line and would double-pay;
+        // their blocking anomaly can never be resolved away by note.
+        if code == "adjustment_unmodelled" {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_ANOMALY_NOT_RESOLVABLE",
+                "adjustment runs are not modelled as a delta and cannot be approved; supersede this run and use a monthly run for the corrected period",
+            )));
+        }
         let mut run = self.store.payroll_run(run_id)?;
         if run.approved_at.is_some() {
             return Err(AppError::Domain(DomainError::conflict(
@@ -5558,17 +5663,16 @@ impl AppService {
         let operator_id = self.require_reauth()?.operator_id;
         let actor = self.actor()?;
         let mut run = self.store.payroll_run(run_id)?;
-        if let Some(existing) = self.store.list_payroll_runs()?.into_iter().find(|other| {
-            other.id != run.id
-                && other.kind == run.kind
-                && other.period == run.period
-                && other.status == hragents_core::payroll::RunStatus::Approved
-        }) {
+        let run_employee_ids: Vec<EmployeeId> =
+            run.lines.iter().map(|line| line.employee_id).collect();
+        if let Some(existing) =
+            self.approved_duplicate_conflict(run.kind, run.period, &run_employee_ids, Some(run.id))?
+        {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_PAYROLL_ALREADY_APPROVED",
                 format!(
                     "a {:?} payroll run for {} is already approved ({}); refusing to approve a second one — supersede the approved run before recomputing",
-                    run.kind, run.period, existing.id
+                    existing.kind, existing.period, existing.id
                 ),
             )));
         }
@@ -5577,16 +5681,25 @@ impl AppService {
         // exists. Single-operator installs stay usable, but the
         // self-sign-off is flagged in the audit payload below.
         let mut self_sign_off_single_operator = false;
-        if run.computed_by == Some(operator_id) {
+        // Legacy runs have no recorded maker (`computed_by = None`): they
+        // must not slip past maker–checker either. With a second active
+        // operator present they need a recompute (which stamps provenance)
+        // or sign-off by someone other than the only plausible maker.
+        if run.computed_by.is_none() || run.computed_by == Some(operator_id) {
             let another_active = self
                 .store
                 .list_operators()?
                 .iter()
                 .any(|operator| operator.active && operator.id != operator_id);
             if another_active {
+                let message = if run.computed_by.is_none() {
+                    "this legacy payroll run has no recorded maker; recompute it so provenance is stamped, then a second operator can sign it off while another operator account exists"
+                } else {
+                    "the operator who computed this payroll run cannot also sign it off while another operator account exists; sign in as a second operator to approve"
+                };
                 return Err(AppError::Domain(DomainError::conflict(
                     "E_SELF_APPROVAL",
-                    "the operator who computed this payroll run cannot also sign it off while another operator account exists; sign in as a second operator to approve",
+                    message,
                 )));
             }
             self_sign_off_single_operator = true;
@@ -7976,22 +8089,43 @@ impl AppService {
         self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         self.require_active()?;
         let tables = demo_rate_tables(effective_from, now);
-        // Idempotent: never stack a second demo copy of a kind that is
-        // already seeded for this effective date.
+        // Idempotent and overlap-safe: never stack a demo copy of a kind
+        // that already has ANY table overlapping the seed range —
+        // a real operator table, or an already-verified demo table whose
+        // source note was rewritten at verification, both count.
         let existing = self.store.all_rate_tables()?;
         let pending: Vec<RateTable> = tables
             .into_iter()
             .filter(|table| {
                 !existing.iter().any(|current| {
                     current.kind == table.kind
-                        && current.effective_from == table.effective_from
-                        && current
-                            .source_note
-                            .as_deref()
-                            .is_some_and(|note| note.contains("demo fixture"))
+                        && ranges_overlap(
+                            table.effective_from,
+                            table.effective_to,
+                            current.effective_from,
+                            current.effective_to,
+                        )
                 })
             })
             .collect();
+        // Seed through the same validations the upsert path enforces, so a
+        // demo fixture can never smuggle in a table the operator path
+        // would reject.
+        for table in &pending {
+            for entry in &table.entries {
+                entry.validate()?;
+            }
+            if table
+                .effective_to
+                .is_some_and(|end| end < table.effective_from)
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_RATE_RANGE",
+                    "effective_to must not be before effective_from",
+                )));
+            }
+            validate_rate_table_shape(table)?;
+        }
         let actor = self.actor()?;
         self.store.transact(|tx| {
             for table in &pending {
@@ -8079,8 +8213,76 @@ fn validate_rate_table_shape(table: &RateTable) -> AppResult<()> {
         RateTableKind::BpjsKetenagakerjaanJht => &[("bpjs_ketenagakerjaan_jht", Some("normal"))],
         RateTableKind::BpjsKetenagakerjaanJp => &[("bpjs_ketenagakerjaan_jp", None)],
         RateTableKind::BpjsJkm => &[("bpjs_jkm", None)],
+        // JKK is keyed by the five statutory risk classes; every class an
+        // employee can carry (1–5) needs a row or their premium prices at 0.
+        RateTableKind::BpjsJkk => &[
+            ("bpjs_jkk", Some("class_1")),
+            ("bpjs_jkk", Some("class_2")),
+            ("bpjs_jkk", Some("class_3")),
+            ("bpjs_jkk", Some("class_4")),
+            ("bpjs_jkk", Some("class_5")),
+        ],
         _ => &[],
     };
+    if table.kind == RateTableKind::BpjsJkk
+        && table.entries.iter().any(|entry| {
+            !matches!(
+                entry.key.as_deref(),
+                Some("class_1" | "class_2" | "class_3" | "class_4" | "class_5")
+            )
+        })
+    {
+        return Err(AppError::Domain(DomainError::validation(
+            "E_RATE_JKK_KEY",
+            "the bpjs_jkk table must use class_1 through class_5 keys",
+        )));
+    }
+    if matches!(table.kind, RateTableKind::BpjsJkk | RateTableKind::BpjsJkm)
+        && table
+            .entries
+            .iter()
+            .any(|entry| entry.employer_share_bp <= 0)
+    {
+        return Err(AppError::Domain(DomainError::validation(
+            "E_RATE_SHARE",
+            "bpjs_jkk/bpjs_jkm employer shares must be positive; a zero share prices the premium at zero",
+        )));
+    }
+    if table.kind == RateTableKind::Pph21Ptkp {
+        for key in ["personal", "dependent"] {
+            let present = table
+                .entry(Some(key))
+                .and_then(|entry| entry.flat_amount)
+                .is_some();
+            if !present {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_RATE_ENTRY_MISSING",
+                    format!("the pph21_ptkp table is missing its '{key}' amount row"),
+                )));
+            }
+        }
+        if table
+            .entries
+            .iter()
+            .any(|entry| !matches!(entry.key.as_deref(), Some("personal" | "dependent")))
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_RATE_PTKP_KEY",
+                "the pph21_ptkp table must use only the 'personal' and 'dependent' keys",
+            )));
+        }
+    }
+    if table.kind == RateTableKind::Pph21Annual {
+        let occupational = table.entry(Some("occupational"));
+        let complete = occupational
+            .is_some_and(|entry| entry.multiplier_bp.is_some() && entry.flat_amount.is_some());
+        if !complete {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_RATE_OCCUPATIONAL",
+                "the pph21_annual table needs an 'occupational' row with both a multiplier and a cap amount",
+            )));
+        }
+    }
     for (label, key) in required_bpjs_keys {
         let present = match key {
             Some(key) => table.entry(Some(key)).is_some(),
@@ -10210,6 +10412,345 @@ mod tests {
             "missing check-ins must be confirmed"
         );
         assert_eq!(line.input.overtime_minutes, 0);
+    }
+
+    #[test]
+    fn preview_uses_assigned_shift_workweek_and_rejects_dangling_shift() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        // Monday-Saturday shift (bit0=Mon .. bit5=Sat).
+        let shift = service
+            .create_shift("Six day", 480, 1020, 10, 0b0011_1111)
+            .unwrap();
+        let mut stored = service.store.employee(employee.id).unwrap();
+        stored.shift_id = Some(shift.id);
+        stored.version += 1;
+        service.store_mut().save_employee(&stored).unwrap();
+
+        // November 2026: 21 Mon-Fri workdays, 25 Mon-Sat workdays.
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap();
+        let line = &preview.lines[0];
+        assert_eq!(line.working_days, 25);
+        assert_eq!(line.input.working_days, 25);
+        assert_eq!(line.eligible_workdays, 25);
+
+        // A dangling shift reference is a hard preview error, not a silent
+        // fallthrough to another shift's calendar. (Seeded with FK checks
+        // off: the production save path rightly refuses this state, so it
+        // can only arise from legacy/direct-store rows.)
+        let dangling = hragents_core::ids::ShiftId::new();
+        service
+            .store()
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;\n                 UPDATE employees SET shift_id = '{dangling}' WHERE id = '{}';\n                 PRAGMA foreign_keys = ON;",
+                employee.id
+            ))
+            .unwrap();
+        let error = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap_err();
+        assert_eq!(error.code(), "E_SHIFT_NOT_FOUND");
+    }
+
+    #[test]
+    fn preview_service_months_stop_at_exit_and_mid_period_comp_needs_confirmation() {
+        let mut service = service();
+        let mut input = employee_input();
+        input.hire_date = BusinessDate::parse("2025-01-20").unwrap();
+        let employee = service.create_employee(input).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        // A second compensation row effective mid-period (Nov 5, before
+        // the Nov 10 exit so it falls inside the eligible window).
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-11-05").unwrap(),
+                base_salary: Money::from_rupiah(11_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        mark_exited(
+            &mut service,
+            &employee,
+            BusinessDate::parse("2026-11-10").unwrap(),
+        );
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap();
+        let line = &preview.lines[0];
+        // Jan 20 2025 -> Nov 10 2026 is 21 full months (22 to month-end).
+        assert_eq!(line.input.service_months, 21);
+        assert!(
+            line.anomalies
+                .iter()
+                .any(|a| a.contains("compensation changes")),
+            "{:?}",
+            line.anomalies
+        );
+        assert!(line.requires_confirmation);
+    }
+
+    #[test]
+    fn thr_proration_counts_only_unpaid_absence_over_eligible_days() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-01-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        verify_all_rates(&mut service);
+        mark_exited(
+            &mut service,
+            &employee,
+            BusinessDate::parse("2026-11-20").unwrap(),
+        );
+        service.reauth("correct horse battery staple").unwrap();
+        service.set_thr_policy("prorate_by_absence").unwrap();
+        service.set_thr_pph21_policy(false).unwrap();
+        service
+            .record_statutory_review(RecordStatutoryReviewInput {
+                subject_kind: ReviewSubjectKind::Policy,
+                subject_id: "thr_pph21".into(),
+                scope: ReviewScope::ThrPolicy,
+                reviewer_name: "Test fixture — not a real attestation".into(),
+                reviewer_firm: Some("HRAgents test suite".into()),
+                reviewer_reference: "FIXTURE-THR-POLICY-M4B".into(),
+                reviewed_on: BusinessDate::today(),
+                note: Some("Automated test fixture; never a production approval.".into()),
+            })
+            .unwrap();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        let view = service
+            .compute_payroll_from_preview(PayrollKind::Thr, period, confirm_zero(&preview))
+            .unwrap();
+        // Exit on Nov 20 must not cut THR by the post-exit days: with no
+        // unpaid leave the entitlement is the full capped month (service
+        // exceeds 12 months, cap = one month's wage).
+        assert_eq!(
+            view.run.lines[0].gross,
+            Money::from_rupiah(10_000_000).unwrap()
+        );
+    }
+
+    #[test]
+    fn final_second_run_same_month_same_employee_is_refused_at_compute() {
+        let (mut service, employee) = payroll_fixture();
+        let input = || {
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(10_000_000).unwrap(),
+            );
+            input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+            input.service_months = 30;
+            input
+        };
+        let first = service
+            .compute_payroll(
+                PayrollKind::Final,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![input()],
+            )
+            .unwrap();
+        review_final_run(&mut service, first.run.id);
+        service.approve_payroll(first.run.id).unwrap();
+        let error = service
+            .compute_payroll(
+                PayrollKind::Final,
+                BusinessDate::parse("2026-11-20").unwrap(),
+                vec![input()],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_ALREADY_APPROVED");
+    }
+
+    #[test]
+    fn adjustment_cannot_double_pay_or_be_resolved_away() {
+        let (mut service, employee) = payroll_fixture();
+        let input = || {
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(10_000_000).unwrap(),
+            );
+            input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+            input.service_months = 30;
+            input
+        };
+        let monthly_period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(monthly_period).unwrap();
+        let monthly = service
+            .compute_payroll_from_preview(
+                PayrollKind::Monthly,
+                monthly_period,
+                confirm_zero(&preview),
+            )
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(monthly.run.id).unwrap();
+
+        // Cross-kind guard: an Adjustment in the approved Monthly's month
+        // is refused at compute time.
+        let error = service
+            .compute_payroll(
+                PayrollKind::Adjustment,
+                BusinessDate::parse("2026-11-15").unwrap(),
+                vec![input()],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_ALREADY_APPROVED");
+
+        // In a free month the Adjustment computes but its blocking anomaly
+        // can never be resolved away.
+        let adjustment = service
+            .compute_payroll(
+                PayrollKind::Adjustment,
+                BusinessDate::parse("2026-12-01").unwrap(),
+                vec![input()],
+            )
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service
+            .resolve_payroll_anomaly(
+                adjustment.run.id,
+                "adjustment_unmodelled",
+                Some(employee.id),
+                "we reviewed this and accept the risk",
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_ANOMALY_NOT_RESOLVABLE");
+    }
+
+    #[test]
+    fn legacy_run_without_maker_cannot_self_approve_with_second_operator() {
+        let (mut service, employee) = payroll_fixture();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        let computed = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        // Simulate a legacy row: maker provenance is lost.
+        let mut legacy = service.store.payroll_run(computed.run.id).unwrap();
+        legacy.computed_by = None;
+        service.store_mut().save_payroll_run(&legacy).unwrap();
+
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .create_operator(
+                "approver",
+                "Approver",
+                "second operator password",
+                Role::HrOperator,
+            )
+            .unwrap();
+        let error = service.approve_payroll(computed.run.id).unwrap_err();
+        assert_eq!(error.code(), "E_SELF_APPROVAL");
+
+        service.logout().ok();
+        service
+            .login("approver", "second operator password")
+            .unwrap();
+        service
+            .approve_payroll(computed.run.id)
+            .expect("second operator may sign off a legacy run");
+        let _ = employee;
+    }
+
+    #[test]
+    fn rate_table_shapes_cover_jkk_ptkp_and_occupational() {
+        let (mut service, _) = payroll_fixture();
+        let tables = service.rate_tables().unwrap();
+        let mut jkk = tables
+            .iter()
+            .find(|t| t.kind == RateTableKind::BpjsJkk)
+            .unwrap()
+            .clone();
+        jkk.entries.retain(|e| e.key.as_deref() != Some("class_5"));
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service.upsert_rate_table(jkk).unwrap_err();
+        assert_eq!(error.code(), "E_RATE_ENTRY_MISSING");
+
+        let mut ptkp = tables
+            .iter()
+            .find(|t| t.kind == RateTableKind::Pph21Ptkp)
+            .unwrap()
+            .clone();
+        ptkp.entries
+            .retain(|e| e.key.as_deref() != Some("dependent"));
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service.upsert_rate_table(ptkp).unwrap_err();
+        assert_eq!(error.code(), "E_RATE_ENTRY_MISSING");
+
+        let mut annual = tables
+            .iter()
+            .find(|t| t.kind == RateTableKind::Pph21Annual)
+            .unwrap()
+            .clone();
+        for entry in &mut annual.entries {
+            if entry.key.as_deref() == Some("occupational") {
+                entry.multiplier_bp = None;
+            }
+        }
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service.upsert_rate_table(annual).unwrap_err();
+        assert_eq!(error.code(), "E_RATE_OCCUPATIONAL");
+    }
+
+    #[test]
+    fn demo_seed_never_stacks_or_overlaps_existing_tables() {
+        let (mut service, _) = payroll_fixture();
+        let before = service.rate_tables().unwrap().len();
+        service
+            .seed_demo_rate_tables(BusinessDate::parse("2026-01-01").unwrap())
+            .unwrap();
+        assert_eq!(service.rate_tables().unwrap().len(), before);
+    }
+
+    #[test]
+    fn loan_starting_after_period_is_not_proposed() {
+        let (mut service, employee) = payroll_fixture();
+        service
+            .create_loan(CreateLoanInput {
+                employee_id: employee.id,
+                principal_sen: 3_000_000 * 100,
+                monthly_installment_sen: 1_000_000 * 100,
+                start_date: BusinessDate::parse("2026-12-01").unwrap(),
+                note: Some("future advance".into()),
+            })
+            .unwrap();
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
+            .unwrap();
+        assert_eq!(preview.lines[0].active_loan_id, None);
     }
 
     #[test]

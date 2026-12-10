@@ -173,12 +173,14 @@ impl Money {
         if denominator == 0 {
             return Err(MoneyError::DivisionByZero);
         }
-        let value = i128::from(self.0) * numerator;
+        let value = i128::from(self.0)
+            .checked_mul(numerator)
+            .ok_or(MoneyError::Overflow)?;
         let den = denominator;
         let rounded = if value >= 0 {
-            (value + den / 2) / den
+            value.checked_add(den / 2).ok_or(MoneyError::Overflow)? / den
         } else {
-            (value - den / 2) / den
+            value.checked_sub(den / 2).ok_or(MoneyError::Overflow)? / den
         };
         i64::try_from(rounded)
             .map(Self)

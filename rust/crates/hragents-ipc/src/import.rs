@@ -733,10 +733,10 @@ fn parse_sen(value: &serde_json::Value, what: &str) -> Result<Money, String> {
             Money::parse(raw).map_err(|_| format!("{what} {raw:?} is not a decimal amount"))
         }
         serde_json::Value::Number(number) => {
-            let amount = number
-                .as_f64()
-                .ok_or_else(|| format!("{what} {number} is not a finite number"))?;
-            Ok(Money::from_sen((amount * 100.0).round() as i64))
+            // Exact decimal path: the f64 round-trip loses sen precision
+            // beyond 2^53 and saturates silently on huge values.
+            Money::parse(&number.to_string())
+                .map_err(|_| format!("{what} {number} is not a decimal amount"))
         }
         _ => Err(format!("{what} is missing or not a number")),
     }
