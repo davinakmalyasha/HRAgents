@@ -21,11 +21,17 @@ const shared = {
   items: [] as AgentChatItem[],
   busy: false,
   confirming: false,
+  confirmingId: null as number | null,
   error: null as string | null,
 };
 const listeners = new Set<() => void>();
 let idCounter = 1;
 let hydrated = false;
+/** Incremented on every teardown/clear. Async completions capture the
+ *  generation at dispatch and drop their results when it has moved, so an
+ *  in-flight send/confirm/hydrate from a previous operator can never
+ *  write into the next operator's thread (or flip its busy flags). */
+let generation = 0;
 
 function nextId(): number {
   return idCounter++;
@@ -46,12 +52,63 @@ function errorText(caught: unknown): string {
  *  payloads) can never bleed into the next operator's session. The
  *  next mount re-hydrates from persisted history for whoever signed in. */
 export function resetAgentStore(): void {
+  generation += 1;
   shared.items = [];
   shared.busy = false;
   shared.confirming = false;
+  shared.confirmingId = null;
   shared.error = null;
   hydrated = false;
   emit();
+}
+
+/** The assistant item for a persisted turn, carrying proposal state
+ *  (pending card / executed done line / cancelled) exactly as stored. */
+function assistantItemFromTurn(turn: AskTurn): AgentChatItem {
+  const persisted = turn.proposal ?? null;
+  const citations = turn.citations?.map((hit) => hit.title);
+  if (persisted && persisted.status === "pending") {
+    return {
+      role: "assistant",
+      proposal: {
+        kind: persisted.kind,
+        title: persisted.title,
+        summary: persisted.summary,
+        payload: persisted.payload,
+        missing: persisted.missing,
+        requires_reauth: persisted.requires_reauth,
+        proposal_id: persisted.id,
+      },
+      id: nextId(),
+    };
+  }
+  if (persisted && persisted.status === "executed") {
+    return {
+      role: "assistant",
+      body: turn.answer,
+      citations,
+      done: persisted.resolution ?? persisted.title,
+      id: nextId(),
+    };
+  }
+  if (persisted && persisted.status === "cancelled") {
+    return {
+      role: "assistant",
+      body: turn.answer,
+      proposal: {
+        kind: persisted.kind,
+        title: persisted.title,
+        summary: persisted.summary,
+        payload: persisted.payload,
+        missing: persisted.missing,
+        requires_reauth: persisted.requires_reauth,
+        proposal_id: persisted.id,
+      },
+      cancelled: true,
+      id: nextId(),
+    };
+  }
+  return { role: "assistant", body: turn.answer, citations, id: nextId() };
 }
 
 /** Shared agent conversation for the Ask page and the floating bubble, so
@@ -72,61 +129,22 @@ export function useAgent() {
 
   if (!hydrated) {
     hydrated = true;
+    const gen = generation;
     void command<AskTurn[]>("ask_history")
       .then((turns) => {
+        if (gen !== generation) return;
         if (shared.items.length === 0 && turns.length > 0) {
           const restored: AgentChatItem[] = [];
-          for (const turn of turns.slice(-10)) {
+          // Show the last 10 turns, plus EVERY turn carrying a still-pending
+          // proposal however old: dropping those cards would strand actions
+          // the operator never confirmed or cancelled.
+          const windowStart = Math.max(0, turns.length - 10);
+          turns.forEach((turn, index) => {
+            const pending = turn.proposal?.status === "pending";
+            if (index < windowStart && !pending) return;
             restored.push({ role: "operator", body: turn.question, id: nextId() });
-            const persisted = turn.proposal ?? null;
-            if (persisted && persisted.status === "pending") {
-              // Rehydrate the confirmable card exactly as first shown.
-              restored.push({
-                role: "assistant",
-                proposal: {
-                  kind: persisted.kind,
-                  title: persisted.title,
-                  summary: persisted.summary,
-                  payload: persisted.payload,
-                  missing: persisted.missing,
-                  requires_reauth: persisted.requires_reauth,
-                  proposal_id: persisted.id,
-                },
-                id: nextId(),
-              });
-            } else if (persisted && persisted.status === "executed") {
-              restored.push({
-                role: "assistant",
-                body: turn.answer,
-                citations: turn.citations?.map((hit) => hit.title),
-                done: persisted.resolution ?? persisted.title,
-                id: nextId(),
-              });
-            } else if (persisted && persisted.status === "cancelled") {
-              restored.push({
-                role: "assistant",
-                body: turn.answer,
-                proposal: {
-                  kind: persisted.kind,
-                  title: persisted.title,
-                  summary: persisted.summary,
-                  payload: persisted.payload,
-                  missing: persisted.missing,
-                  requires_reauth: persisted.requires_reauth,
-                  proposal_id: persisted.id,
-                },
-                cancelled: true,
-                id: nextId(),
-              });
-            } else {
-              restored.push({
-                role: "assistant",
-                body: turn.answer,
-                citations: turn.citations?.map((hit) => hit.title),
-                id: nextId(),
-              });
-            }
-          }
+            restored.push(assistantItemFromTurn(turn));
+          });
           shared.items = restored;
           emit();
         }
@@ -144,12 +162,14 @@ export function useAgent() {
   async function send(question: string) {
     const value = question.trim();
     if (!value || shared.busy) return;
+    const gen = generation;
     shared.busy = true;
     shared.error = null;
     emit();
     push({ role: "operator", body: value });
     try {
       const result = await command<AgentResult>("agent_act", { question: value });
+      if (gen !== generation) return;
       if (result.type === "reply") {
         push({ role: "assistant", body: result.body, citations: result.citations.map((hit) => hit.title) });
       } else {
@@ -157,31 +177,41 @@ export function useAgent() {
       }
       await queryClient.invalidateQueries({ queryKey: ["ask-history"] });
     } catch (caught) {
+      if (gen !== generation) return;
       shared.error = errorText(caught);
       emit();
     } finally {
-      shared.busy = false;
-      emit();
+      if (gen === generation) {
+        shared.busy = false;
+        emit();
+      }
     }
   }
 
-  function restore(question: string, answer: string, citations?: string[]) {
+  function restore(turn: AskTurn) {
     // Clicking a history row must not append phantom copies of a turn
     // that is already on screen (the thread would diverge from the
-    // persisted truth on every click).
+    // persisted truth on every click). Identity is the question plus,
+    // for proposal turns, the persisted proposal id.
+    const proposalId = turn.proposal?.id;
     const alreadyShown = shared.items.some(
       (item, index) =>
         item.role === "operator" &&
-        item.body === question &&
+        item.body === turn.question &&
         shared.items[index + 1]?.role === "assistant" &&
-        shared.items[index + 1]?.body === answer,
+        (proposalId
+          ? shared.items[index + 1]?.proposal?.proposal_id === proposalId
+          : shared.items[index + 1]?.body === turn.answer),
     );
     if (alreadyShown) return;
-    push({ role: "operator", body: question });
-    push({ role: "assistant", body: answer, citations });
+    push({ role: "operator", body: turn.question });
+    const assistant = assistantItemFromTurn(turn);
+    shared.items = [...shared.items, assistant];
+    emit();
   }
 
   async function clear() {
+    generation += 1;
     await command("ask_clear");
     shared.items = [];
     shared.error = null;
@@ -190,14 +220,23 @@ export function useAgent() {
   }
 
   function cancel(id: number) {
+    // Never cancel underneath an in-flight confirm of the same card: the
+    // execution outcome must win deterministically, not race the flag.
+    if (shared.confirmingId === id) return;
+    const gen = generation;
     const item = shared.items.find((entry) => entry.id === id);
     shared.items = shared.items.map((entry) => (entry.id === id ? { ...entry, cancelled: true } : entry));
     emit();
     // Persist the dismissal when the proposal has a durable record, so
-    // the card does not resurrect as pending after a restart.
+    // the card does not resurrect as pending after a restart. On failure
+    // revert the optimistic flag: the proposal is still pending server-side.
     const proposalId = item?.proposal?.proposal_id;
     if (proposalId) {
       void command("ask_proposal_cancel", { proposal_id: proposalId }).catch((caught) => {
+        if (gen !== generation) return;
+        shared.items = shared.items.map((entry) =>
+          entry.id === id && !entry.done ? { ...entry, cancelled: false } : entry,
+        );
         shared.error = errorText(caught);
         emit();
       });
@@ -207,21 +246,31 @@ export function useAgent() {
   async function confirm(item: AgentChatItem, password?: string) {
     const proposal = item.proposal;
     if (!proposal || shared.confirming) return;
+    const gen = generation;
     shared.confirming = true;
+    shared.confirmingId = item.id;
     shared.error = null;
     emit();
     try {
-      const done = await executeProposal(proposal.kind, proposal.payload, password);
-      shared.items = shared.items.map((entry) => (entry.id === item.id ? { ...entry, done } : entry));
+      const done = await executeProposal(proposal.kind, proposal.payload, password, proposal.proposal_id);
+      if (gen !== generation) return;
+      // A cancel that landed meanwhile wins over the done line.
+      shared.items = shared.items.map((entry) =>
+        entry.id === item.id && !entry.cancelled ? { ...entry, done } : entry,
+      );
       emit();
       await queryClient.invalidateQueries({ queryKey: ["ask-history"] });
       await queryClient.invalidateQueries();
     } catch (caught) {
+      if (gen !== generation) return;
       shared.error = errorText(caught);
       emit();
     } finally {
-      shared.confirming = false;
-      emit();
+      if (gen === generation) {
+        shared.confirming = false;
+        shared.confirmingId = null;
+        emit();
+      }
     }
   }
 
@@ -253,10 +302,14 @@ export async function executeProposal(
   kind: string,
   payload: unknown,
   password?: string,
+  proposalId?: string | null,
 ): Promise<string> {
   return command<string>("agent_execute_proposal", {
     kind,
     payload,
     password: password?.trim() ? password : null,
+    // Execution is bound server-side to this persisted record; the
+    // kind/payload ride along for the preview mock and older shells only.
+    proposal_id: proposalId ?? null,
   });
 }

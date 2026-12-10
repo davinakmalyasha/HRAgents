@@ -9,7 +9,7 @@ vi.mock("./api", async (importOriginal) => {
 });
 
 import { command } from "./api";
-import { executeProposal, useAgent, type AgentChatItem } from "./components/useAgent";
+import { executeProposal, resetAgentStore, useAgent, type AgentChatItem } from "./components/useAgent";
 import { ProposalCard } from "./components/ProposalCard";
 import { MarkdownText } from "./components/MarkdownText";
 import { LanguageProvider, ThemeProvider } from "./i18n";
@@ -56,6 +56,18 @@ describe("executeProposal (server-side confirm)", () => {
       kind: "create_job",
       payload: { title: "X", org_unit: "Product" },
       password: "pw123",
+      proposal_id: null,
+    });
+  });
+
+  it("threads the persisted proposal_id so execution is claim-bound", async () => {
+    mocked.mockResolvedValue("Done.");
+    await executeProposal("create_job", { title: "X", org_unit: "Product" }, "pw123", "AP-42");
+    expect(mocked).toHaveBeenCalledWith("agent_execute_proposal", {
+      kind: "create_job",
+      payload: { title: "X", org_unit: "Product" },
+      password: "pw123",
+      proposal_id: "AP-42",
     });
   });
 
@@ -66,6 +78,7 @@ describe("executeProposal (server-side confirm)", () => {
       kind: "create_job",
       payload: { title: "X", org_unit: "Product" },
       password: null,
+      proposal_id: null,
     });
   });
 
@@ -245,8 +258,75 @@ describe("useAgent confirm", () => {
       kind: "create_job",
       payload: { title: "QA Engineer", org_unit: "Product" },
       password: null,
+      proposal_id: null,
     });
     const doneItem = result.current.items.find((entry) => entry.id === itemId);
     expect(doneItem?.done).toBe("Done by server.");
+  });
+
+  it("reverts the optimistic cancel when the server refuses", async () => {
+    resetAgentStore();
+    mocked.mockImplementation((name: string) =>
+      name === "ask_proposal_cancel"
+        ? Promise.reject({ code: "E_ASK_PROPOSAL_STATE", message: "no longer pending" })
+        : Promise.resolve(name === "ask_history" ? [] : "Done by server."),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useAgent(), { wrapper });
+    let itemId = 0;
+    act(() => {
+      itemId = result.current.push({
+        role: "assistant",
+        proposal: {
+          kind: "create_job",
+          title: "Create job",
+          summary: "Open a role.",
+          payload: { title: "QA Engineer", org_unit: "Product" },
+          missing: [],
+          proposal_id: "AP-1",
+        },
+      });
+    });
+    act(() => result.current.cancel(itemId));
+    expect(result.current.items.find((entry) => entry.id === itemId)?.cancelled).toBe(true);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.items.find((entry) => entry.id === itemId)?.cancelled).toBeFalsy();
+    expect(result.current.error).toContain("no longer pending");
+    resetAgentStore();
+  });
+
+  it("drops an in-flight send result after the store is reset", async () => {
+    resetAgentStore();
+    let resolveAct: ((value: unknown) => void) | undefined;
+    mocked.mockImplementation((name: string) =>
+      name === "agent_act"
+        ? new Promise((resolve) => {
+            resolveAct = resolve;
+          })
+        : Promise.resolve(name === "ask_history" ? [] : "Done by server."),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useAgent(), { wrapper });
+    let sendPromise: Promise<void> | undefined;
+    act(() => {
+      sendPromise = result.current.send("hello");
+    });
+    expect(result.current.busy).toBe(true);
+    act(() => resetAgentStore());
+    await act(async () => {
+      resolveAct?.({ type: "reply", body: "late reply", citations: [] });
+      await sendPromise;
+    });
+    expect(result.current.items).toHaveLength(0);
+    expect(result.current.busy).toBe(false);
   });
 });

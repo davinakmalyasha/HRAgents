@@ -1285,6 +1285,18 @@ impl AppService {
     /// pending proposal can be cancelled; executed ones are history.
     pub fn ask_proposal_cancel(&mut self, proposal_id: &str) -> AppResult<()> {
         self.require_active_pub()?;
+        // Only the owning operator may cancel a proposal (via its
+        // conversation); another operator's id answers as NotFound.
+        let record = self
+            .store()
+            .ask_proposal(proposal_id)?
+            .ok_or(AppError::Domain(
+                hragents_core::error::DomainError::conflict(
+                    "E_ASK_PROPOSAL_STATE",
+                    "this proposal is no longer pending",
+                ),
+            ))?;
+        self.require_ask_proposal_ownership(&record)?;
         let now = hragents_core::time::UtcInstant::now();
         let actor = self.require_active_pub()?.actor();
         let id = proposal_id.to_owned();

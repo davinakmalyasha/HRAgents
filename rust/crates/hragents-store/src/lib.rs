@@ -890,6 +890,24 @@ impl StoreTx<'_> {
         set_ask_proposal_status_on(self.conn, id, status, resolution, now)
     }
 
+    /// Claim a pending proposal for execution (`pending -> executing`).
+    /// Returns false when the record is not pending (already executed,
+    /// cancelled, or claimed) — the atomic guard against replay.
+    pub fn claim_ask_proposal(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
+        claim_ask_proposal_on(self.conn, id, now)
+    }
+
+    pub fn set_ask_proposal_status_from(
+        &mut self,
+        id: &str,
+        from: &str,
+        status: &str,
+        resolution: Option<&str>,
+        now: UtcInstant,
+    ) -> StoreResult<bool> {
+        set_ask_proposal_status_from_on(self.conn, id, from, status, resolution, now)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn update_import_batch_item_outcome(
         &mut self,
@@ -3949,6 +3967,38 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn ask_proposal(&self, id: &str) -> StoreResult<Option<AskProposalRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, conversation_id, message_id, proposal_json, status, resolution, created_at, updated_at
+             FROM ask_proposals WHERE id = ?1",
+        )?;
+        let rows = statement.query_map(params![id], |row| {
+            Ok(AskProposalRecord {
+                id: row.get(0)?,
+                conversation_id: row.get(1)?,
+                message_id: row.get(2)?,
+                proposal_json: row.get(3)?,
+                status: row.get(4)?,
+                resolution: row.get(5)?,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?.pop())
+    }
+
+    /// Atomically claim a pending proposal (`pending -> executing`) for
+    /// claim-bound execution. Returns false when not pending.
+    pub fn claim_ask_proposal(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
+        claim_ask_proposal_on(&self.conn, id, now)
+    }
+
+    /// Release a claim back to pending (`executing -> pending`) when the
+    /// claimed execution did not commit, so the card stays confirmable.
+    pub fn release_ask_proposal_claim(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
+        set_ask_proposal_status_from_on(&self.conn, id, "executing", "pending", None, now)
     }
 
     pub fn clear_conversations(&mut self, operator_id: &str) -> StoreResult<u64> {
@@ -8317,6 +8367,31 @@ fn set_ask_proposal_status_on(
         });
     }
     Ok(())
+}
+
+fn claim_ask_proposal_on(conn: &Connection, id: &str, now: UtcInstant) -> StoreResult<bool> {
+    let changed = conn.execute(
+        "UPDATE ask_proposals SET status = 'executing', updated_at = ?2
+         WHERE id = ?1 AND status = 'pending'",
+        params![id, now.millis()],
+    )?;
+    Ok(changed > 0)
+}
+
+fn set_ask_proposal_status_from_on(
+    conn: &Connection,
+    id: &str,
+    from: &str,
+    status: &str,
+    resolution: Option<&str>,
+    now: UtcInstant,
+) -> StoreResult<bool> {
+    let changed = conn.execute(
+        "UPDATE ask_proposals SET status = ?3, resolution = ?4, updated_at = ?5
+         WHERE id = ?1 AND status = ?2",
+        params![id, from, status, resolution, now.millis()],
+    )?;
+    Ok(changed > 0)
 }
 
 fn create_conversation_on(

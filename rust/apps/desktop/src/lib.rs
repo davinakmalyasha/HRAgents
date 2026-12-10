@@ -4025,19 +4025,31 @@ fn agent_act(
     with_service(&state, |service| service.agent_act(&question))
 }
 
-/// Confirm-time execution of an agent proposal. The service re-validates the
-/// payload canonically and applies fresh-password gates for reauth kinds;
-/// the renderer only supplies the confirmed payload and (for those kinds) a
-/// locally-entered password. Returns the human-readable done line.
+/// Confirm-time execution of an agent proposal. Execution is bound to the
+/// persisted proposal record (`proposal_id`): the service loads the stored
+/// kind/payload, atomically claims it pending -> executing, re-validates
+/// canonically, and applies fresh-password gates for reauth kinds. The
+/// renderer supplies only the id (and password for reauth kinds) — never
+/// the payload that runs. Returns the human-readable done line.
 #[tauri::command(rename_all = "snake_case")]
 fn agent_execute_proposal(
     state: State<'_, AppState>,
     kind: String,
     payload: serde_json::Value,
     password: Option<String>,
+    proposal_id: Option<String>,
 ) -> CmdResult<String> {
+    let proposal_id = proposal_id
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(CommandError {
+            code: "E_AGENT_PROPOSAL_ID".into(),
+            message:
+                "this proposal has no persisted record; ask again so it can be confirmed safely"
+                    .into(),
+        })?;
+    let _ = (&kind, &payload);
     with_service(&state, |service| {
-        service.execute_agent_proposal(&kind, &payload, password.as_deref())
+        service.execute_agent_proposal_by_id(&proposal_id, password.as_deref())
     })
 }
 

@@ -411,15 +411,28 @@ fn proposals_persist_pending_execute_and_cancel_across_history() {
     assert_eq!(persisted.kind, "record_leave");
     assert_eq!(persisted.payload, payload);
 
-    // 2) Execute: history now shows the same proposal as executed with
-    //    the provider-free done line as its resolution.
+    // 2) Execute claim-bound by persisted id: history now shows the same
+    //    proposal as executed with the done line as its resolution, and a
+    //    replay of the same id is refused instead of executing twice.
     let done = service
-        .execute_agent_proposal(&kind, &payload, None)
+        .execute_agent_proposal_by_id(&proposal_id, None)
         .unwrap();
     let history = service.ask_history().unwrap();
     let persisted = history[0].proposal.as_ref().unwrap();
     assert_eq!(persisted.status, "executed");
     assert_eq!(persisted.resolution.as_deref(), Some(done.as_str()));
+    let replay = service
+        .execute_agent_proposal_by_id(&proposal_id, None)
+        .unwrap_err();
+    assert_eq!(replay.code(), "E_AGENT_PROPOSAL");
+    assert_eq!(
+        service
+            .ask_proposal_cancel(&proposal_id)
+            .unwrap_err()
+            .code(),
+        "E_ASK_PROPOSAL_STATE"
+    );
+    let _ = (&kind, &payload);
 
     // 3) A fresh proposal can be cancelled durably; a second cancel is
     //    a named state error, not a silent no-op.
@@ -442,6 +455,73 @@ fn proposals_persist_pending_execute_and_cancel_across_history() {
     assert_eq!(
         service.ask_proposal_cancel(&second_id).unwrap_err().code(),
         "E_ASK_PROPOSAL_STATE"
+    );
+}
+
+/// A proposal belongs to the operator whose conversation carries it:
+/// another operator can neither execute nor cancel it by id.
+#[test]
+fn proposals_are_scoped_to_the_owning_operator() {
+    let mut service = service_with_provider();
+    let ayu = add_employee(&mut service, "E-001", "Ayu Lestari");
+    let leave_type = leave_ready(&mut service, ayu.id);
+    let envelope = serde_json::json!({
+        "proposal": {
+            "kind": "record_leave",
+            "title": "ignored",
+            "summary": "ignored",
+            "payload": {
+                "employee_id": ayu.id.to_string(),
+                "leave_type_id": leave_type.id.to_string(),
+                "start_date": "2026-03-02",
+                "end_date": "2026-03-04",
+                "reason": "Family matter"
+            }
+        }
+    })
+    .to_string();
+    let (handler, _u, _s) = scripted(vec![Ok(envelope)]);
+    let proposal_id = match service
+        .agent_act_with_handler("Record annual leave for Ayu", handler)
+        .unwrap()
+    {
+        AgentResult::Proposal { proposal } => proposal.proposal_id.expect("persisted id"),
+        other => panic!("expected proposal, got {other:?}"),
+    };
+
+    service.reauth(PW).unwrap();
+    service
+        .create_operator(
+            "budi",
+            "Budi",
+            "second operator password",
+            hragents_core::Role::HrOperator,
+        )
+        .unwrap();
+    service.logout().unwrap();
+    service.login("budi", "second operator password").unwrap();
+    assert_eq!(
+        service
+            .execute_agent_proposal_by_id(&proposal_id, None)
+            .unwrap_err()
+            .code(),
+        "E_NOT_FOUND"
+    );
+    assert_eq!(
+        service
+            .ask_proposal_cancel(&proposal_id)
+            .unwrap_err()
+            .code(),
+        "E_NOT_FOUND"
+    );
+
+    // The owner can still execute it afterwards.
+    service.logout().unwrap();
+    service.login("rina", PW).unwrap();
+    assert!(
+        service
+            .execute_agent_proposal_by_id(&proposal_id, None)
+            .is_ok()
     );
 }
 
@@ -979,6 +1059,56 @@ fn withdrawn_consent_blocks_agent_candidate_paths() {
         .advance_application(application.id, "screening")
         .unwrap_err();
     assert_eq!(direct.code(), "E_CONSENT_REQUIRED");
+}
+
+/// The payload on a confirmation card is the CANONICAL payload produced by
+/// validation. Executing it must work: re-validation inside execution has
+/// to accept its own output (the `to_stage`/`to_status` regression).
+#[test]
+fn canonical_card_payloads_execute() {
+    let mut service = service();
+    let job = service.create_job("Backend Engineer", "Product").unwrap();
+    let (_candidate, application) =
+        add_candidate(&mut service, job.id, "Ayu Lestari", ConsentStatus::Granted);
+
+    let view = validate_proposal(
+        &service,
+        "advance_application",
+        "",
+        "",
+        &serde_json::json!({
+            "application_id": application.id.to_string(),
+            "stage": "screening",
+        }),
+    )
+    .unwrap();
+    assert!(view.missing.is_empty(), "{view:?}");
+    assert_eq!(view.payload["to_stage"], "screening");
+    let done = service
+        .execute_agent_proposal("advance_application", &view.payload, Some(PW))
+        .unwrap();
+    assert!(done.contains("screening"), "{done}");
+    let moved = service.store().application(application.id).unwrap();
+    assert_eq!(format!("{:?}", moved.stage).to_lowercase(), "screening");
+
+    let view = validate_proposal(
+        &service,
+        "set_job_status",
+        "",
+        "",
+        &serde_json::json!({
+            "job_id": job.id.to_string(),
+            "status": "open",
+        }),
+    )
+    .unwrap();
+    assert!(view.missing.is_empty(), "{view:?}");
+    assert_eq!(view.payload["to_status"], "open");
+    service
+        .execute_agent_proposal("set_job_status", &view.payload, Some(PW))
+        .unwrap();
+    let reopened = service.store().job(job.id).unwrap();
+    assert_eq!(format!("{:?}", reopened.status).to_lowercase(), "open");
 }
 
 #[test]

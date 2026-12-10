@@ -128,7 +128,7 @@ export function App() {
     }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
-    });
+    }).catch(() => undefined);
     return () => {
       disposed = true;
       unlisten?.();
@@ -288,6 +288,8 @@ export function App() {
       ((session.error && unauthenticated(session.error)) ||
         (today.error && unauthenticated(today.error)))
     ) {
+      // Absolute expiry: the Ask thread belongs to the dead session too.
+      resetAgentStore();
       queryClient.setQueryData<SessionView | null>(["session"], null);
     }
   }, [queryClient, session.data, session.error, today.error]);
@@ -302,6 +304,7 @@ export function App() {
         <Recovery
           interruptedSnapshot={info.data?.restore_interrupted ?? null}
           onRecovered={(recovered) => {
+            resetAgentStore();
             setShowRecovery(false);
             queryClient.setQueryData(["session"], recovered);
             queryClient.setQueryData<AppInfo>(["app-info"], (current) =>

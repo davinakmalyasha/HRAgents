@@ -184,7 +184,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                   className="list-row"
                   style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer" }}
                   onClick={() => {
-                    agent.restore(turn.question, turn.answer, turn.citations?.map((hit) => hit.title));
+                    agent.restore(turn);
                     scrollDown();
                   }}
                 >

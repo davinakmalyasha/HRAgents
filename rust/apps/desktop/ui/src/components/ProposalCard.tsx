@@ -591,7 +591,7 @@ export function ProposalCard({
               {confirming ? t("agent_working") : t("agent_confirm")}
             </button>
           ) : null}
-          <button className="btn ghost sm" type="button" onClick={() => onCancel(item)}>
+          <button className="btn ghost sm" type="button" disabled={confirming} onClick={() => onCancel(item)}>
             <X size={13} /> {t("agent_cancel")}
           </button>
         </div>

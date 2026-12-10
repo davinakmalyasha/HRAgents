@@ -13,6 +13,7 @@
 //! own screens, and the agent may only explain them.
 
 use super::{AppError, AppResult, AppService};
+use hragents_core::error::DomainError;
 use hragents_core::policy::PolicyHit;
 use serde::{Deserialize, Serialize};
 
@@ -1910,7 +1911,18 @@ pub fn validate_proposal(
             if found.is_none() {
                 missing.push(miss("application"));
             }
-            let stage = p("stage").to_lowercase();
+            // Accept the canonical card key (`to_stage`) as well as the
+            // model-facing `stage`: execution re-validates the canonical
+            // payload, and rejecting its own output would brick the card.
+            let stage_input = {
+                let canonical = p("to_stage");
+                if canonical.is_empty() {
+                    p("stage")
+                } else {
+                    canonical
+                }
+            };
+            let stage = stage_input.to_lowercase();
             // Exactly one step forward, mirroring the core transition table:
             // same-stage, skipped, backward, and terminal targets are refused
             // here instead of failing (or silently no-op succeeding) later.
@@ -1989,7 +2001,17 @@ pub fn validate_proposal(
             if job.is_none() {
                 missing.push(miss("job"));
             }
-            let status = p("status").to_lowercase();
+            // Accept the canonical card key (`to_status`) as well as the
+            // model-facing `status` (see `advance_application`).
+            let status_input = {
+                let canonical = p("to_status");
+                if canonical.is_empty() {
+                    p("status")
+                } else {
+                    canonical
+                }
+            };
+            let status = status_input.to_lowercase();
             if !["draft", "open", "paused", "closed"].contains(&status.as_str()) {
                 missing.push(miss("status"));
             }
@@ -2044,7 +2066,10 @@ pub fn validate_proposal(
                     "start_date": start_date,
                     "end_date": end_date,
                     "days_x2": days_x2,
-                    "approve": approve.unwrap_or(false),
+                    // Preserve an absent decision as null: defaulting it to
+                    // `false` would make re-validation demand a rejection
+                    // note the operator never asked for.
+                    "approve": approve.map_or(serde_json::Value::Null, serde_json::Value::Bool),
                     "note": note,
                 }),
                 missing,
@@ -3612,6 +3637,111 @@ impl AppService {
         Ok(done)
     }
 
+    /// The signed-in operator must own the conversation a proposal record
+    /// belongs to. Answered as NotFound so another operator's proposal ids
+    /// are not even confirmable as existing.
+    pub(crate) fn require_ask_proposal_ownership(
+        &self,
+        record: &hragents_store::AskProposalRecord,
+    ) -> AppResult<()> {
+        let operator_id = self.require_session_pub()?.operator_id.to_string();
+        let owned = self.store().list_conversations(&operator_id)?;
+        if owned
+            .iter()
+            .any(|(conversation_id, _, _, _)| conversation_id == &record.conversation_id)
+        {
+            Ok(())
+        } else {
+            Err(AppError::Domain(DomainError::NotFound {
+                entity: "ask_proposal",
+                id: record.id.clone(),
+            }))
+        }
+    }
+
+    /// Claim-bound execution: the ONLY desktop path from a card to a write.
+    /// The proposal is loaded from its persisted record (never from
+    /// renderer-supplied fields), atomically claimed `pending -> executing`
+    /// so it can execute exactly once, and executed from the stored
+    /// payload. A failed execution releases the claim back to pending; a
+    /// successful one resolves the record to executed with its receipt.
+    pub fn execute_agent_proposal_by_id(
+        &mut self,
+        proposal_id: &str,
+        password: Option<&str>,
+    ) -> AppResult<String> {
+        self.require_active_pub()?;
+        let record = self
+            .store()
+            .ask_proposal(proposal_id)?
+            .ok_or(AppError::Domain(DomainError::NotFound {
+                entity: "ask_proposal",
+                id: proposal_id.to_owned(),
+            }))?;
+        self.require_ask_proposal_ownership(&record)?;
+        let view: AgentProposalView =
+            serde_json::from_str(&record.proposal_json).map_err(|error| {
+                AppError::Domain(DomainError::validation(
+                    "E_AGENT_PROPOSAL",
+                    format!("this proposal record is unreadable: {error}"),
+                ))
+            })?;
+        let now = hragents_core::time::UtcInstant::now();
+        if !self.store_mut().claim_ask_proposal(proposal_id, now)? {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_AGENT_PROPOSAL",
+                "this proposal is no longer pending; it was already executed or cancelled",
+            )));
+        }
+        match self.execute_agent_proposal_inner(&view.kind, &view.payload, password) {
+            Ok(done) => {
+                let actor = self.require_active_pub()?.actor();
+                let id = proposal_id.to_owned();
+                let kind = view.kind.clone();
+                let marked = self.store_mut().transact(|tx| {
+                    let changed = tx.set_ask_proposal_status_from(
+                        &id,
+                        "executing",
+                        "executed",
+                        Some(&done),
+                        now,
+                    )?;
+                    if !changed {
+                        return Err(hragents_store::StoreError::NotFound {
+                            entity: "ask_proposal",
+                            id: id.clone(),
+                        });
+                    }
+                    tx.append_audit(
+                        &actor,
+                        "ask.proposal_resolved",
+                        "ask_proposal",
+                        &id,
+                        serde_json::json!({"status": "executed", "kind": kind}),
+                        now,
+                    )?;
+                    Ok(())
+                });
+                if let Err(error) = marked {
+                    hragents_core::logging::warn(
+                        "agent",
+                        &format!(
+                            "executed proposal marking failed (action itself succeeded): {error:?}"
+                        ),
+                    );
+                }
+                Ok(done)
+            }
+            Err(error) => {
+                let _ = self.store_mut().release_ask_proposal_claim(
+                    proposal_id,
+                    hragents_core::time::UtcInstant::now(),
+                );
+                Err(error)
+            }
+        }
+    }
+
     fn mark_persisted_proposal_executed(
         &mut self,
         kind: &str,
@@ -4392,6 +4522,33 @@ mod tests {
         assert!(view.missing.is_empty());
         assert_eq!(view.payload["title"], "Backend Engineer");
         assert!(!view.requires_reauth);
+    }
+
+    /// Canonical round-trip property: whatever `validate_proposal`
+    /// produces for a kind, feeding that canonical payload back through
+    /// validation must never report NEW missing fields. A new missing
+    /// entry means the confirmation card can never execute (its own
+    /// payload fails re-validation) — the `advance_application` /
+    /// `set_job_status` bug. Canonicalization may legitimately resolve
+    /// entries it fills from server state (e.g. check-in default times
+    /// shown on the card), so the invariant is subset, not equality.
+    #[test]
+    fn canonical_payloads_never_gain_missing_fields() {
+        let service = AppService::open_in_memory().unwrap();
+        for kind in PROPOSAL_KINDS {
+            let first = validate_proposal(&service, kind, "", "", &serde_json::json!({})).unwrap();
+            let second = validate_proposal(&service, kind, "", "", &first.payload).unwrap();
+            for field in &second.missing {
+                assert!(
+                    first.missing.contains(field),
+                    "kind {kind}: canonical payload gained missing field {field:?} \
+                     (first: {:?}, second: {:?}, canonical: {})",
+                    first.missing,
+                    second.missing,
+                    first.payload
+                );
+            }
+        }
     }
 
     #[test]

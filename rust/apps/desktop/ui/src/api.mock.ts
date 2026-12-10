@@ -3231,6 +3231,19 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     }
     case "agent_execute_proposal": {
       requireSession();
+      // Claim-bound mirror: when a proposal_id is supplied it must name a
+      // pending record, which then executes exactly once from its stored
+      // kind/payload (mirrors the shell's by-id execution).
+      const claimedId = args.proposal_id ? String(args.proposal_id) : null;
+      if (claimedId) {
+        const record = state.askProposals.find((item) => item.id === claimedId);
+        if (!record || record.status !== "pending") {
+          throw { code: "E_AGENT_PROPOSAL", message: "this proposal is no longer pending; it was already executed or cancelled" };
+        }
+        record.status = "executed";
+        record.resolution = `Done: ${record.kind}`;
+        return record.resolution as T;
+      }
       const kind = String(args.kind ?? "");
       const payload = (args.payload ?? {}) as Record<string, unknown>;
       const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
