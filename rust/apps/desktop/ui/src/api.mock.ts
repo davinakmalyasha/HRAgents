@@ -1018,19 +1018,52 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       const sorted = [...state.employees].sort((a, b) => a.full_name.localeCompare(b.full_name));
       return { items: sorted.slice(offset, offset + limit), total: sorted.length, limit, offset } as T;
     }
-    case "list_candidates_page": {
-      requireSession();
-      const limit = Number(args.limit ?? 500);
-      const offset = Number(args.offset ?? 0);
-      return { items: [...state.candidates].slice(offset, offset + limit), total: state.candidates.length, limit, offset } as T;
-    }
     case "list_applications_page": {
       requireSession();
       const limit = Number(args.limit ?? 500);
       const offset = Number(args.offset ?? 0);
       const job = args.job_id ? String(args.job_id) : null;
-      const filtered = state.applications.filter((item) => !job || item.job_id === job);
+      const stage = args.stage ? String(args.stage) : null;
+      const query = args.query ? String(args.query).toLowerCase() : null;
+      const sort = args.sort ? String(args.sort) : "newest";
+      const candidateById = new Map(state.candidates.map((item) => [item.id, item]));
+      let filtered = state.applications
+        .filter((item) => !job || item.job_id === job)
+        .filter((item) => !stage || item.stage === stage)
+        .filter((item) => {
+          if (!query) return true;
+          const person = candidateById.get(item.candidate_id);
+          return `${person?.full_name ?? ""} ${person?.email ?? ""} ${person?.headline ?? ""}`
+            .toLowerCase()
+            .includes(query);
+        })
+        .map((item) => ({ ...item, candidate_name: candidateById.get(item.candidate_id)?.full_name ?? null }));
+      if (sort === "oldest") filtered.sort((a, b) => a.created_at.localeCompare(b.created_at));
+      else if (sort === "name") filtered.sort((a, b) => (a.candidate_name ?? "").localeCompare(b.candidate_name ?? ""));
+      else if (sort === "stage") {
+        const order = ["imported", "screening", "review", "interview", "offer", "hired", "rejected", "withdrawn"];
+        filtered.sort((a, b) => order.indexOf(a.stage) - order.indexOf(b.stage) || b.created_at.localeCompare(a.created_at));
+      } else filtered.sort((a, b) => b.created_at.localeCompare(a.created_at));
       return { items: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset } as T;
+    }
+    case "candidate": {
+      requireSession();
+      const found = state.candidates.find((item) => item.id === String(args.candidate_id));
+      if (!found) throw { code: "E_NOT_FOUND", message: "Candidate not found" };
+      return found as T;
+    }
+    case "application": {
+      requireSession();
+      const found = state.applications.find((item) => item.id === String(args.application_id));
+      if (!found) throw { code: "E_NOT_FOUND", message: "Application not found" };
+      return {
+        ...found,
+        candidate_name: state.candidates.find((item) => item.id === found.candidate_id)?.full_name ?? null,
+      } as T;
+    }
+    case "applications_for_candidate": {
+      requireSession();
+      return state.applications.filter((item) => item.candidate_id === String(args.candidate_id)) as T;
     }
     case "payroll_run_summaries_page": {
       requireSession();

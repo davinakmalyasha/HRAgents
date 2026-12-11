@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { fetchAllPages } from "../paged";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   Briefcase,
@@ -125,50 +124,39 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [error, setError] = useState<string | null>(null);
 
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => command<Job[]>("list_jobs") });
-  const candidates = useQuery({ queryKey: ["candidates"], queryFn: () => fetchAllPages<Candidate>((limit, offset) => command<Page<Candidate>>("list_candidates_page", { limit, offset })) });
+  // Server-paged pipeline: job/stage/text filters and sorting happen in
+  // SQL; the renderer only ever holds one page of applications.
+  const PAGE_SIZE = 25;
+  const [page, setPage] = useState(0);
+  const deferredText = useDeferredValue(textFilter);
+  useEffect(() => {
+    setPage(0);
+  }, [jobFilter, stageFilter, deferredText, sortMode]);
   const applications = useQuery({
-    queryKey: ["applications"],
-    queryFn: () => fetchAllPages<Application>((limit, offset) => command<Page<Application>>("list_applications_page", { job_id: null, limit, offset })),
+    queryKey: ["applications", jobFilter, stageFilter, deferredText, sortMode, page],
+    queryFn: () =>
+      command<Page<Application>>("list_applications_page", {
+        job_id: jobFilter || null,
+        stage: stageFilter || null,
+        query: deferredText.trim() || null,
+        sort: sortMode,
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
+      }),
+    placeholderData: keepPreviousData,
   });
+  const pipeline = applications.data?.items ?? [];
+  const totalApplications = applications.data?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(totalApplications / PAGE_SIZE));
+  useEffect(() => {
+    if (page > pageCount - 1) setPage(pageCount - 1);
+  }, [page, pageCount]);
 
   const listRef = useRef<HTMLDivElement>(null);
-  const candidateById = useMemo(
-    () => new Map((candidates.data ?? []).map((item) => [item.id, item])),
-    [candidates.data],
-  );
   const jobById = useMemo(
     () => new Map((jobs.data ?? []).map((item) => [item.id, item])),
     [jobs.data],
   );
-  const pipeline = useMemo(() => {
-    const needle = textFilter.trim().toLowerCase();
-    const filtered = (applications.data ?? []).filter((application) => {
-      if (jobFilter && application.job_id !== jobFilter) return false;
-      if (stageFilter && application.stage !== stageFilter) return false;
-      if (needle) {
-        const person = candidateById.get(application.candidate_id);
-        const haystack = `${person?.full_name ?? ""} ${person?.email ?? ""} ${person?.headline ?? ""}`.toLowerCase();
-        if (!haystack.includes(needle)) return false;
-      }
-      return true;
-    });
-    const sorted = [...filtered];
-    if (sortMode === "oldest") {
-      sorted.sort((a, b) => a.created_at.localeCompare(b.created_at));
-    } else if (sortMode === "name") {
-      sorted.sort((a, b) =>
-        (candidateById.get(a.candidate_id)?.full_name ?? "").localeCompare(
-          candidateById.get(b.candidate_id)?.full_name ?? "",
-        ),
-      );
-    } else if (sortMode === "stage") {
-      const order = ["imported", "screening", "review", "interview", "offer", "hired", "rejected", "withdrawn"];
-      sorted.sort((a, b) => order.indexOf(a.stage) - order.indexOf(b.stage) || b.created_at.localeCompare(a.created_at));
-    } else {
-      sorted.sort((a, b) => b.created_at.localeCompare(a.created_at));
-    }
-    return sorted;
-  }, [applications.data, jobFilter, stageFilter, textFilter, sortMode, candidateById]);
   const rowVirtualizer = useVirtualizer({
     count: pipeline.length,
     getScrollElement: () => listRef.current,
@@ -176,18 +164,34 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
     overscan: 8,
   });
 
+  // Deep-link focus: the target may live outside the current page, so
+  // resolve it by id (application first, then the candidate's applications).
+  const focusApplication = useQuery({
+    queryKey: ["focus-application", focusId],
+    queryFn: () => command<Application>("application", { application_id: focusId }),
+    enabled: Boolean(
+      focusId && !pipeline.some((a) => a.id === focusId || a.candidate_id === focusId),
+    ),
+  });
+  const focusCandidateApps = useQuery({
+    queryKey: ["focus-candidate-apps", focusId],
+    queryFn: () => command<Application[]>("applications_for_candidate", { candidate_id: focusId }),
+    enabled: Boolean(focusId && focusApplication.isError),
+  });
+  const focusTarget =
+    pipeline.find((a) => a.id === focusId || a.candidate_id === focusId) ??
+    focusApplication.data ??
+    focusCandidateApps.data?.[0] ??
+    null;
+
   const activeApplication = useMemo(() => {
-    return pipeline.find((application) => application.id === selectedApplication) ?? pipeline[0] ?? null;
-  }, [pipeline, selectedApplication]);
+    return pipeline.find((application) => application.id === selectedApplication) ?? focusTarget ?? pipeline[0] ?? null;
+  }, [pipeline, selectedApplication, focusTarget]);
 
   useEffect(() => {
-    if (!focusId) return;
-    const list = applications.data ?? [];
-    const byApplication = list.find((application) => application.id === focusId);
-    const byCandidate = list.find((application) => application.candidate_id === focusId);
-    const target = byApplication ?? byCandidate;
-    if (target) setSelectedApplication(target.id);
-  }, [focusId, applications.data]);
+    if (focusTarget) setSelectedApplication(focusTarget.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTarget?.id]);
 
   const activeJob = useMemo(
     () => (jobs.data ?? []).find((j) => j.id === activeApplication?.job_id) ?? (jobs.data ?? [])[0] ?? null,
@@ -196,10 +200,12 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const activeRubricQuery = useJobRubric(activeJob?.id ?? null);
   const { rubric: activeRubric } = activeRubricQuery;
 
-  const candidate = useMemo(
-    () => (candidates.data ?? []).find((item) => item.id === activeApplication?.candidate_id) ?? null,
-    [candidates.data, activeApplication],
-  );
+  const candidateQuery = useQuery({
+    queryKey: ["candidates", activeApplication?.candidate_id],
+    queryFn: () => command<Candidate>("candidate", { candidate_id: activeApplication!.candidate_id }),
+    enabled: Boolean(activeApplication?.candidate_id),
+  });
+  const candidate = candidateQuery.data ?? null;
 
   const evaluation = useQuery({
     queryKey: ["evaluation", activeApplication?.id],
@@ -288,7 +294,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
         <section className="card" style={{ overflow: "hidden" }}>
           <div className="card-head">
             <h2>{t("hire_pipeline")}</h2>
-            <span className="sub">{t("hire_showing_count", { shown: pipeline.length, total: (applications.data ?? []).length })}</span>
+            <span className="sub">{t("hire_showing_count", { shown: pipeline.length, total: totalApplications })}</span>
           </div>
           <div className="row" style={{ gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
             <input
@@ -331,20 +337,20 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
           </div>
           <div className="scroll-list" ref={listRef} style={{ maxHeight: 520, overflow: "auto" }}>
             <QueryState
-              isLoading={applications.isLoading || candidates.isLoading}
-              isError={applications.isError || candidates.isError}
-              error={applications.error ?? candidates.error}
-              onRetry={() => { void applications.refetch(); void candidates.refetch(); }}
+              isLoading={applications.isLoading}
+              isError={applications.isError}
+              error={applications.error}
+              onRetry={() => { void applications.refetch(); }}
               empty={pipeline.length === 0}
-              emptyTitle={(applications.data ?? []).length === 0 ? t("hire_no_candidates") : t("hire_filter_nomatch")}
-              emptyBody={(applications.data ?? []).length === 0 ? t("hire_no_candidates_body") : undefined}
+              emptyTitle={totalApplications === 0 && !jobFilter && !stageFilter && !deferredText.trim() ? t("hire_no_candidates") : t("hire_filter_nomatch")}
+              emptyBody={totalApplications === 0 && !jobFilter && !stageFilter && !deferredText.trim() ? t("hire_no_candidates_body") : undefined}
             >
             {pipeline.length === 0 ? null : (
               <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: "relative" }}>
                 {rowVirtualizer.getVirtualItems().map((virtual) => {
                   const application = pipeline[virtual.index];
                   if (!application) return null;
-                  const person = candidateById.get(application.candidate_id);
+                  const personName = application.candidate_name ?? null;
                   const job = jobById.get(application.job_id);
                   const checked = compareIds.includes(application.id);
                   return (
@@ -365,7 +371,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                         type="checkbox"
                         checked={checked}
                         onChange={() => setCompareIds((cur) => checked ? cur.filter((id) => id !== application.id) : [...cur.slice(-2), application.id])}
-                        aria-label={t("hire_compare_aria", { name: person?.full_name ?? t("compliance_candidate") })}
+                        aria-label={t("hire_compare_aria", { name: personName ?? t("compliance_candidate") })}
                         title={t("hire_compare_title")}
                       />
                       <button
@@ -374,11 +380,11 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                         onClick={() => setSelectedApplication(application.id)}
                       >
                         <span className="icon-box">
-                          <span style={{ fontWeight: 700, fontSize: 12 }}>{person?.full_name.slice(0, 1) ?? "?"}</span>
+                          <span style={{ fontWeight: 700, fontSize: 12 }}>{personName?.slice(0, 1) ?? "?"}</span>
                         </span>
                         <span className="grow">
-                          <span className="title" style={{ display: "block" }}>{person?.full_name ?? t("hire_unknown_candidate")}</span>
-                          <span className="meta" style={{ display: "block" }}>{job?.title ?? "—"} · {person?.source ?? ""}</span>
+                          <span className="title" style={{ display: "block" }}>{personName ?? t("hire_unknown_candidate")}</span>
+                          <span className="meta" style={{ display: "block" }}>{job?.title ?? "—"}</span>
                         </span>
                         <StatusPill tone={stageTone(application.stage)} label={application.stage} />
                       </button>
@@ -389,6 +395,17 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
             )}
             </QueryState>
           </div>
+          {pageCount > 1 ? (
+            <div className="row" style={{ gap: 8, alignItems: "center", padding: "8px 14px", borderTop: "1px solid var(--line)" }}>
+              <button className="btn sm" type="button" disabled={page <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
+                {t("hire_prev_page")}
+              </button>
+              <span className="small faint">{t("hire_page_of", { page: page + 1, total: pageCount })}</span>
+              <button className="btn sm" type="button" disabled={page >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}>
+                {t("hire_next_page")}
+              </button>
+            </div>
+          ) : null}
           <div style={{ padding: 12, borderTop: "1px solid var(--line)" }}>
             <div className="small faint">{t("hire_open_jobs")}</div>
             <div className="row" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>

@@ -3352,26 +3352,44 @@ fn reject_candidate(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn list_candidates_page(
-    state: State<'_, AppState>,
-    limit: usize,
-    offset: usize,
-) -> CmdResult<hragents_ipc::Page<hragents_core::hiring::Candidate>> {
-    with_service(&state, |service| {
-        service.list_candidates_page(limit, offset)
-    })
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn list_applications_page(
     state: State<'_, AppState>,
     job_id: Option<String>,
+    stage: Option<String>,
+    query: Option<String>,
+    sort: Option<String>,
     limit: usize,
     offset: usize,
 ) -> CmdResult<hragents_ipc::Page<Application>> {
     let job_id = job_id.as_deref().map(parse_id::<JobId>).transpose()?;
     with_service(&state, |service| {
-        service.list_applications_page(job_id, limit, offset)
+        service.list_applications_page(job_id, stage, query, sort, limit, offset)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn candidate(
+    state: State<'_, AppState>,
+    candidate_id: String,
+) -> CmdResult<hragents_core::hiring::Candidate> {
+    let candidate_id: hragents_core::ids::CandidateId = parse_id(&candidate_id)?;
+    with_service(&state, |service| service.candidate(candidate_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn application(state: State<'_, AppState>, application_id: String) -> CmdResult<Application> {
+    let application_id: hragents_core::ids::ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| service.application(application_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn applications_for_candidate(
+    state: State<'_, AppState>,
+    candidate_id: String,
+) -> CmdResult<Vec<Application>> {
+    let candidate_id: hragents_core::ids::CandidateId = parse_id(&candidate_id)?;
+    with_service(&state, |service| {
+        service.applications_for_candidate(candidate_id)
     })
 }
 
@@ -4974,8 +4992,10 @@ pub fn run() {
             list_policy_documents,
             save_policy_document,
             delete_policy_document,
-            list_candidates_page,
             list_applications_page,
+            candidate,
+            application,
+            applications_for_candidate,
             import_candidate,
             begin_import_batch,
             stage_import_batch_chunk,

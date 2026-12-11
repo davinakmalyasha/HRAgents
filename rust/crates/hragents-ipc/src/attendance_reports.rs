@@ -20,7 +20,7 @@ fn parse_minutes(value: &str) -> Option<i64> {
     Some(hours * 60 + minutes)
 }
 
-fn stage_from_str(raw: &str) -> AppResult<ApplicationStage> {
+pub(crate) fn stage_from_str(raw: &str) -> AppResult<ApplicationStage> {
     match raw {
         "imported" => Ok(ApplicationStage::Imported),
         "screening" => Ok(ApplicationStage::Screening),
@@ -28,10 +28,12 @@ fn stage_from_str(raw: &str) -> AppResult<ApplicationStage> {
         "interview" => Ok(ApplicationStage::Interview),
         "offer" => Ok(ApplicationStage::Offer),
         "hired" => Ok(ApplicationStage::Hired),
+        "rejected" => Ok(ApplicationStage::Rejected),
+        "withdrawn" => Ok(ApplicationStage::Withdrawn),
         _ => Err(AppError::Domain(
             hragents_core::error::DomainError::validation(
                 "E_STAGE",
-                "unknown application stage; use imported/screening/review/interview/offer/hired",
+                "unknown application stage; use imported/screening/review/interview/offer/hired/rejected/withdrawn",
             ),
         )),
     }

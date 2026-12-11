@@ -3969,18 +3969,66 @@ impl AppService {
     pub fn list_applications_page(
         &self,
         job_id: Option<JobId>,
+        stage: Option<String>,
+        query: Option<String>,
+        sort: Option<String>,
         limit: usize,
         offset: usize,
     ) -> AppResult<Page<Application>> {
         self.require_read()?;
         let limit = limit.clamp(1, 1_000);
-        let (items, total) = self.store.list_applications_paged(job_id, limit, offset)?;
+        let stage_text = match stage.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(raw) => {
+                let parsed = crate::attendance_reports::stage_from_str(raw)?;
+                Some(
+                    match parsed {
+                        hragents_core::hiring::ApplicationStage::Imported => "imported",
+                        hragents_core::hiring::ApplicationStage::Screening => "screening",
+                        hragents_core::hiring::ApplicationStage::Review => "review",
+                        hragents_core::hiring::ApplicationStage::Interview => "interview",
+                        hragents_core::hiring::ApplicationStage::Offer => "offer",
+                        hragents_core::hiring::ApplicationStage::Hired => "hired",
+                        hragents_core::hiring::ApplicationStage::Rejected => "rejected",
+                        hragents_core::hiring::ApplicationStage::Withdrawn => "withdrawn",
+                    }
+                    .to_owned(),
+                )
+            }
+        };
+        let sort = match sort.as_deref() {
+            Some(value @ ("newest" | "oldest" | "name" | "stage" | "priority")) => value,
+            _ => "newest",
+        };
+        let (items, total) = self.store.list_applications_paged(
+            job_id,
+            stage_text.as_deref(),
+            query.as_deref(),
+            sort,
+            limit,
+            offset,
+        )?;
         Ok(Page {
             items,
             total,
             limit,
             offset,
         })
+    }
+
+    /// One application by id (deep-link focus resolution under paging).
+    pub fn application(&self, id: ApplicationId) -> AppResult<Application> {
+        self.require_read()?;
+        Ok(self.store.application(id)?)
+    }
+
+    /// All applications for one candidate (deep-link focus resolution).
+    pub fn applications_for_candidate(
+        &self,
+        candidate_id: CandidateId,
+    ) -> AppResult<Vec<Application>> {
+        self.require_read()?;
+        Ok(self.store.applications_for_candidate(candidate_id)?)
     }
 
     // ------------------------------------------------------------------

@@ -119,6 +119,10 @@ pub struct Application {
     pub updated_at: UtcInstant,
     pub rejection_reason: Option<String>,
     pub rejected_by: Option<OperatorId>,
+    /// Joined candidate display name, populated only by list queries
+    /// that join candidates (paging screens). None elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_name: Option<String>,
 }
 
 impl Application {
@@ -133,6 +137,7 @@ impl Application {
             updated_at: now,
             rejection_reason: None,
             rejected_by: None,
+            candidate_name: None,
         }
     }
 

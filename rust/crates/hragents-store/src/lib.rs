@@ -4794,64 +4794,129 @@ impl Store {
     }
 
     pub fn list_applications(&self, job_id: Option<JobId>) -> StoreResult<Vec<Application>> {
-        Ok(self.list_applications_paged(job_id, usize::MAX, 0)?.0)
+        Ok(self
+            .list_applications_paged(job_id, None, None, "priority", usize::MAX, 0)?
+            .0)
     }
 
-    /// Bounded page of applications (priority order preserved) with count.
+    /// Applications for one candidate (deep-link focus resolution),
+    /// newest first.
+    pub fn applications_for_candidate(
+        &self,
+        candidate_id: CandidateId,
+    ) -> StoreResult<Vec<Application>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by
+             FROM applications WHERE candidate_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = statement.query_map(params![candidate_id.to_string()], application_row)?;
+        let mut applications = Vec::new();
+        for row in rows {
+            applications.push(row?);
+        }
+        Ok(applications)
+    }
+
+    /// Bounded, filtered page of applications with candidate names joined
+    /// in. Filters (job, stage, candidate text) and ordering are applied
+    /// in SQL before LIMIT/OFFSET; `total` is the filtered count.
+    /// `sort` is one of newest|oldest|name|stage|priority (anything else
+    /// falls back to newest).
     pub fn list_applications_paged(
         &self,
         job_id: Option<JobId>,
+        stage: Option<&str>,
+        query: Option<&str>,
+        sort: &str,
         limit: usize,
         offset: usize,
     ) -> StoreResult<(Vec<Application>, usize)> {
-        let total: usize = match job_id {
-            Some(job_id) => self.conn.query_row(
-                "SELECT COUNT(*) FROM applications WHERE job_id = ?1",
-                params![job_id.to_string()],
-                |row| row.get::<_, i64>(0),
-            )?,
-            None => self
-                .conn
-                .query_row("SELECT COUNT(*) FROM applications", [], |row| {
-                    row.get::<_, i64>(0)
-                })?,
+        let mut conditions: Vec<String> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut push = |condition: &str, value: rusqlite::types::Value| {
+            values.push(value);
+            conditions.push(condition.replace("?", &format!("?{}", values.len())));
+        };
+        if let Some(job_id) = job_id {
+            push(
+                "a.job_id = ?",
+                rusqlite::types::Value::Text(job_id.to_string()),
+            );
         }
-        .max(0) as usize;
+        if let Some(stage) = stage.filter(|stage| !stage.is_empty()) {
+            push(
+                "a.stage = ?",
+                rusqlite::types::Value::Text(stage.to_owned()),
+            );
+        }
+        if let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) {
+            let needle = format!(
+                "%{}%",
+                query
+                    .to_lowercase()
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            );
+            for _ in 0..3 {
+                values.push(rusqlite::types::Value::Text(needle.clone()));
+            }
+            let n = values.len();
+            conditions.push(format!(
+                "(lower(c.full_name) LIKE ?{} ESCAPE '\\' OR lower(c.email) LIKE ?{} ESCAPE '\\' OR lower(c.headline) LIKE ?{} ESCAPE '\\')",
+                n - 2,
+                n - 1,
+                n
+            ));
+        }
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {} ", conditions.join(" AND "))
+        };
+        let order = match sort {
+            "oldest" => "a.created_at ASC",
+            "name" => "c.full_name ASC, a.created_at DESC",
+            "stage" => {
+                "CASE a.stage WHEN 'imported' THEN 0 WHEN 'screening' THEN 1 WHEN 'review' THEN 2 WHEN 'interview' THEN 3 WHEN 'offer' THEN 4 WHEN 'hired' THEN 5 WHEN 'rejected' THEN 6 ELSE 7 END, a.created_at DESC"
+            }
+            "priority" => "a.priority DESC, a.created_at ASC",
+            _ => "a.created_at DESC",
+        };
+        let count_sql = format!(
+            "SELECT COUNT(*) FROM applications a JOIN candidates c ON c.id = a.candidate_id {where_clause}"
+        );
+        let total: usize = self
+            .conn
+            .query_row(
+                &count_sql,
+                rusqlite::params_from_iter(values.clone()),
+                |row| row.get::<_, i64>(0),
+            )?
+            .max(0) as usize;
+        values.push(rusqlite::types::Value::Integer(
+            limit.min(i64::MAX as usize) as i64,
+        ));
+        let limit_slot = values.len();
+        values.push(rusqlite::types::Value::Integer(
+            offset.min(i64::MAX as usize) as i64,
+        ));
+        let offset_slot = values.len();
+        let sql = format!(
+            "SELECT a.id, a.candidate_id, a.job_id, a.stage, a.priority, a.created_at, a.updated_at,
+                    a.rejection_reason, a.rejected_by, c.full_name
+             FROM applications a JOIN candidates c ON c.id = a.candidate_id
+             {where_clause}ORDER BY {order} LIMIT ?{limit_slot} OFFSET ?{offset_slot}"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
+            let mut application = application_row(row)?;
+            application.candidate_name = row.get::<_, Option<String>>(9)?;
+            Ok(application)
+        })?;
         let mut applications = Vec::new();
-        match job_id {
-            Some(job_id) => {
-                let mut statement = self.conn.prepare(
-                    "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by
-                     FROM applications WHERE job_id = ?1 ORDER BY priority DESC, created_at LIMIT ?2 OFFSET ?3",
-                )?;
-                let rows = statement.query_map(
-                    params![
-                        job_id.to_string(),
-                        limit.min(i64::MAX as usize) as i64,
-                        offset.min(i64::MAX as usize) as i64
-                    ],
-                    application_row,
-                )?;
-                for row in rows {
-                    applications.push(row?);
-                }
-            }
-            None => {
-                let mut statement = self.conn.prepare(
-                    "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by
-                     FROM applications ORDER BY priority DESC, created_at LIMIT ?1 OFFSET ?2",
-                )?;
-                let rows = statement.query_map(
-                    params![
-                        limit.min(i64::MAX as usize) as i64,
-                        offset.min(i64::MAX as usize) as i64
-                    ],
-                    application_row,
-                )?;
-                for row in rows {
-                    applications.push(row?);
-                }
-            }
+        for row in rows {
+            applications.push(row?);
         }
         Ok((applications, total))
     }
@@ -7529,6 +7594,7 @@ fn application_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Application> {
             row.get::<_, Option<String>>(8)?.as_deref(),
             "operator",
         )?,
+        candidate_name: None,
     })
 }
 
@@ -11017,6 +11083,98 @@ mod tests {
     }
 
     #[test]
+    fn applications_page_filters_and_paginates_in_sql() {
+        let mut store = store();
+        let job = Job {
+            id: JobId::new(),
+            title: "Backend Engineer".into(),
+            org_unit: "Product".into(),
+            location: "Jakarta".into(),
+            employment_type: "full_time".into(),
+            status: JobStatus::Open,
+            openings: 1,
+            rubric_id: None,
+            created_at: now(),
+        };
+        store.save_job(&job).unwrap();
+        let mut make = |name: &str, stage: ApplicationStage, created_ms: i64| {
+            let candidate = Candidate {
+                id: CandidateId::new(),
+                full_name: name.to_owned(),
+                email: None,
+                phone: None,
+                source: "test".into(),
+                headline: None,
+                location: None,
+                consent: ConsentStatus::Granted,
+                document_ids: Vec::new(),
+                created_at: UtcInstant::from_millis(created_ms).unwrap(),
+            };
+            store.save_candidate(&candidate).unwrap();
+            let application = Application {
+                id: ApplicationId::new(),
+                candidate_id: candidate.id,
+                job_id: job.id,
+                stage,
+                priority: 0,
+                created_at: UtcInstant::from_millis(created_ms).unwrap(),
+                updated_at: UtcInstant::from_millis(created_ms).unwrap(),
+                rejection_reason: None,
+                rejected_by: None,
+                candidate_name: None,
+            };
+            store.save_application(&application).unwrap();
+            application
+        };
+        let base = 1_760_000_000_000;
+        let dimas = make("Dimas Pratama", ApplicationStage::Review, base);
+        let sari = make("Sari Wulandari", ApplicationStage::Interview, base + 1_000);
+        let budi = make("Budi Santoso", ApplicationStage::Review, base + 2_000);
+
+        // Text filter matches candidate name; candidate_name is joined in.
+        let (hits, total) = store
+            .list_applications_paged(None, None, Some("dimas"), "newest", 25, 0)
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(hits[0].id, dimas.id);
+        assert_eq!(hits[0].candidate_name.as_deref(), Some("Dimas Pratama"));
+        // Stage filter.
+        let (reviews, total) = store
+            .list_applications_paged(None, Some("review"), None, "newest", 25, 0)
+            .unwrap();
+        assert_eq!(total, 2);
+        assert!(
+            reviews
+                .iter()
+                .all(|app| app.stage == ApplicationStage::Review)
+        );
+        // Paging slices after filtering/ordering.
+        let (page, total) = store
+            .list_applications_paged(None, None, None, "newest", 2, 0)
+            .unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].id, budi.id);
+        let (page2, _) = store
+            .list_applications_paged(None, None, None, "newest", 2, 2)
+            .unwrap();
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].id, dimas.id);
+        // Name sort.
+        let (by_name, _) = store
+            .list_applications_paged(None, None, None, "name", 25, 0)
+            .unwrap();
+        assert_eq!(by_name[0].candidate_name.as_deref(), Some("Budi Santoso"));
+        assert_eq!(by_name[2].id, sari.id);
+        // Per-candidate lookup for deep links.
+        let for_candidate = store
+            .applications_for_candidate(dimas.candidate_id)
+            .unwrap();
+        assert_eq!(for_candidate.len(), 1);
+        assert_eq!(for_candidate[0].id, dimas.id);
+    }
+
+    #[test]
     fn hiring_comms_roundtrip() {
         use hragents_core::hiring_comms::{
             CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, Offer,
@@ -11059,6 +11217,7 @@ mod tests {
             updated_at: now(),
             rejection_reason: None,
             rejected_by: None,
+            candidate_name: None,
         };
         store.save_application(&application).unwrap();
         let application_id = application.id;

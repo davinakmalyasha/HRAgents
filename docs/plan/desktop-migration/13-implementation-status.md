@@ -17,7 +17,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
 | Database schema | **v24** — v24 offer `created_by` (approval SoD) + scale indexes, v23 rolling Ask summary columns (`summary_text`, `summary_through_id`), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
-| Tauri commands | 249 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
+| Tauri commands | 251 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
 | UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
 
@@ -894,13 +894,13 @@ Closed this round, by theme:
   (bulk purge, erasure executor), security-settings and operator-ceiling
   guards, UI money/date/dialog tests (38 UI tests), offer SoD.
 
-Residuals, honestly (tail-only incremental audit verification landed
-immediately after this section was written: MAC-valid anchor prefix
-trusted, tail segment recomputed for backup/diagnostics/scheduler
-paths, full verification retained for explicit verify, export, and
-restore): the Hire pipeline still filters bounded paged fetches
-client-side (true server paging needs an applications query redesign);
-four proposal kinds exist as services without agent paths
+Residuals, honestly (tail-only incremental audit verification and
+server-paged Hire applications landed immediately after this section
+was written: MAC-valid anchor prefix trusted, tail segment recomputed
+for backup/diagnostics/scheduler paths with full verification retained
+for explicit verify, export, and restore; Hire pipeline filters,
+sorts, and paginates in SQL with candidate names joined in): four
+proposal kinds exist as services without agent paths
 (`decline_schedule`, `send_review_assignment`, `cancel_leave`,
 `save_job_rubric`); role-based UI gating is partial (backend enforces;
 screens still offer some writes to auditor seats); the offline

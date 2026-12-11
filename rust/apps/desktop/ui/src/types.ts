@@ -154,6 +154,7 @@ export interface Application {
   updated_at: string;
   rejection_reason: string | null;
   rejected_by: string | null;
+  candidate_name?: string | null;
 }
 
 export interface Dimension {
