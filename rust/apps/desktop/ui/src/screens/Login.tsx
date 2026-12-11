@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CheckCircle2, Copy, Download, KeyRound, ShieldCheck } from "lucide-react";
 import { command, isDesktop } from "../api";
 import type { AuditAnchorStatus, SessionView } from "../types";
@@ -37,11 +37,20 @@ export function Login({
   const [keyFiled, setKeyFiled] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [anchorStatus, setAnchorStatus] = useState<AuditAnchorStatus | null>(null);
+  const clipboardTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (clipboardTimer.current !== null) window.clearTimeout(clipboardTimer.current);
+    },
+    [],
+  );
 
   const mismatch = setupRequired && confirm.length > 0 && confirm !== password;
   const setupBlocked =
     setupRequired &&
-    (companyName.trim().length < 2 ||
+    (recoveryFetchFailed ||
+      companyName.trim().length < 2 ||
       operatorName.trim().length < 2 ||
       username.trim().length < 2 ||
       password.length < 12 ||
@@ -49,6 +58,10 @@ export function Login({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
+    // Setup already succeeded server-side; the recovery-key retry owns
+    // the next step. Never rerun setup_first_run from here.
+    if (setupRequired && recoveryFetchFailed) return;
     if (mismatch) {
       setError(t("login_passwords_mismatch"));
       return;
@@ -114,8 +127,22 @@ export function Login({
     try {
       await navigator.clipboard.writeText(recoveryKey);
       setCopied(t("login_key_copied"));
-      window.setTimeout(() => {
-        void navigator.clipboard.writeText("").catch(() => undefined);
+      if (clipboardTimer.current !== null) window.clearTimeout(clipboardTimer.current);
+      const copiedKey = recoveryKey;
+      clipboardTimer.current = window.setTimeout(() => {
+        clipboardTimer.current = null;
+        // Clear only if the clipboard still holds the key we copied:
+        // anything the operator copied since is theirs, not ours to wipe.
+        void (async () => {
+          try {
+            const current = await navigator.clipboard.readText();
+            if (current === copiedKey) {
+              await navigator.clipboard.writeText("");
+            }
+          } catch {
+            // Clipboard read/write denied: leave it alone.
+          }
+        })();
       }, 60_000);
     } catch {
       setCopied(t("login_copy_failed"));

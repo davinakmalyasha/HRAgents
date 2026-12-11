@@ -4398,9 +4398,31 @@ fn search_documents(
     state: State<'_, AppState>,
     query: String,
     limit: Option<usize>,
+    owner_type: Option<String>,
+    status: Option<String>,
+    expires_before: Option<String>,
 ) -> CmdResult<Vec<Document>> {
+    let owner = match owner_type.as_deref() {
+        None | Some("") => None,
+        Some("employee") => Some(DocumentOwnerType::Employee),
+        Some("candidate") => Some(DocumentOwnerType::Candidate),
+        Some("company") => Some(DocumentOwnerType::Company),
+        Some("payroll_run") => Some(DocumentOwnerType::PayrollRun),
+        Some(other) => {
+            return Err(CommandError {
+                code: "E_OWNER_TYPE".into(),
+                message: format!("unknown document owner type {other}"),
+            });
+        }
+    };
     with_service(&state, |service| {
-        service.search_all_documents(&query, limit.unwrap_or(200))
+        service.search_documents_filtered(
+            &query,
+            limit.unwrap_or(200),
+            owner,
+            status.as_deref(),
+            expires_before.as_deref(),
+        )
     })
 }
 

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 import { ErrorBox, StatusPill, errorMessage } from "./components/ui";
 import { VirtualList, VirtualTable } from "./components/VirtualList";
 import { Recovery } from "./screens/Recovery";
+import { fetchAllPages } from "./paged";
 import {
   LanguageProvider,
   ThemeProvider,
@@ -12,6 +14,13 @@ import {
 } from "./i18n";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+// api.ts routes command() through the Tauri invoke only when the desktop
+// shell marked the window; set the mark so these tests drive the invoke
+// mock (the browser-preview mock would otherwise answer instead).
+vi.hoisted(() => {
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+});
 
 describe("StatusPill semantics", () => {
   it("exposes its label as text", () => {
@@ -144,5 +153,75 @@ describe("preferences", () => {
     fireEvent.click(screen.getByText("indonesian"));
     expect(screen.getByText("Gaji")).toBeTruthy();
     expect(document.documentElement.lang).toBe("id");
+  });
+
+  it("explicit language choice wins over a late-arriving adopted value", async () => {
+    localStorage.clear();
+    let resolveAdoption: ((value: string) => void) | undefined;
+    const adoption = new Promise<string>((resolve) => {
+      resolveAdoption = resolve;
+    });
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "setting_get" ? adoption : null) as never);
+    render(
+      <ThemeProvider>
+        <LanguageProvider>
+          <PreferenceProbe />
+        </LanguageProvider>
+      </ThemeProvider>,
+    );
+    // The user picks Indonesian before the DB adoption promise resolves…
+    fireEvent.click(screen.getByText("indonesian"));
+    expect(screen.getByText("Gaji")).toBeTruthy();
+    // …then the stale DB value ("en") arrives and must not overwrite it.
+    await act(async () => {
+      resolveAdoption?.("en");
+      await adoption;
+    });
+    expect(screen.getByText("Gaji")).toBeTruthy();
+    vi.mocked(invoke).mockReset();
+  });
+});
+
+function FamilyFallbackProbe() {
+  useT();
+  return <div>{errorMessage({ code: "E_PAYROLL_NOT_A_REAL_CODE_XYZ", message: "server detail" })}</div>;
+}
+
+describe("errorMessage family fallback", () => {
+  it("localizes unknown codes in a known family instead of showing only raw text", () => {
+    render(
+      <LanguageProvider>
+        <FamilyFallbackProbe />
+      </LanguageProvider>,
+    );
+    expect(screen.getByText(/payroll operation failed/i)).toBeTruthy();
+    expect(screen.getByText(/server detail/)).toBeTruthy();
+  });
+});
+
+describe("fetchAllPages", () => {
+  it("deduplicates overlapping pages by id", async () => {
+    const page = (items: { id: string }[], total: number) => ({ items, total, limit: 2, offset: 0 });
+    const result = await fetchAllPages<{ id: string }>(async (_limit, offset) =>
+      offset === 0 ? page([{ id: "a" }, { id: "b" }], 3) : page([{ id: "b" }, { id: "c" }], 3),
+    );
+    expect(result.map((item) => item.id)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("Recovery restore errors", () => {
+  it("clears the chosen archive path when the restore attempt fails", async () => {
+    vi.mocked(invoke).mockRejectedValue({ code: "E_TEST", message: "restore boom" });
+    const { container } = render(<Recovery onRecovered={() => undefined} />);
+    const keyInput = screen.getByPlaceholderText(/0123456789abcdef/);
+    fireEvent.change(keyInput, { target: { value: "a".repeat(64) } });
+    const archiveInput = screen.getByPlaceholderText(/hrbackup/) as HTMLInputElement;
+    fireEvent.change(archiveInput, { target: { value: "D:\\Backups\\x.hrbackup" } });
+    fireEvent.click(screen.getByRole("button", { name: "Restore backup set" }));
+    expect(await screen.findByText(/restore boom/)).toBeTruthy();
+    expect(archiveInput.value).toBe("");
+    expect(container.querySelectorAll("form")).toHaveLength(2);
+    vi.mocked(invoke).mockReset();
   });
 });

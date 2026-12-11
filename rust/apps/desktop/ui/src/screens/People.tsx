@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { usePersistedState } from "../usePersistedState";
 import { fetchAllPages } from "../paged";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   CalendarDays,
@@ -54,15 +54,22 @@ export function People({ focusId }: { focusId?: string }) {
   const [dirStatus, setDirStatus] = usePersistedState("people:status", "");
 
   const employees = useQuery({ queryKey: ["employees"], queryFn: () => fetchAllPages<Employee>((limit, offset) => command<Page<Employee>>("list_employees_page", { limit, offset })) });
+  // Directory text search runs server-side (FTS over name/no/title/org/
+  // email) instead of filtering the whole fetched directory in the
+  // renderer; the paged list above still backs selection/export. The
+  // status filter then applies to the (already text-matched) result set.
+  const deferredDirQuery = useDeferredValue(dirQuery);
+  const trimmedDirQuery = deferredDirQuery.trim();
+  const employeeSearch = useQuery({
+    queryKey: ["employees-search", trimmedDirQuery],
+    queryFn: () => command<Employee[]>("search_employees", { query: trimmedDirQuery, limit: 1_000 }),
+    enabled: trimmedDirQuery.length > 0,
+    placeholderData: keepPreviousData,
+  });
   const filteredEmployees = useMemo(() => {
-    const needle = dirQuery.trim().toLowerCase();
-    return (employees.data ?? []).filter((employee) => {
-      if (dirStatus && employee.status !== dirStatus) return false;
-      if (!needle) return true;
-      const haystack = `${employee.full_name} ${employee.employee_no} ${employee.job_title ?? ""} ${employee.org_unit ?? ""} ${employee.email ?? ""}`.toLowerCase();
-      return haystack.includes(needle);
-    });
-  }, [employees.data, dirQuery, dirStatus]);
+    const base = trimmedDirQuery ? (employeeSearch.data ?? []) : (employees.data ?? []);
+    return base.filter((employee) => !dirStatus || employee.status === dirStatus);
+  }, [employees.data, employeeSearch.data, trimmedDirQuery, dirStatus]);
   const active = useMemo(() => {
     const list = employees.data ?? [];
     return list.find((employee) => employee.id === selectedId) ?? list[0] ?? null;

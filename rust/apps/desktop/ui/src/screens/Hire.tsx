@@ -1265,7 +1265,13 @@ function ExtractDialog({
 
   async function onFile(file: File) {
     setError(null);
-    const buffer = new Uint8Array(await file.arrayBuffer());
+    let buffer: Uint8Array;
+    try {
+      buffer = new Uint8Array(await file.arrayBuffer());
+    } catch (caught) {
+      setError(errorMessage(caught));
+      return;
+    }
     let binary = "";
     const chunk = 8192;
     for (let i = 0; i < buffer.length; i += chunk) {

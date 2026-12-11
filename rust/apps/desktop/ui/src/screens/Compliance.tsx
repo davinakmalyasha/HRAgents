@@ -930,9 +930,13 @@ function ExecuteDialog({
   });
   const blockerList = blockers.data ?? [];
   const blocked = blockerList.length > 0;
+  // Fail closed: no execution while blockers are unknown (loading) or
+  // failed to load (error) — "no data" must never read as "no holds".
+  const blockersUnknown = blockers.isLoading || blockers.isError;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy || blocked || blockersUnknown) return;
     setBusy(true);
     setError(null);
     try {
@@ -956,7 +960,7 @@ function ExecuteDialog({
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn danger" form="execute-form" type="submit" disabled={busy || !password || blocked}>
+          <button className="btn danger" form="execute-form" type="submit" disabled={busy || !password || blocked || blockersUnknown}>
             {busy ? t("compliance_executing") : t("compliance_execute_now")}
           </button>
         </>
@@ -969,6 +973,15 @@ function ExecuteDialog({
             {t("compliance_execute_notice")}
           </div>
         </div>
+        {blockers.isError ? (
+          <ErrorBox>
+            {errorMessage(blockers.error)}{" "}
+            <button className="btn sm" type="button" onClick={() => void blockers.refetch()}>
+              {t("retry")}
+            </button>
+          </ErrorBox>
+        ) : null}
+        {blockers.isLoading ? <div className="small muted">{t("common_loading")}</div> : null}
         {blocked ? (
           <div className="notice">
             <AlertTriangle size={15} />

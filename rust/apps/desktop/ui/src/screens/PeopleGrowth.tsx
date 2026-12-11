@@ -10,7 +10,7 @@ import type {
   ReviewAssignment,
   ReviewCycle,
 } from "../types";
-import { ErrorBox, Field, Modal, ReasonDialog, StatusPill, PasswordField, errorMessage, useToast } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field, Modal, ReasonDialog, StatusPill, PasswordField, errorMessage, useToast } from "../components/ui";
 import { useT } from "../i18n";
 
 export function GrowthTab({
@@ -55,6 +55,7 @@ export function GrowthTab({
   }
 
   async function run(action: () => Promise<unknown>) {
+    if (busy) return;
     setBusy(true);
     onError(null);
     try {
@@ -316,14 +317,20 @@ export function OffboardingTab({
   const [busy, setBusy] = useState(false);
   const [finishOpen, setFinishOpen] = useState(false);
   const [skipFor, setSkipFor] = useState<{ key: string; title: string } | null>(null);
+  const [pendingFinalRun, setPendingFinalRun] = useState<PayrollRunSummary | null>(null);
 
   const plan = useQuery({
     queryKey: ["offboarding", employee.id],
     queryFn: () => command<OffboardingPlan | null>("offboarding_for", { employee_id: employee.id }),
   });
+  // Final-pay runs are only needed once the plan has reached the
+  // final-pay step; querying earlier (or with no plan at all) is waste.
+  const finalPayStep = plan.data?.steps.find((step) => step.key === "final_pay");
+  const finalPayReady = finalPayStep?.status === "done" || finalPayStep?.status === "skipped";
   const runs = useQuery({
     queryKey: ["payroll-runs"],
     queryFn: () => command<PayrollRunSummary[]>("payroll_run_summaries"),
+    enabled: finalPayReady,
   });
 
   async function refresh() {
@@ -332,6 +339,7 @@ export function OffboardingTab({
   }
 
   async function run(action: () => Promise<unknown>) {
+    if (busy) return;
     setBusy(true);
     onError(null);
     try {
@@ -456,31 +464,34 @@ export function OffboardingTab({
         />
       ) : null}
       <div className="row" style={{ gap: 8 }}>
-        <select
-          value={value.final_pay_run_id ?? ""}
-          onChange={(event) => {
-            // The placeholder is not a run id; selecting it back must not call
-            // the command with an empty id.
-            if (!event.target.value) return;
-            void run(() =>
-              command("record_offboarding_final_pay", {
-                employee_id: employee.id,
-                run_id: event.target.value,
-              }),
-            );
-          }}
-          aria-label={t("offboarding_final_pay_label")}
-          style={{ height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 8px", flex: 1 }}
-        >
-          <option value="">{t("offboarding_record_final")}</option>
-          {(runs.data ?? [])
-            .filter((run) => run.kind === "final" && run.status === "approved")
-            .map((run) => (
-            <option key={run.id} value={run.id}>
-              {run.kind} {run.period.slice(0, 7)} · {formatIdr(run.totals.net)}
-            </option>
-          ))}
-        </select>
+        {finalPayReady ? (
+          <select
+            value={value.final_pay_run_id ?? ""}
+            disabled={busy || runs.isLoading || runs.isError}
+            onChange={(event) => {
+              // The placeholder is not a run id; selecting it back must not call
+              // the command with an empty id.
+              if (!event.target.value) return;
+              const chosen = (runs.data ?? []).find((run) => run.id === event.target.value);
+              if (chosen) setPendingFinalRun(chosen);
+            }}
+            aria-label={t("offboarding_final_pay_label")}
+            style={{ height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 8px", flex: 1 }}
+          >
+            <option value="">{t("offboarding_record_final")}</option>
+            {(runs.data ?? [])
+              .filter((run) => run.kind === "final" && run.status === "approved")
+              .map((run) => (
+              <option key={run.id} value={run.id}>
+                {run.kind} {run.period.slice(0, 7)} · {formatIdr(run.totals.net)}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <div className="small muted" style={{ flex: 1 }} aria-live="polite">
+            {t("offboarding_final_pay_step_first")}
+          </div>
+        )}
         <button
           className="btn primary"
           disabled={busy || value.status === "completed"}
@@ -489,6 +500,36 @@ export function OffboardingTab({
           {t("offboarding_finish")}
         </button>
       </div>
+      {finalPayReady && runs.isError ? (
+        <ErrorBox>
+          {errorMessage(runs.error)}{" "}
+          <button className="btn sm" type="button" onClick={() => void runs.refetch()}>
+            {t("retry")}
+          </button>
+        </ErrorBox>
+      ) : null}
+      {pendingFinalRun ? (
+        <ConfirmDialog
+          title={t("offboarding_final_pay_confirm_title")}
+          body={t("offboarding_final_pay_confirm_body", {
+            run: `${pendingFinalRun.period.slice(0, 7)} · ${formatIdr(pendingFinalRun.totals.net)}`,
+            name: employee.full_name,
+          })}
+          confirmLabel={t("offboarding_final_pay_confirm_button")}
+          busy={busy}
+          onClose={() => setPendingFinalRun(null)}
+          onConfirm={() => {
+            const runId = pendingFinalRun.id;
+            setPendingFinalRun(null);
+            void run(() =>
+              command("record_offboarding_final_pay", {
+                employee_id: employee.id,
+                run_id: runId,
+              }),
+            );
+          }}
+        />
+      ) : null}
       {finishOpen ? (
         <FinishOffboardingDialog
           employee={employee}
@@ -519,6 +560,7 @@ function FinishOffboardingDialog({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {

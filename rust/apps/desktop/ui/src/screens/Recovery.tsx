@@ -34,6 +34,7 @@ export function Recovery({
   const mismatch = confirm.length > 0 && confirm !== password;
 
   async function browse() {
+    if (restoreBusy) return;
     // Desktop restores consume a dialog-approved, single-use path: the
     // operator picks the archive here, the path is displayed read-only,
     // and Restore then uses exactly that approved path. (Previously the
@@ -50,7 +51,9 @@ export function Recovery({
     }
   }
 
-  async function restore(event: React.FormEvent) {    event.preventDefault();
+  async function restore(event: React.FormEvent) {
+    event.preventDefault();
+    if (restoreBusy) return;
     setRestoreBusy(true);
     setRestoreError(null);
     setRestoreNotice(null);
@@ -67,6 +70,9 @@ export function Recovery({
         }),
       );
     } catch (caught) {
+      // The single-use dialog approval was consumed by the attempt:
+      // clear the path so a retry cannot silently reuse a stale approval.
+      setArchive("");
       setRestoreError(errorMessage(caught));
     } finally {
       setRestoreBusy(false);
@@ -75,6 +81,7 @@ export function Recovery({
 
   async function repair(event: React.FormEvent) {
     event.preventDefault();
+    if (repairBusy) return;
     setRepairBusy(true);
     setRepairError(null);
     setRepairNotice(null);
@@ -96,6 +103,7 @@ export function Recovery({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
     if (mismatch) {
       setError(t("login_passwords_mismatch"));
       return;

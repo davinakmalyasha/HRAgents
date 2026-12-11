@@ -3092,9 +3092,28 @@ impl AppService {
     /// (filenames and extracted text), newest-first otherwise. Backs the
     /// global Documents vault.
     pub fn search_all_documents(&self, query: &str, limit: usize) -> AppResult<Vec<Document>> {
+        self.search_documents_filtered(query, limit, None, None, None)
+    }
+
+    /// Vault search with server-side owner/status/expiry filters (applied
+    /// before the limit, unlike client-side filtering of a capped page).
+    pub fn search_documents_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        owner_type: Option<DocumentOwnerType>,
+        status: Option<&str>,
+        expires_before: Option<&str>,
+    ) -> AppResult<Vec<Document>> {
         self.require_read()?;
         let limit = limit.clamp(1, 500);
-        Ok(self.store.search_all_documents(query.trim(), limit)?)
+        Ok(self.store.search_all_documents_filtered(
+            query.trim(),
+            limit,
+            owner_type,
+            status,
+            expires_before,
+        )?)
     }
 
     /// Read and decrypt one document file. Every consumer of stored document

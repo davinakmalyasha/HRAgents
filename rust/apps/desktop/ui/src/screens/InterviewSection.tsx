@@ -71,6 +71,7 @@ export function InterviewSection({
   }, [list.length]);
 
   async function act(action: () => Promise<unknown>) {
+    if (busy) return null;
     setBusy(true);
     onError(null);
     try {
@@ -118,7 +119,7 @@ export function InterviewSection({
       ) : sessions.isLoading ? (
         <div className="small muted">{t("loading")}</div>
       ) : active ? (
-        <InterviewSessionCard view={active} busy={busy} act={act} t={t} />
+        <InterviewSessionCard key={active.session.id} view={active} busy={busy} act={act} t={t} />
       ) : null}
       {list.length > 1 ? (
         <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "wrap" }}>
@@ -203,6 +204,7 @@ function InterviewSessionCard({
   }
 
   async function saveScorecard(submit: boolean) {
+    if (busy) return;
     const payload: ScorecardRating[] = rubric.dimensions
       .map((dimension) => ({
         dimension_key: dimension.key,

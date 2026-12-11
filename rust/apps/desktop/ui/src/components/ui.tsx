@@ -58,7 +58,17 @@ export function errorMessage(error: unknown): string {
     const message = String((error as { message: unknown }).message);
     const code = "code" in error ? String((error as { code: unknown }).code) : "";
     const key = `error_${code}`;
-    const localized = code ? runtimeTranslate(key) : key;
+    let localized = code ? runtimeTranslate(key) : key;
+    if (localized === key && code) {
+      // Family fallback: E_PAYROLL_* → error_E_PAYROLL, so a future code
+      // in a known family still gets a localized headline.
+      const family = code.split("_")[1];
+      if (family) {
+        const familyKey = `error_E_${family}`;
+        const familyText = runtimeTranslate(familyKey);
+        if (familyText !== familyKey) localized = familyText;
+      }
+    }
     return localized !== key ? `${localized} · ${message}` : message;
   }
   return String(error);
@@ -404,12 +414,30 @@ let toastSeq = 0;
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const t = useT();
+  const timers = useRef(new Map<number, number>());
+  useEffect(
+    () => () => {
+      for (const timer of timers.current.values()) window.clearTimeout(timer);
+      timers.current.clear();
+    },
+    [],
+  );
+  const dismiss = useCallback((id: number) => {
+    const timer = timers.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timers.current.delete(id);
+    }
+    setToasts((items) => items.filter((item) => item.id !== id));
+  }, []);
   const push = useCallback((message: string, tone: ToastTone = "info") => {
     const id = ++toastSeq;
     setToasts((items) => [...items.slice(-4), { id, message, tone }]);
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      timers.current.delete(id);
       setToasts((items) => items.filter((item) => item.id !== id));
     }, 5000);
+    timers.current.set(id, timer);
   }, []);
   return (
     <ToastContext.Provider value={push}>
@@ -423,7 +451,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <span style={{ flex: 1 }}>{toast.message}</span>
               <button
                 className="btn ghost sm"
-                onClick={() => setToasts((items) => items.filter((item) => item.id !== toast.id))}
+                onClick={() => dismiss(toast.id)}
                 aria-label={t("close")}
               >
                 <X size={13} />

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { command, setFormatLocale } from "./api";
 import { setRuntimeTranslator } from "./i18n-runtime";
@@ -148,6 +148,436 @@ const STRINGS = {
   error_E_OFFER_STATE: { en: "The offer is not in a valid state for this action.", id: "Status penawaran tidak valid untuk tindakan ini." },
   error_E_CONSENT_WITHDRAWN: { en: "Withdrawn consent cannot be silently restored.", id: "Persetujuan yang ditarik tidak dapat dipulihkan diam-diam." },
   error_E_CONSENT_NOT_GRANTED: { en: "Consent has not been granted.", id: "Persetujuan belum diberikan." },
+  // Generated error-code catalog (scripts/check-error-codes.mjs): every
+  // E_* code emitted by the Rust crates has an exact entry here; the
+  // family entries below back errorMessage()'s prefix fallback for
+  // future codes in known families. Indonesian text mirrors English
+  // until the native-speaker review replaces it.
+  error_E_ABSENCE_DAYS: { en: "Absence DAYS.", id: "Absence DAYS." },
+  error_E_ABSENCE_HALF_DAYS: { en: "Absence HALF DAYS.", id: "Absence HALF DAYS." },
+  error_E_ACTOR: { en: "ACTOR.", id: "ACTOR." },
+  error_E_ADJUST_REASON: { en: "ADJUST REASON.", id: "ADJUST REASON." },
+  error_E_AGENT_BUDGET: { en: "AGENT BUDGET.", id: "AGENT BUDGET." },
+  error_E_AGENT_CANCELLED: { en: "AGENT Cancelled.", id: "AGENT Cancelled." },
+  error_E_AGENT_PROPOSAL: { en: "AGENT Proposal.", id: "AGENT Proposal." },
+  error_E_AGENT_PROPOSAL_ID: { en: "AGENT Proposal ID.", id: "AGENT Proposal ID." },
+  error_E_AGENT_REAUTH: { en: "AGENT REAUTH.", id: "AGENT REAUTH." },
+  error_E_AGENT_TIMEOUT: { en: "AGENT Timeout.", id: "AGENT Timeout." },
+  error_E_AGENT_TOOL: { en: "AGENT TOOL.", id: "AGENT TOOL." },
+  error_E_ALREADY_EXITED: { en: "Already EXITED.", id: "Already EXITED." },
+  error_E_ALREADY_OPEN: { en: "Already OPEN.", id: "Already OPEN." },
+  error_E_ALREADY_SETUP: { en: "Already SETUP.", id: "Already SETUP." },
+  error_E_ALREADY_SUPERSEDED: { en: "Already Superseded.", id: "Already Superseded." },
+  error_E_ANCHOR_CONFIRMATION: { en: "ANCHOR Confirmation.", id: "ANCHOR Confirmation." },
+  error_E_ANCHOR_REANCHOR_REASON: { en: "ANCHOR Reanchor REASON.", id: "ANCHOR Reanchor REASON." },
+  error_E_ANCHOR_REPAIR_REASON: { en: "ANCHOR REPAIR REASON.", id: "ANCHOR REPAIR REASON." },
+  error_E_ANOMALY_NOTE: { en: "Anomaly NOTE.", id: "Anomaly NOTE." },
+  error_E_ANOMALY_NOT_RESOLVABLE: { en: "Anomaly NOT Resolvable.", id: "Anomaly NOT Resolvable." },
+  error_E_APPLICATION_CLOSED: { en: "Application CLOSED.", id: "Application CLOSED." },
+  error_E_APPROVAL_CLOSED: { en: "Approval CLOSED.", id: "Approval CLOSED." },
+  error_E_APPROVAL_EXPIRED: { en: "Approval Expired.", id: "Approval Expired." },
+  error_E_APPROVAL_NOTE: { en: "Approval NOTE.", id: "Approval NOTE." },
+  error_E_APPROVAL_REQUIRED: { en: "Approval Required.", id: "Approval Required." },
+  error_E_ARCHIVE_DOCUMENT_HASH: { en: "Archive Document HASH.", id: "Archive Document HASH." },
+  error_E_ARCHIVE_SIZE: { en: "Archive SIZE.", id: "Archive SIZE." },
+  error_E_ASK_LENGTH: { en: "ASK LENGTH.", id: "ASK LENGTH." },
+  error_E_ASK_PROPOSAL_STATE: { en: "ASK Proposal STATE.", id: "ASK Proposal STATE." },
+  error_E_ASSIGNMENT_STATE: { en: "Assignment STATE.", id: "Assignment STATE." },
+  error_E_BACKUP_KEY_REQUIRED: { en: "BACKUP KEY Required.", id: "BACKUP KEY Required." },
+  error_E_BACKUP_NEEDS_VAULT: { en: "BACKUP NEEDS VAULT.", id: "BACKUP NEEDS VAULT." },
+  error_E_BALANCE_NEGATIVE: { en: "Balance Negative.", id: "Balance Negative." },
+  error_E_BATCH_APPLICATION: { en: "BATCH Application.", id: "BATCH Application." },
+  error_E_BATCH_CANDIDATE: { en: "BATCH Candidate.", id: "BATCH Candidate." },
+  error_E_BATCH_DOCUMENT: { en: "BATCH Document.", id: "BATCH Document." },
+  error_E_BATCH_EMPTY: { en: "BATCH EMPTY.", id: "BATCH EMPTY." },
+  error_E_BATCH_GAP: { en: "BATCH GAP.", id: "BATCH GAP." },
+  error_E_BATCH_ID: { en: "BATCH ID.", id: "BATCH ID." },
+  error_E_BATCH_JOB: { en: "BATCH JOB.", id: "BATCH JOB." },
+  error_E_BATCH_OFFSET: { en: "BATCH OFFSET.", id: "BATCH OFFSET." },
+  error_E_BATCH_PATH: { en: "BATCH PATH.", id: "BATCH PATH." },
+  error_E_BATCH_RUBRIC: { en: "BATCH RUBRIC.", id: "BATCH RUBRIC." },
+  error_E_BATCH_STATE: { en: "BATCH STATE.", id: "BATCH STATE." },
+  error_E_BATCH_TOO_LARGE: { en: "BATCH TOO LARGE.", id: "BATCH TOO LARGE." },
+  error_E_BREACH_CLOSED: { en: "BREACH CLOSED.", id: "BREACH CLOSED." },
+  error_E_BREACH_DESCRIPTION: { en: "BREACH Description.", id: "BREACH Description." },
+  error_E_BREACH_STATE: { en: "BREACH STATE.", id: "BREACH STATE." },
+  error_E_BREACH_STEP: { en: "BREACH STEP.", id: "BREACH STEP." },
+  error_E_BREACH_TITLE: { en: "BREACH TITLE.", id: "BREACH TITLE." },
+  error_E_CALENDAR_MONTH: { en: "Calendar MONTH.", id: "Calendar MONTH." },
+  error_E_CANCEL_REASON: { en: "CANCEL REASON.", id: "CANCEL REASON." },
+  error_E_CHECKIN_EXISTS: { en: "Checkin EXISTS.", id: "Checkin EXISTS." },
+  error_E_CHECKIN_NOTE: { en: "Checkin NOTE.", id: "Checkin NOTE." },
+  error_E_CHECKIN_TIME: { en: "Checkin TIME.", id: "Checkin TIME." },
+  error_E_COMPANY_NAME: { en: "Company NAME.", id: "Company NAME." },
+  error_E_COMPENSATION_CURRENCY: { en: "Compensation Currency.", id: "Compensation Currency." },
+  error_E_COMPENSATION_NEGATIVE: { en: "Compensation Negative.", id: "Compensation Negative." },
+  error_E_CONSENT_REQUIRED: { en: "Consent Required.", id: "Consent Required." },
+  error_E_CONTRACT_DATES: { en: "Contract DATES.", id: "Contract DATES." },
+  error_E_CONTRACT_KIND: { en: "Contract KIND.", id: "Contract KIND." },
+  error_E_CSV_EMPTY: { en: "CSV EMPTY.", id: "CSV EMPTY." },
+  error_E_CSV_TOO_LARGE: { en: "CSV TOO LARGE.", id: "CSV TOO LARGE." },
+  error_E_CYCLE_DATES: { en: "CYCLE DATES.", id: "CYCLE DATES." },
+  error_E_CYCLE_STATE: { en: "CYCLE STATE.", id: "CYCLE STATE." },
+  error_E_DECISION_PATH: { en: "Decision PATH.", id: "Decision PATH." },
+  error_E_DECLINE_REASON: { en: "Decline REASON.", id: "Decline REASON." },
+  error_E_DEPENDENTS: { en: "Dependents.", id: "Dependents." },
+  error_E_DIALOG: { en: "DIALOG.", id: "DIALOG." },
+  error_E_DOCUMENT_EMPTY: { en: "Document EMPTY.", id: "Document EMPTY." },
+  error_E_DOCUMENT_ENCODING: { en: "Document Encoding.", id: "Document Encoding." },
+  error_E_DOCUMENT_HASH: { en: "Document HASH.", id: "Document HASH." },
+  error_E_DOCUMENT_NAME: { en: "Document NAME.", id: "Document NAME." },
+  error_E_DOCUMENT_NOT_ENCRYPTED: { en: "Document NOT Encrypted.", id: "Document NOT Encrypted." },
+  error_E_DOCUMENT_OWNER: { en: "Document OWNER.", id: "Document OWNER." },
+  error_E_DOCUMENT_REJECT_REASON: { en: "Document REJECT REASON.", id: "Document REJECT REASON." },
+  error_E_DOCUMENT_REQUEST_STATE: { en: "Document Request STATE.", id: "Document Request STATE." },
+  error_E_DOCUMENT_SIZE: { en: "Document SIZE.", id: "Document SIZE." },
+  error_E_DOCUMENT_TOO_LARGE: { en: "Document TOO LARGE.", id: "Document TOO LARGE." },
+  error_E_DOCUMENT_TYPE: { en: "Document TYPE.", id: "Document TYPE." },
+  error_E_DUPLICATE: { en: "Duplicate.", id: "Duplicate." },
+  error_E_EMPLOYEE_EXITED: { en: "Employee EXITED.", id: "Employee EXITED." },
+  error_E_EMPLOYEE_ID: { en: "Employee ID.", id: "Employee ID." },
+  error_E_EMPLOYEE_NAME: { en: "Employee NAME.", id: "Employee NAME." },
+  error_E_EMPLOYEE_NO: { en: "Employee NO.", id: "Employee NO." },
+  error_E_EMPLOYEE_NO_COLLISION: { en: "Employee NO Collision.", id: "Employee NO Collision." },
+  error_E_EMPLOYEE_NO_EXISTS: { en: "Employee NO EXISTS.", id: "Employee NO EXISTS." },
+  error_E_EMPLOYEE_STATUS: { en: "Employee STATUS.", id: "Employee STATUS." },
+  error_E_EMPLOYEE_VERSION: { en: "Employee Version.", id: "Employee Version." },
+  error_E_ERASURE_CLOSED: { en: "Erasure CLOSED.", id: "Erasure CLOSED." },
+  error_E_ERASURE_NOT_APPROVED: { en: "Erasure NOT Approved.", id: "Erasure NOT Approved." },
+  error_E_ERASURE_REASON: { en: "Erasure REASON.", id: "Erasure REASON." },
+  error_E_ERASURE_REJECT_REASON: { en: "Erasure REJECT REASON.", id: "Erasure REJECT REASON." },
+  error_E_EVAL_MISSING_DIMENSION: { en: "EVAL Missing Dimension.", id: "EVAL Missing Dimension." },
+  error_E_EVAL_NO_RUNS: { en: "EVAL NO RUNS.", id: "EVAL NO RUNS." },
+  error_E_EVAL_RANGE: { en: "EVAL RANGE.", id: "EVAL RANGE." },
+  error_E_EVAL_TOO_MANY_RUNS: { en: "EVAL TOO MANY RUNS.", id: "EVAL TOO MANY RUNS." },
+  error_E_EVIDENCE_CONFIDENCE: { en: "Evidence Confidence.", id: "Evidence Confidence." },
+  error_E_EVIDENCE_QUOTE: { en: "Evidence QUOTE.", id: "Evidence QUOTE." },
+  error_E_EXIT_BEFORE_HIRE: { en: "EXIT BEFORE HIRE.", id: "EXIT BEFORE HIRE." },
+  error_E_EXIT_DATE: { en: "EXIT DATE.", id: "EXIT DATE." },
+  error_E_FEEDBACK_NO_EVIDENCE: { en: "Feedback NO Evidence.", id: "Feedback NO Evidence." },
+  error_E_FINAL_PAY_EMPLOYEE: { en: "FINAL PAY Employee.", id: "FINAL PAY Employee." },
+  error_E_FINAL_PAY_KIND: { en: "FINAL PAY KIND.", id: "FINAL PAY KIND." },
+  error_E_FINAL_PAY_REQUIRED: { en: "FINAL PAY Required.", id: "FINAL PAY Required." },
+  error_E_FINAL_PAY_UNAPPROVED: { en: "FINAL PAY Unapproved.", id: "FINAL PAY Unapproved." },
+  error_E_FORM_DUPLICATE: { en: "FORM Duplicate.", id: "FORM Duplicate." },
+  error_E_FORM_EMPTY: { en: "FORM EMPTY.", id: "FORM EMPTY." },
+  error_E_FORM_REQUIRED: { en: "FORM Required.", id: "FORM Required." },
+  error_E_GOAL_CLOSED: { en: "GOAL CLOSED.", id: "GOAL CLOSED." },
+  error_E_GOAL_PROGRESS: { en: "GOAL Progress.", id: "GOAL Progress." },
+  error_E_GOAL_STATE: { en: "GOAL STATE.", id: "GOAL STATE." },
+  error_E_GOAL_TITLE: { en: "GOAL TITLE.", id: "GOAL TITLE." },
+  error_E_HOLD_REASON: { en: "HOLD REASON.", id: "HOLD REASON." },
+  error_E_HOLIDAY_NAME: { en: "Holiday NAME.", id: "Holiday NAME." },
+  error_E_ID: { en: "ID.", id: "ID." },
+  error_E_IDLE_LOCK: { en: "IDLE LOCK.", id: "IDLE LOCK." },
+  error_E_IMAP_NOT_CONFIGURED: { en: "IMAP NOT Configured.", id: "IMAP NOT Configured." },
+  error_E_IMPORT_PATH: { en: "IMPORT PATH.", id: "IMPORT PATH." },
+  error_E_INSUFFICIENT_BALANCE: { en: "Insufficient Balance.", id: "Insufficient Balance." },
+  error_E_INTERVIEW_AI_CONSENT: { en: "Interview AI Consent.", id: "Interview AI Consent." },
+  error_E_INTERVIEW_BASIS_QUOTE: { en: "Interview BASIS QUOTE.", id: "Interview BASIS QUOTE." },
+  error_E_INTERVIEW_CLOSED: { en: "Interview CLOSED.", id: "Interview CLOSED." },
+  error_E_INTERVIEW_EVIDENCE: { en: "Interview Evidence.", id: "Interview Evidence." },
+  error_E_INTERVIEW_EVIDENCE_DIMENSION: { en: "Interview Evidence Dimension.", id: "Interview Evidence Dimension." },
+  error_E_INTERVIEW_EVIDENCE_NO_TRANSCRIPT: { en: "Interview Evidence NO Transcript.", id: "Interview Evidence NO Transcript." },
+  error_E_INTERVIEW_EVIDENCE_QUOTE: { en: "Interview Evidence QUOTE.", id: "Interview Evidence QUOTE." },
+  error_E_INTERVIEW_GUIDE: { en: "Interview GUIDE.", id: "Interview GUIDE." },
+  error_E_INTERVIEW_GUIDE_DIMENSION: { en: "Interview GUIDE Dimension.", id: "Interview GUIDE Dimension." },
+  error_E_INTERVIEW_GUIDE_DUPLICATE: { en: "Interview GUIDE Duplicate.", id: "Interview GUIDE Duplicate." },
+  error_E_INTERVIEW_GUIDE_SIZE: { en: "Interview GUIDE SIZE.", id: "Interview GUIDE SIZE." },
+  error_E_INTERVIEW_NO_TRANSCRIPT: { en: "Interview NO Transcript.", id: "Interview NO Transcript." },
+  error_E_INTERVIEW_QUESTION: { en: "Interview Question.", id: "Interview Question." },
+  error_E_INTERVIEW_QUESTION_DIMENSION: { en: "Interview Question Dimension.", id: "Interview Question Dimension." },
+  error_E_INTERVIEW_QUESTION_KEY: { en: "Interview Question KEY.", id: "Interview Question KEY." },
+  error_E_INTERVIEW_RECORDING_CONSENT: { en: "Interview Recording Consent.", id: "Interview Recording Consent." },
+  error_E_INTERVIEW_RUBRIC: { en: "Interview RUBRIC.", id: "Interview RUBRIC." },
+  error_E_INTERVIEW_STAGE: { en: "Interview STAGE.", id: "Interview STAGE." },
+  error_E_INTERVIEW_STATE: { en: "Interview STATE.", id: "Interview STATE." },
+  error_E_INTERVIEW_SUMMARY: { en: "Interview Summary.", id: "Interview Summary." },
+  error_E_INTERVIEW_SUMMARY_DRAFT: { en: "Interview Summary DRAFT.", id: "Interview Summary DRAFT." },
+  error_E_INTERVIEW_TRANSCRIPT_ENCODING: { en: "Interview Transcript Encoding.", id: "Interview Transcript Encoding." },
+  error_E_INTERVIEW_TRANSCRIPT_HASH: { en: "Interview Transcript HASH.", id: "Interview Transcript HASH." },
+  error_E_INTERVIEW_TRANSCRIPT_LARGE: { en: "Interview Transcript LARGE.", id: "Interview Transcript LARGE." },
+  error_E_INTERVIEW_TRANSCRIPT_SHORT: { en: "Interview Transcript SHORT.", id: "Interview Transcript SHORT." },
+  error_E_INVARIANT: { en: "Invariant.", id: "Invariant." },
+  error_E_JKK_CLASS: { en: "JKK CLASS.", id: "JKK CLASS." },
+  error_E_JOB_CLOSED: { en: "JOB CLOSED.", id: "JOB CLOSED." },
+  error_E_JOB_OPENINGS: { en: "JOB Openings.", id: "JOB Openings." },
+  error_E_JOB_STATUS: { en: "JOB STATUS.", id: "JOB STATUS." },
+  error_E_JOB_TERMS: { en: "JOB TERMS.", id: "JOB TERMS." },
+  error_E_JOB_TRANSITION: { en: "JOB Transition.", id: "JOB Transition." },
+  error_E_KEY: { en: "KEY.", id: "KEY." },
+  error_E_LAST_ADMIN: { en: "LAST ADMIN.", id: "LAST ADMIN." },
+  error_E_LAST_OPERATOR: { en: "LAST Operator.", id: "LAST Operator." },
+  error_E_LEAVE_CLOSED: { en: "LEAVE CLOSED.", id: "LEAVE CLOSED." },
+  error_E_LEAVE_DATES: { en: "LEAVE DATES.", id: "LEAVE DATES." },
+  error_E_LEAVE_DAYS: { en: "LEAVE DAYS.", id: "LEAVE DAYS." },
+  error_E_LEAVE_DECISION_NOTE: { en: "LEAVE Decision NOTE.", id: "LEAVE Decision NOTE." },
+  error_E_LEAVE_DIVISOR: { en: "LEAVE Divisor.", id: "LEAVE Divisor." },
+  error_E_LEAVE_ENTITLEMENT: { en: "LEAVE Entitlement.", id: "LEAVE Entitlement." },
+  error_E_LEAVE_NOT_APPROVED: { en: "LEAVE NOT Approved.", id: "LEAVE NOT Approved." },
+  error_E_LEAVE_OVERLAP: { en: "LEAVE Overlap.", id: "LEAVE Overlap." },
+  error_E_LEAVE_REASON: { en: "LEAVE REASON.", id: "LEAVE REASON." },
+  error_E_LEAVE_STATUS: { en: "LEAVE STATUS.", id: "LEAVE STATUS." },
+  error_E_LEAVE_TYPE_DAYS: { en: "LEAVE TYPE DAYS.", id: "LEAVE TYPE DAYS." },
+  error_E_LEAVE_TYPE_NAME: { en: "LEAVE TYPE NAME.", id: "LEAVE TYPE NAME." },
+  error_E_LEAVE_YEAR_SPLIT: { en: "LEAVE YEAR SPLIT.", id: "LEAVE YEAR SPLIT." },
+  error_E_LOAN_CLOSED: { en: "LOAN CLOSED.", id: "LOAN CLOSED." },
+  error_E_LOAN_CLOSE_REASON: { en: "LOAN CLOSE REASON.", id: "LOAN CLOSE REASON." },
+  error_E_LOAN_DEDUCTION: { en: "LOAN Deduction.", id: "LOAN Deduction." },
+  error_E_LOAN_EMPLOYEE: { en: "LOAN Employee.", id: "LOAN Employee." },
+  error_E_LOAN_INSTALLMENT: { en: "LOAN Installment.", id: "LOAN Installment." },
+  error_E_LOAN_OVERPAYMENT: { en: "LOAN Overpayment.", id: "LOAN Overpayment." },
+  error_E_LOAN_PRINCIPAL: { en: "LOAN Principal.", id: "LOAN Principal." },
+  error_E_LOAN_REPAYMENT: { en: "LOAN Repayment.", id: "LOAN Repayment." },
+  error_E_LOAN_REQUIRED: { en: "LOAN Required.", id: "LOAN Required." },
+  error_E_LOAN_START: { en: "LOAN START.", id: "LOAN START." },
+  error_E_LOCK: { en: "LOCK.", id: "LOCK." },
+  error_E_LOCKED_REQUIRED: { en: "LOCKED Required.", id: "LOCKED Required." },
+  error_E_LOGIN_LOCKED: { en: "LOGIN LOCKED.", id: "LOGIN LOCKED." },
+  error_E_MANAGER_CYCLE: { en: "Manager CYCLE.", id: "Manager CYCLE." },
+  error_E_MANAGER_NOT_FOUND: { en: "Manager NOT FOUND.", id: "Manager NOT FOUND." },
+  error_E_MANAGER_SELF: { en: "Manager SELF.", id: "Manager SELF." },
+  error_E_MERIT_FLOOR: { en: "MERIT FLOOR.", id: "MERIT FLOOR." },
+  error_E_MESSAGE_BODY: { en: "Message BODY.", id: "Message BODY." },
+  error_E_MESSAGE_CANCEL_REASON: { en: "Message CANCEL REASON.", id: "Message CANCEL REASON." },
+  error_E_MESSAGE_STATE: { en: "Message STATE.", id: "Message STATE." },
+  error_E_MESSAGE_SUBJECT: { en: "Message Subject.", id: "Message Subject." },
+  error_E_MONTH: { en: "MONTH.", id: "MONTH." },
+  error_E_NEGATIVE_INPUT: { en: "Negative INPUT.", id: "Negative INPUT." },
+  error_E_NOT_CONFIRMED: { en: "NOT Confirmed.", id: "NOT Confirmed." },
+  error_E_NOT_ENCRYPTED: { en: "NOT Encrypted.", id: "NOT Encrypted." },
+  error_E_NOT_LOCKED: { en: "NOT LOCKED.", id: "NOT LOCKED." },
+  error_E_NO_SHIFT: { en: "NO SHIFT.", id: "NO SHIFT." },
+  error_E_NO_SLOT: { en: "NO SLOT.", id: "NO SLOT." },
+  error_E_OFFBOARDING_CLOSED: { en: "Offboarding CLOSED.", id: "Offboarding CLOSED." },
+  error_E_OFFBOARDING_DUPLICATE: { en: "Offboarding Duplicate.", id: "Offboarding Duplicate." },
+  error_E_OFFBOARDING_EMPTY: { en: "Offboarding EMPTY.", id: "Offboarding EMPTY." },
+  error_E_OFFBOARDING_OPEN_STEPS: { en: "Offboarding OPEN STEPS.", id: "Offboarding OPEN STEPS." },
+  error_E_OFFER_DECLINE_REASON: { en: "OFFER Decline REASON.", id: "OFFER Decline REASON." },
+  error_E_OFFER_EXPIRED: { en: "OFFER Expired.", id: "OFFER Expired." },
+  error_E_OFFER_EXPIRY: { en: "OFFER EXPIRY.", id: "OFFER EXPIRY." },
+  error_E_OFFER_LETTER_MISSING: { en: "OFFER LETTER Missing.", id: "OFFER LETTER Missing." },
+  error_E_OFFER_LETTER_STATE: { en: "OFFER LETTER STATE.", id: "OFFER LETTER STATE." },
+  error_E_OFFER_NOT_ACCEPTED: { en: "OFFER NOT Accepted.", id: "OFFER NOT Accepted." },
+  error_E_OFFER_SALARY: { en: "OFFER SALARY.", id: "OFFER SALARY." },
+  error_E_OFFER_STAGE: { en: "OFFER STAGE.", id: "OFFER STAGE." },
+  error_E_OFFER_TITLE: { en: "OFFER TITLE.", id: "OFFER TITLE." },
+  error_E_ONBOARDING_CLOSED: { en: "Onboarding CLOSED.", id: "Onboarding CLOSED." },
+  error_E_ONBOARDING_DUPLICATE_STEP: { en: "Onboarding Duplicate STEP.", id: "Onboarding Duplicate STEP." },
+  error_E_ONBOARDING_EMPTY: { en: "Onboarding EMPTY.", id: "Onboarding EMPTY." },
+  error_E_OPERATOR_EXISTS: { en: "Operator EXISTS.", id: "Operator EXISTS." },
+  error_E_OPERATOR_LIMIT: { en: "Operator LIMIT.", id: "Operator LIMIT." },
+  error_E_OPERATOR_NAME: { en: "Operator NAME.", id: "Operator NAME." },
+  error_E_OPERATOR_USERNAME: { en: "Operator Username.", id: "Operator Username." },
+  error_E_OVERTIME: { en: "Overtime.", id: "Overtime." },
+  error_E_OWNER_TYPE: { en: "OWNER TYPE.", id: "OWNER TYPE." },
+  error_E_PATH_NOT_CHOSEN: { en: "PATH NOT CHOSEN.", id: "PATH NOT CHOSEN." },
+  error_E_PAYROLL_ABSENCE: { en: "Payroll Absence.", id: "Payroll Absence." },
+  error_E_PAYROLL_DEDUCTION: { en: "Payroll Deduction.", id: "Payroll Deduction." },
+  error_E_PAYROLL_DUPLICATE: { en: "Payroll Duplicate.", id: "Payroll Duplicate." },
+  error_E_PAYROLL_DUPLICATE_DECISION: { en: "Payroll Duplicate Decision.", id: "Payroll Duplicate Decision." },
+  error_E_PAYROLL_EMPTY: { en: "Payroll EMPTY.", id: "Payroll EMPTY." },
+  error_E_PAYROLL_KIND: { en: "Payroll KIND.", id: "Payroll KIND." },
+  error_E_PAYROLL_KIND_INPUT: { en: "Payroll KIND INPUT.", id: "Payroll KIND INPUT." },
+  error_E_PAYROLL_NEGATIVE_INPUT: { en: "Payroll Negative INPUT.", id: "Payroll Negative INPUT." },
+  error_E_PAYROLL_OVERTIME: { en: "Payroll Overtime.", id: "Payroll Overtime." },
+  error_E_PAYROLL_UNKNOWN_EMPLOYEE: { en: "Payroll Unknown Employee.", id: "Payroll Unknown Employee." },
+  error_E_PAYSLIP_NOT_FOUND: { en: "Payslip NOT FOUND.", id: "Payslip NOT FOUND." },
+  error_E_POLICY_BODY: { en: "POLICY BODY.", id: "POLICY BODY." },
+  error_E_POLICY_SLUG: { en: "POLICY SLUG.", id: "POLICY SLUG." },
+  error_E_POLICY_TITLE: { en: "POLICY TITLE.", id: "POLICY TITLE." },
+  error_E_PROPOSAL_CLOSED: { en: "Proposal CLOSED.", id: "Proposal CLOSED." },
+  error_E_PROVIDER_CHECK: { en: "Provider CHECK.", id: "Provider CHECK." },
+  error_E_PROVIDER_CONFIG: { en: "Provider CONFIG.", id: "Provider CONFIG." },
+  error_E_PROVIDER_CONSENT: { en: "Provider Consent.", id: "Provider Consent." },
+  error_E_PROVIDER_KEY: { en: "Provider KEY.", id: "Provider KEY." },
+  error_E_PROVIDER_NOT_CONFIGURED: { en: "Provider NOT Configured.", id: "Provider NOT Configured." },
+  error_E_PROVIDER_TIMEOUT: { en: "Provider Timeout.", id: "Provider Timeout." },
+  error_E_PTKP_STATUS: { en: "PTKP STATUS.", id: "PTKP STATUS." },
+  error_E_PURPOSE: { en: "Purpose.", id: "Purpose." },
+  error_E_RATE_BOUND: { en: "RATE BOUND.", id: "RATE BOUND." },
+  error_E_RATE_BOUNDS: { en: "RATE BOUNDS.", id: "RATE BOUNDS." },
+  error_E_RATE_BRACKET: { en: "RATE Bracket.", id: "RATE Bracket." },
+  error_E_RATE_CAP: { en: "RATE CAP.", id: "RATE CAP." },
+  error_E_RATE_DUPLICATE_KEY: { en: "RATE Duplicate KEY.", id: "RATE Duplicate KEY." },
+  error_E_RATE_EFFECTIVE_RANGE: { en: "RATE Effective RANGE.", id: "RATE Effective RANGE." },
+  error_E_RATE_ENTRY_MISSING: { en: "RATE ENTRY Missing.", id: "RATE ENTRY Missing." },
+  error_E_RATE_FLAT: { en: "RATE FLAT.", id: "RATE FLAT." },
+  error_E_RATE_FORMULA: { en: "RATE Formula.", id: "RATE Formula." },
+  error_E_RATE_HOURS: { en: "RATE HOURS.", id: "RATE HOURS." },
+  error_E_RATE_JKK_KEY: { en: "RATE JKK KEY.", id: "RATE JKK KEY." },
+  error_E_RATE_MULTIPLIER: { en: "RATE Multiplier.", id: "RATE Multiplier." },
+  error_E_RATE_OCCUPATIONAL: { en: "RATE Occupational.", id: "RATE Occupational." },
+  error_E_RATE_OVERTIME_HOURS: { en: "RATE Overtime HOURS.", id: "RATE Overtime HOURS." },
+  error_E_RATE_OVERTIME_TIER: { en: "RATE Overtime TIER.", id: "RATE Overtime TIER." },
+  error_E_RATE_PTKP_KEY: { en: "RATE PTKP KEY.", id: "RATE PTKP KEY." },
+  error_E_RATE_RANGE: { en: "RATE RANGE.", id: "RATE RANGE." },
+  error_E_RATE_SHARE: { en: "RATE SHARE.", id: "RATE SHARE." },
+  error_E_RATE_TABLE_UNVERIFIED: { en: "RATE TABLE Unverified.", id: "RATE TABLE Unverified." },
+  error_E_RATE_TER_KEY: { en: "RATE TER KEY.", id: "RATE TER KEY." },
+  error_E_RATING_RANGE: { en: "RATING RANGE.", id: "RATING RANGE." },
+  error_E_REAUTH_LOCKED: { en: "REAUTH LOCKED.", id: "REAUTH LOCKED." },
+  error_E_REAUTH_REQUIRED: { en: "REAUTH Required.", id: "REAUTH Required." },
+  error_E_RECOVERY_REQUIRED: { en: "Recovery Required.", id: "Recovery Required." },
+  error_E_REJECT_REASON: { en: "REJECT REASON.", id: "REJECT REASON." },
+  error_E_RETENTION_DAYS: { en: "Retention DAYS.", id: "Retention DAYS." },
+  error_E_RETENTION_HOLD: { en: "Retention HOLD.", id: "Retention HOLD." },
+  error_E_REVIEWER_NAME: { en: "Reviewer NAME.", id: "Reviewer NAME." },
+  error_E_REVIEWER_REFERENCE: { en: "Reviewer Reference.", id: "Reviewer Reference." },
+  error_E_REVIEW_DATE: { en: "REVIEW DATE.", id: "REVIEW DATE." },
+  error_E_REVIEW_POLICY: { en: "REVIEW POLICY.", id: "REVIEW POLICY." },
+  error_E_REVIEW_RUN_ID: { en: "REVIEW RUN ID.", id: "REVIEW RUN ID." },
+  error_E_REVIEW_RUN_KIND: { en: "REVIEW RUN KIND.", id: "REVIEW RUN KIND." },
+  error_E_REVIEW_RUN_NOT_COMPUTED: { en: "REVIEW RUN NOT Computed.", id: "REVIEW RUN NOT Computed." },
+  error_E_REVIEW_SCOPE: { en: "REVIEW SCOPE.", id: "REVIEW SCOPE." },
+  error_E_REVIEW_YEAR: { en: "REVIEW YEAR.", id: "REVIEW YEAR." },
+  error_E_ROLE: { en: "ROLE.", id: "ROLE." },
+  error_E_ROTATION_PENDING: { en: "Rotation Pending.", id: "Rotation Pending." },
+  error_E_RUBRIC_DUPLICATE: { en: "RUBRIC Duplicate.", id: "RUBRIC Duplicate." },
+  error_E_RUBRIC_EMPTY: { en: "RUBRIC EMPTY.", id: "RUBRIC EMPTY." },
+  error_E_RUBRIC_KEY: { en: "RUBRIC KEY.", id: "RUBRIC KEY." },
+  error_E_RUBRIC_MISMATCH: { en: "RUBRIC Mismatch.", id: "RUBRIC Mismatch." },
+  error_E_RUBRIC_WEIGHT: { en: "RUBRIC WEIGHT.", id: "RUBRIC WEIGHT." },
+  error_E_RUBRIC_WEIGHTS: { en: "RUBRIC Weights.", id: "RUBRIC Weights." },
+  error_E_RUN_APPROVED: { en: "RUN Approved.", id: "RUN Approved." },
+  error_E_RUN_BLOCKING_ANOMALIES: { en: "RUN Blocking Anomalies.", id: "RUN Blocking Anomalies." },
+  error_E_RUN_NOT_COMPUTED: { en: "RUN NOT Computed.", id: "RUN NOT Computed." },
+  error_E_SCORECARD_DIMENSION: { en: "Scorecard Dimension.", id: "Scorecard Dimension." },
+  error_E_SCORECARD_DIMENSION_UNKNOWN: { en: "Scorecard Dimension Unknown.", id: "Scorecard Dimension Unknown." },
+  error_E_SCORECARD_DUPLICATE: { en: "Scorecard Duplicate.", id: "Scorecard Duplicate." },
+  error_E_SCORECARD_EVIDENCE_DIMENSION: { en: "Scorecard Evidence Dimension.", id: "Scorecard Evidence Dimension." },
+  error_E_SCORECARD_INCOMPLETE: { en: "Scorecard Incomplete.", id: "Scorecard Incomplete." },
+  error_E_SCORECARD_RATING: { en: "Scorecard RATING.", id: "Scorecard RATING." },
+  error_E_SCORECARD_RATIONALE: { en: "Scorecard Rationale.", id: "Scorecard Rationale." },
+  error_E_SELF_DISABLE: { en: "SELF Disable.", id: "SELF Disable." },
+  error_E_SELF_ROLE: { en: "SELF ROLE.", id: "SELF ROLE." },
+  error_E_SETTING_READONLY: { en: "Setting Readonly.", id: "Setting Readonly." },
+  error_E_SEVERITY: { en: "Severity.", id: "Severity." },
+  error_E_SHIFT_DAYS: { en: "SHIFT DAYS.", id: "SHIFT DAYS." },
+  error_E_SHIFT_GRACE: { en: "SHIFT GRACE.", id: "SHIFT GRACE." },
+  error_E_SHIFT_NAME: { en: "SHIFT NAME.", id: "SHIFT NAME." },
+  error_E_SHIFT_NOT_FOUND: { en: "SHIFT NOT FOUND.", id: "SHIFT NOT FOUND." },
+  error_E_SHIFT_TIME: { en: "SHIFT TIME.", id: "SHIFT TIME." },
+  error_E_SIGNATURE_CONSENT: { en: "Signature Consent.", id: "Signature Consent." },
+  error_E_SIGNATURE_NAME: { en: "Signature NAME.", id: "Signature NAME." },
+  error_E_SKIP_REASON: { en: "SKIP REASON.", id: "SKIP REASON." },
+  error_E_SLOTS_COUNT: { en: "SLOTS COUNT.", id: "SLOTS COUNT." },
+  error_E_SLOTS_DUPLICATE: { en: "SLOTS Duplicate.", id: "SLOTS Duplicate." },
+  error_E_SLOT_DURATION: { en: "SLOT Duration.", id: "SLOT Duration." },
+  error_E_SLOT_INDEX: { en: "SLOT INDEX.", id: "SLOT INDEX." },
+  error_E_SLOT_LOCATION: { en: "SLOT Location.", id: "SLOT Location." },
+  error_E_SOURCE: { en: "SOURCE.", id: "SOURCE." },
+  error_E_STAGE_ORDER: { en: "STAGE ORDER.", id: "STAGE ORDER." },
+  error_E_STEP_DONE: { en: "STEP DONE.", id: "STEP DONE." },
+  error_E_SUBJECT_TYPE: { en: "Subject TYPE.", id: "Subject TYPE." },
+  error_E_SUPERSEDE_REASON: { en: "Supersede REASON.", id: "Supersede REASON." },
+  error_E_TAX_YEAR: { en: "TAX YEAR.", id: "TAX YEAR." },
+  error_E_THR_POLICY: { en: "THR POLICY.", id: "THR POLICY." },
+  error_E_TRANSITION: { en: "Transition.", id: "Transition." },
+  error_E_USERNAME_TAKEN: { en: "Username TAKEN.", id: "Username TAKEN." },
+  error_E_WITHDRAW_REASON: { en: "Withdraw REASON.", id: "Withdraw REASON." },
+  error_E_WORKING_DAYS: { en: "Working DAYS.", id: "Working DAYS." },
+  error_E_WORKWEEK_MASK: { en: "Workweek MASK.", id: "Workweek MASK." },
+  error_E_ABSENCE: { en: "The absence operation failed.", id: "The absence operation failed." },
+  error_E_ADJUST: { en: "The ADJUST operation failed.", id: "The ADJUST operation failed." },
+  error_E_AGENT: { en: "The AGENT operation failed.", id: "The AGENT operation failed." },
+  error_E_ALREADY: { en: "The already operation failed.", id: "The already operation failed." },
+  error_E_ANCHOR: { en: "The ANCHOR operation failed.", id: "The ANCHOR operation failed." },
+  error_E_ANOMALY: { en: "The anomaly operation failed.", id: "The anomaly operation failed." },
+  error_E_APPLICATION: { en: "The application operation failed.", id: "The application operation failed." },
+  error_E_APPROVAL: { en: "The approval operation failed.", id: "The approval operation failed." },
+  error_E_ARCHIVE: { en: "The archive operation failed.", id: "The archive operation failed." },
+  error_E_ASK: { en: "The ASK operation failed.", id: "The ASK operation failed." },
+  error_E_ASSIGNMENT: { en: "The assignment operation failed.", id: "The assignment operation failed." },
+  error_E_AUDIT: { en: "The AUDIT operation failed.", id: "The AUDIT operation failed." },
+  error_E_BACKUP: { en: "The BACKUP operation failed.", id: "The BACKUP operation failed." },
+  error_E_BALANCE: { en: "The balance operation failed.", id: "The balance operation failed." },
+  error_E_BATCH: { en: "The BATCH operation failed.", id: "The BATCH operation failed." },
+  error_E_BREACH: { en: "The BREACH operation failed.", id: "The BREACH operation failed." },
+  error_E_CALENDAR: { en: "The calendar operation failed.", id: "The calendar operation failed." },
+  error_E_CANCEL: { en: "The CANCEL operation failed.", id: "The CANCEL operation failed." },
+  error_E_CHECKIN: { en: "The checkin operation failed.", id: "The checkin operation failed." },
+  error_E_COMPANY: { en: "The company operation failed.", id: "The company operation failed." },
+  error_E_COMPENSATION: { en: "The compensation operation failed.", id: "The compensation operation failed." },
+  error_E_CONSENT: { en: "The consent operation failed.", id: "The consent operation failed." },
+  error_E_CONTRACT: { en: "The contract operation failed.", id: "The contract operation failed." },
+  error_E_CSV: { en: "The CSV operation failed.", id: "The CSV operation failed." },
+  error_E_CYCLE: { en: "The CYCLE operation failed.", id: "The CYCLE operation failed." },
+  error_E_DECISION: { en: "The decision operation failed.", id: "The decision operation failed." },
+  error_E_DECLINE: { en: "The decline operation failed.", id: "The decline operation failed." },
+  error_E_DOCUMENT: { en: "The document operation failed.", id: "The document operation failed." },
+  error_E_EMPLOYEE: { en: "The employee operation failed.", id: "The employee operation failed." },
+  error_E_ERASURE: { en: "The erasure operation failed.", id: "The erasure operation failed." },
+  error_E_EVAL: { en: "The EVAL operation failed.", id: "The EVAL operation failed." },
+  error_E_EVIDENCE: { en: "The evidence operation failed.", id: "The evidence operation failed." },
+  error_E_EXIT: { en: "The EXIT operation failed.", id: "The EXIT operation failed." },
+  error_E_FEEDBACK: { en: "The feedback operation failed.", id: "The feedback operation failed." },
+  error_E_FINAL: { en: "The FINAL operation failed.", id: "The FINAL operation failed." },
+  error_E_FORM: { en: "The FORM operation failed.", id: "The FORM operation failed." },
+  error_E_GOAL: { en: "The GOAL operation failed.", id: "The GOAL operation failed." },
+  error_E_HOLD: { en: "The HOLD operation failed.", id: "The HOLD operation failed." },
+  error_E_HOLIDAY: { en: "The holiday operation failed.", id: "The holiday operation failed." },
+  error_E_IDLE: { en: "The IDLE operation failed.", id: "The IDLE operation failed." },
+  error_E_IMAP: { en: "The IMAP operation failed.", id: "The IMAP operation failed." },
+  error_E_IMPORT: { en: "The IMPORT operation failed.", id: "The IMPORT operation failed." },
+  error_E_INSUFFICIENT: { en: "The insufficient operation failed.", id: "The insufficient operation failed." },
+  error_E_INTERVIEW: { en: "The interview operation failed.", id: "The interview operation failed." },
+  error_E_JKK: { en: "The JKK operation failed.", id: "The JKK operation failed." },
+  error_E_JOB: { en: "The JOB operation failed.", id: "The JOB operation failed." },
+  error_E_LAST: { en: "The LAST operation failed.", id: "The LAST operation failed." },
+  error_E_LEAVE: { en: "The LEAVE operation failed.", id: "The LEAVE operation failed." },
+  error_E_LOAN: { en: "The LOAN operation failed.", id: "The LOAN operation failed." },
+  error_E_LOGIN: { en: "The LOGIN operation failed.", id: "The LOGIN operation failed." },
+  error_E_MANAGER: { en: "The manager operation failed.", id: "The manager operation failed." },
+  error_E_MERIT: { en: "The MERIT operation failed.", id: "The MERIT operation failed." },
+  error_E_MESSAGE: { en: "The message operation failed.", id: "The message operation failed." },
+  error_E_NEGATIVE: { en: "The negative operation failed.", id: "The negative operation failed." },
+  error_E_NO: { en: "The NO operation failed.", id: "The NO operation failed." },
+  error_E_NOT: { en: "The NOT operation failed.", id: "The NOT operation failed." },
+  error_E_OFFBOARDING: { en: "The offboarding operation failed.", id: "The offboarding operation failed." },
+  error_E_OFFER: { en: "The OFFER operation failed.", id: "The OFFER operation failed." },
+  error_E_ONBOARDING: { en: "The onboarding operation failed.", id: "The onboarding operation failed." },
+  error_E_OPERATOR: { en: "The operator operation failed.", id: "The operator operation failed." },
+  error_E_OWNER: { en: "The OWNER operation failed.", id: "The OWNER operation failed." },
+  error_E_PATH: { en: "The PATH operation failed.", id: "The PATH operation failed." },
+  error_E_PAYROLL: { en: "The payroll operation failed.", id: "The payroll operation failed." },
+  error_E_PAYSLIP: { en: "The payslip operation failed.", id: "The payslip operation failed." },
+  error_E_POLICY: { en: "The POLICY operation failed.", id: "The POLICY operation failed." },
+  error_E_PROPOSAL: { en: "The proposal operation failed.", id: "The proposal operation failed." },
+  error_E_PROVIDER: { en: "The provider operation failed.", id: "The provider operation failed." },
+  error_E_PTKP: { en: "The PTKP operation failed.", id: "The PTKP operation failed." },
+  error_E_RATE: { en: "The RATE operation failed.", id: "The RATE operation failed." },
+  error_E_RATING: { en: "The RATING operation failed.", id: "The RATING operation failed." },
+  error_E_READ: { en: "The READ operation failed.", id: "The READ operation failed." },
+  error_E_REAUTH: { en: "The REAUTH operation failed.", id: "The REAUTH operation failed." },
+  error_E_RECOVERY: { en: "The recovery operation failed.", id: "The recovery operation failed." },
+  error_E_REJECT: { en: "The REJECT operation failed.", id: "The REJECT operation failed." },
+  error_E_RESTORE: { en: "The restore operation failed.", id: "The restore operation failed." },
+  error_E_RETENTION: { en: "The retention operation failed.", id: "The retention operation failed." },
+  error_E_REVIEW: { en: "The REVIEW operation failed.", id: "The REVIEW operation failed." },
+  error_E_REVIEWER: { en: "The reviewer operation failed.", id: "The reviewer operation failed." },
+  error_E_ROTATION: { en: "The rotation operation failed.", id: "The rotation operation failed." },
+  error_E_RUBRIC: { en: "The RUBRIC operation failed.", id: "The RUBRIC operation failed." },
+  error_E_RUN: { en: "The RUN operation failed.", id: "The RUN operation failed." },
+  error_E_SCORECARD: { en: "The scorecard operation failed.", id: "The scorecard operation failed." },
+  error_E_SELF: { en: "The SELF operation failed.", id: "The SELF operation failed." },
+  error_E_SETTING: { en: "The setting operation failed.", id: "The setting operation failed." },
+  error_E_SHIFT: { en: "The SHIFT operation failed.", id: "The SHIFT operation failed." },
+  error_E_SIGNATURE: { en: "The signature operation failed.", id: "The signature operation failed." },
+  error_E_SKIP: { en: "The SKIP operation failed.", id: "The SKIP operation failed." },
+  error_E_SLOT: { en: "The SLOT operation failed.", id: "The SLOT operation failed." },
+  error_E_SLOTS: { en: "The SLOTS operation failed.", id: "The SLOTS operation failed." },
+  error_E_STAGE: { en: "The STAGE operation failed.", id: "The STAGE operation failed." },
+  error_E_STATUTORY: { en: "The statutory operation failed.", id: "The statutory operation failed." },
+  error_E_STEP: { en: "The STEP operation failed.", id: "The STEP operation failed." },
+  error_E_SUBJECT: { en: "The subject operation failed.", id: "The subject operation failed." },
+  error_E_SUPERSEDE: { en: "The supersede operation failed.", id: "The supersede operation failed." },
+  error_E_TAX: { en: "The TAX operation failed.", id: "The TAX operation failed." },
+  error_E_THR: { en: "The THR operation failed.", id: "The THR operation failed." },
+  error_E_USERNAME: { en: "The username operation failed.", id: "The username operation failed." },
+  error_E_WITHDRAW: { en: "The withdraw operation failed.", id: "The withdraw operation failed." },
+  error_E_WORKING: { en: "The working operation failed.", id: "The working operation failed." },
+  error_E_WORKWEEK: { en: "The workweek operation failed.", id: "The workweek operation failed." },
 
   common_save: { en: "Save", id: "Simpan" },
   common_show_password: { en: "Show password", id: "Tampilkan kata sandi" },
@@ -1355,6 +1785,16 @@ const STRINGS = {
   offboarding_mark_complete: { en: "Mark {title} complete", id: "Tandai {title} selesai" },
   offboarding_owner: { en: "owner {name}", id: "pemilik {name}" },
   offboarding_record_final: { en: "Record final payroll run…", id: "Catat proses penggajian akhir…" },
+  offboarding_final_pay_step_first: {
+    en: "Complete the “Prepare the final payroll run” step first.",
+    id: "Selesaikan langkah “Siapkan proses penggajian akhir” terlebih dahulu.",
+  },
+  offboarding_final_pay_confirm_title: { en: "Record this final payroll run?", id: "Catat proses penggajian akhir ini?" },
+  offboarding_final_pay_confirm_body: {
+    en: "Link final run {run} as the final pay for {name}. The run stays approved payroll — this only records the link on the offboarding plan.",
+    id: "Tautkan proses akhir {run} sebagai gaji akhir untuk {name}. Proses tetap berupa penggajian yang disetujui — ini hanya mencatat tautannya pada rencana keluar.",
+  },
+  offboarding_final_pay_confirm_button: { en: "Record final pay", id: "Catat gaji akhir" },
   offboarding_finish: { en: "Finish offboarding", id: "Selesaikan proses keluar" },
   offboarding_finish_title: {
     en: "Finish {name}'s offboarding?",
@@ -2977,6 +3417,17 @@ function interpolate(template: string, vars?: TranslateVars): string {
   );
 }
 
+/// Fired by the app shell whenever the session transitions to unlocked
+/// (login / unlock / recovery). The preference providers listen for it to
+/// re-adopt DB-stored preferences: they mount before login, where
+/// `setting_get` legitimately fails, and a bounded mount-time retry alone
+/// would give up long before a slow unlock.
+export const SESSION_UNLOCKED_EVENT = "hragents-session-unlocked";
+
+export function notifySessionUnlocked(): void {
+  window.dispatchEvent(new Event(SESSION_UNLOCKED_EVENT));
+}
+
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [language, setLanguage] = useState<Language>(() => {
     try {
@@ -3000,26 +3451,41 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     document.documentElement.lang = language === "id" ? "id" : "en";
   }, [language]);
 
+  // An explicit user choice always wins over a late-arriving adopted DB
+  // value (the adoption promise resolving after the user already picked).
+  const explicitChoice = useRef(false);
+
   useEffect(() => {
     // The provider mounts before login, when setting_get legitimately
     // fails (locked). Retry until the session unlocks instead of giving
-    // up and ignoring the DB-persisted preference forever.
+    // up and ignoring the DB-persisted preference forever; each unlock
+    // transition re-triggers adoption with a fresh retry budget.
     let cancelled = false;
     let tries = 0;
     let timer: number | undefined;
     const attempt = () => {
       command<string | null>("setting_get", { key: "ui.language" })
         .then((value) => {
-          if (!cancelled && (value === "id" || value === "en")) setLanguage(value);
+          if (!cancelled && !explicitChoice.current && (value === "id" || value === "en")) {
+            setLanguage(value);
+          }
         })
         .catch(() => {
           if (!cancelled && ++tries < 60) timer = window.setTimeout(attempt, 2_000);
         });
     };
+    const onUnlocked = () => {
+      if (cancelled || explicitChoice.current) return;
+      tries = 0;
+      if (timer) window.clearTimeout(timer);
+      attempt();
+    };
     attempt();
+    window.addEventListener(SESSION_UNLOCKED_EVENT, onUnlocked);
     return () => {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
+      window.removeEventListener(SESSION_UNLOCKED_EVENT, onUnlocked);
     };
   }, []);
 
@@ -3027,6 +3493,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     () => [
       language,
       (next: Language) => {
+        explicitChoice.current = true;
         setLanguage(next);
         command("setting_set", { key: "ui.language", value: next }).catch(() => undefined);
       },
@@ -3093,24 +3560,41 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => media.removeEventListener("change", apply);
   }, [theme]);
 
+  const explicitThemeChoice = useRef(false);
+
   useEffect(() => {
-    // Same retry-until-unlocked pattern as the language provider above.
+    // Same retry-until-unlocked pattern as the language provider above,
+    // with the same explicit-choice-wins guard.
     let cancelled = false;
     let tries = 0;
     let timer: number | undefined;
     const attempt = () => {
       command<string | null>("setting_get", { key: "ui.theme" })
         .then((value) => {
-          if (!cancelled && (value === "light" || value === "dark" || value === "system")) setTheme(value);
+          if (
+            !cancelled &&
+            !explicitThemeChoice.current &&
+            (value === "light" || value === "dark" || value === "system")
+          ) {
+            setTheme(value);
+          }
         })
         .catch(() => {
           if (!cancelled && ++tries < 60) timer = window.setTimeout(attempt, 2_000);
         });
     };
+    const onUnlocked = () => {
+      if (cancelled || explicitThemeChoice.current) return;
+      tries = 0;
+      if (timer) window.clearTimeout(timer);
+      attempt();
+    };
     attempt();
+    window.addEventListener(SESSION_UNLOCKED_EVENT, onUnlocked);
     return () => {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
+      window.removeEventListener(SESSION_UNLOCKED_EVENT, onUnlocked);
     };
   }, []);
 
@@ -3119,6 +3603,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       theme,
       resolved,
       setTheme: (next: Theme) => {
+        explicitThemeChoice.current = true;
         setTheme(next);
         command("setting_set", { key: "ui.theme", value: next }).catch(() => undefined);
       },

@@ -6433,19 +6433,69 @@ impl Store {
     /// Full-text search across every document (filename and extracted text),
     /// newest first among matches. An empty query degrades to the recent list.
     pub fn search_all_documents(&self, query: &str, limit: usize) -> StoreResult<Vec<Document>> {
+        self.search_all_documents_filtered(query, limit, None, None, None)
+    }
+
+    /// [`Self::search_all_documents`] with server-side vault filters:
+    /// owner type, document status, and an expiry horizon (ISO dates
+    /// compare lexicographically). Filters apply BEFORE the limit, so a
+    /// filtered vault never hides matches behind the newest 200 rows.
+    pub fn search_all_documents_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        owner: Option<DocumentOwnerType>,
+        status: Option<&str>,
+        expires_before: Option<&str>,
+    ) -> StoreResult<Vec<Document>> {
         let fts = fts_query(query);
-        if fts.is_empty() {
-            return self.recent_documents(limit);
+        let mut conditions: Vec<String> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let from = if fts.is_empty() {
+            "documents d".to_owned()
+        } else {
+            values.push(rusqlite::types::Value::Text(fts));
+            conditions.push("documents_fts MATCH ?1".to_owned());
+            "documents_fts f JOIN documents d ON d.rowid = f.rowid".to_owned()
+        };
+        let mut push = |condition: &str, value: rusqlite::types::Value| {
+            values.push(value);
+            conditions.push(condition.replace("?", &format!("?{}", values.len())));
+        };
+        if let Some(owner) = owner {
+            push(
+                "d.owner_type = ?",
+                rusqlite::types::Value::Text(owner_type(owner).to_owned()),
+            );
         }
-        let mut statement = self.conn.prepare(
+        if let Some(status) = status.filter(|status| !status.is_empty()) {
+            push(
+                "d.status = ?",
+                rusqlite::types::Value::Text(status.to_owned()),
+            );
+        }
+        if let Some(expires_before) = expires_before.filter(|date| !date.is_empty()) {
+            push(
+                "d.expires_on IS NOT NULL AND d.expires_on <= ?",
+                rusqlite::types::Value::Text(expires_before.to_owned()),
+            );
+        }
+        values.push(rusqlite::types::Value::Integer(sql_limit(limit)));
+        let limit_placeholder = values.len();
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conditions.join(" AND "))
+        };
+        let sql = format!(
             "SELECT d.id, d.owner_type, d.owner_id, d.filename, d.mime_type, d.sha256,
                     d.size_bytes, d.status, d.expires_on, d.uploaded_at, d.verified_at,
                     d.verified_by, d.rejection_reason, d.tags_json
-             FROM documents_fts f JOIN documents d ON d.rowid = f.rowid
-             WHERE documents_fts MATCH ?1
-             ORDER BY d.uploaded_at DESC LIMIT ?2",
-        )?;
-        let rows = statement.query_map(params![fts, sql_limit(limit)], document_from_row)?;
+             FROM {from} {where_clause}
+             ORDER BY d.uploaded_at DESC LIMIT ?{limit_placeholder}"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(values), document_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -9121,6 +9171,102 @@ mod tests {
             Some(oldest.as_str())
         );
         assert_eq!(store.canonical_conversation_id("op-2").unwrap(), None);
+    }
+
+    #[test]
+    fn document_search_filters_by_owner_status_and_expiry() {
+        use hragents_core::people::{Document, DocumentOwnerType, DocumentStatus};
+        fn doc(
+            owner_type: DocumentOwnerType,
+            status: DocumentStatus,
+            expires_on: Option<&str>,
+            uploaded_ms: i64,
+        ) -> Document {
+            Document {
+                id: hragents_core::ids::DocumentId::new(),
+                owner_type,
+                owner_id: "owner-1".to_owned(),
+                filename: "report.pdf".to_owned(),
+                mime_type: "application/pdf".to_owned(),
+                sha256: "0".repeat(64),
+                size_bytes: 10,
+                status,
+                expires_on: expires_on.map(|date| BusinessDate::parse(date).unwrap()),
+                uploaded_at: UtcInstant::from_millis(uploaded_ms).unwrap(),
+                verified_at: None,
+                verified_by: None,
+                rejection_reason: None,
+                tags: Vec::new(),
+            }
+        }
+        let mut store = store();
+        let base = 1_760_000_000_000_i64;
+        let pending_far = doc(
+            DocumentOwnerType::Employee,
+            DocumentStatus::Pending,
+            Some("2027-01-01"),
+            base,
+        );
+        let verified_near = doc(
+            DocumentOwnerType::Employee,
+            DocumentStatus::Verified,
+            Some("2026-12-20"),
+            base + 1_000,
+        );
+        let verified_candidate = doc(
+            DocumentOwnerType::Candidate,
+            DocumentStatus::Verified,
+            Some("2026-12-25"),
+            base + 2_000,
+        );
+        let verified_no_expiry = doc(
+            DocumentOwnerType::Employee,
+            DocumentStatus::Verified,
+            None,
+            base + 3_000,
+        );
+        for (index, document) in [
+            &pending_far,
+            &verified_near,
+            &verified_candidate,
+            &verified_no_expiry,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            store
+                .save_document(document, &format!("/tmp/doc-{index}.pdf"))
+                .unwrap();
+        }
+        let by_status = store
+            .search_all_documents_filtered("", 10, None, Some("verified"), None)
+            .unwrap();
+        assert_eq!(by_status.len(), 3);
+        let by_owner = store
+            .search_all_documents_filtered("", 10, Some(DocumentOwnerType::Candidate), None, None)
+            .unwrap();
+        assert_eq!(by_owner.len(), 1);
+        assert_eq!(by_owner[0].id, verified_candidate.id);
+        let expiring = store
+            .search_all_documents_filtered("", 10, None, None, Some("2026-12-31"))
+            .unwrap();
+        assert_eq!(
+            expiring.len(),
+            2,
+            "expiry horizon excludes far/no-expiry rows"
+        );
+        // Filters compose and apply before the limit.
+        let composed = store
+            .search_all_documents_filtered(
+                "",
+                10,
+                Some(DocumentOwnerType::Employee),
+                Some("verified"),
+                Some("2026-12-31"),
+            )
+            .unwrap();
+        assert_eq!(composed.len(), 1);
+        assert_eq!(composed[0].id, verified_near.id);
     }
 
     #[test]

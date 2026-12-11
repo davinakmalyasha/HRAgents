@@ -38,23 +38,27 @@ export function DocumentsVault({ onNavigate }: { onNavigate: (surface: Surface, 
     return () => window.clearTimeout(timer);
   }, [text]);
 
-  const results = useQuery({
-    queryKey: ["document-search", query],
-    queryFn: () => command<Document[]>("search_documents", { query, limit: 200 }),
-  });
-
   const horizon = (() => {
     const date = new Date(`${businessToday()}T00:00:00Z`);
     date.setUTCDate(date.getUTCDate() + 30);
     return date.toISOString().slice(0, 10);
   })();
 
-  const filtered = (results.data ?? []).filter((doc) => {
-    if (ownerFilter && doc.owner_type !== ownerFilter) return false;
-    if (statusFilter && doc.status !== statusFilter) return false;
-    if (expiringOnly && !(doc.expires_on && doc.expires_on <= horizon)) return false;
-    return true;
+  // Filters run server-side (before the result limit), so a filtered
+  // vault never hides matches behind the newest unfiltered 200 rows.
+  const results = useQuery({
+    queryKey: ["document-search", query, ownerFilter, statusFilter, expiringOnly],
+    queryFn: () =>
+      command<Document[]>("search_documents", {
+        query,
+        limit: 200,
+        owner_type: ownerFilter || null,
+        status: statusFilter || null,
+        expires_before: expiringOnly ? horizon : null,
+      }),
   });
+
+  const filtered = results.data ?? [];
 
   async function openPreview(doc: Document) {
     setBusy(true);

@@ -26,7 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { command, isDesktop, formatDate } from "./api";
-import { useT, useTheme } from "./i18n";
+import { notifySessionUnlocked, useT, useTheme } from "./i18n";
 import { reminderDetail, reminderTitle } from "./localized-text";
 import type { StringKey } from "./i18n";
 import type { AppInfo, Notification, SearchHit, SessionView, TodayView } from "./types";
@@ -97,6 +97,7 @@ export function App() {
   const [searchActive, setSearchActive] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationsBusy, setNotificationsBusy] = useState(false);
   const gPrefix = useRef<number | null>(null);
   const hadSession = useRef(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -309,6 +310,7 @@ export function App() {
           interruptedSnapshot={info.data?.restore_interrupted ?? null}
           onRecovered={(recovered) => {
             resetAgentStore();
+            notifySessionUnlocked();
             setShowRecovery(false);
             queryClient.setQueryData(["session"], recovered);
             queryClient.setQueryData<AppInfo>(["app-info"], (current) =>
@@ -335,6 +337,7 @@ export function App() {
         setupRequired={info.data?.setup_required ?? true}
         company={info.data?.company ?? null}
         onSignedIn={async () => {
+          notifySessionUnlocked();
           setShowRecovery(false);
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: ["session"] }),
@@ -352,7 +355,10 @@ export function App() {
     return (
       <LockScreen
         session={session.data}
-        onUnlocked={() => queryClient.invalidateQueries({ queryKey: ["session"] })}
+        onUnlocked={() => {
+          notifySessionUnlocked();
+          return queryClient.invalidateQueries({ queryKey: ["session"] });
+        }}
         onRecover={() => setShowRecovery(true)}
       />
     );
@@ -582,15 +588,22 @@ export function App() {
                 <div className="row" style={{ justifyContent: "flex-end" }}>
                   <button
                     className="btn sm"
+                    disabled={notificationsBusy}
                     onClick={async () => {
+                      if (notificationsBusy) return;
+                      setNotificationsBusy(true);
                       try {
                         for (const item of notifications.data ?? []) {
                           if (!item.read_at) await command("mark_notification_read", { id: item.id });
                         }
-                        await notifications.refetch();
-                        await queryClient.invalidateQueries({ queryKey: ["unread-notifications"] });
                       } catch (caught) {
                         toast.error(errorMessage(caught));
+                      } finally {
+                        // Refetch even on partial failure so read state
+                        // shown is the server truth, not a stale blend.
+                        setNotificationsBusy(false);
+                        await notifications.refetch();
+                        await queryClient.invalidateQueries({ queryKey: ["unread-notifications"] });
                       }
                     }}
                   >

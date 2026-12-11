@@ -100,6 +100,10 @@ export function Settings({ session }: { session: SessionView }) {
   const [workweekBusy, setWorkweekBusy] = useState(false);
   const [workweekError, setWorkweekError] = useState<string | null>(null);
   const [workweekSaved, setWorkweekSaved] = useState(false);
+  // Adopt each setting into local edit state once (like the agent-config
+  // pattern below): a later refetch must not clobber unsaved edits.
+  const idleAdopted = useRef(false);
+  const workweekAdopted = useRef(false);
   const [disableFor, setDisableFor] = useState<OperatorView | null>(null);
   const [roleFor, setRoleFor] = useState<OperatorView | null>(null);
 
@@ -158,11 +162,17 @@ export function Settings({ session }: { session: SessionView }) {
   const bahasaReviewCurrent = bahasaReview?.catalog_hash === i18nStatus.hash;
 
   useEffect(() => {
-    if (typeof idle.data === "number") setIdleMinutes(idle.data);
+    if (!idleAdopted.current && typeof idle.data === "number") {
+      idleAdopted.current = true;
+      setIdleMinutes(idle.data);
+    }
   }, [idle.data]);
 
   useEffect(() => {
-    if (typeof workweek.data === "number") setWorkweekMask(workweek.data);
+    if (!workweekAdopted.current && typeof workweek.data === "number") {
+      workweekAdopted.current = true;
+      setWorkweekMask(workweek.data);
+    }
   }, [workweek.data]);
 
   async function saveWorkweek(event: React.FormEvent) {

@@ -103,6 +103,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
   }).length;
 
   async function seedRates() {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -143,6 +144,13 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
           </button>
           {tables.isLoading || tableReviews.isLoading ? (
             <span className="pill warn">{t("common_loading")}</span>
+          ) : tables.isError || tableReviews.isError ? (
+            // Unknown is not zero: a failed query must not render as
+            // "7 tables blocked".
+            <span className="pill warn">
+              <AlertTriangle size={11} />
+              {t("pay_readiness_failed")}
+            </span>
           ) : (
             <span className={`pill ${reviewedTables >= 7 ? "ok" : "warn"}`}>
               {reviewedTables >= 7 ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
@@ -988,9 +996,22 @@ function ApproveDialog({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
+      // Re-check readiness at submit time, not just when the dialog
+      // opened: a review recorded (or a table changed) since then must
+      // stop the sign-off here, with the fresh reason shown.
+      const readiness = await command<PayrollReadiness>("payroll_readiness", { run_id: run.id });
+      if (readiness.reviews.length > 0) {
+        setError(t("pay_readiness_failed"));
+        return;
+      }
+      if (!readiness.ready) {
+        setError(t("pay_must_fix", { count: readiness.blocking }));
+        return;
+      }
       await command("reauth", { password });
       await command("approve_payroll", { run_id: run.id });
       await onApproved();
@@ -1213,7 +1234,11 @@ function PreviewDialog({
 
   async function compute(event: React.FormEvent) {
     event.preventDefault();
-    if (!data) return;
+    if (busy || !data) return;
+    if (kind === "thr" && reviewBlocking) {
+      setError(t("pay_readiness_failed"));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -1295,8 +1320,10 @@ function PreviewDialog({
     kind === "thr" &&
     Boolean(data) &&
     (!data?.thr_policy_confirmed || !data?.thr_pph21_confirmed);
+  // THR fails closed: while the statutory-review query is loading or
+  // errored, "not reviewed" is the only safe assumption.
   const reviewBlocking = kind === "thr"
-    ? Boolean(thrReview.data && !thrReview.data.reviewed)
+    ? thrReview.isLoading || thrReview.isError || !thrReview.data?.reviewed
     : Boolean(data && !data.review_ready);
 
   return (
@@ -1330,6 +1357,14 @@ function PreviewDialog({
               {t("pay_preview_meta", { count: data.lines.length, blocking: data.blocking })}
             </div>
             {kind !== "thr" && data.reviews.length > 0 ? <ReviewIssues issues={data.reviews} /> : null}
+            {kind === "thr" && thrReview.isError ? (
+              <ErrorBox>
+                {`${t("pay_readiness_failed")} ${errorMessage(thrReview.error)}`}{" "}
+                <button className="btn sm" type="button" onClick={() => void thrReview.refetch()}>
+                  {t("retry")}
+                </button>
+              </ErrorBox>
+            ) : null}
             {kind === "thr" && thrReview.data && !thrReview.data.reviewed ? (
               <div className="grid" style={{ gap: 8 }}>
                 <ReviewIssues issues={[thrReview.data]} />
@@ -1861,7 +1896,7 @@ function ExportDialog({ run, onClose }: { run: PayrollRun; onClose: () => void }
     ).then((unlisten) => {
       if (cancelled) unlisten();
       else stop = unlisten;
-    });
+    }).catch(() => undefined);
     return () => {
       cancelled = true;
       stop?.();
