@@ -13817,7 +13817,10 @@ mod tests {
             assert!(!text.contains(secret), "bundle leaks {secret:?}");
         }
         assert_eq!(bundle["tables"]["employees"], serde_json::Value::from(1));
-        assert_eq!(bundle["schema_version"], serde_json::Value::from(22));
+        assert_eq!(
+            bundle["schema_version"],
+            serde_json::Value::from(hragents_store::SCHEMA_VERSION)
+        );
         assert_eq!(bundle["integrity"], serde_json::Value::from("ok"));
         assert!(bundle["audit"]["entries"].as_u64().unwrap() >= 2);
     }
@@ -14161,7 +14164,10 @@ mod tests {
             service.company_name().unwrap().as_deref(),
             Some("Nusantara Labs")
         );
-        assert_eq!(service.store().schema_version().unwrap(), 22);
+        assert_eq!(
+            service.store().schema_version().unwrap(),
+            hragents_store::SCHEMA_VERSION
+        );
         assert!(AppService::open_encrypted(&db, "wrong key").is_err());
 
         assert!(service.recovery_key("wrong password").is_err());

@@ -391,10 +391,9 @@ fn spawn_job<F>(
         .await
         {
             Ok(()) => {}
-            Err(error) => hragents_core::logging::error(
-                "scheduler",
-                &format!("{label} panicked: {error}"),
-            ),
+            Err(error) => {
+                hragents_core::logging::error("scheduler", &format!("{label} panicked: {error}"))
+            }
         }
         in_flight.store(false, std::sync::atomic::Ordering::SeqCst);
     });

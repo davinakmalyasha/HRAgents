@@ -3853,12 +3853,7 @@ impl AppService {
         done: &str,
     ) -> AppResult<()> {
         let operator_id = self.require_session_pub()?.operator_id.to_string();
-        let Some((conversation_id, _, _, _)) = self
-            .store()
-            .list_conversations(&operator_id)?
-            .into_iter()
-            .next()
-        else {
+        let Some(conversation_id) = self.store().canonical_conversation_id(&operator_id)? else {
             return Ok(());
         };
         let pending = self.store().list_ask_proposals(&conversation_id)?;

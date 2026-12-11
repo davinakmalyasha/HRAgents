@@ -764,7 +764,7 @@ mod tests {
         Manifest {
             format: FORMAT.into(),
             created_at_ms: 0,
-            schema_version: 22,
+            schema_version: hragents_store::SCHEMA_VERSION,
             audit_entries: 0,
             key_included: false,
             keys_included: false,

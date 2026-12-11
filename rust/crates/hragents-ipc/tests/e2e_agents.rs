@@ -350,6 +350,107 @@ fn ask_is_pure_live_llm_with_context_and_memory() {
     assert_eq!(service.ask_history().unwrap().len(), 2);
 }
 
+#[test]
+fn ask_rolling_summary_covers_older_turns_and_stays_scrubbed() {
+    use hragents_ipc::agent_helpers::SetProviderRequest;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    let mut service = service();
+    service
+        .set_provider_config(Some(SetProviderRequest {
+            provider: "openai".into(),
+            base_url: None,
+            model: "gpt-4o-mini".into(),
+            api_key: Some("test-key".into()),
+            consent: true,
+        }))
+        .unwrap();
+    // Turn 1 names a candidate who withdraws consent right after: from
+    // then on, neither the raw window nor the rolling summary may carry
+    // her name to the provider.
+    let job = service.create_job("Backend Engineer", "Product").unwrap();
+    let (candidate, _application) = service
+        .import_candidate(ImportCandidateInput {
+            full_name: "Vera Secretperson".into(),
+            email: Some("vera-secret@example.com".into()),
+            phone: None,
+            source: "Manual".into(),
+            headline: None,
+            job_id: job.id,
+            consent: hragents_core::hiring::ConsentStatus::Granted,
+            document: None,
+        })
+        .unwrap();
+    let replies: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(
+        (1..=12).map(|turn| format!("answer{turn} here")).collect(),
+    ));
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let scripted = |replies: &Arc<Mutex<VecDeque<String>>>,
+                    captured: &Arc<Mutex<Vec<String>>>|
+     -> hragents_ipc::agent_helpers::AgentHandler {
+        let replies = Arc::clone(replies);
+        let captured = Arc::clone(captured);
+        Arc::new(move |_system: &str, user: &str| {
+            captured.lock().unwrap().push(user.to_owned());
+            replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| hragents_agents::AgentError::Provider("script exhausted".into()))
+        })
+    };
+    let long_tail = "x".repeat(200);
+    for turn in 1..=12 {
+        let question = if turn == 1 {
+            "turn1 about Vera Secretperson please".to_owned()
+        } else if turn == 6 {
+            format!("turn6 question marker6 {long_tail} TAIL6END")
+        } else {
+            format!("turn{turn} question marker{turn}")
+        };
+        service
+            .ask_assistant_with_handler(&question, scripted(&replies, &captured))
+            .unwrap();
+        if turn == 1 {
+            service
+                .withdraw_consent(
+                    hragents_core::compliance::SubjectType::Candidate,
+                    &candidate.id.to_string(),
+                    "candidate asked us to stop",
+                    None,
+                )
+                .unwrap();
+        }
+    }
+    let prompts = captured.lock().unwrap();
+    assert_eq!(prompts.len(), 12);
+    let twelfth = &prompts[11];
+    assert!(
+        twelfth.contains("[summary of earlier turns]"),
+        "12th prompt must carry the rolling summary block:\n{twelfth}"
+    );
+    assert!(
+        twelfth.contains("turn11 question marker11"),
+        "12th prompt must carry the newest raw turn:\n{twelfth}"
+    );
+    assert!(
+        twelfth.contains("turn7 question marker7"),
+        "12th prompt recent window is the last five turns:\n{twelfth}"
+    );
+    assert!(
+        !twelfth.contains("TAIL6END"),
+        "turn 6 raw body (beyond the 120-char summary truncation) must not replay:\n{twelfth}"
+    );
+    assert!(
+        !twelfth.contains("Vera Secretperson") && !twelfth.contains("vera-secret@example.com"),
+        "withdrawn candidate identifiers must be scrubbed from summary and window:\n{twelfth}"
+    );
+    assert!(
+        twelfth.contains("turn1 about") || twelfth.contains("answer1 here"),
+        "early turns survive only through the summary:\n{twelfth}"
+    );
+}
+
 /// Ask is gated behind login like everything else; over-long questions are
 /// rejected before any provider call.
 #[test]

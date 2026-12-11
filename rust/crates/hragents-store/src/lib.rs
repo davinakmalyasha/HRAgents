@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -844,6 +844,15 @@ impl StoreTx<'_> {
             model_used,
             now,
         )
+    }
+
+    pub fn set_conversation_summary(
+        &mut self,
+        conversation_id: &str,
+        summary_text: &str,
+        through_id: &str,
+    ) -> StoreResult<()> {
+        set_conversation_summary_on(self.conn, conversation_id, summary_text, through_id)
     }
 
     pub fn clear_conversations(&mut self, operator_id: &str) -> StoreResult<u64> {
@@ -2174,6 +2183,45 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 22)?;
+            tx.commit()?;
+        }
+        if version < 23 && target >= 23 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Rolling Ask conversation summary: the extractive digest of
+            // turns older than the recent window lives on the canonical
+            // conversation row. Nullable: NULL means no summary yet
+            // (short conversations replay raw only).
+            if !column_exists(&tx, "chat_conversations", "summary_text")? {
+                tx.execute_batch("ALTER TABLE chat_conversations ADD COLUMN summary_text TEXT;")?;
+            }
+            if !column_exists(&tx, "chat_conversations", "summary_through_id")? {
+                tx.execute_batch(
+                    "ALTER TABLE chat_conversations ADD COLUMN summary_through_id TEXT;",
+                )?;
+            }
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "23",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 23,
+                        "conversation_summary": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (23, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 23)?;
             tx.commit()?;
         }
         Ok(())
@@ -3955,6 +4003,48 @@ impl Store {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The operator's canonical Ask conversation: the OLDEST one (rowid
+    /// tie-break). Legacy installs may hold several conversations for one
+    /// operator; persist/history/summary all key off this one row so the
+    /// thread never forks depending on which was updated last. Other
+    /// conversations stay listed/readable; nothing is merged or deleted.
+    pub fn canonical_conversation_id(&self, operator_id: &str) -> StoreResult<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM chat_conversations WHERE operator_id = ?1
+                 ORDER BY created_at ASC, rowid ASC LIMIT 1",
+                params![operator_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// `(summary_text, summary_through_id)` for a conversation; outer
+    /// `None` when the conversation does not exist.
+    pub fn conversation_summary(
+        &self,
+        conversation_id: &str,
+    ) -> StoreResult<Option<(Option<String>, Option<String>)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT summary_text, summary_through_id FROM chat_conversations WHERE id = ?1",
+                params![conversation_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn set_conversation_summary(
+        &mut self,
+        conversation_id: &str,
+        summary_text: &str,
+        through_id: &str,
+    ) -> StoreResult<()> {
+        set_conversation_summary_on(&self.conn, conversation_id, summary_text, through_id)
     }
 
     pub fn list_chat_messages(
@@ -8538,6 +8628,19 @@ fn save_chat_message_on(
     Ok(id)
 }
 
+fn set_conversation_summary_on(
+    conn: &Connection,
+    conversation_id: &str,
+    summary_text: &str,
+    through_id: &str,
+) -> StoreResult<()> {
+    conn.execute(
+        "UPDATE chat_conversations SET summary_text = ?2, summary_through_id = ?3 WHERE id = ?1",
+        params![conversation_id, summary_text, through_id],
+    )?;
+    Ok(())
+}
+
 fn clear_conversations_on(conn: &Connection, operator_id: &str) -> StoreResult<u64> {
     // Proposals belong to conversations: clear them first or payload rows
     // (with HR names/ids) would survive the clear forever.
@@ -8737,7 +8840,7 @@ mod tests {
     #[test]
     fn schema_migrates_and_reports_version() {
         let store = store();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.query_count("employees").unwrap(), 0);
     }
@@ -8777,7 +8880,7 @@ mod tests {
     fn v15_upgrade_creates_review_and_archive_tables() {
         let mut store = store_at_version(15);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let table_count: i64 = store
             .conn
             .query_row(
@@ -8806,7 +8909,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let loaded = store.operator_by_username("rina").unwrap().unwrap();
         assert_eq!(loaded.id, operator.id);
         assert_eq!(loaded.role, Role::HrOperator);
@@ -8831,7 +8934,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let employees = store.list_employees().unwrap();
         assert_eq!(employees.len(), 1);
         assert_eq!(employees[0].full_name, "Ayu Lestari");
@@ -8934,6 +9037,90 @@ mod tests {
             .unwrap();
         assert_eq!(store.clear_conversations("op-1").unwrap(), 1);
         assert!(store.ask_proposal(&proposal_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn v22_to_v23_migration_preserves_conversations_and_adds_summary_columns() {
+        let mut store = store_at_version(22);
+        let conversation_id = store
+            .create_conversation("Ask", "hr", "op-1", now())
+            .unwrap();
+        store
+            .save_chat_message(
+                &conversation_id,
+                "operator",
+                "first question",
+                &serde_json::json!([]),
+                None,
+                None,
+                now(),
+            )
+            .unwrap();
+        let assistant_id = store
+            .save_chat_message(
+                &conversation_id,
+                "assistant",
+                "first answer",
+                &serde_json::json!([]),
+                None,
+                None,
+                now(),
+            )
+            .unwrap();
+        store.migrate_to(SCHEMA_VERSION).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 23);
+        // Populated rows survive; summary starts empty.
+        assert_eq!(
+            store.canonical_conversation_id("op-1").unwrap().as_deref(),
+            Some(conversation_id.as_str())
+        );
+        assert_eq!(
+            store.conversation_summary(&conversation_id).unwrap(),
+            Some((None, None))
+        );
+        let messages = store.list_chat_messages(&conversation_id, 10).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].0, assistant_id);
+        // Summary round-trips through both the store and a transaction.
+        store
+            .set_conversation_summary(&conversation_id, "Q: first question", &assistant_id)
+            .unwrap();
+        assert_eq!(
+            store.conversation_summary(&conversation_id).unwrap(),
+            Some((
+                Some("Q: first question".to_owned()),
+                Some(assistant_id.clone())
+            ))
+        );
+    }
+
+    #[test]
+    fn canonical_conversation_is_the_oldest_not_the_latest_updated() {
+        let mut store = store();
+        let oldest = store
+            .create_conversation("Oldest", "hr", "op-1", now())
+            .unwrap();
+        let newer = store
+            .create_conversation("Newer", "hr", "op-1", now().plus_seconds(3_600))
+            .unwrap();
+        // Touch the newer one last: most-recently-updated ordering would
+        // pick it, canonical ordering must still pick the oldest.
+        store
+            .save_chat_message(
+                &newer,
+                "operator",
+                "ping",
+                &serde_json::json!([]),
+                None,
+                None,
+                now().plus_seconds(7_200),
+            )
+            .unwrap();
+        assert_eq!(
+            store.canonical_conversation_id("op-1").unwrap().as_deref(),
+            Some(oldest.as_str())
+        );
+        assert_eq!(store.canonical_conversation_id("op-2").unwrap(), None);
     }
 
     #[test]
@@ -9052,7 +9239,7 @@ mod tests {
 
         store.migrate().unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let public_holidays: i64 = store
             .conn
             .query_row(
@@ -9182,7 +9369,7 @@ mod tests {
         let mut store = store_at_version(14);
         assert_eq!(store.schema_version().unwrap(), 14);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let columns = |table: &str| {
             store
                 .conn
@@ -9224,9 +9411,9 @@ mod tests {
     #[test]
     fn v14_is_idempotent_on_a_fresh_database() {
         let mut store = store();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let repairs = store
             .audit_entries()
             .unwrap()
@@ -9308,7 +9495,7 @@ mod tests {
             .unwrap();
         assert_eq!(store.schema_version().unwrap(), 1);
         store.migrate().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let evolved: Vec<String> = store
             .conn
             .prepare("PRAGMA table_info(import_runs)")
@@ -9882,7 +10069,7 @@ mod tests {
 
     #[cfg(feature = "sqlcipher")]
     #[test]
-    fn encrypted_v21_database_migrates_to_v22_and_snapshot_stays_at_v21() {
+    fn encrypted_v21_database_migrates_to_current_and_snapshot_stays_at_v21() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hragents.db");
         let key = keyfile::generate_key().unwrap();
@@ -9904,7 +10091,7 @@ mod tests {
         }
 
         let reopened = Store::open_encrypted(&path, &key).unwrap();
-        assert_eq!(reopened.schema_version().unwrap(), 22);
+        assert_eq!(reopened.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(
             reopened.company_name().unwrap().as_deref(),
             Some("Nusantara Labs")

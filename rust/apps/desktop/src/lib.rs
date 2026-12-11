@@ -443,6 +443,35 @@ impl AppStateInner {
     }
 }
 
+/// [`hragents_ipc::agent_helpers::AgentTurnLock`] over the shared service
+/// slot: each locked phase of an agent turn acquires the mutex briefly via
+/// `with_service_sync`, so the long provider waits between phases hold
+/// nothing and `lock_now` stays responsive mid-turn.
+struct DesktopTurnLock {
+    handle: Arc<AppStateInner>,
+}
+
+impl hragents_ipc::agent_helpers::AgentTurnLock for DesktopTurnLock {
+    fn with_service<R>(
+        &mut self,
+        action: impl FnOnce(&mut AppService) -> Result<R, hragents_ipc::AppError>,
+    ) -> Result<R, hragents_ipc::AppError> {
+        self.handle.with_service_sync(action).map_err(|error| {
+            match error.code.as_str() {
+                // Locked / signed-out mid-turn: the turn must not persist
+                // into a locked database; surface as unauthenticated.
+                "E_LOCKED" | "E_RECOVERY_REQUIRED" | "E_UNAUTHENTICATED" => {
+                    hragents_ipc::AppError::Unauthenticated
+                }
+                _ => hragents_ipc::AppError::Setup {
+                    code: "E_STATE",
+                    message: error.message,
+                },
+            }
+        })
+    }
+}
+
 /// Shared handle that lets the background scheduler drive the same
 /// single-connection AppService the commands use. Jobs run under the
 /// unlocked operator session when one exists; when the app is locked they
@@ -4063,10 +4092,20 @@ async fn agent_act(
         operations.insert(id.clone(), Arc::clone(&cancel));
     }
     let question_flag = Arc::clone(&cancel);
-    let result = with_service_blocking(&state, move |service| {
-        service.agent_act_cancellable(&question, &question_flag)
+    // Lock-free turn: the loop acquires the service mutex only for brief
+    // snapshot/tool/persist phases (DesktopTurnLock), so Lock and every
+    // other command stay responsive while the provider is thinking.
+    let handle = state.handle();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut lock = DesktopTurnLock { handle };
+        AppService::run_agent_turn_with_lock(&mut lock, &question, None, &question_flag)
+            .map_err(CommandError::from)
     })
-    .await;
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("background task failed: {error}"),
+    })?;
     if let Some(id) = &operation_id
         && let Ok(mut operations) = state.operations.lock()
     {

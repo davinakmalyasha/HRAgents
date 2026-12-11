@@ -1952,3 +1952,117 @@ fn leave_decision_respects_separation_of_duties() {
     )
     .unwrap();
 }
+
+/// Spike gate for the lock-free agent loop: records whether the service
+/// lock is held, so a scripted handler can assert it is NOT held during
+/// every provider call.
+struct FakeTurnLock<'a> {
+    service: &'a mut AppService,
+    held: Arc<std::sync::atomic::AtomicBool>,
+    holds: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl hragents_ipc::agent_helpers::AgentTurnLock for FakeTurnLock<'_> {
+    fn with_service<R>(
+        &mut self,
+        action: impl FnOnce(&mut AppService) -> hragents_ipc::AppResult<R>,
+    ) -> hragents_ipc::AppResult<R> {
+        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.holds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let result = action(self.service);
+        self.held.store(false, std::sync::atomic::Ordering::SeqCst);
+        result
+    }
+}
+
+#[test]
+fn agent_turn_releases_the_lock_around_provider_calls() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let mut service = service_with_provider();
+    add_employee(&mut service, "E-001", "Ayu Lestari");
+    let held = Arc::new(AtomicBool::new(false));
+    let holds = Arc::new(AtomicUsize::new(0));
+    let held_at_call = Arc::new(Mutex::new(Vec::new()));
+    let replies: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(
+        [
+            serde_json::json!({"tool": "company_snapshot", "args": {}}).to_string(),
+            serde_json::json!({"final": "One active employee."}).to_string(),
+        ]
+        .into_iter()
+        .collect(),
+    ));
+    let handler: hragents_ipc::agent_helpers::AgentHandler = {
+        let held = Arc::clone(&held);
+        let held_at_call = Arc::clone(&held_at_call);
+        let replies = Arc::clone(&replies);
+        Arc::new(move |_system, _user| {
+            held_at_call
+                .lock()
+                .unwrap()
+                .push(held.load(Ordering::SeqCst));
+            replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| hragents_agents::AgentError::Provider("script exhausted".into()))
+        })
+    };
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let result = {
+        let mut lock = FakeTurnLock {
+            service: &mut service,
+            held: Arc::clone(&held),
+            holds: Arc::clone(&holds),
+        };
+        AppService::run_agent_turn_with_lock(
+            &mut lock,
+            "How many people do we have?",
+            Some(handler),
+            &cancelled,
+        )
+    };
+    let _ = result.unwrap();
+    assert!(
+        held_at_call.lock().unwrap().iter().all(|held| !*held),
+        "the service lock must not be held during any provider call"
+    );
+    assert_eq!(held_at_call.lock().unwrap().len(), 2, "tool + final calls");
+    assert!(
+        holds.load(Ordering::SeqCst) >= 3,
+        "snapshot, tool execution, and persist must each take a short hold"
+    );
+}
+
+#[test]
+fn ask_turn_releases_the_lock_around_the_provider_call() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let mut service = service_with_provider();
+    let held = Arc::new(AtomicBool::new(false));
+    let holds = Arc::new(AtomicUsize::new(0));
+    let held_at_call = Arc::new(AtomicBool::new(true));
+    let handler: hragents_ipc::agent_helpers::AgentHandler = {
+        let held = Arc::clone(&held);
+        let held_at_call = Arc::clone(&held_at_call);
+        Arc::new(move |_system, _user| {
+            held_at_call.store(held.load(Ordering::SeqCst), Ordering::SeqCst);
+            Ok("Two active employees.".to_owned())
+        })
+    };
+    let result = {
+        let mut lock = FakeTurnLock {
+            service: &mut service,
+            held: Arc::clone(&held),
+            holds: Arc::clone(&holds),
+        };
+        AppService::run_ask_turn_with_lock(&mut lock, "headcount?", Some(handler))
+    };
+    let _ = result.unwrap();
+    assert!(
+        !held_at_call.load(Ordering::SeqCst),
+        "the service lock must not be held during the ask provider call"
+    );
+    assert!(
+        holds.load(Ordering::SeqCst) >= 2,
+        "snapshot and persist must each take a short hold"
+    );
+}
