@@ -68,6 +68,38 @@ jobs:
         run: npm ci
         working-directory: rust/apps/desktop/ui
 
+      # Authenticode (optional until the certificate is procured): when the
+      # WINDOWS_CERTIFICATE_BASE64 secret exists, import the PFX into the
+      # runner cert store and expose its thumbprint. Signing then happens
+      # INSIDE the Tauri bundling step (certificateThumbprint below) so the
+      # updater .sig is generated over the already-signed installer —
+      # post-hoc signtool use would invalidate it. Without the secret the
+      # release simply stays unsigned (minisign updater signature still
+      # applies) and SmartScreen may warn until reputation builds.
+      - name: Import Authenticode certificate (publish path, when configured)
+        if: >-
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.head_branch == 'main') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.publish &&
+           github.ref == 'refs/heads/main')
+        shell: powershell
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE_BASE64) {
+            Write-Host "No WINDOWS_CERTIFICATE_BASE64 secret: building unsigned (procure an OV/EV code-signing certificate to enable Authenticode)."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+          $secure = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\LocalMachine\My -Password $secure
+          Remove-Item $pfx -Force
+          Write-Host "Imported signing certificate: $($cert.Thumbprint)"
+          "WINDOWS_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
       - name: Write release config
         shell: bash
         run: |
@@ -80,7 +112,16 @@ jobs:
           if (!pattern.test(text)) { console.error("workspace version stamp not found; refusing to build an unstamped release"); process.exit(1); }
           text = text.replace(pattern, `$1${version}$2`);
           fs.writeFileSync(manifest, text);
-          fs.writeFileSync(`${process.env.GITHUB_WORKSPACE}/release-config.json`, JSON.stringify({ version }));
+          const config = { version };
+          if (process.env.WINDOWS_CERT_THUMBPRINT) {
+            config.bundle = { windows: {
+              certificateThumbprint: process.env.WINDOWS_CERT_THUMBPRINT,
+              timestampUrl: "http://timestamp.digicert.com",
+              digestAlgorithm: "sha256",
+            }};
+            console.log("Authenticode signing enabled in release config");
+          }
+          fs.writeFileSync(`${process.env.GITHUB_WORKSPACE}/release-config.json`, JSON.stringify(config));
           NODE
           grep -n '^version' rust/Cargo.toml
           cat "$GITHUB_WORKSPACE/release-config.json"
@@ -117,6 +158,26 @@ jobs:
         run: |
           ls rust/target/release/bundle/nsis/*.exe >/dev/null
           find rust/target/release/bundle/nsis -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
+
+      - name: Verify Authenticode signature (when configured)
+        if: >-
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.head_branch == 'main') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.publish &&
+           github.ref == 'refs/heads/main')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${WINDOWS_CERT_THUMBPRINT:-}" ]; then
+            echo "No Authenticode certificate configured; installer remains unsigned."
+            exit 0
+          fi
+          SIGNTOOL="$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/signtool.exe | sort | tail -1)"
+          EXE="rust/target/release/bundle/nsis/HRAgents_${RELEASE_VERSION}_x64-setup.exe"
+          "$SIGNTOOL" verify /pa /v "$EXE" | tee authenticode-verify.txt
+          grep -q "Successfully verified" authenticode-verify.txt
+          echo "Authenticode signature verifies: $EXE"
 
       - name: Verify version stamp and updater signature
         if: >-

@@ -16,7 +16,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Item | Value |
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
-| Database schema | **v22** — v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
+| Database schema | **v23** — v23 rolling Ask summary columns (`summary_text`, `summary_through_id`), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
 | Tauri commands | 249 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
 | UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
@@ -766,15 +766,64 @@ Round-1 mechanisms mostly held; the bypasses and majors are closed:
   verify/diag, rollback-on-verify-failure, and the supported
   `restore-snapshot` procedure for lone pre-migration databases.
 
-Residuals, honestly: the lock-free agent loop (Phase 5.2) is NOT done —
-provider commands now run on blocking threads so the UI stays responsive,
-but the service mutex is still held for the turn (lock queues behind it;
-cooperative cancel between calls mitigates); rolling conversation
-summaries are not implemented (history window is bounded and fenced);
-scheduler jobs still execute inline on the scheduler task; docs pip
-tooling is range-pinned, not hash-pinned; Windows Authenticode, external
-accountant attestation, native-speaker Bahasa review, and a real-company
-pilot remain outstanding (process gates, not code).
+Residuals at that date (closed by §6i below): the lock-free agent loop,
+rolling conversation summaries, scheduler inline execution, and
+range-pinned docs tooling. Windows Authenticode, external accountant
+attestation, native-speaker Bahasa review, and a real-company pilot
+remain outstanding (process gates, not code).
+
+## 6i. Residuals pass (2026-12-12)
+
+The round-2 leftovers, closed in code (plan archive:
+`2026-12-11-residuals-plan.md`):
+
+- **Lock-free agent loop:** `AgentTurnLock` seam in IPC — locked phases
+  are brief and sequential (snapshot, per-tool reads, validation,
+  persist); provider calls run unlocked, so Lock and every other command
+  stay responsive during a turn. Desktop adapter acquires the service
+  mutex per phase; spike tests (`FakeTurnLock`) assert the lock is never
+  held during a provider call. Staleness is safe by construction: tool
+  results and validation re-read live state, execution re-validates.
+- **Rolling summaries (schema v23):** the canonical (oldest) conversation
+  per operator carries a deterministic extractive summary of turns older
+  than the recent five, rebuilt at persist time (no provider call in the
+  read path), scrubbed at prompt assembly like all provider-bound text;
+  raw window is now five turns inside the existing history fence.
+- **Scheduler:** job bodies run on blocking-pool threads with per-kind
+  in-flight gates (a tick skips instead of queueing); shutdown no longer
+  waits on an in-flight job. Expiry-sweep audit receipts name the
+  scheduler system job, not the signed-in operator.
+- **Docs tooling:** hash-pinned `requirements-docs.txt` (pip-compile,
+  Python 3.14), dependabot `pip` entry, SHA-pinned setup-python. The pin
+  exposed a pre-existing break: the swagger-ui-tag range `>=1.2` could
+  never resolve (latest is 0.8.1) and the docs workflow had been failing;
+  corrected to `>=0.8,<1` and verified from a clean venv.
+- **Phase-6 UI tail:** offboarding final-pay confirm/step gating, Pay
+  readiness fail-closed (pills, THR, ApproveDialog submit re-check),
+  Recovery archive-path clearing + busy guards, Login clipboard
+  compare-before-clear + `recoveryFetchFailed` gating, ExecuteDialog
+  blocker fail-closed, i18n unlock re-adoption with explicit-choice-wins,
+  error-code catalog (378 backend codes covered exactly or by family;
+  family fallback in `errorMessage()`; `check:error-codes` in CI path),
+  toast timer cleanup, Settings adopt-once fields, notifications
+  mark-all busy + error refetch, Hire file-read errors surfaced,
+  InterviewSection session-keyed card + busy guards, `fetchAllPages`
+  dedupe by id, People directory search server-side (`search_employees`),
+  document vault filters server-side (owner/status/expiry before limit).
+  Bulk payslip export already existed client-side; no change needed.
+- **Authenticode:** release workflow now imports an optional
+  `WINDOWS_CERTIFICATE_BASE64` PFX secret and signs via Tauri's
+  `certificateThumbprint` during bundling (updater signature stays
+  valid), verifying with `signtool verify /pa` before publish. The
+  certificate itself still needs procurement (process gate).
+
+Residuals, honestly: external accountant attestation, native-speaker
+Bahasa review (generated error-catalog Indonesian mirrors English until
+then), the real-company pilot, and Authenticode certificate procurement
+remain outstanding process gates. The Hire candidate/application lists
+still filter bounded paged fetches client-side (no candidate search
+endpoint exists); everything else from the round-2 residual list is
+implemented and gated.
 
 ## 7. Next, in order
 

@@ -37,13 +37,13 @@ only when scope or gates change.
 
 ---
 
-## Status summary (2026-12-10)
+## Status summary (2026-12-12)
 
 | Track | Status |
 |---|---|
 | Shell + encrypted DB + login | Pass on the dev slice — per-user install, password-bound vault (ADR 0017), real lock, recovery, audit after restart |
 | Hiring case file | Mostly built — job create/filter, one-step pipeline, batch intake + scoring, encrypted file extraction, evidence, gated rejection, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract, and AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate); message templates remain |
-| Ask HR | **Yes** — full-LLM agent with 49 read tools and 54 server-validated proposal kinds behind operator Confirm (reauth kinds collect a fresh password locally); persisted 90-day history hydrated into a shared thread on every surface; proposals themselves persist (schema v22) and survive restarts with executed/cancelled state; policy library with citations; deterministic code still decides |
+| Ask HR | **Yes** — full-LLM agent with 49 read tools and 54 server-validated proposal kinds behind operator Confirm (reauth kinds collect a fresh password locally); persisted 90-day history hydrated into a shared thread on every surface; proposals themselves persist (schema v23, incl. rolling conversation summaries) and survive restarts with executed/cancelled state; turns run lock-free around provider calls; policy library with citations; deterministic code still decides |
 | People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance / Documents / Reports | Partial — payroll maker–checker + supersede corrections now exist; employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, offer→employee, employee/attendance CSV import, a month attendance register with audited check-in correction, a company-wide document vault with full-text search, report CSV exports with drill-through, and payroll preview editing at scale exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa review remains |
 | Agent helpers | Done — rank, readiness, findings, health, briefing; all read-only |
 | E2E | Service-level suite including the composed hire→payroll→leave→review→final-pay→offboarding→retention→erasure lifecycle journey (`e2e_lifecycle_tail`) and role/SoD hardening regressions (`e2e_hardening`), host packaged WebView2 CDP journey (including installed-release rerun), and clean-Windows CI encrypted journey + packaged launch smoke; second interactive clean VM explicitly waived 2026-11-30 |
