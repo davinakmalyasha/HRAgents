@@ -1644,6 +1644,16 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         active: false,
         created_at: now(),
       } as T;
+    case "enable_operator":
+      requireSession();
+      return {
+        id: String(args.operator_id),
+        username: "operator",
+        display_name: "Operator",
+        role: "hr_operator",
+        active: true,
+        created_at: now(),
+      } as T;
     case "list_review_cycles":
       requireSession();
       return [...state.reviewCycles] as T;

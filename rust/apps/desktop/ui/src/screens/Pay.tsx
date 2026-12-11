@@ -482,7 +482,7 @@ function RunDetail({
       const parts: string[] = [];
       for (const line of run.lines) {
         const slip = await command<PayslipView>("payslip", { run_id: run.id, employee_id: line.employee_id });
-        const html = payslipHtml(slip);
+        const html = payslipHtml(slip, t);
         parts.push(html.slice(html.indexOf("<body>") + "<body>".length, html.lastIndexOf("</body>")));
         setBulkDone(parts.length);
       }
@@ -779,19 +779,19 @@ function payslipSectionHtml(title: string, items: { label: string; amount: numbe
   return `<h3>${escapeHtml(title)}</h3><table>${rows}</table>`;
 }
 
-function payslipHtml(data: PayslipView): string {
+function payslipHtml(data: PayslipView, t: ReturnType<typeof useT>): string {
   return [
-    "<!doctype html><html><head><meta charset=\"utf-8\"><title>Payslip</title>",
+    `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(t("payslip_title"))}</title>`,
     "<style>body{font-family:Arial,sans-serif;color:black;margin:32px}h1{font-size:20px}h3{font-size:13px;text-transform:uppercase;color:dimgray;margin:18px 0 6px}table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}.total{border-top:1px solid gray;font-weight:bold}hr{border:none;border-top:1px solid silver}</style></head><body>",
     `<div>${escapeHtml(data.company ?? "")}</div><h1>${escapeHtml(data.employee_name)}</h1>`,
     `<div>${escapeHtml([data.employee_no, data.job_title].filter(Boolean).join(" · "))} · ${escapeHtml(data.kind)} · ${escapeHtml(data.period.slice(0, 7))} · ${escapeHtml(data.status)}</div>`,
-    payslipSectionHtml("Earnings", data.earnings),
-    `<table><tr class="total"><td>Gross pay</td><td class="num">${escapeHtml(formatIdr(data.gross))}</td></tr></table>`,
-    payslipSectionHtml("Employee deductions", data.deductions),
-    `<table><tr class="total"><td>Total deductions</td><td class="num">${escapeHtml(formatIdr(data.total_deductions))}</td></tr></table>`,
-    payslipSectionHtml("Employer contributions (not deducted from pay)", data.employer_contributions),
-    `<table><tr class="total"><td>Employer cost</td><td class="num">${escapeHtml(formatIdr(data.employer_cost))}</td></tr></table>`,
-    `<hr><table><tr class="total"><td>Take-home pay</td><td class="num">${escapeHtml(formatIdr(data.net))}</td></tr></table>`,
+    payslipSectionHtml(t("payslip_earnings"), data.earnings),
+    `<table><tr class="total"><td>${escapeHtml(t("payslip_gross"))}</td><td class="num">${escapeHtml(formatIdr(data.gross))}</td></tr></table>`,
+    payslipSectionHtml(t("payslip_deductions"), data.deductions),
+    `<table><tr class="total"><td>${escapeHtml(t("payslip_total_deductions"))}</td><td class="num">${escapeHtml(formatIdr(data.total_deductions))}</td></tr></table>`,
+    payslipSectionHtml(t("payslip_employer_contributions"), data.employer_contributions),
+    `<table><tr class="total"><td>${escapeHtml(t("payslip_employer_cost"))}</td><td class="num">${escapeHtml(formatIdr(data.employer_cost))}</td></tr></table>`,
+    `<hr><table><tr class="total"><td>${escapeHtml(t("payslip_take_home"))}</td><td class="num">${escapeHtml(formatIdr(data.net))}</td></tr></table>`,
     data.notes.length > 0 ? `<div>${data.notes.map((note) => `<div>· ${escapeHtml(note)}</div>`).join("")}</div>` : "",
     "</body></html>",
   ].join("");
@@ -847,12 +847,12 @@ function PayslipModal({
             className="btn"
             disabled={!data}
             onClick={() => {
-              if (data) downloadText(`payslip-${data.employee_no ?? data.employee_name}.html`, payslipHtml(data), "text/html");
+              if (data) downloadText(`payslip-${data.employee_no ?? data.employee_name}.html`, payslipHtml(data, t), "text/html");
             }}
           >
             <Download size={13} /> {t("pay_payslip_download")}
           </button>
-          <button className="btn primary" disabled={!data} onClick={() => { if (data) printHtmlDocument(payslipHtml(data)); }}>
+          <button className="btn primary" disabled={!data} onClick={() => { if (data) printHtmlDocument(payslipHtml(data, t)); }}>
             <Printer size={13} /> {t("pay_payslip_print")}
           </button>
         </>

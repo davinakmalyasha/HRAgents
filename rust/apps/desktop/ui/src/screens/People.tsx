@@ -537,7 +537,14 @@ function Overview({ employee }: { employee: Employee }) {
       </div>
       <section className="card card-pad">
         <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_compensation")}</div>
-        {latestComp ? (
+        {currentComp.isError ? (
+          <ErrorBox>
+            {errorMessage(currentComp.error)}{" "}
+            <button className="btn sm" type="button" onClick={() => void currentComp.refetch()}>
+              {t("retry")}
+            </button>
+          </ErrorBox>
+        ) : latestComp ? (
           <div className="detail-grid">
             <Fact k={t("common_effective_from")} v={formatDate(latestComp.effective_from)} />
             <Fact k={t("people_base_salary")} v={formatIdr(latestComp.base_salary)} />
@@ -563,7 +570,14 @@ function Overview({ employee }: { employee: Employee }) {
 
       <section className="card card-pad">
         <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_contracts")}</div>
-        {(contracts.data ?? []).length === 0 ? (
+        {contracts.isError ? (
+          <ErrorBox>
+            {errorMessage(contracts.error)}{" "}
+            <button className="btn sm" type="button" onClick={() => void contracts.refetch()}>
+              {t("retry")}
+            </button>
+          </ErrorBox>
+        ) : (contracts.data ?? []).length === 0 ? (
           <div className="small muted">{t("people_no_contract")}</div>
         ) : (
           <div className="grid" style={{ gap: 6 }}>
@@ -620,7 +634,14 @@ function Overview({ employee }: { employee: Employee }) {
       ) : null}
       <section className="card card-pad">
         <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_loans")}</div>
-        {(loans.data ?? []).length === 0 ? (
+        {loans.isError ? (
+          <ErrorBox>
+            {errorMessage(loans.error)}{" "}
+            <button className="btn sm" type="button" onClick={() => void loans.refetch()}>
+              {t("retry")}
+            </button>
+          </ErrorBox>
+        ) : (loans.data ?? []).length === 0 ? (
           <div className="small muted">{t("people_no_loan")}</div>
         ) : (
           <div className="grid" style={{ gap: 6 }}>

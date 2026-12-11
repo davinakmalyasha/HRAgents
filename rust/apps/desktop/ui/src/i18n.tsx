@@ -1118,6 +1118,19 @@ const STRINGS = {
     en: "…and {count} more waiting. Work through the queue above; the rest stay queued here.",
     id: "…dan {count} lagi menunggu. Selesaikan antrean di atas; sisanya tetap terantre di sini.",
   },
+  today_show_all_decisions: { en: "Show all {count} decisions", id: "Tampilkan semua {count} keputusan" },
+  today_show_fewer_decisions: { en: "Show fewer", id: "Tampilkan lebih sedikit" },
+  payslip_title: { en: "Payslip", id: "Slip Gaji" },
+  payslip_earnings: { en: "Earnings", id: "Penghasilan" },
+  payslip_gross: { en: "Gross pay", id: "Gaji kotor" },
+  payslip_deductions: { en: "Employee deductions", id: "Potongan karyawan" },
+  payslip_total_deductions: { en: "Total deductions", id: "Total potongan" },
+  payslip_employer_contributions: {
+    en: "Employer contributions (not deducted from pay)",
+    id: "Kontribusi pemberi kerja (tidak dipotong dari gaji)",
+  },
+  payslip_employer_cost: { en: "Employer cost", id: "Biaya pemberi kerja" },
+  payslip_take_home: { en: "Take-home pay", id: "Gaji bersih" },
   today_no_employees_year: { en: "No employees yet · {year}", id: "Belum ada karyawan · {year}" },
   today_no_entitlement: {
     en: "No entitlement recorded yet. Open People to set one.",
@@ -2618,6 +2631,12 @@ const STRINGS = {
     id: "Kata sandi untuk {name}, untuk menonaktifkan @{username}",
   },
   settings_disable_operator_title: { en: "Disable operator", id: "Nonaktifkan operator" },
+  settings_enable_operator_title: { en: "Enable operator", id: "Aktifkan operator" },
+  settings_enable_operator_prompt: {
+    en: "Password for {name}, to enable @{username}",
+    id: "Kata sandi untuk {name}, untuk mengaktifkan @{username}",
+  },
+  settings_enable: { en: "Enable", id: "Aktifkan" },
   settings_holiday_remove_title: { en: "Remove holiday", id: "Hapus hari libur" },
   settings_holiday_remove_body: {
     en: "Remove “{name}” ({date}) from the work calendar? Leave and attendance calculations will treat it as a working day from now on.",

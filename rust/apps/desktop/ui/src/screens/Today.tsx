@@ -70,6 +70,7 @@ export function Today({
   const reminders = useQuery({ queryKey: ["reminders"], queryFn: () => command<Reminder[]>("reminders") });
   const outbox = useQuery({ queryKey: ["outbox"], queryFn: () => command<CandidateMessage[]>("outbox_pending") });
   const briefing = useQuery({ queryKey: ["briefing"], queryFn: () => command<DailyBriefing>("daily_briefing") });
+  const [showAllApprovals, setShowAllApprovals] = useState(false);
   const data = today.data;
   const approvals = data?.approvals ?? [];
   const payrollApproval = approvals.find((approval) => approval.kind === "payroll_sign_off");
@@ -185,7 +186,7 @@ export function Today({
               <EmptyState title={t("today_nothing_waiting_title")} body={t("today_nothing_waiting_body")} />
             ) : (
               <>
-              {approvals.slice(0, 10).map((approval) => {
+              {approvals.slice(0, showAllApprovals ? approvals.length : 10).map((approval) => {
                 const Icon = approvalIcon(approval.kind);
                 return (
                   <div className="list-row" key={approval.id}>
@@ -213,7 +214,14 @@ export function Today({
                 );
               })}
               {approvals.length > 10 ? (
-                <div className="card-pad small faint">{t("today_more_decisions", { count: approvals.length - 10 })}</div>
+                <div className="card-pad small faint row" style={{ gap: 8, alignItems: "center" }}>
+                  <span>{t("today_more_decisions", { count: approvals.length - 10 })}</span>
+                  <button className="btn sm" type="button" onClick={() => setShowAllApprovals((v) => !v)}>
+                    {showAllApprovals
+                      ? t("today_show_fewer_decisions")
+                      : t("today_show_all_decisions", { count: approvals.length })}
+                  </button>
+                </div>
               ) : null}
               </>
             )}

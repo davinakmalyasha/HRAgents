@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Plus, ShieldCheck } from "lucide-react";
-import { businessToday, command, formatDateTime } from "../api";
+import { command, formatDateTime } from "../api";
 import type {
   BreachIncident,
   Candidate,
@@ -93,8 +93,24 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
   const due = sweep.data ?? [];
   const unblockedCandidates = due.filter((item) => item.subject_type === "candidate" && !item.blocked_by_hold);
 
+  const failedQueries = [policies, sweep, holds, erasures, breaches].filter((query) => query.isError);
+
   return (
     <div className="grid" style={{ gap: 18 }}>
+      {failedQueries.length > 0 ? (
+        <ErrorBox>
+          {errorMessage(failedQueries[0].error)}{" "}
+          <button
+            className="btn sm"
+            type="button"
+            onClick={() => {
+              for (const query of failedQueries) void query.refetch();
+            }}
+          >
+            {t("retry")}
+          </button>
+        </ErrorBox>
+      ) : null}
       <section className="card">
         <div className="card-head">
           <ShieldCheck size={15} />

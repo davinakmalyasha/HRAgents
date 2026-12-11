@@ -4329,6 +4329,22 @@ impl AppService {
                 )));
             }
         }
+        if active && !operator.active {
+            // Re-enabling must respect the same three-active-operator
+            // ceiling as creation.
+            let active_count = self
+                .store
+                .list_operators()?
+                .iter()
+                .filter(|operator| operator.active)
+                .count();
+            if active_count >= 3 {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_OPERATOR_LIMIT",
+                    "this installation supports at most three active HR operators",
+                )));
+            }
+        }
         operator.active = active;
         let actor = self.actor()?;
         self.store.transact(|tx| {

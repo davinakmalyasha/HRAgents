@@ -105,6 +105,7 @@ export function Settings({ session }: { session: SessionView }) {
   const idleAdopted = useRef(false);
   const workweekAdopted = useRef(false);
   const [disableFor, setDisableFor] = useState<OperatorView | null>(null);
+  const [enableFor, setEnableFor] = useState<OperatorView | null>(null);
   const [roleFor, setRoleFor] = useState<OperatorView | null>(null);
 
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
@@ -406,7 +407,7 @@ export function Settings({ session }: { session: SessionView }) {
               <Users size={15} />
               <h2>{t("settings_operators")}</h2>
               <span className="sub">{t("settings_operators_sub")}</span>
-              <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => setOperatorOpen(true)} disabled={(operators.data ?? []).length >= 3}>
+              <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => setOperatorOpen(true)} disabled={(operators.data ?? []).filter((operator) => operator.active).length >= 3}>
                 <Plus size={13} /> {t("settings_add_operator")}
               </button>
             </div>
@@ -434,7 +435,14 @@ export function Settings({ session }: { session: SessionView }) {
                   >
                     {t("settings_disable")}
                   </button>
-                ) : null}
+                ) : (
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => setEnableFor(operator)}
+                  >
+                    {t("settings_enable")}
+                  </button>
+                )}
               </div>
             ))}
             <div className="card-pad small muted">
@@ -453,11 +461,25 @@ export function Settings({ session }: { session: SessionView }) {
             ) : null}
             {disableFor ? (
               <DisableOperatorDialog
+                action="disable"
                 operator={disableFor}
                 sessionName={session.display_name}
                 onClose={() => setDisableFor(null)}
                 onDone={async () => {
                   setDisableFor(null);
+                  await queryClient.invalidateQueries({ queryKey: ["operators"] });
+                  toast.ok(t("ui_action_done"));
+                }}
+              />
+            ) : null}
+            {enableFor ? (
+              <DisableOperatorDialog
+                action="enable"
+                operator={enableFor}
+                sessionName={session.display_name}
+                onClose={() => setEnableFor(null)}
+                onDone={async () => {
+                  setEnableFor(null);
                   await queryClient.invalidateQueries({ queryKey: ["operators"] });
                   toast.ok(t("ui_action_done"));
                 }}
@@ -632,7 +654,16 @@ export function Settings({ session }: { session: SessionView }) {
                       <span className="mono faint">{entry.entry_hash.slice(0, 12)}…</span>
                     </div>
                   ))}
-                {(audit.data ?? []).length === 0 ? (
+                {audit.isError ? (
+                  <div className="card-pad">
+                    <ErrorBox>
+                      {errorMessage(audit.error)}{" "}
+                      <button className="btn sm" type="button" onClick={() => void audit.refetch()}>
+                        {t("retry")}
+                      </button>
+                    </ErrorBox>
+                  </div>
+                ) : (audit.data ?? []).length === 0 ? (
                   <div className="card-pad small muted">{t("settings_no_audit")}</div>
                 ) : null}
               </div>
@@ -693,7 +724,16 @@ export function Settings({ session }: { session: SessionView }) {
               <h2>{t("settings_tables")}</h2>
               <span className="sub">{t("settings_tables_verified", { verified: verifiedRequired })} · {t("settings_tables_reviewed", { reviewed: reviewedRequired })}</span>
             </div>
-            {(tables.data ?? []).length === 0 ? (
+            {tables.isError ? (
+              <div className="card-pad">
+                <ErrorBox>
+                  {errorMessage(tables.error)}{" "}
+                  <button className="btn sm" type="button" onClick={() => void tables.refetch()}>
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              </div>
+            ) : (tables.data ?? []).length === 0 ? (
               <div className="card-pad small muted">
                 {t("settings_tables_empty")}
               </div>
@@ -1066,11 +1106,13 @@ function AskRetentionCard() {
 }
 
 function DisableOperatorDialog({
+  action,
   operator,
   sessionName,
   onClose,
   onDone,
 }: {
+  action: "disable" | "enable";
   operator: OperatorView;
   sessionName: string;
   onClose: () => void;
@@ -1083,10 +1125,11 @@ function DisableOperatorDialog({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await command("disable_operator", { operator_id: operator.id, current_password: password });
+      await command(action === "disable" ? "disable_operator" : "enable_operator", { operator_id: operator.id, current_password: password });
       await onDone();
     } catch (caught) {
       setError(message(caught));
@@ -1097,14 +1140,14 @@ function DisableOperatorDialog({
 
   return (
     <Modal
-      title={t("settings_disable_operator_title")}
-      subtitle={t("settings_disable_operator_prompt", { name: sessionName, username: operator.username })}
+      title={t(action === "disable" ? "settings_disable_operator_title" : "settings_enable_operator_title")}
+      subtitle={t(action === "disable" ? "settings_disable_operator_prompt" : "settings_enable_operator_prompt", { name: sessionName, username: operator.username })}
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
-          <button className="btn danger" form="disable-operator-form" type="submit" disabled={busy || !password}>
-            {busy ? t("common_saving") : t("settings_disable")}
+          <button className={action === "disable" ? "btn danger" : "btn primary"} form="disable-operator-form" type="submit" disabled={busy || !password}>
+            {busy ? t("common_saving") : t(action === "disable" ? "settings_disable" : "settings_enable")}
           </button>
         </>
       }

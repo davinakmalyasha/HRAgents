@@ -3392,17 +3392,27 @@ fn disable_operator(
     current_password: String,
 ) -> CmdResult<hragents_ipc::OperatorView> {
     let operator_id_parsed: hragents_core::ids::OperatorId = parse_id(&operator_id)?;
-    let view = with_service(&state, |service| {
+    // The vault wrap is intentionally RETAINED on disable: both login
+    // paths reject inactive operators, and deleting the wrap would make
+    // reactivation impossible (re-wrapping needs the operator's own
+    // password, which an admin does not have).
+    with_service(&state, |service| {
         service.reauth(&current_password)?;
         service.set_operator_active(operator_id_parsed, false)
-    })?;
-    let mut vault =
-        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
-            code: "E_VAULT".into(),
-            message: "the key vault is missing".into(),
-        })?;
-    vault.remove_operator(&operator_id)?;
-    Ok(view)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn enable_operator(
+    state: State<'_, AppState>,
+    operator_id: String,
+    current_password: String,
+) -> CmdResult<hragents_ipc::OperatorView> {
+    let operator_id_parsed: hragents_core::ids::OperatorId = parse_id(&operator_id)?;
+    with_service(&state, |service| {
+        service.reauth(&current_password)?;
+        service.set_operator_active(operator_id_parsed, true)
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -4949,6 +4959,7 @@ pub fn run() {
             create_operator,
             set_operator_role,
             disable_operator,
+            enable_operator,
             rate_tables,
             upsert_rate_table,
             verify_rate_table,
