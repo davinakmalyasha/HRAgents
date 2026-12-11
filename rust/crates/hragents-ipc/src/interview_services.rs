@@ -265,10 +265,13 @@ impl AppService {
         self.require_active_pub()?;
         let mut session = self.interview_session(session_id)?;
         self.require_recruitment_consent(session.application_id)?;
-        if session.status == InterviewStatus::DebriefConfirmed {
+        if matches!(
+            session.status,
+            InterviewStatus::Submitted | InterviewStatus::DebriefConfirmed
+        ) {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_INTERVIEW_CLOSED",
-                "a confirmed debrief cannot be rewritten; start a new interview session",
+                "ratings are already submitted; the guide is locked",
             )));
         }
         let rubric = session.rubric()?;
@@ -376,15 +379,19 @@ impl AppService {
     pub fn confirm_interview_guide(
         &mut self,
         session_id: InterviewSessionId,
-        questions: Vec<InterviewQuestion>,
+        mut questions: Vec<InterviewQuestion>,
     ) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let mut session = self.interview_session(session_id)?;
-        if session.status == InterviewStatus::DebriefConfirmed {
+        self.require_recruitment_consent(session.application_id)?;
+        if matches!(
+            session.status,
+            InterviewStatus::Submitted | InterviewStatus::DebriefConfirmed
+        ) {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_INTERVIEW_CLOSED",
-                "a confirmed debrief cannot be rewritten; start a new interview session",
+                "ratings are already submitted; the guide is locked",
             )));
         }
         let rubric = session.rubric()?;
@@ -394,8 +401,22 @@ impl AppService {
                 "a guide needs between 1 and 25 questions",
             )));
         }
+        // Re-ground basis quotes at confirm time (same collapsed-equality
+        // rule as generation): an edited guide must not smuggle in a
+        // fabricated CV claim the generation path would have rejected.
+        let stored_quotes: Vec<String> = self
+            .store()
+            .evaluation_for(session.application_id)?
+            .map(|evaluation| {
+                evaluation
+                    .evidence
+                    .into_iter()
+                    .map(|item| item.quote)
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut keys = std::collections::BTreeSet::new();
-        for question in &questions {
+        for question in &mut questions {
             question.validate()?;
             if !rubric
                 .dimensions
@@ -410,11 +431,32 @@ impl AppService {
                     ),
                 )));
             }
-            if !keys.insert(question.key.as_str()) {
+            if !keys.insert(question.key.clone()) {
                 return Err(AppError::Domain(DomainError::validation(
                     "E_INTERVIEW_GUIDE_DUPLICATE",
                     format!("duplicate question key {}", question.key),
                 )));
+            }
+            if let Some(basis) = question.basis_quote.clone() {
+                let collapsed = collapse_whitespace(basis.trim());
+                let canonical = if collapsed.chars().count() >= 20 {
+                    stored_quotes
+                        .iter()
+                        .find(|stored| collapse_whitespace(stored).eq_ignore_ascii_case(&collapsed))
+                        .cloned()
+                } else {
+                    None
+                };
+                let Some(canonical) = canonical else {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_INTERVIEW_GUIDE_BASIS",
+                        format!(
+                            "question {} cites a basis quote that is not in the stored CV evidence",
+                            question.key
+                        ),
+                    )));
+                };
+                question.basis_quote = Some(canonical);
             }
         }
         session.guide_json = serde_json::to_string(&questions)
@@ -719,6 +761,9 @@ impl AppService {
         }
         reject_score_bearing_fields(&parsed)?;
         let mut evidence = Vec::new();
+        // One quote evidences one dimension: the same sentence returned
+        // for every dimension (or twice) must not manufacture breadth.
+        let mut seen_quotes = std::collections::BTreeSet::new();
         for item in items {
             let dimension_key = item
                 .get("dimension_key")
@@ -736,6 +781,18 @@ impl AppService {
                 .ok_or_else(|| AppError::Agent("evidence item misses quote".into()))?
                 .trim()
                 .to_owned();
+            // The interviewer's own words are not candidate evidence.
+            let lowered = quote.to_lowercase();
+            if ["interviewer:", "interviewer :", "q:", "question:", "i:"]
+                .iter()
+                .any(|prefix| lowered.starts_with(prefix))
+            {
+                continue;
+            }
+            let dedup_key = collapse_whitespace(&quote).to_lowercase();
+            if !seen_quotes.insert(dedup_key) {
+                continue;
+            }
             let span_index = locate_transcript_quote(&transcript, &quote).ok_or_else(|| {
                 AppError::Agent("evidence quote was not found verbatim in the transcript; the batch was rejected".into())
             })?;
@@ -747,6 +804,11 @@ impl AppService {
             };
             candidate.validate()?;
             evidence.push(candidate);
+        }
+        if evidence.is_empty() {
+            return Err(AppError::Agent(
+                "evidence response contained no usable candidate quotes (duplicates or interviewer speech only)".into(),
+            ));
         }
         session.evidence_json =
             serde_json::to_string(&evidence).map_err(|error| AppError::Agent(error.to_string()))?;
@@ -797,10 +859,13 @@ impl AppService {
         let operator_id = session_actor.operator_id;
         let mut session = self.interview_session(session_id)?;
         self.require_recruitment_consent(session.application_id)?;
-        if matches!(session.status, InterviewStatus::DebriefConfirmed) {
+        if matches!(
+            session.status,
+            InterviewStatus::Submitted | InterviewStatus::DebriefConfirmed
+        ) {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_INTERVIEW_CLOSED",
-                "a confirmed debrief cannot be rewritten; start a new interview session",
+                "ratings are already submitted; scorecards are locked",
             )));
         }
         let rubric = session.rubric()?;
@@ -910,6 +975,7 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let mut session = self.interview_session(session_id)?;
+        self.require_recruitment_consent(session.application_id)?;
         if session.status != InterviewStatus::AwaitingRatings {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_INTERVIEW_STATE",
@@ -1104,6 +1170,7 @@ impl AppService {
             )));
         }
         let mut session = self.interview_session(session_id)?;
+        self.require_recruitment_consent(session.application_id)?;
         if session.status != InterviewStatus::Submitted {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_INTERVIEW_STATE",
