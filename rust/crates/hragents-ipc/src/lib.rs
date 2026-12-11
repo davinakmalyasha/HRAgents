@@ -1762,6 +1762,7 @@ impl AppService {
     /// whichever operator happens to be signed in. The mutation-role gate
     /// still applies: a read-only auditor session enables no writes, by
     /// human or by job.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn transact_audit_as<T>(
         &mut self,
         actor: hragents_core::audit::AuditActor,
@@ -7385,7 +7386,7 @@ impl AppService {
                 self.store.transact(|tx| {
                     tx.save_approval(&approval)?;
                     tx.append_audit(
-                        &actor,
+                        actor,
                         "approval.expired",
                         "approval",
                         &subject_id,

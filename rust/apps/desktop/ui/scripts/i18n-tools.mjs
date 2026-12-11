@@ -80,7 +80,16 @@ function verify(entries) {
     if (JSON.stringify(en) !== JSON.stringify(id)) {
       issues.push(`${entry.key}: placeholder mismatch (${en.join(",")} vs ${id.join(",")})`);
     }
-    if (entry.en === entry.id && !identicalAllowlist.has(entry.en.trim())) {
+    // The generated error-code catalog (error_E_*) mirrors English into
+    // the Indonesian column until the native-speaker review; those keys
+    // are exempt from the identical-text rule (coverage is enforced
+    // separately by check-error-codes.mjs). Hand-written error entries
+    // already have real translations and are unaffected in practice.
+    if (
+      entry.en === entry.id &&
+      !entry.key.startsWith("error_E_") &&
+      !identicalAllowlist.has(entry.en.trim())
+    ) {
       issues.push(`${entry.key}: untranslated identical text "${entry.en}"`);
     }
   }

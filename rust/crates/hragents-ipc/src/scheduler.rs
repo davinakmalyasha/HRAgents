@@ -404,6 +404,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    type BlockGate = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
     struct FakeBackend {
         retention_calls: Arc<AtomicUsize>,
         offer_calls: Arc<AtomicUsize>,
@@ -413,7 +415,7 @@ mod tests {
         outbox_calls: Arc<AtomicUsize>,
         retention_failures: AtomicUsize,
         job_threads: Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>,
-        block_gate: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>,
+        block_gate: Option<BlockGate>,
     }
 
     impl FakeBackend {
@@ -431,11 +433,7 @@ mod tests {
             }
         }
 
-        fn new_blocking() -> (
-            Self,
-            Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-            Arc<AtomicUsize>,
-        ) {
+        fn new_blocking() -> (Self, BlockGate, Arc<AtomicUsize>) {
             let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
             let mut backend = Self::new();
             let retention_calls = Arc::clone(&backend.retention_calls);
