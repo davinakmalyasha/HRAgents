@@ -257,7 +257,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
           <p>{t("hire_subtitle")}</p>
         </div>
         <div className="page-actions">
-          {(jobs.data ?? []).length === 0 ? (
+          {!jobs.isError && (jobs.data ?? []).length === 0 ? (
             <button className="btn" onClick={createDefaultJob} disabled={busy}>
               <Briefcase size={15} /> {t("hire_create_first_job")}
             </button>
@@ -275,6 +275,14 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
       </div>
 
       {error ? <ErrorBox>{error}</ErrorBox> : null}
+      {jobs.isError ? (
+        <ErrorBox>
+          {errorMessage(jobs.error)}{" "}
+          <button className="btn sm" type="button" onClick={() => void jobs.refetch()}>
+            {t("retry")}
+          </button>
+        </ErrorBox>
+      ) : null}
 
       <div className="split">
         <section className="card" style={{ overflow: "hidden" }}>

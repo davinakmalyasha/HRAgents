@@ -1124,6 +1124,7 @@ function PreviewDialog({
   const [rowSearch, setRowSearch] = useState("");
   const [rowPage, setRowPage] = useState(0);
   const [bulkField, setBulkField] = useState<"bonus" | "additional" | "other">("bonus");
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [bulkAmount, setBulkAmount] = useState("");
   const PAGE_SIZE = 25;
 
@@ -1471,9 +1472,21 @@ function PreviewDialog({
                 {t("pay_bulk_amount")}
                 <input type="number" min="0" value={bulkAmount} onChange={(event) => setBulkAmount(event.target.value)} placeholder="500000" style={{ width: 120 }} />
               </label>
-              <button className="btn sm" type="button" onClick={applyBulk} disabled={!bulkAmount}>
+              <button className="btn sm" type="button" onClick={() => setBulkConfirmOpen(true)} disabled={!bulkAmount}>
                 {t("pay_bulk_apply", { count: data.lines.length })}
               </button>
+              {bulkConfirmOpen ? (
+                <ConfirmDialog
+                  title={t("pay_bulk_confirm_title")}
+                  body={t("pay_bulk_confirm_body", { count: data.lines.length })}
+                  confirmLabel={t("pay_bulk_confirm_button")}
+                  onClose={() => setBulkConfirmOpen(false)}
+                  onConfirm={() => {
+                    setBulkConfirmOpen(false);
+                    applyBulk();
+                  }}
+                />
+              ) : null}
             </div>
             <div className="table" style={{ overflowX: "auto" }}>
               <table className="table">

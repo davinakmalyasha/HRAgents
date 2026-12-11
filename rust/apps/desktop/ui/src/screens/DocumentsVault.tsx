@@ -98,7 +98,10 @@ export function DocumentsVault({ onNavigate }: { onNavigate: (surface: Surface, 
       <section className="card" style={{ overflow: "hidden" }}>
         <div className="card-head">
           <h2>{t("vault_title")}</h2>
-          <span className="sub">{t("hire_showing_count", { shown: filtered.length, total: (results.data ?? []).length })}</span>
+          <span className="sub">
+            {t("hire_showing_count", { shown: filtered.length, total: (results.data ?? []).length })}
+            {(results.data ?? []).length >= 200 ? ` · ${t("vault_cap_note")}` : ""}
+          </span>
           <span style={{ marginLeft: "auto" }} className="row">
             <input
               type="search"

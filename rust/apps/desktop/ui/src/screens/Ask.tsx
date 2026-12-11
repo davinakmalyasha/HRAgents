@@ -176,7 +176,16 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                 }}
               />
             ) : null}
-            {(history.data ?? []).length === 0 ? (
+            {history.isError ? (
+              <div className="card-pad">
+                <ErrorBox>
+                  {errorMessage(history.error)}{" "}
+                  <button className="btn sm" type="button" onClick={() => void history.refetch()}>
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              </div>
+            ) : (history.data ?? []).length === 0 ? (
               <div className="card-pad small muted">{t("ask_no_history")}</div>
             ) : (
               (history.data ?? []).slice(-8).reverse().map((turn, index) => (

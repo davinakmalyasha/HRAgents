@@ -2,10 +2,14 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CalendarDays, Check, Plus } from "lucide-react";
 import { businessToday, command, formatDate, formatIdr } from "../api";
+import { fetchAllPages } from "../paged";
+import { usePersistedState } from "../usePersistedState";
+import { EmployeePicker } from "../components/EmployeePicker";
 import type {
   Employee,
   Goal,
   OffboardingPlan,
+  Page,
   PayrollRunSummary,
   ReviewAssignment,
   ReviewCycle,
@@ -26,7 +30,8 @@ export function GrowthTab({
   const [cycleName, setCycleName] = useState("");
   const [cycleStart, setCycleStart] = useState(businessToday());
   const [cycleEnd, setCycleEnd] = useState("");
-  const [reviewer, setReviewer] = useState("");
+  const [reviewer, setReviewer] = useState<Employee | null>(null);
+  const [selectedCycleId, setSelectedCycleId] = usePersistedState("growth:cycle", "");
   const [goalTitle, setGoalTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [respondFor, setRespondFor] = useState<ReviewAssignment | null>(null);
@@ -73,7 +78,12 @@ export function GrowthTab({
   const employeeAssignments = (assignments.data ?? []).filter(
     (assignment) => assignment.employee_id === employee.id,
   );
-  const activeCycle = (cycles.data ?? [])[0];
+  // Explicit cycle choice wins; otherwise prefer the active cycle over
+  // whichever row the store happens to return first.
+  const activeCycle =
+    (cycles.data ?? []).find((cycle) => cycle.id === selectedCycleId) ??
+    (cycles.data ?? []).find((cycle) => cycle.status === "active") ??
+    (cycles.data ?? [])[0];
 
   return (
     <div className="grid" style={{ gap: 18 }}>
@@ -138,8 +148,23 @@ export function GrowthTab({
             <input value={cycleName} onChange={(event) => setCycleName(event.target.value)} required />
           </Field>
           <Field label={t("growth_reviewer")}>
-            <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} />
+            <EmployeePicker value={reviewer} onChange={setReviewer} />
           </Field>
+          {(cycles.data ?? []).length > 1 ? (
+            <Field label={t("growth_review_cycles")}>
+              <select
+                value={activeCycle?.id ?? ""}
+                onChange={(event) => setSelectedCycleId(event.target.value)}
+                aria-label={t("growth_review_cycles")}
+              >
+                {(cycles.data ?? []).map((cycle) => (
+                  <option key={cycle.id} value={cycle.id}>
+                    {cycle.name} ({cycle.status})
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : null}
           <Field label={t("growth_starts")}>
             <input type="date" value={cycleStart} onChange={(event) => setCycleStart(event.target.value)} required />
           </Field>
@@ -159,7 +184,7 @@ export function GrowthTab({
                   command("create_review_assignment", {
                     cycle_id: activeCycle?.id,
                     employee_id: employee.id,
-                    reviewer_name: reviewer,
+                    reviewer_name: reviewer?.full_name ?? "",
                     form: null,
                   }),
                 )
@@ -292,6 +317,7 @@ export function GrowthTab({
               value={goalTitle}
               onChange={(event) => setGoalTitle(event.target.value)}
               placeholder={t("growth_new_goal")}
+              aria-label={t("growth_new_goal")}
               style={{ flex: 1, height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 10px" }}
             />
             <button className="btn" type="submit" disabled={busy || !goalTitle}>
@@ -329,7 +355,10 @@ export function OffboardingTab({
   const finalPayReady = finalPayStep?.status === "done" || finalPayStep?.status === "skipped";
   const runs = useQuery({
     queryKey: ["payroll-runs"],
-    queryFn: () => command<PayrollRunSummary[]>("payroll_run_summaries"),
+    queryFn: () =>
+      fetchAllPages<PayrollRunSummary>((limit, offset) =>
+        command<Page<PayrollRunSummary>>("payroll_run_summaries_page", { limit, offset }),
+      ),
     enabled: finalPayReady,
   });
 
@@ -380,6 +409,7 @@ export function OffboardingTab({
         <div className="row" style={{ justifyContent: "center" }}>
           <input
             type="date"
+            aria-label={t("offboarding_last_day", { date: lastDay })}
             value={lastDay}
             onChange={(event) => setLastDay(event.target.value)}
             style={{ height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 8px" }}

@@ -1131,6 +1131,10 @@ const STRINGS = {
   },
   payslip_employer_cost: { en: "Employer cost", id: "Biaya pemberi kerja" },
   payslip_take_home: { en: "Take-home pay", id: "Gaji bersih" },
+  vault_cap_note: {
+    en: "Showing the first 200 — narrow the search or filters to see more",
+    id: "Menampilkan 200 pertama — persempit pencarian atau filter untuk melihat lebih banyak",
+  },
   today_no_employees_year: { en: "No employees yet · {year}", id: "Belum ada karyawan · {year}" },
   today_no_entitlement: {
     en: "No entitlement recorded yet. Open People to set one.",
@@ -2548,6 +2552,12 @@ const STRINGS = {
   pay_bulk_label: { en: "Bulk fill", id: "Isi massal" },
   pay_bulk_amount: { en: "Amount (IDR)", id: "Jumlah (Rp)" },
   pay_bulk_apply: { en: "Apply to all {count}", id: "Terapkan ke semua {count}" },
+  pay_bulk_confirm_title: { en: "Apply to every row?", id: "Terapkan ke semua baris?" },
+  pay_bulk_confirm_body: {
+    en: "This overwrites the selected amount on all {count} preview rows, replacing individually edited values. This cannot be undone.",
+    id: "Ini menimpa jumlah terpilih pada semua {count} baris pratinjau, menggantikan nilai yang diedit satu per satu. Tindakan ini tidak dapat dibatalkan.",
+  },
+  pay_bulk_confirm_button: { en: "Apply to all rows", id: "Terapkan ke semua baris" },
   pay_bulk_invalid: { en: "Bulk amount must be a number ≥ 0.", id: "Jumlah massal harus angka ≥ 0." },
   pay_preview_showing: {
     en: "Showing {from}–{to} of {total} employees",
