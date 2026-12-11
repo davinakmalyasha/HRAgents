@@ -1753,8 +1753,26 @@ impl AppService {
         now: UtcInstant,
         write: impl FnOnce(&mut StoreTx<'_>) -> hragents_store::StoreResult<T>,
     ) -> AppResult<T> {
-        self.require_mutation_role()?;
         let actor = self.actor()?;
+        self.transact_audit_as(actor, action, subject_type, subject_id, payload, now, write)
+    }
+
+    /// [`Self::transact_audit`] with an explicit actor. For system jobs
+    /// (scheduler housekeeping) whose receipts must name the job, not
+    /// whichever operator happens to be signed in. The mutation-role gate
+    /// still applies: a read-only auditor session enables no writes, by
+    /// human or by job.
+    pub(crate) fn transact_audit_as<T>(
+        &mut self,
+        actor: hragents_core::audit::AuditActor,
+        action: &str,
+        subject_type: &str,
+        subject_id: &str,
+        payload: serde_json::Value,
+        now: UtcInstant,
+        write: impl FnOnce(&mut StoreTx<'_>) -> hragents_store::StoreResult<T>,
+    ) -> AppResult<T> {
+        self.require_mutation_role()?;
         Ok(self.store_mut().transact(|tx| {
             let value = write(tx)?;
             tx.append_audit(&actor, action, subject_type, subject_id, payload, now)?;
@@ -7327,8 +7345,18 @@ impl AppService {
     /// decided — the underlying action must be re-requested fresh, so a
     /// stale sign-off never resurrects an old payroll run or rejection.
     pub fn sweep_expired_approvals(&mut self, today: BusinessDate) -> AppResult<usize> {
-        self.require_active()?;
         let actor = self.actor()?;
+        self.sweep_expired_approvals_with_actor(today, &actor)
+    }
+
+    /// Sweep with an explicit audit actor (scheduler housekeeping passes a
+    /// system actor so the receipt names the job). Gates are unchanged.
+    pub fn sweep_expired_approvals_with_actor(
+        &mut self,
+        today: BusinessDate,
+        actor: &AuditActor,
+    ) -> AppResult<usize> {
+        self.require_active()?;
         let now = UtcInstant::now();
         let mut expired = 0_usize;
         for mut approval in self.store.list_approvals(false)? {

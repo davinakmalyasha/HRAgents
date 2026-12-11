@@ -486,12 +486,15 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
 
     fn run_offer_sweep(&mut self) -> Result<usize, String> {
         self.with(|service| {
+            // Housekeeping receipts name the scheduler job, not whichever
+            // operator happens to be signed in.
+            let actor = hragents_core::audit::AuditActor::system("scheduler");
             let today = hragents_core::time::BusinessDate::today();
             let offers = service
-                .sweep_expired_offers(today)
+                .sweep_expired_offers_with_actor(today, &actor)
                 .map_err(|error| error.to_string())?;
             let approvals = service
-                .sweep_expired_approvals(today)
+                .sweep_expired_approvals_with_actor(today, &actor)
                 .map_err(|error| error.to_string())?;
             Ok(offers + approvals)
         })

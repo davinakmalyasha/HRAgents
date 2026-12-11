@@ -626,13 +626,25 @@ impl AppService {
     }
 
     pub fn sweep_expired_offers(&mut self, today: BusinessDate) -> AppResult<usize> {
+        let actor = self.actor()?;
+        self.sweep_expired_offers_with_actor(today, &actor)
+    }
+
+    /// Sweep with an explicit audit actor (scheduler housekeeping passes a
+    /// system actor so the receipt names the job). Gates are unchanged.
+    pub fn sweep_expired_offers_with_actor(
+        &mut self,
+        today: BusinessDate,
+        actor: &hragents_core::audit::AuditActor,
+    ) -> AppResult<usize> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let mut expired = 0;
         for mut offer in self.store().list_offers(None)? {
             if offer.expire_if_past(today, now) {
                 let subject_id = offer.id.to_string();
-                self.transact_audit(
+                self.transact_audit_as(
+                    actor.clone(),
                     "offer.expired",
                     "offer",
                     &subject_id,
