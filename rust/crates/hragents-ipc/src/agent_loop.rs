@@ -709,9 +709,9 @@ pub fn execute_read_tool(
         "payroll_runs" => Ok(serde_json::Value::Array(
             service
                 .store()
-                .list_payroll_runs()?
+                .list_payroll_run_summaries_paged(24, 0)?
+                .0
                 .into_iter()
-                .take(24)
                 .map(|r| {
                     serde_json::json!({
                         "id": r.id.to_string(),

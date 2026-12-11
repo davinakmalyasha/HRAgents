@@ -572,7 +572,7 @@ impl AppService {
         let total_active = headcount.iter().map(|row| row.active).sum();
 
         let mut payroll_cost: Vec<PayrollCostRow> = Vec::new();
-        for run in self.store().list_payroll_runs()? {
+        for run in self.store().list_payroll_run_summaries()? {
             if !matches!(
                 run.status,
                 hragents_core::payroll::RunStatus::Approved

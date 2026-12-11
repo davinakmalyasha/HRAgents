@@ -5141,6 +5141,30 @@ impl Store {
         Ok(runs)
     }
 
+    /// APPROVED runs whose period falls in `[start, end]`, hydrated.
+    /// Duplicate-detection on compute/approve asks only about the target
+    /// month — never hydrate a decade of runs to answer it.
+    pub fn approved_payroll_runs_in_range(
+        &self,
+        start: BusinessDate,
+        end: BusinessDate,
+    ) -> StoreResult<Vec<PayrollRun>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
+                    created_at, computed_at, approved_at, approved_by, supersede_reason,
+                    operator_inputs_json, computed_by
+             FROM payroll_runs WHERE status = 'approved' AND period >= ?1 AND period <= ?2
+             ORDER BY period DESC, created_at DESC",
+        )?;
+        let rows =
+            statement.query_map(params![start.to_string(), end.to_string()], payroll_run_row)?;
+        let mut runs = Vec::new();
+        for row in rows {
+            runs.push(self.hydrate_run(row?)?);
+        }
+        Ok(runs)
+    }
+
     /// Headers only (no line hydration) for list screens. A company with
     /// years of runs × hundreds of employees should never need every line to
     /// render a picker; the detail is fetched for the selected run alone.
@@ -6431,6 +6455,37 @@ impl Store {
                 })
             },
         )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Every check-in inside a date window, employee-grouped by the caller.
+    /// Payroll preview reads a whole month once instead of issuing one
+    /// query per employee.
+    pub fn list_checkins_in_range(
+        &self,
+        start: BusinessDate,
+        end: BusinessDate,
+    ) -> StoreResult<Vec<hragents_core::attendance::Checkin>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, employee_id, date, in_minute, out_minute, source, note, created_at
+             FROM attendance_checkins WHERE date >= ?1 AND date <= ?2 ORDER BY employee_id, date",
+        )?;
+        let rows = stmt.query_map(params![start.to_string(), end.to_string()], |row| {
+            let source = match row.get::<_, String>(5)?.as_str() {
+                "import" => hragents_core::attendance::CheckinSource::Import,
+                _ => hragents_core::attendance::CheckinSource::Manual,
+            };
+            Ok(hragents_core::attendance::Checkin {
+                id: parse_id(&row.get::<_, String>(0)?, "checkin")?,
+                employee_id: parse_id(&row.get::<_, String>(1)?, "employee")?,
+                date: parse_date(&row.get::<_, String>(2)?)?,
+                in_minute: row.get(3)?,
+                out_minute: row.get(4)?,
+                source,
+                note: row.get(6)?,
+                created_at: instant(row.get(7)?)?,
+            })
+        })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 

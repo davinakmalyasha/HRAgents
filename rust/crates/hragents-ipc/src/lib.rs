@@ -5075,9 +5075,62 @@ impl AppService {
             .into_iter()
             .map(|leave_type| (leave_type.id, leave_type))
             .collect();
-        let approved_leave = self
-            .store
-            .list_leave_requests(Some(LeaveStatus::Approved))?;
+        // Approved leave overlapping this period only (SQL window), then
+        // grouped once by employee: the per-employee loop below must not
+        // rescan the company's whole leave history per head.
+        let approved_leave = self.store.list_leave_requests_filtered(
+            Some(LeaveStatus::Approved),
+            None,
+            Some((month_start, month_end)),
+        )?;
+        let mut leave_by_employee: HashMap<
+            hragents_core::ids::EmployeeId,
+            Vec<&hragents_core::leave::LeaveRequest>,
+        > = HashMap::new();
+        for request in &approved_leave {
+            leave_by_employee
+                .entry(request.employee_id)
+                .or_default()
+                .push(request);
+        }
+        // Paid unused-leave balance per employee: the SUM across paid
+        // leave types (the payout ceiling is the total paid balance the
+        // employee could be paid out, not the single largest type).
+        let mut unused_leave_by_employee: HashMap<hragents_core::ids::EmployeeId, i32> =
+            HashMap::new();
+        for balance in &leave_balances {
+            if leave_types
+                .get(&balance.leave_type_id)
+                .is_some_and(|leave_type| leave_type.paid)
+            {
+                let entry = unused_leave_by_employee
+                    .entry(balance.employee_id)
+                    .or_insert(0);
+                *entry = entry.saturating_add(balance.available_x2());
+            }
+        }
+        let mut loans_by_employee: HashMap<
+            hragents_core::ids::EmployeeId,
+            Vec<&hragents_core::loans::EmployeeLoan>,
+        > = HashMap::new();
+        for loan in &loans {
+            loans_by_employee
+                .entry(loan.employee_id)
+                .or_default()
+                .push(loan);
+        }
+        let mut checkins_by_employee: HashMap<
+            hragents_core::ids::EmployeeId,
+            Vec<hragents_core::attendance::Checkin>,
+        > = HashMap::new();
+        for checkin in self.store.list_checkins_in_range(month_start, month_end)? {
+            checkins_by_employee
+                .entry(checkin.employee_id)
+                .or_default()
+                .push(checkin);
+        }
+        let shifts_by_id: HashMap<hragents_core::ids::ShiftId, &hragents_core::attendance::Shift> =
+            shifts.iter().map(|shift| (shift.id, shift)).collect();
         let mut lines = Vec::new();
         let mut missing_compensation = Vec::new();
         let mut missing_shift = Vec::new();
@@ -5093,8 +5146,15 @@ impl AppService {
             // Resolve compensation as of the eligible start, not period
             // start: offer onboarding (and any mid-month hire) makes pay
             // effective on the hire date, so a period-start lookup would
-            // report "missing" for every normal mid-month hire.
-            let Some(compensation) = self.store.compensation_for(employee.id, eligible_start)?
+            // report "missing" for every normal mid-month hire. One fetch
+            // per employee serves both this and the mid-period-change
+            // detection below (rows come back effective-descending).
+            let comp_rows = self.store.list_compensations(employee.id)?;
+            let Some(compensation) = comp_rows
+                .iter()
+                .filter(|row| row.effective_from <= eligible_start)
+                .max_by_key(|row| row.effective_from)
+                .cloned()
             else {
                 missing_compensation.push(employee.full_name.clone());
                 continue;
@@ -5106,7 +5166,7 @@ impl AppService {
             // fallthrough to some other shift's calendar.
             let assigned_shift = employee
                 .shift_id
-                .and_then(|sid| shifts.iter().find(|s| s.id == sid));
+                .and_then(|sid| shifts_by_id.get(&sid).copied());
             if employee.shift_id.is_some() && assigned_shift.is_none() {
                 missing_shift.push(employee.full_name.clone());
                 continue;
@@ -5121,11 +5181,18 @@ impl AppService {
                 employee_calendar.working_days_between(eligible_start, eligible_end);
             let non_employed_workdays = employee_working_days.saturating_sub(eligible_workdays);
 
-            let checkins = self
-                .store
-                .list_checkins(&employee.id, eligible_start, eligible_end)?;
+            let checkins = checkins_by_employee
+                .get(&employee.id)
+                .map(|rows| {
+                    rows.iter()
+                        .filter(|checkin| {
+                            checkin.date >= eligible_start && checkin.date <= eligible_end
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             let mut per_day: BTreeMap<BusinessDate, (i64, i64)> = BTreeMap::new();
-            for checkin in &checkins {
+            for checkin in checkins {
                 // Only workday check-ins count as presence. A Saturday
                 // check-in must not offset a weekday absence (matching
                 // `attendance_summary`), or missing-check-in deductions
@@ -5162,14 +5229,13 @@ impl AppService {
             // window means a single-rate preview cannot price the whole
             // period: surface it instead of silently using the rate at
             // eligible start for days after the change.
-            let later_compensation = self
-                .store
-                .list_compensations(employee.id)?
-                .into_iter()
+            let later_compensation = comp_rows
+                .iter()
                 .filter(|row| {
                     row.effective_from > eligible_start && row.effective_from <= eligible_end
                 })
-                .min_by_key(|row| row.effective_from);
+                .min_by_key(|row| row.effective_from)
+                .cloned();
             let has_mid_period_comp_change = later_compensation.is_some();
             if let Some(later) = later_compensation {
                 anomalies.push(format!(
@@ -5177,11 +5243,9 @@ impl AppService {
                     later.effective_from, eligible_start
                 ));
             }
-            for request in &approved_leave {
-                if request.employee_id != employee.id
-                    || request.end_date < eligible_start
-                    || request.start_date > eligible_end
-                {
+            let mut missing_leave_type_seen = false;
+            for request in leave_by_employee.get(&employee.id).into_iter().flatten() {
+                if request.end_date < eligible_start || request.start_date > eligible_end {
                     continue;
                 }
                 let overlap_start = request.start_date.max(eligible_start);
@@ -5212,6 +5276,7 @@ impl AppService {
                     Some(leave_type) if leave_type.paid => paid_leave_x2 += overlap_x2,
                     Some(_) => unpaid_leave_x2 += overlap_x2,
                     None => {
+                        missing_leave_type_seen = true;
                         unpaid_leave_x2 += overlap_x2;
                         anomalies.push(format!(
                             "leave type {} is missing; treated as unpaid",
@@ -5248,23 +5313,18 @@ impl AppService {
                 );
             }
 
-            let unused_leave_x2 = leave_balances
-                .iter()
-                .filter(|balance| balance.employee_id == employee.id)
-                .filter(|balance| {
-                    leave_types
-                        .get(&balance.leave_type_id)
-                        .is_some_and(|leave_type| leave_type.paid)
-                })
-                .map(LeaveBalance::available_x2)
-                .max()
+            let unused_leave_x2 = unused_leave_by_employee
+                .get(&employee.id)
+                .copied()
                 .unwrap_or(0)
                 .max(0);
-            let mut employee_loans: Vec<&EmployeeLoan> = loans
-                .iter()
+            let mut employee_loans: Vec<&EmployeeLoan> = loans_by_employee
+                .get(&employee.id)
+                .into_iter()
+                .flatten()
+                .copied()
                 .filter(|loan| {
-                    loan.employee_id == employee.id
-                        && loan.status == hragents_core::loans::LoanStatus::Active
+                    loan.status == hragents_core::loans::LoanStatus::Active
                         && loan.start_date <= eligible_end
                 })
                 .collect();
@@ -5309,7 +5369,10 @@ impl AppService {
 
             let requires_confirmation = missing_checkin_x2 > 0
                 || proposed_overtime_minutes > 0
-                || has_mid_period_comp_change;
+                || has_mid_period_comp_change
+                || missing_leave_type_seen
+                || employee_loans.len() > 1
+                || employee_shift.is_none();
             lines.push(PayrollPreviewLine {
                 input,
                 employee_no: employee.employee_no.clone(),
@@ -5486,7 +5549,11 @@ impl AppService {
         employee_ids: &[EmployeeId],
         exclude_run: Option<PayrollRunId>,
     ) -> AppResult<Option<PayrollRun>> {
-        let runs = self.store.list_payroll_runs()?;
+        // Only the target month's approved runs can conflict — hydrate
+        // those, never a decade of payroll lines.
+        let runs = self
+            .store
+            .approved_payroll_runs_in_range(period.start_of_month(), period.end_of_month())?;
         Ok(runs.into_iter().find(|other| {
             if other.status != hragents_core::payroll::RunStatus::Approved
                 || Some(other.id) == exclude_run
@@ -6050,11 +6117,24 @@ impl AppService {
             )));
         }
         let mut lines = Vec::new();
-        for run in self.store.list_payroll_runs()? {
-            if run.status != hragents_core::payroll::RunStatus::Approved
-                || run.period.year() != year
-                || !matches!(run.kind, PayrollKind::Monthly | PayrollKind::Thr)
-            {
+        // Only the requested year's approved runs — never hydrate a
+        // decade of payroll lines to reconcile one tax year.
+        let year_runs = self.store.approved_payroll_runs_in_range(
+            BusinessDate::parse(&format!("{year}-01-01")).map_err(|_| {
+                AppError::Domain(DomainError::validation(
+                    "E_TAX_YEAR",
+                    "the tax year is not a valid date",
+                ))
+            })?,
+            BusinessDate::parse(&format!("{year}-12-31")).map_err(|_| {
+                AppError::Domain(DomainError::validation(
+                    "E_TAX_YEAR",
+                    "the tax year is not a valid date",
+                ))
+            })?,
+        )?;
+        for run in year_runs {
+            if !matches!(run.kind, PayrollKind::Monthly | PayrollKind::Thr) {
                 continue;
             }
             lines.extend(run.lines);
