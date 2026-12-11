@@ -1,0 +1,6 @@
+# Docs build tooling roots (build-only; nothing here ships).
+# Pin with: pip-compile --generate-hashes --output-file requirements-docs.txt requirements-docs.in
+mkdocs-material>=9.5,<10
+mkdocs-swagger-ui-tag>=0.8,<1
+pymdown-extensions>=10,<11
+mike>=2.1,<3
