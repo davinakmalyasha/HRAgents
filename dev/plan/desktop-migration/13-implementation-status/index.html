@@ -2620,7 +2620,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Ask with citations</td>
-<td><strong>Yes</strong> — full-LLM agent (<code>agent_act</code>): the model drives <strong>53 read tools</strong> (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the <strong>54-kind catalogue</strong>; deterministic code reads, validates, and — on Confirm — <strong>re-validates and executes server-side, bound to the persisted proposal record</strong> (claim <code>pending → executing</code> by id, stored payload executes exactly once, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools, prompts (case-insensitive whole-prompt scrub), or queue/compliance surfaces, and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the <code>useAgent</code> hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, <code>mark_message_sent</code>, provider/operator/credential changes, restore/key flows</td>
+<td><strong>Yes</strong> — full-LLM agent (<code>agent_act</code>): the model drives <strong>53 read tools</strong> (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the <strong>58-kind catalogue</strong>; deterministic code reads, validates, and — on Confirm — <strong>re-validates and executes server-side, bound to the persisted proposal record</strong> (claim <code>pending → executing</code> by id, stored payload executes exactly once, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools, prompts (case-insensitive whole-prompt scrub), or queue/compliance surfaces, and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the <code>useAgent</code> hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, <code>mark_message_sent</code>, provider/operator/credential changes, restore/key flows</td>
 <td><code>agent_loop.rs</code>, <code>agent_helpers.rs</code>, <code>Ask.tsx</code>, <code>AskBubble.tsx</code>, <code>useAgent.ts</code>, <code>ProposalCard.tsx</code>, <code>tests/e2e_agent_loop.rs</code></td>
 </tr>
 <tr>
@@ -2640,7 +2640,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,244 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,247 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3434,7 +3434,7 @@ review, real-company pilot.</p>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,244-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,247-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
