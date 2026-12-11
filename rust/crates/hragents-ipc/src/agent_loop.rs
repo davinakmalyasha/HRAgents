@@ -354,10 +354,10 @@ fn today_year() -> i32 {
 fn consent_granted_ids(service: &AppService) -> std::collections::BTreeMap<String, bool> {
     // Fail closed: a store error yields an empty map, so no candidate
     // passes the consent filter and nothing reaches the provider.
-    match service.store().list_candidates() {
+    match service.store().candidate_consent_map() {
         Ok(candidates) => candidates
             .into_iter()
-            .map(|c| (c.id.to_string(), c.consent.permits_processing()))
+            .map(|(id, consent)| (id.to_string(), consent.permits_processing()))
             .collect(),
         Err(error) => {
             hragents_core::logging::warn(
@@ -502,10 +502,12 @@ pub fn execute_read_tool(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| "this company".into());
-            let employees = service.store().list_employees()?;
+            let employees = service.store().list_employee_names()?;
             let active = employees
                 .iter()
-                .filter(|e| e.status != hragents_core::people::EmploymentStatus::Exited)
+                .filter(|(_id, _name, status)| {
+                    *status != hragents_core::people::EmploymentStatus::Exited
+                })
                 .count();
             Ok(serde_json::json!({
                 "company": company,
@@ -515,21 +517,16 @@ pub fn execute_read_tool(
             }))
         }
         "list_employees" => {
-            let query = arg_str(args, "query").unwrap_or_default().to_lowercase();
-            let mut employees: Vec<_> = service
-                .store()
-                .list_employees()?
-                .into_iter()
-                .filter(|e| {
-                    query.is_empty()
-                        || e.full_name.to_lowercase().contains(&query)
-                        || e.employee_no.to_lowercase().contains(&query)
-                })
-                .collect();
-            employees.sort_by(|a, b| a.full_name.cmp(&b.full_name));
+            // Server-side: FTS search when a query is given, else the
+            // first name-ordered page — never the whole directory.
+            let query = arg_str(args, "query").unwrap_or_default();
+            let employees = if query.trim().is_empty() {
+                service.store().list_employees_paged(100, 0)?.0
+            } else {
+                service.search_employees(&query, 100)?
+            };
             let out: Vec<serde_json::Value> = employees
                 .into_iter()
-                .take(100)
                 .map(|e| {
                     serde_json::json!({
                         "id": e.id.to_string(),
@@ -571,11 +568,10 @@ pub fn execute_read_tool(
                 .into_iter()
                 .map(|t| (t.id.to_string(), t.name))
                 .collect();
-            let balances = service.store().list_leave_balances(year)?;
-            let mine: Vec<&hragents_core::leave::LeaveBalance> = balances
-                .iter()
-                .filter(|b| b.employee_id == employee_id)
-                .collect();
+            let balances = service
+                .store()
+                .list_leave_balances_for_employee(employee_id, year)?;
+            let mine: Vec<&hragents_core::leave::LeaveBalance> = balances.iter().collect();
             let remaining_x2: i32 = mine
                 .iter()
                 .map(|b| b.entitled_x2 + b.adjustment_x2 - b.used_x2 - b.pending_x2)

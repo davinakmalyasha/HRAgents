@@ -649,6 +649,25 @@ fn maybe_auto_backup(state: &AppState) {
     // Snapshot pruning runs on every sign-in, not only after a successful
     // auto-backup: otherwise a fresh daily backup permanently defers it.
     prune_pre_migration_snapshots(&state.data_dir.join("backups"));
+    // Pre-restore snapshots (siblings of the data dir) and pre-import
+    // backups are full copies too: prune them on the same policy so
+    // erased subjects do not linger in old snapshot sets forever.
+    if let Some(parent) = state.data_dir.parent() {
+        prune_named_snapshots(
+            parent,
+            &format!("{}-pre-restore-", data_dir_name(&state.data_dir)),
+            "",
+            2,
+            true,
+        );
+    }
+    prune_named_snapshots(
+        &state.data_dir.join("backups"),
+        "pre-import-",
+        ".hrbackup",
+        3,
+        false,
+    );
     drain_effects_best_effort(state);
     let dir = state.data_dir.join("backups");
     let newest = std::fs::read_dir(&dir).ok().and_then(|entries| {
@@ -712,6 +731,9 @@ fn drain_effects_best_effort(state: &AppState) {
             .ok_or_else(|| "database is not open".to_owned())?;
         service
             .drain_pending_effects(hragents_core::time::UtcInstant::now())
+            .map_err(|error| error.to_string())?;
+        service
+            .purge_ephemeral_data()
             .map_err(|error| error.to_string())
     })();
     if let Err(error) = result {
@@ -776,6 +798,51 @@ fn prune_pre_migration_snapshots(dir: &std::path::Path) {
                     "{}{suffix}",
                     path.display()
                 )));
+            }
+        }
+    }
+}
+
+/// Prune one named snapshot family (full copies that otherwise retain
+/// erased subjects forever): keep the newest `keep`, nothing older than
+/// 180 days. Directories are removed recursively, files directly.
+fn prune_named_snapshots(
+    dir: &std::path::Path,
+    prefix: &str,
+    suffix: &str,
+    keep: usize,
+    directories: bool,
+) {
+    const MAX_AGE_SECS: u64 = 180 * 24 * 60 * 60;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let mut snapshots: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() != directories {
+                return None;
+            }
+            let name = path.file_name()?.to_string_lossy().to_string();
+            if !name.starts_with(prefix) || !name.ends_with(suffix) {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    snapshots.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (index, (modified, path)) in snapshots.into_iter().enumerate() {
+        let too_old = now
+            .duration_since(modified)
+            .is_ok_and(|age| age.as_secs() > MAX_AGE_SECS);
+        if index >= keep || too_old {
+            if directories {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
             }
         }
     }
@@ -910,6 +977,17 @@ struct RestoreOutcome {
 /// Write + fsync the file and (best-effort) its parent directory, so a
 /// power loss cannot resurrect a half-moved tree with a lost journal —
 /// the journal is the repair trigger for interrupted restores.
+/// Copy a file and flush it to disk before returning: snapshot copies
+/// are only trusted (sentinel/rollback) once their bytes are durable.
+fn copy_file_synced(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<u64> {
+    let copied = std::fs::copy(source, destination)?;
+    std::fs::File::open(destination)?.sync_all()?;
+    Ok(copied)
+}
+
 fn write_file_synced(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut file = std::fs::File::create(path).map_err(|error| error.to_string())?;
@@ -1174,7 +1252,7 @@ fn restore_backup_set(
         let source = state.data_dir.join(name);
         if source.exists() {
             let destination = snapshot.join(name);
-            std::fs::copy(&source, &destination).map_err(|error| CommandError {
+            copy_file_synced(&source, &destination).map_err(|error| CommandError {
                 code: "E_RESTORE".into(),
                 message: format!("snapshot {name}: {error}"),
             })?;
@@ -1202,7 +1280,7 @@ fn restore_backup_set(
         let source = state.data_dir.join(name);
         if source.exists() {
             let destination = snapshot.join(name);
-            std::fs::copy(&source, &destination).map_err(|error| CommandError {
+            copy_file_synced(&source, &destination).map_err(|error| CommandError {
                 code: "E_RESTORE".into(),
                 message: format!("snapshot {name}: {error}"),
             })?;
@@ -3569,7 +3647,7 @@ fn record_statutory_review(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn export_statutory_packet(
+async fn export_statutory_packet(
     state: State<'_, AppState>,
     path: String,
 ) -> CmdResult<StatutoryPacketExport> {
@@ -3577,9 +3655,10 @@ fn export_statutory_packet(
         .take_approved_path(&path)?
         .to_string_lossy()
         .into_owned();
-    with_service(&state, |service| {
+    with_service_blocking(&state, move |service| {
         service.export_statutory_review_packet(path)
     })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3721,11 +3800,14 @@ fn close_loan(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn annual_tax_reconciliation(
+async fn annual_tax_reconciliation(
     state: State<'_, AppState>,
     year: i32,
 ) -> CmdResult<hragents_core::payroll::AnnualTaxReconciliation> {
-    with_service(&state, |service| service.annual_tax_reconciliation(year))
+    with_service_blocking(&state, move |service| {
+        service.annual_tax_reconciliation(year)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3738,7 +3820,7 @@ fn payroll_period_info(state: State<'_, AppState>, period: String) -> CmdResult<
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn payroll_preview(
+async fn payroll_preview(
     state: State<'_, AppState>,
     period: String,
 ) -> CmdResult<hragents_ipc::PayrollPreview> {
@@ -3746,7 +3828,7 @@ fn payroll_preview(
         code: "E_DATE".into(),
         message: error.to_string(),
     })?;
-    with_service(&state, |service| service.payroll_preview(period))
+    with_service_blocking(&state, move |service| service.payroll_preview(period)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -4326,12 +4408,12 @@ fn reanchor_audit_chain(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn export_diagnostics(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
+async fn export_diagnostics(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
     let path = state
         .take_approved_path(&path)?
         .to_string_lossy()
         .into_owned();
-    with_service(&state, |service| {
+    with_service_blocking(&state, move |service| {
         let mut bundle = AppService::diagnostic_bundle(service.store())?;
         if let Some(log_path) = hragents_core::logging::path() {
             // Diagnostics must stay PII-free by contract: reference the
@@ -4361,6 +4443,7 @@ fn export_diagnostics(state: State<'_, AppState>, path: String) -> CmdResult<u64
         }
         Ok(bytes.len() as u64)
     })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]

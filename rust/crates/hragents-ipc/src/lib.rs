@@ -1301,17 +1301,27 @@ impl AppService {
             message: error.to_string(),
         })?;
         operator.password_hash = hash;
-        self.store.save_operator(&operator)?;
-        self.operator = Some(operator.clone());
         let now = UtcInstant::now();
-        // The recovery caller sets a session with login_verified before this.
-        self.append_audit(
-            "security.recovery_password_reset",
-            "operator",
-            &operator.id.to_string(),
-            serde_json::json!({"method": "recovery_key"}),
-            now,
-        )?;
+        // Credential change and its audit receipt commit together (same
+        // pattern as update_operator_password): a crash must never leave
+        // a changed password with no trace. The recovery caller sets a
+        // session with login_verified before this.
+        let actor = self.actor()?;
+        let subject_id = operator.id.to_string();
+        let operator_for_tx = operator.clone();
+        self.store.transact(|tx| {
+            tx.save_operator(&operator_for_tx)?;
+            tx.append_audit(
+                &actor,
+                "security.recovery_password_reset",
+                "operator",
+                &subject_id,
+                serde_json::json!({"method": "recovery_key"}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        self.operator = Some(operator);
         Ok(())
     }
 
@@ -7300,7 +7310,9 @@ impl AppService {
         // rows (bank/NPWP/BPJS columns) at 10k-headcount scale.
         let employees = self.store.list_employee_names()?;
         let mut latest_plans = HashMap::new();
-        for plan in self.store.list_onboarding_plans()? {
+        for plan in self.store.list_onboarding_plans_filtered(Some(
+            hragents_core::people::OnboardingStatus::InProgress,
+        ))? {
             latest_plans.entry(plan.employee_id).or_insert(plan);
         }
         let mut open_onboarding = Vec::new();
@@ -7349,7 +7361,9 @@ impl AppService {
             .map(|(id, name, _status)| (id.to_string(), name.clone()))
             .collect();
         let mut latest_plans = HashMap::new();
-        for plan in self.store.list_onboarding_plans()? {
+        for plan in self.store.list_onboarding_plans_filtered(Some(
+            hragents_core::people::OnboardingStatus::InProgress,
+        ))? {
             latest_plans.entry(plan.employee_id).or_insert(plan);
         }
         let onboarding = employees
@@ -7360,7 +7374,9 @@ impl AppService {
                     .map(|plan| (full_name.clone(), plan.clone()))
             })
             .collect::<Vec<_>>();
-        let contracts = self.store.list_contracts()?;
+        let contracts = self
+            .store
+            .contracts_expiring_between(today, today.add_days(30))?;
         let documents = self
             .store
             .expiring_documents(today.add_days(30))?
@@ -7377,9 +7393,12 @@ impl AppService {
                 )
             })
             .collect::<Vec<_>>();
-        let offers = self.store.list_offers(None)?;
+        let offers = self.store.sent_expired_offers(today)?;
         let mut leave_requests = Vec::new();
-        for request in self.store.list_leave_requests(None)? {
+        for request in self
+            .store
+            .list_leave_requests(Some(hragents_core::leave::LeaveStatus::Pending))?
+        {
             let name = employee_names
                 .get(&request.employee_id.to_string())
                 .cloned()
@@ -7400,6 +7419,17 @@ impl AppService {
 
     /// Persist the current deterministic reminders, deduplicated by subject and
     /// due date, so the operator can see what is new without toast spam.
+    /// Sign-in housekeeping: prune ephemeral derived rows (dismissed
+    /// notifications and completed effects older than 90 days; dead
+    /// letters keep the newest 100). These rows are recomputed or done —
+    /// retaining them forever only grows the file and slows scans.
+    pub fn purge_ephemeral_data(&mut self) -> AppResult<u64> {
+        self.require_mutation_role()?;
+        self.require_read()?;
+        let cutoff = UtcInstant::now().millis() - 90 * 24 * 60 * 60 * 1_000;
+        Ok(self.store.purge_ephemeral_before(cutoff)?)
+    }
+
     pub fn sync_notifications(&mut self) -> AppResult<usize> {
         // Sync writes notification rows, so it is a mutation even though
         // the scheduler drives it: auditor seats must fail closed here

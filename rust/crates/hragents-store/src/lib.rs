@@ -3611,20 +3611,41 @@ impl Store {
     /// Every plan with its steps, in two queries. Screens that need plan status
     /// for all employees (Today, reminders) must not query once per employee.
     pub fn list_onboarding_plans(&self) -> StoreResult<Vec<OnboardingPlan>> {
-        let mut plans_statement = self.conn.prepare(
+        self.list_onboarding_plans_filtered(None)
+    }
+
+    /// Plans filtered by status in SQL, with steps loaded only for the
+    /// selected plans (Today/reminders need in-progress plans only —
+    /// never a decade of completed plans and their steps).
+    pub fn list_onboarding_plans_filtered(
+        &self,
+        status: Option<OnboardingStatus>,
+    ) -> StoreResult<Vec<OnboardingPlan>> {
+        let (where_clause, plan_values): (&str, Vec<rusqlite::types::Value>) = match status {
+            Some(status) => (
+                "WHERE status = ?1",
+                vec![rusqlite::types::Value::Text(
+                    onboarding_status(status).to_owned(),
+                )],
+            ),
+            None => ("", Vec::new()),
+        };
+        let plans_sql = format!(
             "SELECT id, employee_id, template_name, status, created_at, completed_at
-             FROM onboarding_plans ORDER BY created_at DESC",
-        )?;
-        let plan_rows = plans_statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, Option<i64>>(5)?,
-            ))
-        })?;
+             FROM onboarding_plans {where_clause} ORDER BY created_at DESC"
+        );
+        let mut plans_statement = self.conn.prepare(&plans_sql)?;
+        let plan_rows =
+            plans_statement.query_map(rusqlite::params_from_iter(plan_values), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                ))
+            })?;
         let mut plans = Vec::new();
         for row in plan_rows {
             let (id, employee_id, template_name, status, created_at, completed_at) = row?;
@@ -3642,26 +3663,39 @@ impl Store {
             return Ok(plans);
         }
 
-        let mut steps_statement = self.conn.prepare(
+        let placeholders = plans
+            .iter()
+            .enumerate()
+            .map(|(index, _)| format!("?{}", index + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let step_values: Vec<rusqlite::types::Value> = plans
+            .iter()
+            .map(|plan| rusqlite::types::Value::Text(plan.id.to_string()))
+            .collect();
+        let steps_sql = format!(
             "SELECT plan_id, step_key, title, category, required, status, due_date,
                     completed_at, completed_by, document_request_id, notes
-             FROM onboarding_steps ORDER BY plan_id, position",
-        )?;
-        let step_rows = steps_statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, Option<i64>>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, Option<String>>(9)?,
-                row.get::<_, Option<String>>(10)?,
-            ))
-        })?;
+             FROM onboarding_steps WHERE plan_id IN ({placeholders})
+             ORDER BY plan_id, position"
+        );
+        let mut steps_statement = self.conn.prepare(&steps_sql)?;
+        let step_rows =
+            steps_statement.query_map(rusqlite::params_from_iter(step_values), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
+                ))
+            })?;
         let mut by_plan: HashMap<String, Vec<OnboardingStep>> = HashMap::new();
         for row in step_rows {
             let (
@@ -4566,6 +4600,21 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// `(id, consent)` for every candidate — the agent consent gate's
+    /// directory, without hydrating full candidate rows per tool call.
+    pub fn candidate_consent_map(
+        &self,
+    ) -> StoreResult<Vec<(CandidateId, hragents_core::hiring::ConsentStatus)>> {
+        let mut statement = self.conn.prepare("SELECT id, consent FROM candidates")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                parse_id::<CandidateId>(&row.get::<_, String>(0)?, "candidate")?,
+                parse_consent(&row.get::<_, String>(1)?)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn search_candidates(&self, query: &str, limit: usize) -> StoreResult<Vec<Candidate>> {
         let fts = fts_query(query);
         if fts.is_empty() {
@@ -4811,6 +4860,30 @@ impl Store {
              FROM leave_balances WHERE year = ?1 ORDER BY employee_id",
         )?;
         let rows = statement.query_map(params![year], |row| {
+            Ok(LeaveBalance {
+                employee_id: parse_id(&row.get::<_, String>(0)?, "employee")?,
+                leave_type_id: parse_id(&row.get::<_, String>(1)?, "leave_type")?,
+                year: row.get(2)?,
+                entitled_x2: row.get(3)?,
+                adjustment_x2: row.get(4)?,
+                used_x2: row.get(5)?,
+                pending_x2: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// One employee's balances for a year (PK lookup, no year scan).
+    pub fn list_leave_balances_for_employee(
+        &self,
+        employee_id: EmployeeId,
+        year: i32,
+    ) -> StoreResult<Vec<LeaveBalance>> {
+        let mut statement = self.conn.prepare(
+            "SELECT employee_id, leave_type_id, year, entitled_x2, adjustment_x2, used_x2, pending_x2
+             FROM leave_balances WHERE employee_id = ?1 AND year = ?2 ORDER BY leave_type_id",
+        )?;
+        let rows = statement.query_map(params![employee_id.to_string(), year], |row| {
             Ok(LeaveBalance {
                 employee_id: parse_id(&row.get::<_, String>(0)?, "employee")?,
                 leave_type_id: parse_id(&row.get::<_, String>(1)?, "leave_type")?,
@@ -5824,9 +5897,42 @@ impl Store {
         &self,
         application_id: Option<ApplicationId>,
     ) -> StoreResult<Vec<hragents_core::hiring_comms::Offer>> {
+        match application_id {
+            Some(application_id) => self.query_offers(
+                "WHERE application_id = ?1",
+                vec![rusqlite::types::Value::Text(application_id.to_string())],
+            ),
+            None => self.query_offers("", Vec::new()),
+        }
+    }
+
+    /// Sent offers past their expiry (the reminders/sweep population),
+    /// oldest expiry first — a targeted query instead of loading every
+    /// offer ever written.
+    pub fn sent_expired_offers(
+        &self,
+        before: BusinessDate,
+    ) -> StoreResult<Vec<hragents_core::hiring_comms::Offer>> {
+        self.query_offers(
+            "WHERE status = 'sent' AND expires_on IS NOT NULL AND expires_on < ?1",
+            vec![rusqlite::types::Value::Text(before.to_string())],
+        )
+    }
+
+    fn query_offers(
+        &self,
+        where_clause: &str,
+        values: Vec<rusqlite::types::Value>,
+    ) -> StoreResult<Vec<hragents_core::hiring_comms::Offer>> {
         use hragents_core::hiring_comms::{Offer, OfferStatus};
-        let mut offers = Vec::new();
-        let mut push = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Offer> {
+        let sql = format!(
+            "SELECT id, application_id, status, salary_sen, start_date, expires_on,
+                    created_at, decided_at, position_title, note, letter_document_id,
+                    signature_name, signature_hash, signed_at, created_by
+             FROM offers {where_clause} ORDER BY created_at DESC"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
             let status = match row.get::<_, String>(2)?.as_str() {
                 "approved" => OfferStatus::Approved,
                 "sent" => OfferStatus::Sent,
@@ -5867,30 +5973,10 @@ impl Store {
                 created_at: instant(row.get(6)?)?,
                 decided_at: row.get::<_, Option<i64>>(7)?.map(instant).transpose()?,
             })
-        };
-        match application_id {
-            Some(application_id) => {
-                let mut statement = self.conn.prepare(
-                    "SELECT id, application_id, status, salary_sen, start_date, expires_on,
-                            created_at, decided_at, position_title, note, letter_document_id,
-                            signature_name, signature_hash, signed_at, created_by
-                     FROM offers WHERE application_id = ?1 ORDER BY created_at DESC",
-                )?;
-                for row in statement.query_map(params![application_id.to_string()], &mut push)? {
-                    offers.push(row?);
-                }
-            }
-            None => {
-                let mut statement = self.conn.prepare(
-                    "SELECT id, application_id, status, salary_sen, start_date, expires_on,
-                            created_at, decided_at, position_title, note, letter_document_id,
-                            signature_name, signature_hash, signed_at, created_by
-                     FROM offers ORDER BY created_at DESC",
-                )?;
-                for row in statement.query_map([], &mut push)? {
-                    offers.push(row?);
-                }
-            }
+        })?;
+        let mut offers = Vec::new();
+        for row in rows {
+            offers.push(row?);
         }
         Ok(offers)
     }
@@ -6392,6 +6478,42 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Contracts ending inside `[from, to]` (the reminders population),
+    /// instead of every contract ever written.
+    pub fn contracts_expiring_between(
+        &self,
+        from: BusinessDate,
+        to: BusinessDate,
+    ) -> StoreResult<Vec<Contract>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, kind, start_date, end_date, status, document_id, created_at
+             FROM contracts
+             WHERE end_date IS NOT NULL AND end_date >= ?1 AND end_date <= ?2
+             ORDER BY end_date",
+        )?;
+        let rows = statement.query_map(params![from.to_string(), to.to_string()], |row| {
+            Ok(Contract {
+                id: parse_id(&row.get::<_, String>(0)?, "contract")?,
+                employee_id: parse_id(&row.get::<_, String>(1)?, "employee")?,
+                kind: parse_contract_kind(&row.get::<_, String>(2)?)?,
+                start_date: parse_date(&row.get::<_, String>(3)?)?,
+                end_date: row
+                    .get::<_, Option<String>>(4)?
+                    .as_deref()
+                    .map(parse_date)
+                    .transpose()?,
+                status: parse_contract_status(&row.get::<_, String>(5)?)?,
+                document_id: row
+                    .get::<_, Option<String>>(6)?
+                    .as_deref()
+                    .map(|raw| parse_id::<DocumentId>(raw, "document"))
+                    .transpose()?,
+                created_at: instant(row.get(7)?)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Documents with an expiry on or before `limit` (pending or verified).
     /// Used by the retention sweep and expiry reminders.
     pub fn expiring_documents(&self, limit: BusinessDate) -> StoreResult<Vec<(Document, String)>> {
@@ -6399,34 +6521,37 @@ impl Store {
             "SELECT id, owner_type, owner_id, filename, mime_type, sha256, size_bytes, status,
                     expires_on, uploaded_at, verified_at, verified_by, rejection_reason, tags_json
              FROM documents
-             WHERE expires_on IS NOT NULL AND expires_on <= ?1
+             WHERE expires_on IS NOT NULL AND expires_on >= ?1 AND expires_on <= ?2
              ORDER BY expires_on",
         )?;
-        let rows = statement.query_map(params![limit.to_string()], |row| {
-            Ok((
-                Document {
-                    id: parse_id(&row.get::<_, String>(0)?, "document")?,
-                    owner_type: parse_owner_type(&row.get::<_, String>(1)?)?,
-                    owner_id: row.get(2)?,
-                    filename: row.get(3)?,
-                    mime_type: row.get(4)?,
-                    sha256: row.get(5)?,
-                    size_bytes: row.get(6)?,
-                    status: parse_document_status(&row.get::<_, String>(7)?)?,
-                    expires_on: row
-                        .get::<_, Option<String>>(8)?
-                        .as_deref()
-                        .map(parse_date)
-                        .transpose()?,
-                    uploaded_at: instant(row.get(9)?)?,
-                    verified_at: row.get::<_, Option<i64>>(10)?.map(instant).transpose()?,
-                    verified_by: row.get(11)?,
-                    rejection_reason: row.get(12)?,
-                    tags: serde_json::from_str(&row.get::<_, String>(13)?).map_err(json_err)?,
-                },
-                row.get::<_, String>(2)?,
-            ))
-        })?;
+        let rows = statement.query_map(
+            params![BusinessDate::today().to_string(), limit.to_string()],
+            |row| {
+                Ok((
+                    Document {
+                        id: parse_id(&row.get::<_, String>(0)?, "document")?,
+                        owner_type: parse_owner_type(&row.get::<_, String>(1)?)?,
+                        owner_id: row.get(2)?,
+                        filename: row.get(3)?,
+                        mime_type: row.get(4)?,
+                        sha256: row.get(5)?,
+                        size_bytes: row.get(6)?,
+                        status: parse_document_status(&row.get::<_, String>(7)?)?,
+                        expires_on: row
+                            .get::<_, Option<String>>(8)?
+                            .as_deref()
+                            .map(parse_date)
+                            .transpose()?,
+                        uploaded_at: instant(row.get(9)?)?,
+                        verified_at: row.get::<_, Option<i64>>(10)?.map(instant).transpose()?,
+                        verified_by: row.get(11)?,
+                        rejection_reason: row.get(12)?,
+                        tags: serde_json::from_str(&row.get::<_, String>(13)?).map_err(json_err)?,
+                    },
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -6953,6 +7078,31 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Delete dismissed notifications older than `cutoff_ms` and completed
+    /// effects older than the cutoff (dead letters keep the newest 100).
+    /// Ephemeral derived data: notifications are recomputed by sync and
+    /// completed effects have already done their work.
+    pub fn purge_ephemeral_before(&mut self, cutoff_ms: i64) -> StoreResult<u64> {
+        let notifications = self.conn.execute(
+            "DELETE FROM notifications WHERE dismissed_at IS NOT NULL AND dismissed_at < ?1",
+            params![cutoff_ms],
+        )?;
+        let effects = self.conn.execute(
+            "DELETE FROM pending_effects
+             WHERE completed_at IS NOT NULL AND last_error IS NULL AND completed_at < ?1",
+            params![cutoff_ms],
+        )?;
+        let dead_pruned = self.conn.execute(
+            "DELETE FROM pending_effects WHERE rowid IN (
+                 SELECT rowid FROM pending_effects
+                 WHERE completed_at IS NOT NULL AND last_error IS NOT NULL
+                 ORDER BY completed_at DESC, id
+                 LIMIT -1 OFFSET 100)",
+            [],
+        )?;
+        Ok((notifications + effects + dead_pruned) as u64)
     }
 
     pub fn fail_effect(&mut self, id: &str, error: &str) -> StoreResult<()> {

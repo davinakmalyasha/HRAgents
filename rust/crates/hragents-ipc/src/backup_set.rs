@@ -30,8 +30,19 @@ const DOCS_PREFIX: &str = "documents/";
 /// machine, so its manifest must not be able to force unbounded memory or
 /// disk use before any hash is checked.
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_TOTAL_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_TOTAL_EXTRACTED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_DOCUMENT_MEMBERS: usize = 1_000_000;
+
+/// Best-effort fsync of a file's parent directory so a rename/copy into
+/// it is itself durable. Directory sync is a no-op or error on some
+/// platforms (Windows) — failure here must never fail the operation.
+fn sync_parent_dir(path: &Path) {
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -174,11 +185,20 @@ pub fn create(
         std::io::copy(&mut source, &mut zip)
             .map_err(|error| AppError::Export(format!("copy {name}: {error}")))?;
     }
-    zip.finish()
+    let zip_file = zip
+        .finish()
         .map_err(|error| AppError::Export(format!("finish backup set: {error}")))?;
+    // Durability: a "successful" backup must survive power loss — flush
+    // the archive bytes before the rename installs it, and the parent
+    // directory after, so neither the data nor its name can tear.
+    zip_file
+        .sync_all()
+        .map_err(|error| AppError::Export(format!("sync backup set: {error}")))?;
+    drop(zip_file);
     security::protect_path(&staging).map_err(AppError::Export)?;
     fs::rename(&staging, archive)
         .map_err(|error| AppError::Export(format!("install backup set: {error}")))?;
+    sync_parent_dir(archive);
     staging_guard.armed = false;
     security::protect_path(archive).map_err(AppError::Export)?;
     Ok(fs::metadata(archive)
@@ -315,10 +335,10 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
         // Size caps before extraction: a restored archive must not be
         // able to fill the staging disk (zip-bomb) — members are bounded
         // well above any real company database/documents payload.
-        const MAX_MEMBER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+        const MAX_MEMBER_BYTES: u64 = 8 * 1024 * 1024 * 1024;
         if member.size() > MAX_MEMBER_BYTES {
             return Err(AppError::Export(format!(
-                "backup member {name} exceeds the 2 GiB restore limit"
+                "backup member {name} exceeds the 8 GiB restore limit"
             )));
         }
         let mut handle = create_private_file(&output)?;
@@ -336,12 +356,12 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
             total_written += read as u64;
             if written > MAX_MEMBER_BYTES {
                 return Err(AppError::Export(format!(
-                    "backup member {name} exceeds the 2 GiB restore limit"
+                    "backup member {name} exceeds the 8 GiB restore limit"
                 )));
             }
             if total_written > MAX_TOTAL_EXTRACTED_BYTES {
                 return Err(AppError::Export(
-                    "backup set exceeds the 4 GiB total restore limit".into(),
+                    "backup set exceeds the 16 GiB total restore limit".into(),
                 ));
             }
             hasher.update(&buffer[..read]);
@@ -349,6 +369,13 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
                 .write_all(&buffer[..read])
                 .map_err(|error| AppError::Export(format!("write {name}: {error}")))?;
         }
+        // Flush before the hash-verified member is ever trusted or the
+        // staging tree is installed: an unsynced member can tear on
+        // power loss while its hash already matched in page cache.
+        handle
+            .sync_all()
+            .map_err(|error| AppError::Export(format!("sync {name}: {error}")))?;
+        drop(handle);
         let actual = encode_hex(&hasher.finalize());
         if &actual != expected {
             return Err(AppError::Export(format!(
@@ -408,6 +435,7 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
     drop(store);
     fs::rename(&staging, dest)
         .map_err(|error| AppError::Export(format!("install restored data: {error}")))?;
+    sync_parent_dir(dest);
     staging_guard.armed = false;
     security::protect_dir(dest).map_err(AppError::Export)?;
     for name in [DB_MEMBER, KEY_MEMBER, KEYS_MEMBER] {
@@ -615,6 +643,9 @@ pub fn copy_tree(source: &Path, dest: &Path) -> std::io::Result<()> {
             copy_tree(&from, &to)?;
         } else {
             fs::copy(&from, &to)?;
+            // Snapshot/rollback copies must be durable before any
+            // sentinel or install step trusts them.
+            fs::File::open(&to)?.sync_all()?;
         }
     }
     Ok(())
