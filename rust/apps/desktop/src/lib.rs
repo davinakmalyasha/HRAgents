@@ -983,8 +983,12 @@ fn copy_file_synced(
     source: &std::path::Path,
     destination: &std::path::Path,
 ) -> std::io::Result<u64> {
-    let copied = std::fs::copy(source, destination)?;
-    std::fs::File::open(destination)?.sync_all()?;
+    // Copy through the writer handle and sync it (a read-only reopen +
+    // sync is denied on Windows, and fs::copy can carry restrictive ACLs).
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::File::create(destination)?;
+    let copied = std::io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
     Ok(copied)
 }
 

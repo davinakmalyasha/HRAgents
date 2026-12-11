@@ -642,10 +642,14 @@ pub fn copy_tree(source: &Path, dest: &Path) -> std::io::Result<()> {
         if from.is_dir() {
             copy_tree(&from, &to)?;
         } else {
-            fs::copy(&from, &to)?;
-            // Snapshot/rollback copies must be durable before any
-            // sentinel or install step trusts them.
-            fs::File::open(&to)?.sync_all()?;
+            // Copy through the writer handle and sync it: snapshot/
+            // rollback copies must be durable before any sentinel or
+            // install step trusts them (a read-only reopen + sync is
+            // denied on Windows, and copied ACLs can be restrictive).
+            let mut source = fs::File::open(&from)?;
+            let mut dest = fs::File::create(&to)?;
+            std::io::copy(&mut source, &mut dest)?;
+            dest.sync_all()?;
         }
     }
     Ok(())
