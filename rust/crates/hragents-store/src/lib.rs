@@ -3316,18 +3316,7 @@ impl Store {
         let mut head_hash: Option<String> = None;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            let entry = AuditEntry {
-                seq: row.get(0)?,
-                entry_id: parse_id(&row.get::<_, String>(1)?, "audit_entry")?,
-                created_at: instant(row.get(2)?)?,
-                actor: serde_json::from_str(&row.get::<_, String>(3)?).map_err(json_err)?,
-                action: row.get(4)?,
-                subject_type: row.get(5)?,
-                subject_id: row.get(6)?,
-                payload: serde_json::from_str(&row.get::<_, String>(7)?).map_err(json_err)?,
-                prev_hash: row.get(8)?,
-                entry_hash: row.get(9)?,
-            };
+            let entry = audit_entry_from_row(row)?;
             if entry.seq != entries as i64 {
                 return Err(StoreError::Corrupt(format!(
                     "audit sequence gap at {} (expected {})",
@@ -3342,6 +3331,125 @@ impl Store {
             entries += 1;
         }
         Ok(AuditVerification { entries, head_hash })
+    }
+
+    /// One audit entry by sequence number.
+    pub fn audit_entry_at(&self, seq: i64) -> StoreResult<Option<AuditEntry>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT seq, entry_id, created_at, actor_json, action, subject_type,
+                        subject_id, payload_json, prev_hash, entry_hash
+                 FROM audit_log WHERE seq = ?1",
+                params![seq],
+                audit_entry_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Verify only the segment AFTER `anchor_seq`, trusting the prefix
+    /// through the MAC-valid anchor: the anchor entry itself is
+    /// recomputed (against its stored predecessor) and must equal
+    /// `anchor_head`, then every later entry is hash- and link-checked
+    /// with sequence contiguity. Returns the full-chain entry count.
+    /// Trust model (documented): entries below the anchor are trusted
+    /// via the anchor HMAC (keyed by the database key) — the same root
+    /// the anchor gate already uses. Explicit full verification
+    /// (`verify_audit`) remains available and is what restore does.
+    pub fn verify_audit_from(
+        &self,
+        anchor_seq: i64,
+        anchor_head: &str,
+    ) -> StoreResult<AuditVerification> {
+        let anchor_entry = self.audit_entry_at(anchor_seq)?.ok_or_else(|| {
+            StoreError::Corrupt(format!("audit anchor entry {anchor_seq} missing"))
+        })?;
+        if anchor_entry.entry_hash != anchor_head {
+            return Err(StoreError::Corrupt(
+                "audit anchor head does not match the entry at the anchor sequence".into(),
+            ));
+        }
+        // Verify the anchor entry itself (recomputed against its stored
+        // predecessor), then chain the tail from the anchor entry — not
+        // from its predecessor.
+        if anchor_seq > 0 {
+            let prev = self.audit_entry_at(anchor_seq - 1)?.ok_or_else(|| {
+                StoreError::Corrupt(format!(
+                    "audit entry {} before the anchor is missing",
+                    anchor_seq - 1
+                ))
+            })?;
+            anchor_entry
+                .verify(Some(&prev))
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        } else {
+            anchor_entry
+                .verify(None)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        }
+        let mut previous = anchor_entry.clone();
+        let mut entries = (anchor_seq + 1) as usize;
+        let mut head_hash = Some(anchor_entry.entry_hash.clone());
+        let mut statement = self.conn.prepare(
+            "SELECT seq, entry_id, created_at, actor_json, action, subject_type,
+                    subject_id, payload_json, prev_hash, entry_hash
+             FROM audit_log WHERE seq > ?1 ORDER BY seq",
+        )?;
+        let mut rows = statement.query(params![anchor_seq])?;
+        while let Some(row) = rows.next()? {
+            let entry = audit_entry_from_row(row)?;
+            if entry.seq != entries as i64 {
+                return Err(StoreError::Corrupt(format!(
+                    "audit sequence gap at {} (expected {})",
+                    entry.seq, entries
+                )));
+            }
+            entry
+                .verify(Some(&previous))
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+            head_hash = Some(entry.entry_hash.clone());
+            previous = entry;
+            entries += 1;
+        }
+        Ok(AuditVerification { entries, head_hash })
+    }
+
+    /// Incremental verification for routine paths (backup creation,
+    /// diagnostics, the scheduler's daily check): verify only the tail
+    /// after the MAC-valid anchor when one exists, else fall back to a
+    /// full verification. Returns `(verification, verified_through)`
+    /// where the second element is the anchor sequence trusted when
+    /// the incremental path was taken (`None` after a full pass).
+    /// A tail failure falls through to a full verification so the
+    /// reported error comes from the authoritative check.
+    pub fn verify_audit_incremental(&self) -> StoreResult<(AuditVerification, Option<i64>)> {
+        let Some(key) = self.key.as_deref() else {
+            return Ok((self.verify_audit()?, None));
+        };
+        let data_dir = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let (live_seq, live_head) = self.audit_tail()?;
+        let status =
+            crate::audit_anchor::verify(data_dir, key, live_seq, live_head.as_deref(), |seq| {
+                self.audit_hash_at(seq).ok().flatten()
+            });
+        use crate::audit_anchor::AuditAnchorState;
+        if matches!(
+            status.state,
+            AuditAnchorState::Ok | AuditAnchorState::FileOnly | AuditAnchorState::KeychainOnly
+        ) && let Some(anchor_seq) = status.anchor_seq
+            && anchor_seq >= 1
+            && let Ok(Some(anchor_head)) = self.audit_hash_at(anchor_seq)
+        {
+            match self.verify_audit_from(anchor_seq, &anchor_head) {
+                Ok(verification) => return Ok((verification, Some(anchor_seq))),
+                Err(_) => return Ok((self.verify_audit()?, None)),
+            }
+        }
+        Ok((self.verify_audit()?, None))
     }
 
     pub fn audit_head(&self) -> StoreResult<Option<String>> {
@@ -7351,6 +7459,21 @@ fn compensation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Compensation> {
     })
 }
 
+fn audit_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEntry> {
+    Ok(AuditEntry {
+        seq: row.get(0)?,
+        entry_id: parse_id(&row.get::<_, String>(1)?, "audit_entry")?,
+        created_at: instant(row.get(2)?)?,
+        actor: serde_json::from_str(&row.get::<_, String>(3)?).map_err(json_err)?,
+        action: row.get(4)?,
+        subject_type: row.get(5)?,
+        subject_id: row.get(6)?,
+        payload: serde_json::from_str(&row.get::<_, String>(7)?).map_err(json_err)?,
+        prev_hash: row.get(8)?,
+        entry_hash: row.get(9)?,
+    })
+}
+
 fn employee_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     Ok(Employee {
         id: parse_id(&row.get::<_, String>(0)?, "employee")?,
@@ -9963,6 +10086,48 @@ mod tests {
         );
         assert_eq!(store.verify_audit().unwrap().entries, 13);
         assert_eq!(store.integrity_check().unwrap(), "ok");
+    }
+
+    #[test]
+    fn audit_incremental_verification_checks_the_tail_segment() {
+        let mut store = store();
+        let actor = AuditActor::system("test");
+        for index in 0..6 {
+            store
+                .append_audit(
+                    &actor,
+                    "test.entry",
+                    "test",
+                    &index.to_string(),
+                    serde_json::json!({"index": index}),
+                    UtcInstant::now(),
+                )
+                .unwrap();
+        }
+        // Anchor at seq 2 (0-based numbering): tail 3..5 must verify.
+        let anchor_head = store.audit_hash_at(2).unwrap().unwrap();
+        let verification = store.verify_audit_from(2, &anchor_head).unwrap();
+        assert_eq!(verification.entries, 6);
+        assert_eq!(verification.head_hash, store.audit_head().unwrap());
+        // A wrong anchor head is refused before the tail is trusted.
+        let bogus_head = "0".repeat(64);
+        assert!(store.verify_audit_from(2, &bogus_head).is_err());
+        // Tampering inside the tail segment breaks recomputation.
+        store
+            .conn
+            .execute_batch("DROP TRIGGER audit_log_no_update;")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE audit_log SET payload_json = '{\"index\": 99}' WHERE seq = 4",
+                [],
+            )
+            .unwrap();
+        assert!(store.verify_audit_from(2, &anchor_head).is_err());
+        // Without an anchor/key the incremental entry point falls back
+        // to the authoritative full verification (which also fails here).
+        assert!(store.verify_audit_incremental().is_err());
     }
 
     #[test]

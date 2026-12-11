@@ -894,16 +894,18 @@ Closed this round, by theme:
   (bulk purge, erasure executor), security-settings and operator-ceiling
   guards, UI money/date/dialog tests (38 UI tests), offer SoD.
 
-Residuals, honestly: incremental (tail-only) audit verification for
-backups is NOT done — full-chain verify remains on backup/diagnostic
-paths (anchor refresh itself is O(1)); the Hire pipeline still filters
-bounded paged fetches client-side (true server paging needs an
-applications query redesign); four proposal kinds exist as services
-without agent paths (`decline_schedule`, `send_review_assignment`,
-`cancel_leave`, `save_job_rubric`); role-based UI gating is partial
-(backend enforces; screens still offer some writes to auditor seats);
-the offline extractor's per-dimension saturation calibration is
-unchanged. Process gates unchanged from §6i: Authenticode certificate
+Residuals, honestly (tail-only incremental audit verification landed
+immediately after this section was written: MAC-valid anchor prefix
+trusted, tail segment recomputed for backup/diagnostics/scheduler
+paths, full verification retained for explicit verify, export, and
+restore): the Hire pipeline still filters bounded paged fetches
+client-side (true server paging needs an applications query redesign);
+four proposal kinds exist as services without agent paths
+(`decline_schedule`, `send_review_assignment`, `cancel_leave`,
+`save_job_rubric`); role-based UI gating is partial (backend enforces;
+screens still offer some writes to auditor seats); the offline
+extractor's per-dimension saturation calibration is unchanged.
+Process gates unchanged from §6i: Authenticode certificate
 procurement, external accountant attestation, native-speaker Bahasa
 review, real-company pilot.
 

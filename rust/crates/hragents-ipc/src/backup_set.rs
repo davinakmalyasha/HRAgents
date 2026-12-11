@@ -156,7 +156,10 @@ pub fn create(
         format: FORMAT.into(),
         created_at_ms: hragents_core::time::UtcInstant::now().millis(),
         schema_version: store.schema_version()?,
-        audit_entries: store.verify_audit()?.entries,
+        // Incremental (anchor-trusted tail) with full fallback: backup
+        // creation must not re-hash a multi-year chain every night.
+        // Restore still runs the authoritative full verification.
+        audit_entries: store.verify_audit_incremental()?.0.entries,
         key_included: false,
         keys_included: vault_present,
         key_protection: "omitted".into(),

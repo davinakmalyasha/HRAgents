@@ -101,8 +101,9 @@ impl JobBackend for AppService {
     }
 
     fn verify_audit(&self) -> Result<usize, String> {
-        self.audit_verify()
-            .map(|verification| verification.entries)
+        // Routine daily check: anchor-trusted tail verification.
+        self.audit_verify_fast()
+            .map(|(verification, _through)| verification.entries)
             .map_err(|error| error.to_string())
     }
 }

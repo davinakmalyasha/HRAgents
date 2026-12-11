@@ -7824,6 +7824,16 @@ impl AppService {
         Ok(self.store.verify_audit()?)
     }
 
+    /// Routine-path verification: MAC-valid anchor prefix trusted,
+    /// tail segment recomputed (see `Store::verify_audit_incremental`).
+    /// Returns `(verification, verified_through_anchor_seq)`.
+    pub fn audit_verify_fast(
+        &self,
+    ) -> AppResult<(hragents_core::audit::AuditVerification, Option<i64>)> {
+        self.require_read()?;
+        Ok(self.store.verify_audit_incremental()?)
+    }
+
     pub fn audit_anchor_status(
         &self,
     ) -> AppResult<hragents_store::audit_anchor::AuditAnchorStatus> {
@@ -8114,7 +8124,7 @@ impl AppService {
     /// the support boundary — never names, emails, payloads, documents, or keys.
     /// Takes `&Store` directly so the CLI can build it without a login session.
     pub fn diagnostic_bundle(store: &Store) -> AppResult<serde_json::Value> {
-        let verification = store.verify_audit()?;
+        let (verification, verified_through) = store.verify_audit_incremental()?;
         let mut tables = serde_json::Map::new();
         for table in [
             "employees",
@@ -8145,6 +8155,8 @@ impl AppService {
             "audit": {
                 "entries": verification.entries,
                 "head": verification.head_hash,
+                "verified_through_seq": verified_through,
+                "incremental": verified_through.is_some(),
             },
             "tables": tables,
         }))

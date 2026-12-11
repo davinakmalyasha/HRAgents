@@ -611,8 +611,8 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
             return Err(format!("audit anchor: {}", anchor.detail));
         }
         let entries = service
-            .audit_verify()
-            .map(|verification| verification.entries)
+            .audit_verify_fast()
+            .map(|(verification, _through)| verification.entries)
             .map_err(|error| error.to_string())?;
         service
             .refresh_audit_anchor()
