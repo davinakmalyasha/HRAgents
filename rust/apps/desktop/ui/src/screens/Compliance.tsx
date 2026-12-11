@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Plus, ShieldCheck } from "lucide-react";
 import { businessToday, command, formatDateTime } from "../api";
 import type {
@@ -49,9 +49,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
   const sweep = useQuery({
     queryKey: ["retention-sweep"],
     queryFn: () =>
-      command<RetentionDueItem[]>("retention_sweep", {
-        today: businessToday(),
-      }),
+      command<RetentionDueItem[]>("retention_sweep"),
   });
   const holds = useQuery({
     queryKey: ["retention-holds"],
@@ -501,29 +499,22 @@ function ErasureDialog({
   const [subjectType, setSubjectType] = useState("candidate");
   const [subjectId, setSubjectId] = useState("");
   const [pickedEmployee, setPickedEmployee] = useState<Employee | null>(null);
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [candidateQuery, setCandidateQuery] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Server-side candidate search (bounded): the picker never loads the
+  // whole candidate table into the renderer.
   const candidateList = useQuery({
-    queryKey: ["candidates-erasure"],
-    queryFn: () => command<Candidate[]>("list_candidates"),
+    queryKey: ["candidates-erasure", candidateQuery.trim()],
+    queryFn: () =>
+      command<Candidate[]>("search_candidates", { query: candidateQuery.trim(), limit: 30 }),
     enabled: subjectType === "candidate",
+    placeholderData: keepPreviousData,
   });
 
-  useEffect(() => {
-    setCandidates(candidateList.data ?? []);
-  }, [candidateList.data]);
-
-  const filteredCandidates = candidates
-    .filter((candidate) => {
-      const needle = candidateQuery.trim().toLowerCase();
-      if (!needle) return true;
-      return `${candidate.full_name} ${candidate.email ?? ""}`.toLowerCase().includes(needle);
-    })
-    .slice(0, 30);
+  const filteredCandidates = candidateList.data ?? [];
 
   const resolvedId = subjectType === "employee" ? (pickedEmployee?.id ?? "") : subjectId;
 
@@ -864,7 +855,6 @@ function PurgeRetentionModal({
     setError(null);
     try {
       await command<string[]>("purge_retention", {
-        today: businessToday(),
         password,
       });
       await onPurged();

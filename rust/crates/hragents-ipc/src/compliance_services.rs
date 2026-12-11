@@ -308,6 +308,12 @@ impl AppService {
             let document_count = paths.len();
             let plan = self.store_mut().transact(|tx| {
                 let plan = tx.execute_erasure(&mut request, operator_id, None)?;
+                // Same ask-proposal sweep as the per-subject erasure path:
+                // a bulk purge must not leave proposal payloads behind.
+                tx.delete_ask_proposals_containing(&item.subject_id)?;
+                if item.subject_name.trim().len() >= 3 {
+                    tx.delete_ask_proposals_containing(&item.subject_name)?;
+                }
                 if !paths.is_empty() {
                     tx.enqueue_effect(
                         EFFECT_DELETE_DOCUMENTS,

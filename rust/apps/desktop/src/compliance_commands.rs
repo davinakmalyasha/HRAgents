@@ -59,24 +59,17 @@ pub fn list_retention_holds(state: State<'_, AppState>) -> CmdResult<Vec<Retenti
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn retention_sweep(
-    state: State<'_, AppState>,
-    today: BusinessDate,
-) -> CmdResult<Vec<RetentionDueItem>> {
+pub fn retention_sweep(state: State<'_, AppState>) -> CmdResult<Vec<RetentionDueItem>> {
+    // The business date is server-side truth: a renderer-supplied date
+    // must never move retention windows (a future date would mark every
+    // candidate due for purge).
+    let today = hragents_core::time::BusinessDate::today();
     with_service(&state, |service| service.retention_sweep(today))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn purge_retention(
-    state: State<'_, AppState>,
-    today: String,
-    password: String,
-) -> CmdResult<Vec<String>> {
-    let today =
-        hragents_core::time::BusinessDate::parse(&today).map_err(|error| super::CommandError {
-            code: "E_DATE".into(),
-            message: error.to_string(),
-        })?;
+pub fn purge_retention(state: State<'_, AppState>, password: String) -> CmdResult<Vec<String>> {
+    let today = hragents_core::time::BusinessDate::today();
     with_service(&state, |service| {
         service.reauth(&password)?;
         service.purge_retention_due(today)

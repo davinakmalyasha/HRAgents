@@ -356,6 +356,112 @@ fn consent_granted_ids(service: &AppService) -> std::collections::BTreeMap<Strin
     }
 }
 
+/// Resolve a subject reference to the candidate it belongs to, if any.
+/// Approvals/notifications/audit rows often point at an *application*,
+/// *offer*, *approval*, *document*, or *interview session* whose id alone
+/// reveals nothing — but the row's title/summary can embed the candidate's
+/// name and scores (e.g. "Reject {name} above the merit floor"), so the
+/// consent check must follow the link, not just `subject_type ==
+/// "candidate"`. Returns:
+/// - `Some(Some(candidate_id))` — candidate-linked subject;
+/// - `Some(None)` — definitely not a candidate subject;
+/// - `None` — candidate-linked shape but unresolvable: FAIL CLOSED.
+fn resolve_subject_candidate(
+    service: &AppService,
+    subject_type: &str,
+    subject_id: &str,
+) -> Option<Option<String>> {
+    fn resolve_inner(
+        service: &AppService,
+        subject_type: &str,
+        subject_id: &str,
+        depth: usize,
+    ) -> Option<Option<String>> {
+        use hragents_core::ids::{ApplicationId, DocumentId, InterviewSessionId, OfferId};
+        match subject_type {
+            "candidate" => Some(Some(subject_id.to_owned())),
+            "application" => {
+                let id: ApplicationId = subject_id.parse().ok()?;
+                let application = service.store().application(id).ok()?;
+                Some(Some(application.candidate_id.to_string()))
+            }
+            "offer" => {
+                let id: OfferId = subject_id.parse().ok()?;
+                let offer = service
+                    .store()
+                    .list_offers(None)
+                    .ok()?
+                    .into_iter()
+                    .find(|offer| offer.id == id)?;
+                resolve_inner(
+                    service,
+                    "application",
+                    &offer.application_id.to_string(),
+                    depth + 1,
+                )
+            }
+            "approval" => {
+                if depth > 2 {
+                    return None;
+                }
+                let approval = service
+                    .store()
+                    .list_approvals(false)
+                    .ok()?
+                    .into_iter()
+                    .find(|approval| approval.id == subject_id)?;
+                resolve_inner(
+                    service,
+                    &approval.subject_type,
+                    &approval.subject_id,
+                    depth + 1,
+                )
+            }
+            "document" => {
+                let id: DocumentId = subject_id.parse().ok()?;
+                let document = service.store().document(id).ok()?;
+                if document.owner_type == hragents_core::people::DocumentOwnerType::Candidate {
+                    Some(Some(document.owner_id.clone()))
+                } else {
+                    Some(None)
+                }
+            }
+            "interview_session" => {
+                let id: InterviewSessionId = subject_id.parse().ok()?;
+                let session = service.store().interview_session(id).ok()??;
+                resolve_inner(
+                    service,
+                    "application",
+                    &session.application_id.to_string(),
+                    depth + 1,
+                )
+            }
+            // Known company-internal subjects with no candidate behind them.
+            "employee" | "payroll_run" | "payroll" | "leave_request" | "loan" | "contract"
+            | "onboarding_plan" | "company" | "operator" | "policy_question"
+            | "document_request" => Some(None),
+            _ => None,
+        }
+    }
+    resolve_inner(service, subject_type, subject_id, 0)
+}
+
+/// Consent verdict for an arbitrary subject: candidate-linked subjects
+/// (directly or indirectly) pass only when that candidate's consent
+/// permits processing; unresolvable candidate-linked shapes fail closed.
+fn subject_consent_granted(
+    service: &AppService,
+    granted: &std::collections::BTreeMap<String, bool>,
+    subject_type: &str,
+    subject_id: &str,
+) -> bool {
+    match resolve_subject_candidate(service, subject_type, subject_id) {
+        Some(None) => true,
+        Some(Some(candidate_id)) => granted.get(&candidate_id).copied().unwrap_or(false),
+        None => false,
+    }
+}
+
 fn truncate_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         text.to_owned()
@@ -719,8 +825,13 @@ pub fn execute_read_tool(
             // operational fact (something candidate-related is pending)
             // remains, the person's data does not.
             let granted = consent_granted_ids(service);
+            // Indirect subjects (application/offer/approval/document/
+            // interview session) resolve to their candidate before the
+            // verdict — a rejection-override approval titled with a
+            // withdrawn candidate's name must not slip through on its
+            // "application" subject_type.
             let candidate_granted = |subject_type: &str, subject_id: &str| -> bool {
-                subject_type != "candidate" || granted.get(subject_id).copied().unwrap_or(false)
+                subject_consent_granted(service, &granted, subject_type, subject_id)
             };
             Ok(serde_json::json!({
                 "headcount": today.headcount,
@@ -1594,8 +1705,7 @@ pub fn execute_read_tool(
                 .notifications(false)?
                 .into_iter()
                 .filter(|n| {
-                    n.subject_type != "candidate"
-                        || granted.get(&n.subject_id).copied().unwrap_or(false)
+                    subject_consent_granted(service, &granted, &n.subject_type, &n.subject_id)
                 })
                 .collect();
             let unread = visible.iter().filter(|n| n.read_at.is_none()).count();

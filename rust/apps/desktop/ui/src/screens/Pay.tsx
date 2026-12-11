@@ -1905,6 +1905,7 @@ function ExportDialog({ run, onClose }: { run: PayrollRun; onClose: () => void }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     setResult(null);
@@ -1912,6 +1913,11 @@ function ExportDialog({ run, onClose }: { run: PayrollRun; onClose: () => void }
     const id = crypto.randomUUID();
     setOperationId(id);
     try {
+      // The dialog approval is single-use and bound to the picked path:
+      // export to THAT path (a local), never the stale state value —
+      // setPath would only apply on the next render, after the command
+      // already ran with the unapproved default and failed E_PATH_NOT_CHOSEN.
+      let target = path;
       if (isDesktop) {
         const picked = await command<string | null>("pick_save_file", {
           default_name: path,
@@ -1923,14 +1929,15 @@ function ExportDialog({ run, onClose }: { run: PayrollRun; onClose: () => void }
           setOperationId(null);
           return;
         }
+        target = picked;
         setPath(picked);
       }
       const size = await command<number>("export_payroll", {
         run_id: run.id,
-        path,
+        path: target,
         operation_id: id,
       });
-      setResult(t("settings_diagnostics_wrote", { size: (size / 1024).toFixed(1), path }));
+      setResult(t("settings_diagnostics_wrote", { size: (size / 1024).toFixed(1), path: target }));
     } catch (caught) {
       setError(message(caught));
     } finally {

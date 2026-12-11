@@ -785,6 +785,19 @@ pub fn unlock_encrypted_database(data_dir: &Path, db_path: &Path) -> AppResult<S
     Ok(key)
 }
 
+/// True when the file starts with the encrypted-document magic. Reads at
+/// most the magic length out of the file.
+fn document_file_is_encrypted(path: &Path) -> AppResult<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| AppError::Export(format!("read document: {error}")))?;
+    let mut header = [0u8; 4];
+    let read = file
+        .read(&mut header)
+        .map_err(|error| AppError::Export(format!("read document: {error}")))?;
+    Ok(document_crypto::is_encrypted(&header[..read]))
+}
+
 fn encrypt_legacy_documents(dir: &Path, key: &[u8; 32]) -> AppResult<()> {
     let entries = std::fs::read_dir(dir)
         .map_err(|error| AppError::Export(format!("read documents directory: {error}")))?;
@@ -795,11 +808,13 @@ fn encrypt_legacy_documents(dir: &Path, key: &[u8; 32]) -> AppResult<()> {
         if !path.is_file() {
             continue;
         }
-        let stored = std::fs::read(&path)
-            .map_err(|error| AppError::Export(format!("read document: {error}")))?;
-        if document_crypto::is_encrypted(&stored) {
+        // Header-only magic check: at sign-in this sweep must not read
+        // every vault file fully just to learn it is already encrypted.
+        if document_file_is_encrypted(&path)? {
             continue;
         }
+        let stored = std::fs::read(&path)
+            .map_err(|error| AppError::Export(format!("read document: {error}")))?;
         let encrypted = document_crypto::encrypt(key, &stored)?;
         let staging = path.with_extension("enc-tmp");
         std::fs::write(&staging, &encrypted)
@@ -3907,6 +3922,18 @@ impl AppService {
         Ok(self.store.list_candidates()?)
     }
 
+    /// Bounded candidate search (FTS over name/email/headline): an empty
+    /// query returns the newest page, a non-empty one the best matches.
+    /// Picker surfaces use this instead of loading every candidate.
+    pub fn search_candidates(&self, query: &str, limit: usize) -> AppResult<Vec<Candidate>> {
+        self.require_read()?;
+        let limit = limit.clamp(1, 1_000);
+        if query.trim().is_empty() {
+            return Ok(self.store.list_candidates_paged(limit, 0)?.0);
+        }
+        Ok(self.store.search_candidates(query, limit)?)
+    }
+
     pub fn list_candidates_page(&self, limit: usize, offset: usize) -> AppResult<Page<Candidate>> {
         self.require_read()?;
         let limit = limit.clamp(1, 1_000);
@@ -4174,8 +4201,22 @@ impl AppService {
     }
 
     pub fn list_leave_requests(&self, status: Option<LeaveStatus>) -> AppResult<Vec<LeaveRequest>> {
+        self.list_leave_requests_filtered(status, None, None)
+    }
+
+    /// Leave requests filtered in SQL by status, employee, and/or an
+    /// overlap date window, so per-employee and team-coverage screens
+    /// never load the company's whole leave history.
+    pub fn list_leave_requests_filtered(
+        &self,
+        status: Option<LeaveStatus>,
+        employee_id: Option<EmployeeId>,
+        range: Option<(BusinessDate, BusinessDate)>,
+    ) -> AppResult<Vec<LeaveRequest>> {
         self.require_read()?;
-        Ok(self.store.list_leave_requests(status)?)
+        Ok(self
+            .store
+            .list_leave_requests_filtered(status, employee_id, range)?)
     }
 
     pub fn leave_balances(&self, year: i32) -> AppResult<Vec<LeaveBalance>> {
@@ -7119,20 +7160,22 @@ impl AppService {
     pub fn today(&self) -> AppResult<TodayView> {
         self.require_read()?;
         let approvals = self.store.list_approvals(true)?;
-        let employees = self.store.list_employees()?;
+        // Name/status projection only: Today never needs full employee
+        // rows (bank/NPWP/BPJS columns) at 10k-headcount scale.
+        let employees = self.store.list_employee_names()?;
         let mut latest_plans = HashMap::new();
         for plan in self.store.list_onboarding_plans()? {
             latest_plans.entry(plan.employee_id).or_insert(plan);
         }
         let mut open_onboarding = Vec::new();
-        for employee in &employees {
-            if let Some(plan) = latest_plans.get(&employee.id)
+        for (employee_id, full_name, _status) in &employees {
+            if let Some(plan) = latest_plans.get(employee_id)
                 && plan.status == hragents_core::people::OnboardingStatus::InProgress
             {
                 let (done, total) = plan.progress();
                 open_onboarding.push(format!(
                     "{} — {} ({done}/{total})",
-                    employee.full_name, plan.template_name
+                    full_name, plan.template_name
                 ));
             }
         }
@@ -7151,11 +7194,8 @@ impl AppService {
             recent_audit,
             headcount: employees
                 .iter()
-                .filter(|employee| {
-                    !matches!(
-                        employee.status,
-                        hragents_core::people::EmploymentStatus::Exited
-                    )
+                .filter(|(_id, _name, status)| {
+                    !matches!(status, hragents_core::people::EmploymentStatus::Exited)
                 })
                 .count(),
         })
@@ -7165,10 +7205,12 @@ impl AppService {
         self.require_read()?;
         let today = BusinessDate::today();
         let approvals = self.store.list_approvals(true)?;
-        let employees = self.store.list_employees()?;
+        // Name projection only (see today()): reminders map ids to names
+        // for many subjects but never need full employee rows.
+        let employees = self.store.list_employee_names()?;
         let employee_names: HashMap<String, String> = employees
             .iter()
-            .map(|employee| (employee.id.to_string(), employee.full_name.clone()))
+            .map(|(id, name, _status)| (id.to_string(), name.clone()))
             .collect();
         let mut latest_plans = HashMap::new();
         for plan in self.store.list_onboarding_plans()? {
@@ -7176,10 +7218,10 @@ impl AppService {
         }
         let onboarding = employees
             .iter()
-            .filter_map(|employee| {
+            .filter_map(|(employee_id, full_name, _status)| {
                 latest_plans
-                    .get(&employee.id)
-                    .map(|plan| (employee.full_name.clone(), plan.clone()))
+                    .get(employee_id)
+                    .map(|plan| (full_name.clone(), plan.clone()))
             })
             .collect::<Vec<_>>();
         let contracts = self.store.list_contracts()?;
@@ -7306,15 +7348,10 @@ impl AppService {
     /// silently dropping it. A future transport will dispatch from this list.
     pub fn outbox_pending(&self) -> AppResult<Vec<hragents_core::hiring_comms::CandidateMessage>> {
         self.require_read()?;
-        Ok(self
-            .store
-            .list_messages(None)?
-            .into_iter()
-            .filter(|message| {
-                message.status == hragents_core::hiring_comms::MessageStatus::Queued
-                    && message.direction == hragents_core::hiring_comms::MessageDirection::Outbound
-            })
-            .collect())
+        // Targeted queued-outbound query (oldest first), not a filter
+        // over the newest 200 messages — queued mail must never age out
+        // of the outbox view at scale.
+        Ok(self.store.outbox_messages(10_000)?)
     }
 
     /// Inbound reply polling. Returns how many replies were recorded, or a

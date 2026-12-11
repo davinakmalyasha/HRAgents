@@ -2066,3 +2066,59 @@ fn ask_turn_releases_the_lock_around_the_provider_call() {
         "snapshot and persist must each take a short hold"
     );
 }
+
+#[test]
+fn today_queue_resolves_indirect_subjects_for_consent() {
+    let mut service = service_with_provider();
+    let (_ayu, _lt, job) = seed_company(&mut service);
+    let (candidate, application) = add_candidate(
+        &mut service,
+        job.id,
+        "Dimas Prasetyo",
+        ConsentStatus::Granted,
+    );
+    // Rejection-override approvals point at the APPLICATION, with the
+    // candidate's name in the title — the consent gate must follow the
+    // application → candidate link, not the subject_type string.
+    service
+        .create_approval(hragents_core::approvals::ApprovalRequest::new(
+            hragents_core::approvals::ApprovalKind::RejectionOverride,
+            "Reject Dimas Prasetyo above the merit floor",
+            "Score 9000 vs floor 6000: exceptional circumstances claimed",
+            "application",
+            application.id.to_string(),
+            hragents_core::time::UtcInstant::now(),
+        ))
+        .unwrap();
+    let queue_granted =
+        execute_read_tool(&mut service, "today_queue", &serde_json::json!({})).unwrap();
+    let approvals = queue_granted["approvals"].as_array().unwrap();
+    assert!(
+        approvals
+            .iter()
+            .any(|a| a["title"] == "Reject Dimas Prasetyo above the merit floor"),
+        "granted candidate's approval title is visible: {queue_granted}"
+    );
+    service
+        .withdraw_consent(
+            hragents_core::compliance::SubjectType::Candidate,
+            &candidate.id.to_string(),
+            "candidate asked us to stop",
+            None,
+        )
+        .unwrap();
+    let queue_withdrawn =
+        execute_read_tool(&mut service, "today_queue", &serde_json::json!({})).unwrap();
+    let text = queue_withdrawn.to_string();
+    assert!(
+        !text.contains("Dimas Prasetyo") && !text.contains("9000 vs floor"),
+        "withdrawn candidate identity must not reach the provider via indirect subjects: {queue_withdrawn}"
+    );
+    let approvals = queue_withdrawn["approvals"].as_array().unwrap();
+    assert!(
+        approvals
+            .iter()
+            .any(|a| a["title"] == "Candidate record needs attention" && a["summary"] == ""),
+        "approval must degrade to the generic placeholder: {queue_withdrawn}"
+    );
+}

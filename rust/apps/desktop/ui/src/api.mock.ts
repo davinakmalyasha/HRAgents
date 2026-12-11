@@ -1276,9 +1276,19 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       );
       return application as T;
     }
-    case "list_candidates":
+    case "search_candidates": {
       requireSession();
-      return [...state.candidates] as T;
+      const needle = String(args.query ?? "").trim().toLowerCase();
+      const limit = Number(args.limit ?? 30);
+      const hits = needle
+        ? state.candidates.filter((candidate) =>
+            `${candidate.full_name} ${candidate.email ?? ""} ${candidate.headline ?? ""}`
+              .toLowerCase()
+              .includes(needle),
+          )
+        : [...state.candidates].reverse();
+      return hits.slice(0, limit) as T;
+    }
     case "extract_and_evaluate": {
       requireSession();
       const application = state.applications.find((item) => item.id === String(args.application_id));
@@ -1572,9 +1582,20 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         bytes: 4096,
       } as T;
     }
-    case "list_leave_requests":
+    case "list_leave_requests": {
       requireSession();
-      return state.leaveRequests as T;
+      const employeeId = args.employee_id ? String(args.employee_id) : null;
+      const status = args.status ? String(args.status) : null;
+      const fromDate = args.from_date ? String(args.from_date) : null;
+      const toDate = args.to_date ? String(args.to_date) : null;
+      return state.leaveRequests.filter(
+        (item) =>
+          (!employeeId || item.employee_id === employeeId) &&
+          (!status || item.status === status) &&
+          (!fromDate || item.end_date >= fromDate) &&
+          (!toDate || item.start_date <= toDate),
+      ) as T;
+    }
     case "leave_balances":
       requireSession();
       return state.balances.filter((item) => item.year === Number(args.year)) as T;
@@ -3234,6 +3255,22 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       // Claim-bound mirror: when a proposal_id is supplied it must name a
       // pending record, which then executes exactly once from its stored
       // kind/payload (mirrors the shell's by-id execution).
+      const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+      const doneLine = (kind: string, payload: Record<string, unknown>) => {
+        if (kind === "record_leave") {
+          return `Leave recorded: ${str(payload.employee_name)} · ${str(payload.start_date)} → ${str(payload.end_date)}.`;
+        }
+        if (kind === "record_checkin") {
+          return `Check-in recorded: ${str(payload.employee_name)} · ${str(payload.date)}.`;
+        }
+        if (kind === "create_job") {
+          return `Job created: ${str(payload.title)} · ${str(payload.org_unit)}.`;
+        }
+        if (kind === "advance_application") {
+          return `Moved: ${str(payload.candidate_name)} → ${str(payload.to_stage)}.`;
+        }
+        return `Done: ${kind}`;
+      };
       const claimedId = args.proposal_id ? String(args.proposal_id) : null;
       if (claimedId) {
         const record = state.askProposals.find((item) => item.id === claimedId);
@@ -3241,24 +3278,12 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
           throw { code: "E_AGENT_PROPOSAL", message: "this proposal is no longer pending; it was already executed or cancelled" };
         }
         record.status = "executed";
-        record.resolution = `Done: ${record.kind}`;
+        record.resolution = doneLine(record.kind, record.payload);
         return record.resolution as T;
       }
       const kind = String(args.kind ?? "");
       const payload = (args.payload ?? {}) as Record<string, unknown>;
-      const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
-      let done: string;
-      if (kind === "record_leave") {
-        done = `Leave recorded: ${str(payload.employee_name)} · ${str(payload.start_date)} → ${str(payload.end_date)}.`;
-      } else if (kind === "record_checkin") {
-        done = `Check-in recorded: ${str(payload.employee_name)} · ${str(payload.date)}.`;
-      } else if (kind === "create_job") {
-        done = `Job created: ${str(payload.title)} · ${str(payload.org_unit)}.`;
-      } else if (kind === "advance_application") {
-        done = `Moved: ${str(payload.candidate_name)} → ${str(payload.to_stage)}.`;
-      } else {
-        done = `Done: ${kind}`;
-      }
+      const done = doneLine(kind, payload);
       const pending = state.askProposals.find(
         (record) =>
           record.status === "pending" &&

@@ -3357,6 +3357,23 @@ impl Store {
         Ok(self.list_employees_paged(usize::MAX, 0)?.0)
     }
 
+    /// Lightweight `(id, full_name, status)` projection in name order, for
+    /// hot paths (Today, reminders) that need names and headcount but must
+    /// not parse full employee rows (bank/NPWP/BPJS columns included).
+    pub fn list_employee_names(&self) -> StoreResult<Vec<(EmployeeId, String, EmploymentStatus)>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, full_name, status FROM employees ORDER BY full_name")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                parse_id::<EmployeeId>(&row.get::<_, String>(0)?, "employee")?,
+                row.get::<_, String>(1)?,
+                parse_employment_status(&row.get::<_, String>(2)?)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Bounded page of employees (name order, matching `list_employees`).
     /// `total` is the full matching count so callers can render pagination
     /// without hydrating a 10k-headcount directory in one response.
@@ -4773,32 +4790,54 @@ impl Store {
         &self,
         status: Option<LeaveStatus>,
     ) -> StoreResult<Vec<LeaveRequest>> {
+        self.list_leave_requests_filtered(status, None, None)
+    }
+
+    /// Leave requests with optional status and per-employee filters,
+    /// applied in SQL. Ordering preserves the historical shape: status
+    /// queries ascend by start date, unfiltered queries descend.
+    pub fn list_leave_requests_filtered(
+        &self,
+        status: Option<LeaveStatus>,
+        employee_id: Option<EmployeeId>,
+        range: Option<(BusinessDate, BusinessDate)>,
+    ) -> StoreResult<Vec<LeaveRequest>> {
+        let mut conditions: Vec<String> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(status) = status {
+            values.push(rusqlite::types::Value::Text(
+                leave_status(status).to_owned(),
+            ));
+            conditions.push(format!("status = ?{}", values.len()));
+        }
+        if let Some(employee_id) = employee_id {
+            values.push(rusqlite::types::Value::Text(employee_id.to_string()));
+            conditions.push(format!("employee_id = ?{}", values.len()));
+        }
+        if let Some((from, to)) = range {
+            // Overlap window (ISO dates compare lexicographically).
+            values.push(rusqlite::types::Value::Text(to.to_string()));
+            conditions.push(format!("start_date <= ?{}", values.len()));
+            values.push(rusqlite::types::Value::Text(from.to_string()));
+            conditions.push(format!("end_date >= ?{}", values.len()));
+        }
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {} ", conditions.join(" AND "))
+        };
+        let direction = if status.is_some() { "ASC" } else { "DESC" };
+        let sql = format!(
+            "SELECT id, employee_id, leave_type_id, start_date, end_date, days_x2,
+                    half_day_start, half_day_end, reason, status, recorded_by, decided_by,
+                    decided_at, decision_note, attachment_document_id, created_at
+             FROM leave_requests {where_clause}ORDER BY start_date {direction}"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(values), leave_request_row)?;
         let mut requests = Vec::new();
-        match status {
-            Some(status) => {
-                let mut statement = self.conn.prepare(
-                    "SELECT id, employee_id, leave_type_id, start_date, end_date, days_x2,
-                            half_day_start, half_day_end, reason, status, recorded_by, decided_by,
-                            decided_at, decision_note, attachment_document_id, created_at
-                     FROM leave_requests WHERE status = ?1 ORDER BY start_date",
-                )?;
-                let rows = statement.query_map(params![leave_status(status)], leave_request_row)?;
-                for row in rows {
-                    requests.push(row?);
-                }
-            }
-            None => {
-                let mut statement = self.conn.prepare(
-                    "SELECT id, employee_id, leave_type_id, start_date, end_date, days_x2,
-                            half_day_start, half_day_end, reason, status, recorded_by, decided_by,
-                            decided_at, decision_note, attachment_document_id, created_at
-                     FROM leave_requests ORDER BY start_date DESC",
-                )?;
-                let rows = statement.query_map([], leave_request_row)?;
-                for row in rows {
-                    requests.push(row?);
-                }
-            }
+        for row in rows {
+            requests.push(row?);
         }
         Ok(requests)
     }
@@ -5817,11 +5856,48 @@ impl Store {
         &self,
         application_id: Option<ApplicationId>,
     ) -> StoreResult<Vec<hragents_core::hiring_comms::CandidateMessage>> {
+        match application_id {
+            Some(application_id) => self.query_messages(
+                "WHERE application_id = ?1",
+                vec![rusqlite::types::Value::Text(application_id.to_string())],
+                "ORDER BY created_at",
+            ),
+            None => self.query_messages("", Vec::new(), "ORDER BY created_at DESC LIMIT 200"),
+        }
+    }
+
+    /// Queued outbound messages awaiting manual send, oldest first. This
+    /// is a targeted query, NOT a filter over the newest 200 messages:
+    /// at scale, queued messages older than the newest 200 would
+    /// otherwise silently vanish from the outbox.
+    pub fn outbox_messages(
+        &self,
+        limit: usize,
+    ) -> StoreResult<Vec<hragents_core::hiring_comms::CandidateMessage>> {
+        let limit = sql_limit(limit.min(10_000));
+        self.query_messages(
+            "WHERE status = 'queued' AND direction = 'outbound'",
+            Vec::new(),
+            &format!("ORDER BY created_at ASC LIMIT {limit}"),
+        )
+    }
+
+    fn query_messages(
+        &self,
+        where_clause: &str,
+        values: Vec<rusqlite::types::Value>,
+        order_limit: &str,
+    ) -> StoreResult<Vec<hragents_core::hiring_comms::CandidateMessage>> {
         use hragents_core::hiring_comms::{
             CandidateMessage, MessageChannel, MessageDirection, MessageKind, MessageStatus,
         };
-        let mut messages = Vec::new();
-        let mut push = |row: &rusqlite::Row<'_>| -> rusqlite::Result<CandidateMessage> {
+        let sql = format!(
+            "SELECT id, candidate_id, application_id, channel, direction, subject, body,
+                    status, created_at, kind, sent_at
+             FROM candidate_communications {where_clause} {order_limit}"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
             let channel = match row.get::<_, String>(3)?.as_str() {
                 "whatsapp" => MessageChannel::Whatsapp,
                 "phone" => MessageChannel::Phone,
@@ -5860,28 +5936,10 @@ impl Store {
                 created_at: instant(row.get(8)?)?,
                 sent_at: row.get::<_, Option<i64>>(10)?.map(instant).transpose()?,
             })
-        };
-        match application_id {
-            Some(application_id) => {
-                let mut statement = self.conn.prepare(
-                    "SELECT id, candidate_id, application_id, channel, direction, subject, body,
-                            status, created_at, kind, sent_at
-                     FROM candidate_communications WHERE application_id = ?1 ORDER BY created_at",
-                )?;
-                for row in statement.query_map(params![application_id.to_string()], &mut push)? {
-                    messages.push(row?);
-                }
-            }
-            None => {
-                let mut statement = self.conn.prepare(
-                    "SELECT id, candidate_id, application_id, channel, direction, subject, body,
-                            status, created_at, kind, sent_at
-                     FROM candidate_communications ORDER BY created_at DESC LIMIT 200",
-                )?;
-                for row in statement.query_map([], &mut push)? {
-                    messages.push(row?);
-                }
-            }
+        })?;
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(row?);
         }
         Ok(messages)
     }
@@ -7842,6 +7900,43 @@ fn execute_erasure_on(
     let plan = request
         .execute(executed_by, hold, today, now)
         .map_err(StoreError::Domain)?;
+    // Capture identity needles BEFORE the subject row is purged/anonymized:
+    // chat bodies, the rolling summary, and approval titles can embed the
+    // subject's name/id long after the subject row itself is gone.
+    let subject_name: Option<String> = match request.subject_type {
+        SubjectType::Candidate => conn
+            .query_row(
+                "SELECT full_name FROM candidates WHERE id = ?1",
+                params![request.subject_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten(),
+        SubjectType::Employee => conn
+            .query_row(
+                "SELECT full_name FROM employees WHERE id = ?1",
+                params![request.subject_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten(),
+    };
+    let subject_applications: Vec<String> = match request.subject_type {
+        SubjectType::Candidate => {
+            let mut statement =
+                conn.prepare("SELECT id FROM applications WHERE candidate_id = ?1")?;
+            let rows =
+                statement.query_map(params![request.subject_id], |row| row.get::<_, String>(0))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row?);
+            }
+            ids
+        }
+        SubjectType::Employee => Vec::new(),
+    };
     match request.subject_type {
         SubjectType::Candidate => {
             let _: CandidateId = request
@@ -7921,6 +8016,44 @@ fn execute_erasure_on(
                 .map_err(|_| StoreError::Corrupt("invalid employee id".into()))?;
             anonymize_employee_on(conn, employee_id, now)?;
         }
+    }
+    // Approvals naming the subject die with it (rejection-override titles
+    // embed the candidate's full name; subject_id points at applications
+    // that no longer exist).
+    for application_id in &subject_applications {
+        conn.execute(
+            "DELETE FROM approvals WHERE subject_type = 'application' AND subject_id = ?1",
+            params![application_id],
+        )?;
+    }
+    if matches!(request.subject_type, SubjectType::Candidate) {
+        conn.execute(
+            "DELETE FROM approvals WHERE subject_type = 'candidate' AND subject_id = ?1",
+            params![request.subject_id],
+        )?;
+    }
+    // Chat history/summary sweep: bodies and summaries mentioning the
+    // subject are deleted (messages) or dropped (summary columns) so an
+    // erased identity does not linger in Ask memory until retention purge.
+    let mut needles: Vec<String> = vec![request.subject_id.clone()];
+    if let Some(name) = subject_name.filter(|name| name.trim().len() >= 3) {
+        needles.push(name);
+    }
+    for needle in &needles {
+        let escaped = needle
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%{escaped}%");
+        conn.execute(
+            "DELETE FROM chat_messages WHERE body LIKE ?1 ESCAPE '\\'",
+            params![pattern],
+        )?;
+        conn.execute(
+            "UPDATE chat_conversations SET summary_text = NULL, summary_through_id = NULL
+             WHERE summary_text LIKE ?1 ESCAPE '\\'",
+            params![pattern],
+        )?;
     }
     save_erasure_request_on(conn, request)?;
     Ok(plan)
@@ -10575,6 +10708,55 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+        // SQL-side employee filter: the owner's requests only, and an
+        // employee with none matches nothing.
+        assert_eq!(
+            store
+                .list_leave_requests_filtered(None, Some(employee.id), None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .list_leave_requests_filtered(
+                    Some(LeaveStatus::Pending),
+                    Some(hragents_core::ids::EmployeeId::new()),
+                    None,
+                )
+                .unwrap()
+                .len(),
+            0
+        );
+        // Overlap window: the request covers 2026-11-09..10.
+        assert_eq!(
+            store
+                .list_leave_requests_filtered(
+                    None,
+                    None,
+                    Some((
+                        BusinessDate::parse("2026-11-10").unwrap(),
+                        BusinessDate::parse("2026-11-20").unwrap(),
+                    )),
+                )
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .list_leave_requests_filtered(
+                    None,
+                    None,
+                    Some((
+                        BusinessDate::parse("2026-12-01").unwrap(),
+                        BusinessDate::parse("2026-12-31").unwrap(),
+                    )),
+                )
+                .unwrap()
+                .len(),
+            0
         );
         assert_eq!(
             store

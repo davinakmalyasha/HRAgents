@@ -612,6 +612,17 @@ fn auto_backup_path(data_dir: &std::path::Path) -> Result<std::path::PathBuf, St
     )))
 }
 
+/// Run the sign-in housekeeping (snapshot pruning, effect drain, daily
+/// auto-backup) on a detached thread AFTER the session is established:
+/// at big-company scale a backup set is minutes of hashing/copying and
+/// must never freeze the sign-in moment. Best-effort by design.
+fn spawn_auto_backup(state: &AppState) {
+    let handle = state.handle();
+    std::thread::spawn(move || {
+        maybe_auto_backup(&AppState { inner: handle });
+    });
+}
+
 /// Run at unlock/setup when the newest full backup is older than 24 hours.
 /// Errors are logged, never allowed to block sign-in.
 fn maybe_auto_backup(state: &AppState) {
@@ -1642,7 +1653,7 @@ fn recover_with_key(
         code: "E_STATE".into(),
         message: "state is poisoned".into(),
     })? = Some(service);
-    maybe_auto_backup(&state);
+    spawn_auto_backup(&state);
     Ok(session)
 }
 
@@ -1698,7 +1709,7 @@ fn recover_enroll_operator(
         code: "E_STATE".into(),
         message: "state is poisoned".into(),
     })? = Some(service);
-    maybe_auto_backup(&state);
+    spawn_auto_backup(&state);
     Ok(session)
 }
 
@@ -1760,7 +1771,7 @@ fn setup_first_run(state: State<'_, AppState>, input: SetupInput) -> CmdResult<S
         code: "E_STATE".into(),
         message: "state is poisoned".into(),
     })? = Some(service);
-    maybe_auto_backup(&state);
+    spawn_auto_backup(&state);
     Ok(session)
 }
 
@@ -1889,7 +1900,7 @@ fn login(state: State<'_, AppState>, username: String, password: String) -> CmdR
         code: "E_STATE".into(),
         message: "state is poisoned".into(),
     })? = Some(service);
-    maybe_auto_backup(&state);
+    spawn_auto_backup(&state);
     Ok(session)
 }
 
@@ -2021,7 +2032,7 @@ fn try_remembered_sign_in(state: &AppState) {
                     }),
                 )
             });
-            maybe_auto_backup(state);
+            spawn_auto_backup(state);
             hragents_core::logging::info(
                 "session",
                 "opened the installation from the stay-signed-in record",
@@ -2143,7 +2154,7 @@ fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<SessionView
         code: "E_STATE".into(),
         message: "state is poisoned".into(),
     })? = Some(service);
-    maybe_auto_backup(&state);
+    spawn_auto_backup(&state);
     Ok(session)
 }
 
@@ -3156,11 +3167,6 @@ fn reject_candidate(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn list_candidates(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::hiring::Candidate>> {
-    with_service(&state, |service| service.list_candidates())
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn list_candidates_page(
     state: State<'_, AppState>,
     limit: usize,
@@ -3205,6 +3211,9 @@ fn list_leave_types(state: State<'_, AppState>) -> CmdResult<Vec<LeaveType>> {
 fn list_leave_requests(
     state: State<'_, AppState>,
     status: Option<String>,
+    employee_id: Option<String>,
+    from_date: Option<String>,
+    to_date: Option<String>,
 ) -> CmdResult<Vec<hragents_core::leave::LeaveRequest>> {
     let status = match status.as_deref() {
         None => None,
@@ -3219,7 +3228,29 @@ fn list_leave_requests(
             });
         }
     };
-    with_service(&state, |service| service.list_leave_requests(status))
+    let employee_id = match employee_id.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => Some(parse_id::<EmployeeId>(raw)?),
+    };
+    let parse_window_date =
+        |raw: &Option<String>| -> CmdResult<Option<hragents_core::time::BusinessDate>> {
+            match raw.as_deref().map(str::trim) {
+                None | Some("") => Ok(None),
+                Some(value) => hragents_core::time::BusinessDate::parse(value)
+                    .map(Some)
+                    .map_err(|error| CommandError {
+                        code: "E_DATE".into(),
+                        message: error.to_string(),
+                    }),
+            }
+        };
+    let range = match (parse_window_date(&from_date)?, parse_window_date(&to_date)?) {
+        (Some(from), Some(to)) => Some((from, to)),
+        _ => None,
+    };
+    with_service(&state, |service| {
+        service.list_leave_requests_filtered(status, employee_id, range)
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -4519,6 +4550,17 @@ async fn search(state: State<'_, AppState>, query: String) -> CmdResult<Vec<Sear
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn search_candidates(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> CmdResult<Vec<hragents_core::hiring::Candidate>> {
+    with_service(&state, |service| {
+        service.search_candidates(&query, limit.unwrap_or(30))
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn search_employees(
     state: State<'_, AppState>,
     query: String,
@@ -4722,6 +4764,7 @@ pub fn run() {
             update_employee,
             list_employees_page,
             search_employees,
+            search_candidates,
             start_onboarding,
             onboarding_for,
             complete_onboarding_step,
@@ -4736,7 +4779,6 @@ pub fn run() {
             list_policy_documents,
             save_policy_document,
             delete_policy_document,
-            list_candidates,
             list_candidates_page,
             list_applications_page,
             import_candidate,

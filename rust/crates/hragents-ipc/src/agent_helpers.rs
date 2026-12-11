@@ -917,6 +917,12 @@ impl AppService {
             on_leave.join(", ")
         };
         let scrubbed_question = scrub(question);
+        // Stored text must never close its own fence (see
+        // escape_untrusted_fence): policy bodies and replayed history are
+        // exactly where a planted `</untrusted>` would live.
+        let policy_text = escape_untrusted_fence(&policy_text);
+        let memory = escape_untrusted_fence(&memory);
+        let scrubbed_question = escape_untrusted_fence(&scrubbed_question);
         let context = format!(
             "Company: {company}. Business date: {today}. Active employees ({}): {}. On approved leave today: {}. New question: {scrubbed_question}\n\n<untrusted kind=\"policy\">\nPolicy library:\n{policy_text}\n</untrusted>\n<untrusted kind=\"history\">\nRecent conversation:\n{memory}\n</untrusted>",
             active.len(),
@@ -1329,6 +1335,7 @@ impl AppService {
                     return Ok(AgentResult::Reply { body, citations });
                 }
                 AgentEnvelope::Tool { name, args } => {
+                    let safe_name = safe_tool_name(&name);
                     if tools_used >= MAX_TOOL_TURNS {
                         return Err(AppError::Agent(
                             "the agent could not finish; try a smaller question".into(),
@@ -1344,11 +1351,22 @@ impl AppService {
                                 Ok(text) => text,
                                 Err(error) => {
                                     transcript.push_str(&format!(
-                                        "\n<untrusted kind=\"tool:{name}\">\nTool {name} failed: E_AGENT (could not serialize the result: {error}). Continue with another tool or answer.\n</untrusted>"
+                                        "\n<untrusted kind=\"tool:{safe_name}\">\nTool {safe_name} failed: E_AGENT (could not serialize the result: {error}). Continue with another tool or answer.\n</untrusted>"
                                     ));
                                     continue;
                                 }
                             };
+                            // Defense in depth: scrub non-consented candidate
+                            // identifiers from ANY tool result before it
+                            // enters the transcript, whatever field carried
+                            // them (free-text notes, indirect subjects).
+                            text = match lock.with_service(|service| {
+                                Ok::<String, AppError>(service.scrub_consent_text(&text))
+                            }) {
+                                Ok(scrubbed) => scrubbed,
+                                Err(_) => text,
+                            };
+                            text = escape_untrusted_fence(&text);
                             if text.chars().count() > 3_000 {
                                 text = text.chars().take(3_000).collect();
                                 // Explicit marker: silently slicing serialised
@@ -1356,7 +1374,7 @@ impl AppService {
                                 text.push_str("\n[result truncated at 3000 characters; narrow the query for the rest]");
                             }
                             transcript.push_str(&format!(
-                                "\n<untrusted kind=\"tool:{name}\">\nTool {name} result: {text}\n</untrusted>"
+                                "\n<untrusted kind=\"tool:{safe_name}\">\nTool {safe_name} result: {text}\n</untrusted>"
                             ));
                         }
                         Err(error) => {
@@ -1365,7 +1383,7 @@ impl AppService {
                             let detail =
                                 redact_provider_error(&error.to_string(), &snapshot.redact_key);
                             transcript.push_str(&format!(
-                                "\n<untrusted kind=\"tool:{name}\">\nTool {name} failed: {} ({}). Continue with another tool or answer.\n</untrusted>",
+                                "\n<untrusted kind=\"tool:{safe_name}\">\nTool {safe_name} failed: {} ({}). Continue with another tool or answer.\n</untrusted>",
                                 error.code(),
                                 detail.chars().take(200).collect::<String>()
                             ));
@@ -1478,7 +1496,9 @@ impl AppService {
         };
         let (per_turn_cap, per_day_cap) = service.agent_token_ceilings();
         let day_used_start = service.agent_tokens_used_24h();
-        let directory = service.scrub_consent_text(&agent_loop::agent_directory(service));
+        let directory = escape_untrusted_fence(
+            &service.scrub_consent_text(&agent_loop::agent_directory(service)),
+        );
         let redact_key = service.provider_api_key(&config).unwrap_or_default();
         let scrubbed_question = service.scrub_consent_text(question);
         let transcript = format!(
@@ -2284,6 +2304,27 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
     }
     out.push_str(&haystack[last..]);
     out
+}
+
+/// Neutralize `</untrusted>` breakouts in provider-bound segments:
+/// stored text (policy bodies, chat history, tool results, notes) must
+/// never be able to close its own fence and inject instructions after it.
+fn escape_untrusted_fence(text: &str) -> String {
+    replace_case_insensitive(text, "</untrusted", "< /untrusted")
+}
+
+/// Tool names come from the model and land inside a fence attribute
+/// (`kind="tool:{name}"`): keep only the identifier alphabet.
+fn safe_tool_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn redact_provider_error(message: &str, key: &str) -> String {

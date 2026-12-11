@@ -848,9 +848,34 @@ function LeaveTab({
     queryFn: () => command<LeaveBalance[]>("leave_balances", { year }),
   });
   const requests = useQuery({
-    queryKey: ["leave-requests"],
-    queryFn: () => command<LeaveRequest[]>("list_leave_requests", { status: null }),
+    queryKey: ["leave-requests", employee.id],
+    queryFn: () =>
+      command<LeaveRequest[]>("list_leave_requests", { status: null, employee_id: employee.id }),
   });
+  // Team coverage: approved leave overlapping the next 60 days, fetched
+  // with a server-side window (the per-employee query above can never
+  // show teammates by construction).
+  const teamWindow = useMemo(() => {
+    const from = new Date(`${businessToday()}T00:00:00Z`);
+    const to = new Date(from);
+    to.setUTCDate(to.getUTCDate() + 60);
+    return {
+      from: from.toISOString().slice(0, 10),
+      to: to.toISOString().slice(0, 10),
+    };
+  }, []);
+  const teamRequests = useQuery({
+    queryKey: ["leave-requests-team", teamWindow.from],
+    queryFn: () =>
+      command<LeaveRequest[]>("list_leave_requests", {
+        status: "approved",
+        from_date: teamWindow.from,
+        to_date: teamWindow.to,
+      }),
+  });
+  const teamLeave = (teamRequests.data ?? [])
+    .filter((request) => request.employee_id !== employee.id)
+    .sort((a, b) => a.start_date.localeCompare(b.start_date));
 
   const employeeBalances = (balances.data ?? []).filter((balance) => balance.employee_id === employee.id);
   const employeeRequests = (requests.data ?? []).filter((request) => request.employee_id === employee.id);
@@ -1127,9 +1152,7 @@ function LeaveTab({
       <div>
         <div style={{ fontWeight: 620, marginBottom: 8 }}>{t("people_team_leave")}</div>
         <div className="card">
-          {[...(requests.data ?? [])]
-            .filter((request) => request.employee_id !== employee.id)
-            .sort((a, b) => b.start_date.localeCompare(a.start_date))
+          {teamLeave
             .slice(0, 25)
             .map((request) => (
               <div className="list-row" key={`team-${request.id}`}>
@@ -1148,11 +1171,11 @@ function LeaveTab({
                 />
               </div>
             ))}
-          {(requests.data ?? []).filter((request) => request.employee_id !== employee.id).length === 0 ? (
+          {teamLeave.length === 0 ? (
             <div className="card-pad small muted">{t("people_no_team_leave")}</div>
-          ) : (requests.data ?? []).filter((request) => request.employee_id !== employee.id).length > 25 ? (
+          ) : teamLeave.length > 25 ? (
             <div className="card-pad small faint">
-              {t("people_team_leave_showing", { shown: 25, total: (requests.data ?? []).filter((request) => request.employee_id !== employee.id).length })}
+              {t("people_team_leave_showing", { shown: 25, total: teamLeave.length })}
             </div>
           ) : null}
         </div>

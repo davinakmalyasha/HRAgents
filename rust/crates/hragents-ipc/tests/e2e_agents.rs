@@ -465,3 +465,36 @@ fn ask_helper_is_gated_and_length_checked() {
     );
     assert!(service.daily_briefing().is_err());
 }
+
+#[test]
+fn candidate_search_is_bounded_and_matches_server_side() {
+    let mut service = service();
+    let job = service.create_job("Backend Engineer", "Product").unwrap();
+    for name in ["Dimas Prasetyo", "Sari Wulandari"] {
+        service
+            .import_candidate(ImportCandidateInput {
+                full_name: name.into(),
+                email: Some(format!(
+                    "{}@example.com",
+                    name.to_lowercase().replace(' ', ".")
+                )),
+                phone: None,
+                source: "Manual".into(),
+                headline: None,
+                job_id: job.id,
+                consent: hragents_core::hiring::ConsentStatus::Granted,
+                document: None,
+            })
+            .unwrap();
+    }
+    let hits = service.search_candidates("dimas", 30).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].full_name, "Dimas Prasetyo");
+    // Empty query degrades to the newest page; limit is clamped.
+    assert_eq!(service.search_candidates("", 30).unwrap().len(), 2);
+    assert_eq!(service.search_candidates("", 0).unwrap().len(), 1);
+    assert_eq!(
+        service.search_candidates("nomatchzzz", 30).unwrap().len(),
+        0
+    );
+}
