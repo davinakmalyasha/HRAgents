@@ -275,9 +275,13 @@ impl AppService {
         let application = self.store().application(session.application_id)?;
         let job = self.store().job(application.job_id)?;
 
+        let mut guide_usage: Option<(u64, u64)> = None;
+        let mut guide_provider: (String, String) = (String::new(), String::new());
         let questions = match self.stored_provider_config()? {
             Some(config) => {
                 self.require_interview_ai_consent(session.application_id)?;
+                self.ensure_daily_provider_budget()?;
+                guide_provider = (config.provider.clone(), config.model.clone());
                 let client = self.provider_client(&config)?;
                 let evaluation = self.store().evaluation_for(session.application_id)?;
                 let evidence_lines: Vec<String> = evaluation
@@ -302,9 +306,10 @@ impl AppService {
                         .join(", "),
                     evidence_lines.join("\n")
                 );
-                let raw = client
-                    .complete(system, &user)
+                let (raw, usage) = client
+                    .complete_with_usage(system, &user)
                     .map_err(|error| AppError::Agent(error.to_string()))?;
+                guide_usage = usage;
                 let parsed: serde_json::Value =
                     serde_json::from_str(extract_json(&raw)).map_err(|error| {
                         AppError::Agent(format!("guide response was not JSON: {error}"))
@@ -355,6 +360,13 @@ impl AppService {
             )?;
             Ok(())
         })?;
+        self.record_provider_usage(
+            guide_usage,
+            &guide_provider.0,
+            &guide_provider.1,
+            "interview_guide",
+            &subject_id,
+        );
         self.interview_view(&session)
     }
 
@@ -670,6 +682,7 @@ impl AppService {
         })?;
         let provider_name = config.provider.clone();
         let model_name = config.model.clone();
+        self.ensure_daily_provider_budget()?;
         let client = self.provider_client(&config)?;
         let transcript = self.interview_transcript_text(&session)?;
         let rubric = session.rubric()?;
@@ -690,8 +703,8 @@ impl AppService {
             dimensions.join(", "),
             truncate(&transcript, 20_000)
         );
-        let raw = client
-            .complete(system, &user)
+        let (raw, evidence_usage) = client
+            .complete_with_usage(system, &user)
             .map_err(|error| AppError::Agent(error.to_string()))?;
         let parsed: serde_json::Value = serde_json::from_str(extract_json(&raw))
             .map_err(|error| AppError::Agent(format!("evidence response was not JSON: {error}")))?;
@@ -759,6 +772,13 @@ impl AppService {
             )?;
             Ok(())
         })?;
+        self.record_provider_usage(
+            evidence_usage,
+            &provider_name,
+            &model_name,
+            "interview_evidence",
+            &subject_id,
+        );
         self.interview_view(&session)
     }
 
@@ -968,9 +988,13 @@ impl AppService {
         }
         self.require_recruitment_consent(session.application_id)?;
         let view = self.interview_view(&session)?;
+        let mut summary_usage: Option<(u64, u64)> = None;
+        let mut summary_provider: (String, String) = (String::new(), String::new());
         let summary = match self.stored_provider_config()? {
             Some(config) => {
                 self.require_interview_ai_consent(session.application_id)?;
+                self.ensure_daily_provider_budget()?;
+                summary_provider = (config.provider.clone(), config.model.clone());
                 let client = self.provider_client(&config)?;
                 let rubric = session.rubric()?;
                 let mut rationale_lines = Vec::new();
@@ -1008,9 +1032,10 @@ impl AppService {
                     rationale_lines.join("\n"),
                     quote_lines.join("\n")
                 );
-                let raw = client
-                    .complete(system, &user)
+                let (raw, usage) = client
+                    .complete_with_usage(system, &user)
                     .map_err(|error| AppError::Agent(error.to_string()))?;
+                summary_usage = usage;
                 let parsed: serde_json::Value =
                     serde_json::from_str(extract_json(&raw)).map_err(|error| {
                         AppError::Agent(format!("summary response was not JSON: {error}"))
@@ -1051,6 +1076,13 @@ impl AppService {
             )?;
             Ok(())
         })?;
+        self.record_provider_usage(
+            summary_usage,
+            &summary_provider.0,
+            &summary_provider.1,
+            "interview_summary",
+            &subject_id,
+        );
         self.interview_view(&session)
     }
 

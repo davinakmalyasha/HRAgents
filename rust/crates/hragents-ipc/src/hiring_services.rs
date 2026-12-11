@@ -948,17 +948,29 @@ impl AppService {
             self.create_pasted_document(candidate.id, document_text, "pasted-cv.txt")?;
         let document_id = document.id;
         candidate.document_ids.push(document.id);
-        let extracted = match ProviderExtractor::new(client).extract_structured(
+        self.ensure_daily_provider_budget()?;
+        let extractor = ProviderExtractor::new(client);
+        let extracted = match extractor.extract_structured(
             document_text,
             Some(document_id),
             &rubric.dimensions,
         ) {
             Ok(extracted) => extracted,
             Err(error) => {
+                // Spend already happened: receipt it before failing.
+                let usage = extractor.total_usage();
+                self.record_provider_usage(
+                    usage,
+                    &provider_name,
+                    &model_name,
+                    "cv_extraction",
+                    &application.id.to_string(),
+                );
                 let _ = std::fs::remove_file(&path);
                 return Err(AppError::Agent(error.to_string()));
             }
         };
+        let extraction_usage = extractor.total_usage();
         let evaluation = Evaluation::from_runs(
             application.id,
             &rubric,
@@ -1009,6 +1021,13 @@ impl AppService {
             let _ = std::fs::remove_file(&path);
             return Err(error.into());
         }
+        self.record_provider_usage(
+            extraction_usage,
+            &provider_name,
+            &model_name,
+            "cv_extraction",
+            &application.id.to_string(),
+        );
         Ok(EvaluationView {
             evaluation,
             policy,

@@ -3204,7 +3204,7 @@ impl Store {
             "SELECT COALESCE(SUM(json_extract(payload_json, '$.input_tokens')), 0),
                     COALESCE(SUM(json_extract(payload_json, '$.output_tokens')), 0)
              FROM audit_log
-             WHERE action = 'ask.provider_used' AND created_at >= ?1",
+             WHERE action IN ('ask.provider_used', 'provider.used') AND created_at >= ?1",
             params![since_ms],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )?;

@@ -2122,3 +2122,42 @@ fn today_queue_resolves_indirect_subjects_for_consent() {
         "approval must degrade to the generic placeholder: {queue_withdrawn}"
     );
 }
+
+#[test]
+fn daily_token_budget_refuses_before_any_provider_call() {
+    let mut service = service_with_provider();
+    let now = hragents_core::time::UtcInstant::now();
+    // Seed today's accounted spend above a deliberately tiny ceiling.
+    service
+        .store_mut()
+        .set_setting("agent.max_tokens_per_day", &serde_json::json!(10), now)
+        .unwrap();
+    let actor = hragents_core::audit::AuditActor::system("test");
+    service
+        .store_mut()
+        .transact(|tx| {
+            tx.append_audit(
+                &actor,
+                "ask.provider_used",
+                "policy_question",
+                &hragents_core::audit::hex_sha256(b"seeded question"),
+                serde_json::json!({
+                    "provider": "openai",
+                    "model": "gpt-4o-mini",
+                    "input_tokens": 50,
+                    "output_tokens": 0,
+                }),
+                now,
+            )
+        })
+        .unwrap();
+    let (handler, users, _systems) = scripted(vec![final_reply("should not be asked")]);
+    let error = service
+        .agent_act_with_handler("What is our headcount?", handler)
+        .unwrap_err();
+    assert_eq!(error.code(), "E_AGENT_BUDGET", "{error}");
+    assert!(
+        users.lock().unwrap().is_empty(),
+        "no provider call may start once the daily ceiling is reached"
+    );
+}

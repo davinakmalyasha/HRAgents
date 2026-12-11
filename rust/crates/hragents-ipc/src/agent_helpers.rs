@@ -1518,6 +1518,70 @@ impl AppService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Daily provider-spend gate shared by EVERY provider-calling path
+    /// (Ask/agent, interview drafting, CV extraction): once today's
+    /// accounted tokens reach the per-day ceiling, no further provider
+    /// spend starts. Fails closed when accounting is unavailable
+    /// (`agent_tokens_used_24h` returns u64::MAX then).
+    pub(crate) fn ensure_daily_provider_budget(&self) -> AppResult<()> {
+        let (_, per_day) = self.agent_token_ceilings();
+        if self.agent_tokens_used_24h() >= per_day {
+            return Err(AppError::Domain(
+                hragents_core::error::DomainError::validation(
+                    "E_AGENT_BUDGET",
+                    "the daily provider token budget is exhausted; try again tomorrow or raise agent.max_tokens_per_day in settings",
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Record one provider call's token usage as a `provider.used` audit
+    /// row (summed together with Ask receipts by
+    /// `sum_provider_tokens_since`). Best-effort by design: the call
+    /// already happened and its result is saved; a receipt failure logs
+    /// loudly but never fails the operation retroactively.
+    pub(crate) fn record_provider_usage(
+        &mut self,
+        usage: Option<(u64, u64)>,
+        provider: &str,
+        model: &str,
+        purpose: &str,
+        subject_id: &str,
+    ) {
+        let Some((input_tokens, output_tokens)) = usage else {
+            return;
+        };
+        let Ok(actor) = self.actor() else {
+            return;
+        };
+        let now = hragents_core::time::UtcInstant::now();
+        let payload = serde_json::json!({
+            "provider": provider,
+            "model": model,
+            "purpose": purpose,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+        });
+        let subject_id = subject_id.to_owned();
+        if let Err(error) = self.store_mut().transact(|tx| {
+            tx.append_audit(
+                &actor,
+                "provider.used",
+                "provider_call",
+                &subject_id,
+                payload,
+                now,
+            )?;
+            Ok(())
+        }) {
+            hragents_core::logging::warn(
+                "agent",
+                &format!("provider usage receipt failed: {error:?}"),
+            );
+        }
+    }
+
     /// Token ceilings (per-turn, per-day; input+output combined) for
     /// provider spend. Defaults bound a runaway loop; operators can raise
     /// or lower them via the `agent.max_tokens_*` settings.
