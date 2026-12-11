@@ -90,7 +90,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Employee CSV import | **Yes** — header CSV, all rows validate before one transaction; optional payroll fields | `import_employees_csv`, Settings |
 | Attendance CSV import | **Yes** — `employee_no,date,in,out`, all-or-nothing, audited per row | `import_attendance_csv`, Attendance |
 | Document expiry and PDF/image preview under CSP | **Yes** — upload accepts an optional expiry; CSP allows the blob previews | `Documents.tsx`, `tauri.conf.json` |
-| Ask read-only records answers | **Yes** — headcount, who-is-on-leave-today, and a named employee's leave balance, cited as local records | `answer_from_records` |
+| Ask grounded in local records | **Yes** — headcount, who-is-on-leave-today, and leave balances come from deterministic local queries (prompt context + read tools, cited as local records); the model phrases the answer, deterministic code supplies the facts | `build_ask_context`, agent read tools |
 | Scheduling, offers, messages, feedback | **Partial** — offer→employee, mailto, ICS, encrypted offer-letter PDF, and typed acceptance attestation exist; message templates remain | `hiring_services.rs`, `offer_letter.rs`, `HireWorkflow.tsx` |
 | Offer letter + acceptance attestation | **Yes** — PDF generated from the approved terms, stored encrypted as a candidate document; typed name is checked and the letter SHA-256 is audited; explicitly not a qualified e-signature | `generate_offer_letter`, `sign_and_accept_offer` |
 | Staff loans / advances | **Yes** — loan ledger, outstanding balance, payroll deduction restricted to the balance, repayment posted only at sign-off | migration `15`, `create_loan`, `approve_payroll` |
@@ -128,12 +128,12 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Automatic backup on setup/unlock (24h, keep 7) | **Yes** | `maybe_auto_backup` |
 | In-app restore with pre-restore snapshot + path rebase | **Yes** | `restore_backup_set`, Recovery |
 | Global search over people/candidates/jobs/policies/documents | **Yes**; hits open the record | `ipc/search`, `App.tsx` |
-| Frontend bundle | **469.65 kB / 141.10 kB gzip** initial; shared UI chunk 193.41 kB / 61.54 kB gzip (includes bundled Inter/JetBrains Mono); preview mock lazy ~76 kB | `npm run build` |
+| Frontend bundle | **471.56 kB / 141.68 kB gzip** initial; shared UI chunk 229.36 kB / 69.51 kB gzip (includes bundled Inter/JetBrains Mono); preview mock lazy ~76 kB (measured `npm run build` 2026-12-12) | `npm run build` |
 | Ask with citations | **Yes** — full-LLM agent (`agent_act`): the model drives **53 read tools** (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the **54-kind catalogue**; deterministic code reads, validates, and — on Confirm — **re-validates and executes server-side, bound to the persisted proposal record** (claim `pending → executing` by id, stored payload executes exactly once, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools, prompts (case-insensitive whole-prompt scrub), or queue/compliance surfaces, and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the `useAgent` hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, `mark_message_sent`, provider/operator/credential changes, restore/key flows | `agent_loop.rs`, `agent_helpers.rs`, `Ask.tsx`, `AskBubble.tsx`, `useAgent.ts`, `ProposalCard.tsx`, `tests/e2e_agent_loop.rs` |
 | Big-company UI pass (2026-12-06) | **Yes** — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; `window.prompt` eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (`E_EXIT_VIA_OFFBOARDING`), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (`E_SELF_APPROVAL`), single-operator self-sign-off is flagged in the audit payload | `components/ui.tsx`, `EmployeePicker.tsx`, `DocumentsVault.tsx`, screens above, `crates/hragents-ipc/src/lib.rs` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — 1,793 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
+| i18n / dark theme | **Yes** — 2,244 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + fresh-password reauth gate + audit (confirm-password field may stay blank within minutes of sign-in) | `Settings.tsx`, `provider.rs`, `agent_helpers.rs` |
@@ -817,20 +817,102 @@ The round-2 leftovers, closed in code (plan archive:
   valid), verifying with `signtool verify /pa` before publish. The
   certificate itself still needs procurement (process gate).
 
-Residuals, honestly: external accountant attestation, native-speaker
-Bahasa review (generated error-catalog Indonesian mirrors English until
-then), the real-company pilot, and Authenticode certificate procurement
-remain outstanding process gates. The Hire candidate/application lists
-still filter bounded paged fetches client-side (no candidate search
-endpoint exists); everything else from the round-2 residual list is
-implemented and gated.
+Residuals at that date (superseded by §6j): external accountant
+attestation, native-speaker Bahasa review (generated error-catalog
+Indonesian mirrors English until then), the real-company pilot, and
+Authenticode certificate procurement remain outstanding process gates.
+The Hire candidate/application lists still filter bounded paged fetches
+client-side (no candidate search endpoint exists); everything else from
+the round-2 residual list is implemented and gated.
+
+## 6j. Deep-audit round 3 (2026-12-12)
+
+Five parallel audits (backend correctness, UI wiring, agent capability,
+scale/performance, test coverage) plus CI verification of the previous
+push. The desktop CI was already red before this round (parity FROZEN
+hashes stale after the round-2 fixture regeneration; a browser-preview
+mock done-line regression) — both fixed and verified (playwright spec
+green locally; docs workflow green on GitHub since the pin fix).
+
+Closed this round, by theme:
+
+- **Consent/egress:** indirect-subject resolution (application/offer/
+  approval/document/interview → candidate) for today_queue and
+  notifications, a scrub backstop over every tool result, fence-breakout
+  escaping (`</untrusted>` neutralization, tool-name sanitization), and
+  interview confirm/submit consent rechecks with guide/scorecard locking
+  at Submitted and basis-quote re-grounding on confirm.
+- **Provider spend:** interview and CV-extraction calls now account
+  tokens (`provider.used` receipts summed with Ask receipts, daily
+  ceiling enforced before spend on every path, error receipts on every
+  agent exit path, timed-out call threads drained before metering).
+- **Spend/decision gates:** five more proposal kinds require fresh
+  reauth; offer drafter tracking (schema v24) with approval SoD;
+  anomaly resolution restricted to checker lanes with maker–checker;
+  XLSX export requires an approved run, is ACL-protected, and deletes
+  on audit failure; message candidate↔application tie enforced.
+- **Payroll determinism:** legacy unkeyed TER fallback is now a blocking
+  error; zero-share BPJS entries and zero top-bracket rates fail table
+  verification; annual reconciliation hard-errors on a missing PTKP
+  `personal` row; missing minimum-wage table warns on every line;
+  unused-leave payout ceiling is the SUM of paid balances; missing
+  leave-type/multiple-loan/no-shift advisories require confirmation.
+- **Scale (10k-employee projections):** payroll preview grouped/windowed
+  (no quadratic scans, one compensation fetch, bulk check-ins);
+  duplicate-conflict and annual reconciliation read only the target
+  period/year; Today/reminders use windowed SQL (in-progress plans,
+  expiring contracts, sent-expired offers, pending leave, expiring
+  documents with a floor); sign-in no longer re-reads the document
+  vault (header-only magic check) or blocks on the daily backup
+  (detached thread); agent tools use projections/FTS/paged queries;
+  archive/anonymize reads per-employee only; dismissed notifications
+  and completed effects are pruned at sign-in; schema v24 adds the
+  scale index batch; restore caps raised (8 GiB member / 16 GiB total)
+  with fsynced writes throughout backup/restore/snapshot paths.
+- **Restore crash window:** repair detects an installed-but-unanchored
+  restore via its `backup.restored` receipt and re-anchors instead of
+  rolling back; rollback now re-anchors the rolled-back chain before
+  cleanup so the install is never left anchorless.
+- **Erasure completeness:** chat messages/summaries and candidate
+  approvals are swept on erasure; retention purge sweeps ask proposals
+  like the per-subject path; pre-restore/pre-import snapshots pruned
+  (keep 2–3, 180-day cap).
+- **Extractor quality:** stopword filtering, clause-aware negation,
+  keyword-centered evidence windows (offline); quote minimums,
+  word-boundary grounding, and content dedup for scoring (provider).
+- **UI:** payroll XLSX export approved-path bug fixed (stale closure);
+  Team-leave section revived with a windowed approved-leave query;
+  Today approvals expandable; payslip HTML localized; error-vs-empty
+  notices adopted in Compliance/Settings/People/Hire/Ask; bulk-apply
+  requires confirmation; explicit review-cycle selection with an
+  employee-picker reviewer; operator reactivation end-to-end (vault
+  wrap retained on disable, ceiling enforced on enable) with the
+  Add-operator condition aligned to active count; rate-table inputs
+  labeled; vault 200-cap disclosed.
+- **Tests:** desktop approved-path/restore-sibling/journal-scope tests,
+  token-budget refusal, both previously unexercised SoD branches
+  (bulk purge, erasure executor), security-settings and operator-ceiling
+  guards, UI money/date/dialog tests (38 UI tests), offer SoD.
+
+Residuals, honestly: incremental (tail-only) audit verification for
+backups is NOT done — full-chain verify remains on backup/diagnostic
+paths (anchor refresh itself is O(1)); the Hire pipeline still filters
+bounded paged fetches client-side (true server paging needs an
+applications query redesign); four proposal kinds exist as services
+without agent paths (`decline_schedule`, `send_review_assignment`,
+`cancel_leave`, `save_job_rubric`); role-based UI gating is partial
+(backend enforces; screens still offer some writes to auditor seats);
+the offline extractor's per-dimension saturation calibration is
+unchanged. Process gates unchanged from §6i: Authenticode certificate
+procurement, external accountant attestation, native-speaker Bahasa
+review, real-company pilot.
 
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.
-2. Native-speaker review of the 1,793-key Bahasa catalog using the exported
+2. Native-speaker review of the 2,244-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.
 3. Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
