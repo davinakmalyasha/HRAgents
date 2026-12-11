@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -31,10 +31,10 @@
       
     
     
-      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -1979,7 +1979,7 @@ checklist above; OS-image items, second-instance focus, and elevation checks
 remain open.</p>
 <h2 id="3-backup-restore-drill">3. Backup / restore drill<a class="headerlink" href="#3-backup-restore-drill" title="Permanent link">&para;</a></h2>
 <ul>
-<li>[ ] Trigger each backup path: first run, before update/restore/rekey/erasure, manual <code>.hrbackup</code> export. Automatic backup remains scheduled work; do not claim a keep-7 cadence until it is implemented.</li>
+<li>[ ] Trigger each backup path: first run, before update/restore/rekey/erasure, manual <code>.hrbackup</code> export. Automatic backup is implemented (24h cadence, keep newest 7, prune after success; last outcome shown in Settings → Backup).</li>
 <li>[ ] Verify at creation: <code>rusqlite::backup</code> copy integrity; sealed <code>.hrbackup</code> manifest (schema, counts, audit head, SHA-256).</li>
 <li>[ ] Restore rehearsal (never merges): verify signature/hash/schema → password (+ recovery key if foreign) → snapshot current DB → restore to temp → verify audit → atomic swap → restart.</li>
 <li>[ ] Confirm accounts and audit history survive restore; audit verifies after restart.</li>
@@ -1989,8 +1989,8 @@ remain open.</p>
 <ol>
 <li>Install build N−1, create data, back up.</li>
 <li>Install build N (migration runs: backup first → migrate in one transaction → <code>quick_check</code> → audit verify).</li>
-<li>Simulate a failed migration; confirm automatic restore of the pre-update backup and relaunch of the cached previous installer from <code>updates/cache/</code> (kept 7 days).</li>
-<li>Manual “Roll back”: reinstall cached N−1, restore pre-update backup, re-verify audit.</li>
+<li>Simulate a failed migration; confirm login is blocked with the pre-migration snapshot path (snapshots kept beside the DB, newest 5). There is no installer cache and no one-click snapshot restore UI yet — recovery is manual file surgery or a backup-set restore, which is exactly why this rehearsal matters.</li>
+<li>Manual “Roll back”: reinstall N−1, restore the pre-update backup set, re-verify audit.</li>
 <li>Confirm a newer-schema DB refuses to open on the older binary (no silent downgrade).</li>
 </ol>
 <h2 id="5-what-blocks-gate-6">5. What blocks Gate 6<a class="headerlink" href="#5-what-blocks-gate-6" title="Permanent link">&para;</a></h2>
@@ -2132,10 +2132,10 @@ remain open.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

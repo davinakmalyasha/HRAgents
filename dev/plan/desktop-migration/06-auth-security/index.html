@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -31,10 +31,10 @@
       
     
     
-      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -1988,33 +1988,41 @@ request body. The audit row records the operator id/name snapshot, role, action,
 subject, canonical payload hash, previous hash, entry hash, timestamp, and
 result.</p>
 <p>The current build enforces re-auth for payroll sign-off, erasure
-approve/execute, candidate rejection, offer approval, message queueing,
-recovery-key export, rewrap, and key rotation. The following gaps remain:</p>
+approve/execute, candidate rejection overrides, offer approval, message
+queueing, recovery-key export, and key rotation. Export/rotation of the
+master key and manual backup sets are administrator-lane
+(<code>HrOperator</code>/<code>HrAdmin</code>); payroll seats are maker/checker separated at
+the service layer (<code>require_role</code>).</p>
 <ul>
-<li><code>export_payroll</code> and <code>export_audit</code> require only an active session.</li>
-<li><code>reject_candidate</code> does not consult the merit-floor policy or create an
-  approval.</li>
-<li><code>accept_offer</code> and <code>send_offer</code> do not require fresh re-auth.</li>
-<li><code>seed_demo_rate_tables</code> requires only an active session and marks its rows
-  verified.</li>
-<li><code>backup</code>/<code>backup_set</code> require only an active session.</li>
+<li><code>export_payroll</code> requires an active mutating session and audits the
+  export; <code>export_audit</code> is an audited read (the auditor seat may export
+  the log it exists to review, leaving an <code>audit.exported</code> receipt).</li>
+<li><code>reject_candidate</code> consults the merit-floor policy: above-floor
+  rejection requires an approved signed override.</li>
+<li>Unsigned <code>accept_offer</code> is retired; acceptance requires
+  <code>sign_and_accept_offer</code> against the stored letter hash (typed
+  attestation, explicitly not a qualified e-signature).</li>
+<li><code>seed_demo_rate_tables</code> is role-gated and saves rows <strong>unverified</strong>:
+  demo figures can never satisfy the payroll gate.</li>
+<li>Automatic (scheduler/login) backups run as audited system sets;
+  manual backup export is administrator-lane.</li>
 </ul>
 <h2 id="6-data-protection">6. Data protection<a class="headerlink" href="#6-data-protection" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>SQLCipher:</strong> AES-256-CBC + HMAC-SHA512 per page, 4096-byte pages, raw key
-  <code>x'…'</code>. <code>secure_delete</code> and <code>cipher_memory_security</code> are not yet enabled;
-  both are on the target list.</li>
-<li><strong>Documents:</strong> ChaCha20-Poly1305 with a key derived from the database key; a
-  plaintext file without the <code>HRD1</code> magic is currently returned unchanged
-  (legacy compatibility), so verification must re-hash bytes.</li>
+  <code>x'…'</code>. <code>secure_delete=ON</code> and <code>cipher_memory_security=ON</code> are set.</li>
+<li><strong>Documents:</strong> ChaCha20-Poly1305 with a key derived from the database key.
+  Read paths verify the <code>HRD1</code> magic + SHA-256 and fail closed on
+  headerless/mismatched blobs; legacy plaintext documents are encrypted
+  during the vault migration (<code>encrypt_legacy_documents</code>).</li>
 <li><strong>Backups:</strong> the <code>.hrbackup</code> archive is a plain ZIP whose members are the
   encrypted DB, encrypted documents, the password-bound key vault, and a SHA-256
   manifest. The raw install key is never included; creating a backup requires the
   vault, and bootstrapping a different machine requires the recovery key.</li>
-<li><strong>Paths:</strong> the app writes backups and exports to caller-supplied paths; native
-  save dialogs and containment are not built.</li>
-<li><strong>Clipboard:</strong> the recovery key can be copied; there is no automatic 60-second
-  clear.</li>
+<li><strong>Paths:</strong> backups/exports/restore consume single-use paths approved by
+  native file dialogs; renderer-supplied paths are refused.</li>
+<li><strong>Clipboard:</strong> copying the recovery key schedules an automatic clear
+  after 60 seconds.</li>
 <li><strong>Diagnostics:</strong> the CLI bundle is PII-free (versions, counts, audit head,
   integrity).</li>
 </ul>
@@ -2149,10 +2157,10 @@ head hash in the manifest.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

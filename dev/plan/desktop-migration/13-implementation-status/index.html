@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -31,10 +31,10 @@
       
     
     
-      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -1439,6 +1439,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6g-deep-audit-pass-2026-12-10" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6g. Deep-audit pass (2026-12-10)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6h-production-readiness-round-2-pass-2026-12-10" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6h. Production-readiness round-2 pass (2026-12-10)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6i-residuals-pass-2026-12-12" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6i. Residuals pass (2026-12-12)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1935,6 +1968,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6g-deep-audit-pass-2026-12-10" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6g. Deep-audit pass (2026-12-10)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6h-production-readiness-round-2-pass-2026-12-10" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6h. Production-readiness round-2 pass (2026-12-10)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6i-residuals-pass-2026-12-12" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6i. Residuals pass (2026-12-12)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1971,7 +2037,7 @@
 
 
 <h1 id="13-implementation-status">13 — Implementation status<a class="headerlink" href="#13-implementation-status" title="Permanent link">&para;</a></h1>
-<p><strong>Snapshot:</strong> 2026-11-27 · <strong>Edition:</strong> free desktop (unsigned, no account, no telemetry)</p>
+<p><strong>Snapshot:</strong> 2026-12-10 · <strong>Edition:</strong> free desktop (unsigned, no account, no telemetry)</p>
 <p>This file is evidence, not a plan. It records what the UI can actually reach,
 what the tests can prove, and what is deliberately still missing. The
 pre-build design drafts live in <a href="../../../archive/desktop-plan/"><code>../../archive/desktop-plan/</code></a>.</p>
@@ -1993,11 +2059,11 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Database schema</td>
-<td><strong>v19</strong> — operator RBAC roles, v18 payroll <code>computed_by</code> (maker–checker), v17 AI-interview sessions/scorecards</td>
+<td><strong>v23</strong> — v23 rolling Ask summary columns (<code>summary_text</code>, <code>summary_through_id</code>), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure <code>requested_by</code>, v19 operator RBAC roles, v18 payroll <code>computed_by</code> (maker–checker), v17 AI-interview sessions/scorecards</td>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>254 registered in <code>apps/desktop/src/</code></td>
+<td>249 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2127,7 +2193,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Pre-migration snapshots + atomic password change</td>
-<td><strong>Yes</strong> — existing DBs are snapshotted to <code>backups/pre-migration-v{n}-{ts}.db</code> (refusing to migrate on snapshot failure); password change + receipt commit in one transaction</td>
+<td><strong>Yes</strong> — existing DBs are snapshotted to <code>backups/pre-migration-v{n}-{ts}.db</code> (refusing to migrate on snapshot failure); password change + receipt commit in one transaction (desktop vault rewrap follows; retrying the same pair converges)</td>
 <td><code>migrate_to</code>, <code>update_operator_password</code></td>
 </tr>
 <tr>
@@ -2172,7 +2238,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Completed role lanes</td>
-<td><strong>Yes</strong> — preparer cannot verify rate tables or record statutory reviews; approver cannot import employees/attendance, touch loans, or supersede runs; employee import mirrors <code>create_employee</code>, THR policy confirmation is checker-lane, provider config is admin-only</td>
+<td><strong>Yes</strong> — preparer cannot verify rate tables or record statutory reviews; approver cannot import employees/attendance or touch loans (supersede is a checker act: reauth + reason); preparer cannot prepare via the preview path either (maker seat enforced at <code>compute_payroll_from_preview</code>); employee import mirrors <code>create_employee</code>, THR policies are checker-lane, provider config and master-key export/rotation are administrator-lane</td>
 <td><code>require_role</code> sites, <code>e2e_hardening</code></td>
 </tr>
 <tr>
@@ -2417,7 +2483,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Signed automatic updates</td>
-<td><strong>Yes</strong> — <code>tauri-plugin-updater</code> reads <code>latest.json</code> from the latest GitHub release, verifies the minisign signature, and installs only before sign-in or while locked. The release workflow runs only after the full desktop gate succeeds. The top bar carries a one-click update control (spinner while checking, percentage while downloading, badge when ready); Settings → Updates adds the version, last check, release notes, and the auto-install preference. Live drills: 0.1.8 → 0.1.9 → 0.1.11 → 0.1.13 all installed themselves with company data intact</td>
+<td><strong>Yes</strong> — <code>tauri-plugin-updater</code> reads <code>latest.json</code> from the latest GitHub release, verifies the minisign signature, and installs only after locking an unlocked session (lock-or-abort centralized inside <code>installUpdate</code>, all entry points); auto-install fires only while locked/closed with a settled session probe and re-checks snooze at fire time. The release workflow verifies the built artifacts BEFORE creating the release, then re-verifies the published assets by re-download. The top bar carries a one-click update control (spinner while checking, percentage while downloading, badge when ready); Settings → Updates adds the version, last check, release notes, and the auto-install preference. Live drills: 0.1.8 → 0.1.9 → 0.1.11 → 0.1.13 all installed themselves with company data intact</td>
 <td><code>updater.ts</code>, <code>UpdateHost.tsx</code>, <code>App.tsx</code>, <code>release-desktop.yml</code>, <code>17-updates.md</code></td>
 </tr>
 <tr>
@@ -2527,12 +2593,12 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Frontend bundle</td>
-<td><strong>315.17 kB / 95.94 kB gzip</strong> initial; shared UI chunk 143.77 kB / 46.52 kB gzip; Pay route 58.51 kB, Hire 52.54 kB, People 48.32 kB, Compliance 21.96 kB; preview mock lazy 58.24 kB</td>
+<td><strong>469.65 kB / 141.10 kB gzip</strong> initial; shared UI chunk 193.41 kB / 61.54 kB gzip (includes bundled Inter/JetBrains Mono); preview mock lazy ~76 kB</td>
 <td><code>npm run build</code></td>
 </tr>
 <tr>
 <td>Ask with citations</td>
-<td><strong>Yes</strong> — full-LLM agent (<code>agent_act</code>): the model drives <strong>47 read tools</strong> (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the <strong>52-kind catalogue</strong>; deterministic code reads, validates, and — on Confirm — <strong>re-validates and executes server-side</strong> (<code>agent_execute_proposal</code>, canonical payload rebuild, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the <code>useAgent</code> hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, <code>mark_message_sent</code>, provider/operator/credential changes, restore/key flows</td>
+<td><strong>Yes</strong> — full-LLM agent (<code>agent_act</code>): the model drives <strong>49 read tools</strong> (max 4 tool turns + final answer turn; budget instruction delivered before the last call), then answers or returns one action proposal from the <strong>54-kind catalogue</strong>; deterministic code reads, validates, and — on Confirm — <strong>re-validates and executes server-side, bound to the persisted proposal record</strong> (claim <code>pending → executing</code> by id, stored payload executes exactly once, fresh-password kinds collected locally in the card). Consent-withdrawn candidates never reach the provider through agent tools, prompts (case-insensitive whole-prompt scrub), or queue/compliance surfaces, and cannot be advanced, messaged, or offered. Persisted history, atomic clear, 90-day retention; floating bubble on every surface shares the <code>useAgent</code> hook with the Ask page; CV scoring stays deterministic. Deliberately never proposals: payroll sign-off/compute/export, erasure approve/execute, statutory verification/review attestation, review-response submission, <code>mark_message_sent</code>, provider/operator/credential changes, restore/key flows</td>
 <td><code>agent_loop.rs</code>, <code>agent_helpers.rs</code>, <code>Ask.tsx</code>, <code>AskBubble.tsx</code>, <code>useAgent.ts</code>, <code>ProposalCard.tsx</code>, <code>tests/e2e_agent_loop.rs</code></td>
 </tr>
 <tr>
@@ -2552,7 +2618,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 1,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 1,793 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -2603,8 +2669,9 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 <p>Known residual gaps:</p>
 <ul>
 <li>Retention purges due candidates and supports employee archive+anonymize. The live profile loses direct identity, but signed payroll snapshots and append-only audit payloads retain the recorded name; the UI discloses this before action.</li>
-<li>Erasure is not one SQL transaction; a crash between statements can leave a
-  partial purge (the receipt and status are written after the deletes).</li>
+<li>Erasure purge rows, the queued blob-deletion effects, and the audit
+  receipt commit in one transaction. Blob deletion and VACUUM run
+  post-commit (logged on failure, retried at unlock).</li>
 <li>Some growth/compliance/auth receipts still save and audit in separate
   transactions; the scheduling, offer, message, feedback, attendance,
   job/stage, leave, company, evaluation, and payroll paths are atomic.</li>
@@ -2653,8 +2720,8 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
   avoid record contents, names, and amounts.</li>
 <li>The current key file is removed after migration, but an OS-level secure erase
   is not guaranteed.</li>
-<li><code>keys.json</code> uses the inherited Windows ACL; an explicit current-user DACL is
-  still to add.</li>
+<li><code>keys.json</code> is written atomically and locked down with an explicit
+  current-user DACL via <code>protect_path</code> on every vault save.</li>
 <li>Retention/backup/scheduler jobs only run while unlocked.</li>
 <li><strong>Stay signed in is a deliberate weakening of the password gate.</strong> When it  is on, the database key is DPAPI-sealed for the current Windows user, so
   anyone who can already use that Windows account can open HRAgents without
@@ -2695,7 +2762,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td><strong>G4</strong> import</td>
-<td>In-app legacy <code>hragents-export/1</code> import exists; employee/attendance CSV import does not.</td>
+<td><strong>Yes</strong> — in-app legacy <code>hragents-export/1</code> import (admin-gated, attributed to the named operator) plus employee/attendance CSV import, both validated all-or-nothing.</td>
 </tr>
 <tr>
 <td><strong>G5</strong> no Python</td>
@@ -2975,7 +3042,8 @@ invoked by the UI are present in the handler.</p>
 <p>Three read-only audits (agent loop safety, HR-task coverage, test coverage)
 drove this pass. The agent surface went from 14 read tools + 7 proposals
 executed by renderer-side field mapping to <strong>47 read tools + 52 proposal
-kinds executed server-side</strong>, with the live loop actually under test:</p>
+kinds executed server-side</strong> (49 + 54 at HEAD after the round-2 pass,
+§6h), with the live loop actually under test:</p>
 <ul>
 <li><strong>Server-side Confirm execution.</strong> New <code>agent_execute_proposal</code> command:
   the backend re-validates and canonically rebuilds the payload, refuses
@@ -3066,22 +3134,214 @@ glyph. The topbar “audited” pill was removed — chain verification stays in
 Settings (audit anchor card + Verify chain). Assistant replies now render
 as markdown (<code>react-markdown</code>, raw HTML dropped, link clicks contained in
 the webview) instead of showing literal <code>**bold**</code> markers.</p>
+<h2 id="6g-deep-audit-pass-2026-12-10">6g. Deep-audit pass (2026-12-10)<a class="headerlink" href="#6g-deep-audit-pass-2026-12-10" title="Permanent link">&para;</a></h2>
+<p>A four-track read-only audit (backend/RBAC, agent layer, UI/design,
+tests/ops) followed by fixes in 6 batches. Headlines:</p>
+<ul>
+<li><strong>Role gates closed:</strong> recovery-key export/rotation and manual backup
+  sets are administrator-lane; <code>compute_payroll_from_preview</code> enforces
+  the preparer (maker) seat; company profile, contracts, THR PPh21
+  policy, and consent grant/withdraw gained their lanes. Anchor
+  repair/re-anchor require full access and preserve the live session.
+  Auditors gained audited document reads + audit export (allowlisted
+  receipts). Key rotation is two-phase (journal survives until the
+  vault rewrap confirms). Legacy import is admin-gated and attributed
+  to the named operator. Offer approve/letter/onboard refuse
+  withdrawn consent.</li>
+<li><strong>Command surface:</strong> the UI-invoked-but-unregistered <code>employee</code>
+  command (which silently cleared <code>manager_id</code> on every edit) now
+  exists; 17 dead Tauri commands and their mock cases were removed;
+  orphaned features were wired (operator role change, Ask retention,
+  consent provenance, erasure blockers, employee archives + verify,
+  employee file export, interview transcript read-back, import-batch
+  history). <code>npm run check:commands</code> guards parity in CI (249/249/249 at HEAD).</li>
+<li><strong>Agents:</strong> proposals persist (schema v22) and rehydrate after
+  restart with executed/cancelled state; read tools propagate store
+  errors; history fetch is SQL-bounded and retention purges on read;
+  provider calls record token usage + latency in audit and agent turns
+  carry a 240s deadline; withdrawn-candidate names are scrubbed from
+  replayed history; policy excerpts are relevance-ranked; loan/annual/
+  payroll sen amounts no longer leave through agent tools; keyword
+  extraction counts distinct non-negated keywords with one honest run;
+  provider extraction scores omitted dimensions 0 and isolates per-run
+  failures; guide <code>basis_quote</code> needs a substantive verbatim overlap.</li>
+<li><strong>UI:</strong> provider settings adopt once (edits no longer revert), the
+  custom preset is selectable, consent is never pre-ticked (attestation
+  audited); proposal cards show full payload text with a review
+  acknowledgement for long bodies; Ask thread resets on lock/logout;
+  nested modals close one layer per Escape; review responses start
+  unanswered; loading/error states replace silent empty-state actions
+  in Pay/Hire/Growth; Recovery restore is Browse-then-Restore; fonts
+  are actually bundled; hardcoded dates replaced with business dates.</li>
+<li><strong>Ops:</strong> checkout tokens not persisted in release/docs workflows;
+  scheduler backups are full <code>.hrbackup</code> sets with recorded health shown
+  in Settings; the fictional inbox-poll job (no transport exists) was
+  removed; restore journal and rotation copies are fsynced; desktop
+  shell clippy+tests run in CI; search/retention-preview/audit-export
+  no longer load whole tables. (Release ordering was hardened further
+  in §6h: build → verify → create release → re-verify.)</li>
+</ul>
+<p>Residuals at that date (several closed by §6h below): provider-calling
+commands ran synchronously under the service mutex; token usage was
+accounted/audited without a hard spend cap; CLI restore wrappers lacked
+dedicated integration tests; the packaged WebView2 CDP journey remains
+host evidence (hosted runner cannot attach); Windows Authenticode,
+external accountant attestation, native-speaker Bahasa review, and a
+real-company pilot remain outstanding (process gates, not code).</p>
+<h2 id="6h-production-readiness-round-2-pass-2026-12-10">6h. Production-readiness round-2 pass (2026-12-10)<a class="headerlink" href="#6h-production-readiness-round-2-pass-2026-12-10" title="Permanent link">&para;</a></h2>
+<p>A six-track adversarial re-audit of the round-1 fixes (the plan is in the
+operator's plan archive as <code>2026-12-10-production-readiness-round2.md</code>).
+Round-1 mechanisms mostly held; the bypasses and majors are closed:</p>
+<ul>
+<li><strong>Critical/blockers:</strong> encrypted pre-migration snapshots no longer
+  recurse (backup verification uses a no-migrate open, so the snapshot
+  stays at the old schema); <code>cancel_import_batch</code> can no longer traverse
+  out of the staging root (validated <code>IB-&lt;hex&gt;</code> ids + existence +
+  canonical containment, and batch creation is one transaction);
+  <code>search_employees</code> limits are clamped (a <code>usize::MAX</code> limit wrapped to
+  SQL-unlimited); batch consent joins the single-consent admin lane;
+  archive verify/anonymize consume single-use dialog-approved paths with
+  a 512 MiB read cap; restore caps manifest/members/total bytes and
+  refuses raw-key or unlisted members; approved paths die at lock/logout.</li>
+<li><strong>Rotation/restore/anchor:</strong> <code>rotation::resume</code> no longer finishes the
+  journal or writes the legacy keyfile — custody transfer (vault rewrap,
+  rebuild, or legacy keyfile) finishes it explicitly in every caller;
+  recovery keys must match a pending journal's generations; damaged
+  journals quarantine only after the recovery key proves itself by
+  opening the database; vault resume re-establishes the audit anchor;
+  restore snapshots are copy-based with a completion sentinel, scoped
+  journal discovery, validated sibling paths, completed-restore
+  detection, and rotation-pending refusal; anchor writes fsync and a
+  torn two-slot write resolves as a verified prefix chain.</li>
+<li><strong>Payroll:</strong> JKK unmatched class, keyed-TER missing category ("annual
+  PTKP subtracted from one month" fixed — the legacy unkeyed fallback now
+  scales PTKP /12), unusable minimum-wage tables, garbage PTKP statuses
+  and table keys all block instead of silently pricing; proration uses
+  each employee's shift workweek (dangling shift = hard error); service
+  months stop at exit; THR absence counts unpaid leave only over
+  eligible days; mid-period compensation changes force confirmation;
+  Final per-employee and Adjustment↔Monthly duplicate guards; legacy
+  <code>computed_by = None</code> runs cannot self-approve beside a second
+  operator; loans starting after the period are excluded; THR cap prices
+  months/12 in one rounding; demo seeding validates and never overlaps;
+  provenance records every consulted table. The Python parity fixtures
+  were regenerated for the corrected PPh 21 values only (documented
+  intentional divergence in <code>payroll_parity.rs</code>).</li>
+<li><strong>Agents:</strong> canonical proposal payloads re-validate for all 54 kinds
+  (property test; <code>to_stage</code>/<code>to_status</code> + <code>decide_leave</code> fixes);
+  execution is claim-bound to the persisted record by id, ownership-
+  scoped for execute and cancel; proposals cascade-delete on clear,
+  purge, and erasure; consent filters cover today-queue, compliance,
+  notifications, and doc-health egress; the whole provider prompt
+  (history, live question, directory) is scrubbed case-insensitively;
+  prompts fence untrusted segments and citations require matching docs;
+  per-turn/per-day token ceilings with error-path receipts and an
+  8192-token provider output cap; extractor spans are registered
+  run-wide, fabricated quotes fail the extraction, keyword negation is
+  bidirectional and generic verbs no longer inflate every dimension;
+  guide basis quotes require collapsed equality and persist the stored
+  quote. Provider commands are async (<code>spawn_blocking</code>) with
+  cooperative turn cancellation registered in the operations registry.</li>
+<li><strong>UI:</strong> Ask store generation-guards in-flight work across teardown
+  (reset on lock/logout/expiry/recovery), cancel reverts on server
+  refusal, pending proposals rehydrate however old, rubric is
+  null-until-known (Extract disabled, floor pill hidden), provider
+  consent resets after save and on destination changes with a
+  sequence-guarded model fetch, App shortcuts go inert under modals,
+  the Tab trap recovers container focus, EmployeePicker combobox
+  semantics are corrected, and a render error boundary wraps both
+  Suspense surfaces.</li>
+<li><strong>Data lifecycle:</strong> employee erasure joins the retention-policy gate
+  anonymization enforces (candidate erasure stays rights-driven);
+  candidate purge deletes owned-but-unlinked documents and import-batch
+  items; residual-PII lists are derived from the tables actually
+  retained; malformed effects fail instead of silently completing and
+  dead-letter after 10 attempts (visible in Settings), drained hourly
+  by the scheduler; retention blockers count in SQL.</li>
+<li><strong>Ops/tests:</strong> parity guard rewritten AST-based (dynamic names fail);
+  release builds first, verifies signature/stamp locally, only then
+  creates the release (generated <code>latest.json</code>), uploads checksums,
+  re-downloads and re-verifies everything, and deletes the release on
+  any failure; signing key present only on the main publish path;
+  release-job actions SHA-pinned; cargo-audit version-pinned; gitleaks
+  tarball checksum-verified; minisign verifier gains small-order
+  rejection plus an in-repo test suite (RFC 8032, ED, tamper, forgery)
+  run in CI; CLI gains binary-level restore tests, read-only
+  verify/diag, rollback-on-verify-failure, and the supported
+  <code>restore-snapshot</code> procedure for lone pre-migration databases.</li>
+</ul>
+<p>Residuals at that date (closed by §6i below): the lock-free agent loop,
+rolling conversation summaries, scheduler inline execution, and
+range-pinned docs tooling. Windows Authenticode, external accountant
+attestation, native-speaker Bahasa review, and a real-company pilot
+remain outstanding (process gates, not code).</p>
+<h2 id="6i-residuals-pass-2026-12-12">6i. Residuals pass (2026-12-12)<a class="headerlink" href="#6i-residuals-pass-2026-12-12" title="Permanent link">&para;</a></h2>
+<p>The round-2 leftovers, closed in code (plan archive:
+<code>2026-12-11-residuals-plan.md</code>):</p>
+<ul>
+<li><strong>Lock-free agent loop:</strong> <code>AgentTurnLock</code> seam in IPC — locked phases
+  are brief and sequential (snapshot, per-tool reads, validation,
+  persist); provider calls run unlocked, so Lock and every other command
+  stay responsive during a turn. Desktop adapter acquires the service
+  mutex per phase; spike tests (<code>FakeTurnLock</code>) assert the lock is never
+  held during a provider call. Staleness is safe by construction: tool
+  results and validation re-read live state, execution re-validates.</li>
+<li><strong>Rolling summaries (schema v23):</strong> the canonical (oldest) conversation
+  per operator carries a deterministic extractive summary of turns older
+  than the recent five, rebuilt at persist time (no provider call in the
+  read path), scrubbed at prompt assembly like all provider-bound text;
+  raw window is now five turns inside the existing history fence.</li>
+<li><strong>Scheduler:</strong> job bodies run on blocking-pool threads with per-kind
+  in-flight gates (a tick skips instead of queueing); shutdown no longer
+  waits on an in-flight job. Expiry-sweep audit receipts name the
+  scheduler system job, not the signed-in operator.</li>
+<li><strong>Docs tooling:</strong> hash-pinned <code>requirements-docs.txt</code> (pip-compile,
+  Python 3.14), dependabot <code>pip</code> entry, SHA-pinned setup-python. The pin
+  exposed a pre-existing break: the swagger-ui-tag range <code>&gt;=1.2</code> could
+  never resolve (latest is 0.8.1) and the docs workflow had been failing;
+  corrected to <code>&gt;=0.8,&lt;1</code> and verified from a clean venv.</li>
+<li><strong>Phase-6 UI tail:</strong> offboarding final-pay confirm/step gating, Pay
+  readiness fail-closed (pills, THR, ApproveDialog submit re-check),
+  Recovery archive-path clearing + busy guards, Login clipboard
+  compare-before-clear + <code>recoveryFetchFailed</code> gating, ExecuteDialog
+  blocker fail-closed, i18n unlock re-adoption with explicit-choice-wins,
+  error-code catalog (378 backend codes covered exactly or by family;
+  family fallback in <code>errorMessage()</code>; <code>check:error-codes</code> in CI path),
+  toast timer cleanup, Settings adopt-once fields, notifications
+  mark-all busy + error refetch, Hire file-read errors surfaced,
+  InterviewSection session-keyed card + busy guards, <code>fetchAllPages</code>
+  dedupe by id, People directory search server-side (<code>search_employees</code>),
+  document vault filters server-side (owner/status/expiry before limit).
+  Bulk payslip export already existed client-side; no change needed.</li>
+<li><strong>Authenticode:</strong> release workflow now imports an optional
+  <code>WINDOWS_CERTIFICATE_BASE64</code> PFX secret and signs via Tauri's
+  <code>certificateThumbprint</code> during bundling (updater signature stays
+  valid), verifying with <code>signtool verify /pa</code> before publish. The
+  certificate itself still needs procurement (process gate).</li>
+</ul>
+<p>Residuals, honestly: external accountant attestation, native-speaker
+Bahasa review (generated error-catalog Indonesian mirrors English until
+then), the real-company pilot, and Authenticode certificate procurement
+remain outstanding process gates. The Hire candidate/application lists
+still filter bounded paged fetches client-side (no candidate search
+endpoint exists); everything else from the round-2 residual list is
+implemented and gated.</p>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 1,340-key Bahasa catalog using the exported
+<li>Native-speaker review of the 1,793-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
-<li>Payroll correction flow: cancelling or superseding an approved run. The
-   duplicate guard now refuses a second approval with an honest message, but
-   no void/supersede command exists yet, and Adjustment runs stay blocked.</li>
+<li>Payroll correction flow beyond supersede (which exists: reauth +
+   reason, loan repayments reversed, sign-off queue item closed):
+   Adjustment runs remain blocked by design until modelled.</li>
 <li>Message templates and the richer offer-terms dialog.</li>
-<li>UI follow-ups from the 2026-12-06 pass: document delete/replace (needs a
-   backend command and an audit design), archived-employee list/verify and
-   import-batch history surfaces for the commands that already exist,
-   Settings split into tabs with lazy queries (the jump-nav is a stopgap),
-   and a report date-range parameter on <code>company_report</code>.</li>
+<li>UI follow-ups: document delete/replace (needs a backend command and
+   an audit design), Settings split into tabs with lazy queries (the
+   jump-nav is a stopgap), and a report date-range parameter on
+   <code>company_report</code>. (Archived-employee list/verify and import-batch
+   history were wired in the 2026-12-10 pass.)</li>
 </ol>
 
 
@@ -3182,10 +3442,10 @@ the webview) instead of showing literal <code>**bold**</code> markers.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

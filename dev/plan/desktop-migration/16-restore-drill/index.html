@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -31,10 +31,10 @@
       
     
     
-      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -1413,13 +1413,30 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#3-restore-contract-required-enforced-manually-until-a-subcommand-exists" class="md-nav__link">
+  <a href="#3-restore-contract-enforced-by-the-cli-restorerestore-set-subcommands-and-the-in-app-restore-this-drill-still-rehearses-it-end-to-end" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. Restore contract (required; enforced manually until a subcommand exists)
+        3. Restore contract (enforced by the CLI restore/restore-set subcommands and the in-app restore; this drill still rehearses it end-to-end)
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="3. Restore contract (enforced by the CLI restore/restore-set subcommands and the in-app restore; this drill still rehearses it end-to-end)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#lone-pre-migration-snapshots-restore-snapshot" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lone pre-migration snapshots (restore-snapshot)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1759,13 +1776,30 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#3-restore-contract-required-enforced-manually-until-a-subcommand-exists" class="md-nav__link">
+  <a href="#3-restore-contract-enforced-by-the-cli-restorerestore-set-subcommands-and-the-in-app-restore-this-drill-still-rehearses-it-end-to-end" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. Restore contract (required; enforced manually until a subcommand exists)
+        3. Restore contract (enforced by the CLI restore/restore-set subcommands and the in-app restore; this drill still rehearses it end-to-end)
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="3. Restore contract (enforced by the CLI restore/restore-set subcommands and the in-app restore; this drill still rehearses it end-to-end)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#lone-pre-migration-snapshots-restore-snapshot" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lone pre-migration snapshots (restore-snapshot)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1907,7 +1941,7 @@ cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </spa
 <li><code>backup &lt;db&gt; &lt;out&gt;</code> — opens the store, copies via <code>rusqlite::backup</code>,
   prints <code>backup: &lt;bytes&gt; at &lt;out&gt;</code>.</li>
 </ul>
-<h2 id="3-restore-contract-required-enforced-manually-until-a-subcommand-exists">3. Restore contract (required; enforced manually until a subcommand exists)<a class="headerlink" href="#3-restore-contract-required-enforced-manually-until-a-subcommand-exists" title="Permanent link">&para;</a></h2>
+<h2 id="3-restore-contract-enforced-by-the-cli-restorerestore-set-subcommands-and-the-in-app-restore-this-drill-still-rehearses-it-end-to-end">3. Restore contract (enforced by the CLI <code>restore</code>/<code>restore-set</code> subcommands and the in-app restore; this drill still rehearses it end-to-end)<a class="headerlink" href="#3-restore-contract-enforced-by-the-cli-restorerestore-set-subcommands-and-the-in-app-restore-this-drill-still-rehearses-it-end-to-end" title="Permanent link">&para;</a></h2>
 <p>Any restore path — manual steps or a future <code>restore</code> subcommand — MUST:</p>
 <ol>
 <li><strong>Verify the backup first.</strong> Run audit verification + <code>integrity_check</code>
@@ -1916,9 +1950,8 @@ cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </spa
 <li><strong>Never merge.</strong> Restore replaces the live DB file; it never merges rows.</li>
 <li><strong>Refuse to overwrite a newer live DB without an explicit flag.</strong> Compare
    live vs backup (audit head / <code>updated_at</code> / file mtime recorded in the
-   drill log). If the live DB is newer, abort unless the operator passes an
-   explicit <code>--force-overwrite-newer</code> style confirmation (typed, not a bare
-   retry). Record which path was taken.</li>
+   drill log). If the live DB is newer, abort unless the operator passes
+   the CLI's explicit <code>--force</code> flag. Record which path was taken.</li>
 <li><strong>Snapshot the current live DB first.</strong> Copy the live DB aside before
    overwriting, so a bad restore is recoverable.</li>
 <li><strong>Restore to temp, then atomic swap.</strong> Copy the backup to a temp file
@@ -1928,6 +1961,22 @@ cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </spa
    head hash, <code>integrity: ok</code>) and confirm accounts + audit history survived
    before restart is declared a success.</li>
 </ol>
+<h3 id="lone-pre-migration-snapshots-restore-snapshot">Lone pre-migration snapshots (<code>restore-snapshot</code>)<a class="headerlink" href="#lone-pre-migration-snapshots-restore-snapshot" title="Permanent link">&para;</a></h3>
+<p>A <code>backups/pre-migration-v&lt;N&gt;-&lt;ts&gt;.db</code> file is a database-only rollback copy
+from before a schema upgrade — no documents, no key vault. It is <strong>not</strong> a
+backup set; restore it with the supported CLI path (decision D3, 2026-12-10:
+CLI procedure, not a desktop screen):</p>
+<div class="highlight"><pre><span></span><code>hragents-cli<span class="w"> </span>restore-snapshot<span class="w"> </span>&lt;snapshot.db&gt;<span class="w"> </span>&lt;data-dir&gt;<span class="w"> </span>--key<span class="w"> </span>&lt;recovery-key&gt;<span class="w"> </span><span class="o">[</span>--force<span class="o">]</span>
+</code></pre></div>
+<p>The command verifies the snapshot with the recovery key through a
+no-migrate open (integrity + audit chain), copies any existing live database
+aside, installs the snapshot atomically, re-verifies it, and rewrites the
+audit anchor from the snapshot's chain tail. It refuses to run while a
+key-rotation journal is pending in the target data dir. Afterwards, launch
+the app: with no key vault present the app offers Recovery, where the same
+recovery key rebuilds the vault (or enrolls a new operator). Documents that
+existed at snapshot time are not in the snapshot and must come from a
+<code>.hrbackup</code> set; the snapshot alone restores the database, not the vault.</p>
 <h2 id="4-drill-steps-with-expected-outputs">4. Drill steps with expected outputs<a class="headerlink" href="#4-drill-steps-with-expected-outputs" title="Permanent link">&para;</a></h2>
 <p>On PROD:</p>
 <table>
@@ -2207,10 +2256,10 @@ release build before claiming E2.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "content.action.edit", "search.suggest", "search.highlight"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>
