@@ -2181,3 +2181,170 @@ fn daily_token_budget_refuses_before_any_provider_call() {
         "no provider call may start once the daily ceiling is reached"
     );
 }
+
+#[test]
+fn new_proposal_kinds_validate_and_execute() {
+    let mut service = service();
+    let (ayu, leave_type, job) = seed_company(&mut service);
+    let (candidate, application) = add_candidate(
+        &mut service,
+        job.id,
+        "Dimas Prasetyo",
+        ConsentStatus::Granted,
+    );
+    for stage in ["screening", "review", "interview"] {
+        run_with_pw(
+            &mut service,
+            "advance_application",
+            serde_json::json!({"application_id": application.id.to_string(), "stage": stage}),
+        )
+        .unwrap();
+    }
+    // decline_schedule
+    run_with_pw(
+        &mut service,
+        "propose_schedule",
+        serde_json::json!({
+            "application_id": application.id.to_string(),
+            "slots": [{"date": "2026-03-10", "start_minute": 540, "duration_minutes": 60, "mode": "remote"}]
+        }),
+    )
+    .unwrap();
+    let schedule = service
+        .list_schedule_proposals(Some(application.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let view = validate_proposal(
+        &service,
+        "decline_schedule",
+        "",
+        "",
+        &serde_json::json!({
+            "schedule_id": schedule.id.to_string(),
+            "reason": "candidate unavailable that week"
+        }),
+    )
+    .unwrap();
+    assert!(view.missing.is_empty(), "{view:?}");
+    assert!(!view.requires_reauth);
+    let done = service
+        .execute_agent_proposal("decline_schedule", &view.payload, Some(PW))
+        .unwrap();
+    assert!(done.contains("declined"), "{done}");
+    let declined = service
+        .list_schedule_proposals(Some(application.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(format!("{:?}", declined.status), "Declined");
+
+    // send_review_assignment
+    let cycle = service
+        .create_review_cycle(
+            "2026 review",
+            BusinessDate::parse("2026-01-01").unwrap(),
+            BusinessDate::parse("2026-12-31").unwrap(),
+        )
+        .unwrap();
+    let assignment = service
+        .create_review_assignment(cycle.id, ayu.id, "Rina", None)
+        .unwrap();
+    let view = validate_proposal(
+        &service,
+        "send_review_assignment",
+        "",
+        "",
+        &serde_json::json!({"assignment_id": assignment.id.to_string()}),
+    )
+    .unwrap();
+    assert!(view.missing.is_empty(), "{view:?}");
+    let done = service
+        .execute_agent_proposal("send_review_assignment", &view.payload, Some(PW))
+        .unwrap();
+    assert!(done.contains("sent"), "{done}");
+    let sent = service
+        .list_review_assignments(None)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == assignment.id)
+        .unwrap();
+    assert_eq!(format!("{:?}", sent.status), "Sent");
+
+    // cancel_leave (reauth kind)
+    let recorded = service
+        .record_leave(hragents_ipc::RecordLeaveInput {
+            employee_id: ayu.id,
+            leave_type_id: leave_type.id,
+            start_date: BusinessDate::parse("2026-03-02").unwrap(),
+            end_date: BusinessDate::parse("2026-03-03").unwrap(),
+            days_x2: 4,
+            reason: "family event".into(),
+            half_day_start: false,
+            half_day_end: false,
+        })
+        .unwrap();
+    run_with_pw(
+        &mut service,
+        "decide_leave",
+        serde_json::json!({
+            "request_id": recorded.request.id.to_string(),
+            "approve": true,
+            "note": "approved by manager"
+        }),
+    )
+    .unwrap();
+    let view = validate_proposal(
+        &service,
+        "cancel_leave",
+        "",
+        "",
+        &serde_json::json!({
+            "request_id": recorded.request.id.to_string(),
+            "reason": "plans changed completely"
+        }),
+    )
+    .unwrap();
+    assert!(view.missing.is_empty(), "{view:?}");
+    assert!(view.requires_reauth);
+    let done = service
+        .execute_agent_proposal("cancel_leave", &view.payload, Some(PW))
+        .unwrap();
+    assert!(done.contains("cancelled"), "{done}");
+    let after = service.store().leave_request(recorded.request.id).unwrap();
+    assert_eq!(format!("{:?}", after.status).to_lowercase(), "cancelled");
+
+    // save_job_rubric (reauth kind)
+    let view = validate_proposal(
+        &service,
+        "save_job_rubric",
+        "",
+        "",
+        &serde_json::json!({
+            "job_id": job.id.to_string(),
+            "rubric": {
+                "id": "backend-v2",
+                "name": "Backend v2",
+                "dimensions": [
+                    {"key": "skills", "label": "Technical skills", "weight_bp": 6000},
+                    {"key": "impact", "label": "Impact", "weight_bp": 4000}
+                ],
+                "merit_floor_bp": 6000,
+                "sigma_limit_bp": 500
+            }
+        }),
+    )
+    .unwrap();
+    assert!(view.missing.is_empty(), "{view:?}");
+    assert!(view.requires_reauth);
+    let done = service
+        .execute_agent_proposal("save_job_rubric", &view.payload, Some(PW))
+        .unwrap();
+    assert!(done.contains("Rubric saved"), "{done}");
+    let saved = service.job_rubric(job.id).unwrap().unwrap();
+    assert_eq!(saved.id, "backend-v2");
+    assert_eq!(saved.merit_floor_bp, 6000);
+    let _ = candidate;
+}

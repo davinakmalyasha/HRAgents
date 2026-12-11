@@ -100,6 +100,7 @@ pub const PROPOSAL_KINDS: &[&str] = &[
     "generate_feedback",
     "propose_schedule",
     "confirm_schedule",
+    "decline_schedule",
     "start_onboarding",
     "complete_onboarding_step",
     "skip_onboarding_step",
@@ -108,6 +109,8 @@ pub const PROPOSAL_KINDS: &[&str] = &[
     "update_checkin",
     "create_leave_type",
     "set_leave_entitlement",
+    "cancel_leave",
+    "save_job_rubric",
     "set_job_status",
     "create_document_request",
     "verify_document",
@@ -116,6 +119,7 @@ pub const PROPOSAL_KINDS: &[&str] = &[
     "reject_document_request",
     "create_review_cycle",
     "create_review_assignment",
+    "send_review_assignment",
     "summarize_review",
     "create_goal",
     "update_goal_progress",
@@ -152,6 +156,8 @@ pub const REAUTH_KINDS: &[&str] = &[
     // never execute on a bare unlocked-session confirm: the fresh
     // password is the named-human gate (mirrors the kinds above).
     "onboard_accepted_offer",
+    "cancel_leave",
+    "save_job_rubric",
     "create_loan",
     "withdraw_consent",
     "save_policy_document",
@@ -187,7 +193,7 @@ Proposal kinds (payload fields; dates YYYY-MM-DD, times minutes since midnight):
 record_leave {employee_id, leave_type_id, start_date, end_date, days_x2?, half_day_start?, half_day_end?, reason}; \
 record_checkin {employee_id, date, in_minute, out_minute, note?}; update_checkin {checkin_id, in_minute, out_minute, note?}; \
 advance_application {application_id, stage} (exactly one step forward); create_job {title, org_unit}; \
-set_job_status {job_id, status}; decide_leave {request_id, approve, note}; \
+set_job_status {job_id, status}; save_job_rubric {job_id, rubric:{id, name, dimensions:[{key, label, weight_bp}], merit_floor_bp, sigma_limit_bp}}; decide_leave {request_id, approve, note}; cancel_leave {request_id, reason}; \
 reject_candidate {application_id, reason} (below merit floor only; above the floor say it needs the override flow on the Hire surface); \
 create_employee {employee_no, full_name, job_title, org_unit, hire_date, email?, phone?}; \
 draft_message {candidate_id, application_id?, kind, channel, subject?, body} (kind rejection/offer/interview/update, channel email/whatsapp/phone/note); \
@@ -196,14 +202,14 @@ create_offer {application_id, position_title, salary_sen?, start_date?, expires_
 approve_offer {offer_id}; send_offer {offer_id}; generate_offer_letter {offer_id}; onboard_accepted_offer {offer_id}; \
 generate_feedback {application_id}; \
 propose_schedule {application_id, slots:[{date, start_minute, duration_minutes, mode, location?}]} (mode onsite/remote/phone); \
-confirm_schedule {schedule_id, slot_index}; start_onboarding {employee_id, template?}; \
+confirm_schedule {schedule_id, slot_index}; decline_schedule {schedule_id, reason}; start_onboarding {employee_id, template?}; \
 complete_onboarding_step {employee_id, step_key}; skip_onboarding_step {employee_id, step_key, reason}; create_contract {employee_id, kind, start_date, end_date?} \
 (kind permanent/fixed_term/probation/intern); create_shift {name, start_minute, end_minute, grace_minutes, workdays_mask}; \
 create_leave_type {name, days, paid}; set_leave_entitlement {employee_id, leave_type_id, year, days}; \
 create_document_request {employee_id, document_type, due_on?}; verify_document {document_id}; \
 attach_document_request {request_id, document_id}; verify_document_request {request_id}; \
 reject_document_request {request_id, reason}; create_review_cycle {name, starts_on, ends_on}; \
-create_review_assignment {cycle_id, employee_id, reviewer_name}; summarize_review {assignment_id}; \
+create_review_assignment {cycle_id, employee_id, reviewer_name}; send_review_assignment {assignment_id}; summarize_review {assignment_id}; \
 create_goal {employee_id, title}; update_goal_progress {goal_id, progress_bp}; \
 start_offboarding {employee_id, last_day}; complete_offboarding_step {employee_id, step_key}; skip_offboarding_step {employee_id, step_key, reason}; \
 record_offboarding_final_pay {employee_id, run_id}; finish_offboarding {employee_id}; \
@@ -2340,6 +2346,41 @@ pub fn validate_proposal(
                 missing,
             ))
         }
+        "save_job_rubric" => {
+            let mut missing = Vec::new();
+            let job_id = p("job_id");
+            let job = job_id
+                .parse::<hragents_core::ids::JobId>()
+                .ok()
+                .and_then(|id| service.store().job(id).ok());
+            if job.is_none() {
+                missing.push(miss("job"));
+            }
+            // The rubric is operator-authored scoring configuration: parse
+            // and validate it deterministically before any card exists.
+            let rubric_value = payload
+                .get("rubric")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let rubric: Option<hragents_core::hiring::Rubric> =
+                serde_json::from_value(rubric_value.clone()).ok();
+            let rubric_valid = rubric
+                .as_ref()
+                .is_some_and(|rubric| rubric.validate().is_ok());
+            if !rubric_valid {
+                missing.push(miss("rubric"));
+            }
+            Ok(view(
+                "Save job rubric",
+                "Replaces this job's scoring rubric (dimensions and merit floor).",
+                serde_json::json!({
+                    "job_id": job_id,
+                    "title": job.as_ref().map(|j| j.title.clone()).unwrap_or_default(),
+                    "rubric": rubric_value,
+                }),
+                missing,
+            ))
+        }
         "decide_leave" => {
             let mut missing = Vec::new();
             let request_id = p("request_id");
@@ -2384,6 +2425,44 @@ pub fn validate_proposal(
                     // note the operator never asked for.
                     "approve": approve.map_or(serde_json::Value::Null, serde_json::Value::Bool),
                     "note": note,
+                }),
+                missing,
+            ))
+        }
+        "cancel_leave" => {
+            let mut missing = Vec::new();
+            let request_id = p("request_id");
+            let request = request_id
+                .parse::<hragents_core::ids::LeaveRequestId>()
+                .ok()
+                .and_then(|id| service.store().leave_request(id).ok());
+            match &request {
+                Some(r) if matches!(r.status, hragents_core::leave::LeaveStatus::Approved) => {}
+                _ => missing.push(miss("request")),
+            }
+            let reason = p("reason");
+            if reason.chars().count() < 5 {
+                missing.push(miss("reason"));
+            }
+            let employee_name = request
+                .as_ref()
+                .and_then(|r| service.store().employee(r.employee_id).ok())
+                .map(|e| e.full_name)
+                .unwrap_or_default();
+            let (start_date, end_date, days_x2) = match &request {
+                Some(r) => (r.start_date.to_string(), r.end_date.to_string(), r.days_x2),
+                None => (String::new(), String::new(), 0),
+            };
+            Ok(view(
+                "Cancel leave",
+                "Cancels this approved leave; the days return to the balance.",
+                serde_json::json!({
+                    "request_id": request_id,
+                    "employee_name": employee_name,
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "days_x2": days_x2,
+                    "reason": reason,
                 }),
                 missing,
             ))
@@ -2943,6 +3022,50 @@ pub fn validate_proposal(
                 missing,
             ))
         }
+        "decline_schedule" => {
+            let mut missing = Vec::new();
+            let schedule_id = p("schedule_id");
+            let proposal = service
+                .list_schedule_proposals(None)
+                .ok()
+                .and_then(|items| {
+                    items
+                        .into_iter()
+                        .find(|item| item.id.to_string() == schedule_id)
+                });
+            match &proposal {
+                Some(item)
+                    if matches!(
+                        item.status,
+                        hragents_core::hiring_comms::ProposalStatus::Proposed
+                    ) => {}
+                _ => missing.push(miss("schedule")),
+            }
+            let reason = p("reason");
+            if reason.chars().count() < 5 {
+                missing.push(miss("reason"));
+            }
+            let candidate_name = proposal
+                .as_ref()
+                .and_then(|item| lookup_application(service, &item.application_id.to_string()))
+                .map(|(_application, candidate)| {
+                    if !candidate.consent.permits_processing() {
+                        missing.push(miss("consent"));
+                    }
+                    candidate.full_name
+                })
+                .unwrap_or_default();
+            Ok(view(
+                "Decline interview slot",
+                "Declines this proposed interview schedule with a reason.",
+                serde_json::json!({
+                    "schedule_id": schedule_id,
+                    "reason": reason,
+                    "candidate_name": candidate_name,
+                }),
+                missing,
+            ))
+        }
         "start_onboarding" => {
             let mut missing = Vec::new();
             let employee_id = p("employee_id");
@@ -3360,6 +3483,41 @@ pub fn validate_proposal(
                     "employee_id": employee_id,
                     "employee_name": employee.map(|e| e.full_name).unwrap_or_default(),
                     "reviewer_name": reviewer_name,
+                }),
+                missing,
+            ))
+        }
+        "send_review_assignment" => {
+            let mut missing = Vec::new();
+            let assignment_id = p("assignment_id");
+            let assignment = service
+                .store()
+                .list_review_assignments(None)
+                .ok()
+                .and_then(|items| {
+                    items
+                        .into_iter()
+                        .find(|a| a.id.to_string() == assignment_id)
+                });
+            match &assignment {
+                Some(a) if matches!(a.status, hragents_core::growth::AssignmentStatus::Pending) => {
+                }
+                _ => missing.push(miss("assignment")),
+            }
+            Ok(view(
+                "Send review assignment",
+                "Sends this pending review assignment to the reviewer.",
+                serde_json::json!({
+                    "assignment_id": assignment_id,
+                    "reviewer_name": assignment
+                        .as_ref()
+                        .map(|a| a.reviewer_name.clone())
+                        .unwrap_or_default(),
+                    "employee_name": assignment
+                        .as_ref()
+                        .and_then(|a| service.store().employee(a.employee_id).ok())
+                        .map(|e| e.full_name)
+                        .unwrap_or_default(),
                 }),
                 missing,
             ))
@@ -4245,6 +4403,30 @@ impl AppService {
                 self.set_job_status(parse_id(&s("job_id"), "job")?, &s("to_status"))?;
                 Ok(format!("Job status: {} → {}.", s("title"), s("to_status")))
             }
+            "save_job_rubric" => {
+                let rubric: hragents_core::hiring::Rubric =
+                    serde_json::from_value(p.get("rubric").cloned().unwrap_or_default())
+                        .map_err(|error| invalid(format!("rubric is invalid: {error}")))?;
+                rubric
+                    .validate()
+                    .map_err(|error| invalid(error.to_string()))?;
+                self.save_job_rubric(parse_id(&s("job_id"), "job")?, rubric.clone())?;
+                Ok(format!(
+                    "Rubric saved for {} ({} dimensions, merit floor {}).",
+                    s("title"),
+                    rubric.dimensions.len(),
+                    rubric.merit_floor_bp
+                ))
+            }
+            "cancel_leave" => {
+                self.cancel_leave(parse_id(&s("request_id"), "leave request")?, &s("reason"))?;
+                Ok(format!(
+                    "Leave cancelled for {} ({} → {}).",
+                    s("employee_name"),
+                    s("start_date"),
+                    s("end_date")
+                ))
+            }
             "decide_leave" => {
                 let approve = p.get("approve").and_then(|v| v.as_bool()).unwrap_or(false);
                 self.decide_leave(
@@ -4447,6 +4629,14 @@ impl AppService {
                 self.confirm_schedule(parse_id(&s("schedule_id"), "schedule")?, index)?;
                 Ok("Interview slot confirmed.".into())
             }
+            "decline_schedule" => {
+                self.decline_schedule(parse_id(&s("schedule_id"), "schedule")?, &s("reason"))?;
+                Ok(format!(
+                    "Interview slot declined for {}: {}.",
+                    s("candidate_name"),
+                    s("reason")
+                ))
+            }
             "start_onboarding" => {
                 self.start_onboarding(
                     parse_id(&s("employee_id"), "employee")?,
@@ -4559,6 +4749,14 @@ impl AppService {
                     "Review assignment created for {} (reviewer {}).",
                     s("employee_name"),
                     s("reviewer_name")
+                ))
+            }
+            "send_review_assignment" => {
+                self.send_review_assignment(parse_id(&s("assignment_id"), "review assignment")?)?;
+                Ok(format!(
+                    "Review assignment sent to {} for {}.",
+                    s("reviewer_name"),
+                    s("employee_name")
                 ))
             }
             "summarize_review" => {
@@ -4895,5 +5093,31 @@ mod tests {
         .unwrap();
         assert!(view.requires_reauth);
         assert!(view.missing.contains(&"application".to_owned()));
+    }
+
+    #[test]
+    fn cancel_leave_and_save_job_rubric_are_reauth_kinds() {
+        let service = AppService::open_in_memory().unwrap();
+        let cancel = validate_proposal(
+            &service,
+            "cancel_leave",
+            "",
+            "",
+            &serde_json::json!({"request_id": "x", "reason": "plans changed completely"}),
+        )
+        .unwrap();
+        assert!(cancel.requires_reauth);
+        assert!(cancel.missing.contains(&"request".to_owned()));
+        let rubric = validate_proposal(
+            &service,
+            "save_job_rubric",
+            "",
+            "",
+            &serde_json::json!({"job_id": "x", "rubric": {}}),
+        )
+        .unwrap();
+        assert!(rubric.requires_reauth);
+        assert!(rubric.missing.contains(&"job".to_owned()));
+        assert!(rubric.missing.contains(&"rubric".to_owned()));
     }
 }
