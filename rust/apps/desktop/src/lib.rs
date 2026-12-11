@@ -721,7 +721,7 @@ fn maybe_auto_backup(state: &AppState) {
 }
 
 fn drain_effects_best_effort(state: &AppState) {
-    let result = (|| -> Result<usize, String> {
+    let result = (|| -> Result<u64, String> {
         let mut guard = state
             .service
             .lock()
@@ -731,7 +731,7 @@ fn drain_effects_best_effort(state: &AppState) {
             .ok_or_else(|| "database is not open".to_owned())?;
         service
             .drain_pending_effects(hragents_core::time::UtcInstant::now())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())? as u64;
         service
             .purge_ephemeral_data()
             .map_err(|error| error.to_string())
@@ -1499,6 +1499,45 @@ fn repair_interrupted_restore(
         }
         return Ok(Vec::new());
     }
+    // Installed-but-unanchored window: the restore installed its data
+    // and appended the backup.restored receipt, but crashed before the
+    // anchor rewrite (both slots were already deleted). The receipt,
+    // naming THIS snapshot, proves the install completed — re-anchor
+    // the live tail and keep the restore instead of rolling a good
+    // install back (a rollback here also used to strand the install
+    // anchorless, since the snapshot never carried the anchor slots).
+    if let Ok(store) = probe_store(&state.db_path, &key)
+        && store.integrity_check().is_ok_and(|check| check == "ok")
+        && store.verify_audit().is_ok()
+        && let Ok(Some(payload)) = store.latest_audit_payload_for_action("backup.restored")
+        && let Ok(receipt) = serde_json::from_str::<serde_json::Value>(&payload)
+        && receipt
+            .get("snapshot")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|recorded| {
+                validated_restore_sibling(&state.data_dir, recorded, true).is_some()
+            })
+    {
+        if let Ok((seq, Some(head))) = store.audit_tail() {
+            hragents_store::audit_anchor::write(
+                &state.data_dir,
+                &key,
+                seq,
+                &head,
+                hragents_core::time::UtcInstant::now().millis(),
+            )
+            .map_err(|error| CommandError {
+                code: "E_AUDIT_ANCHOR".into(),
+                message: error,
+            })?;
+        }
+        drop(store);
+        cleanup_journals(&state.data_dir);
+        if let Ok(mut flag) = state.restore_interrupted.lock() {
+            *flag = None;
+        }
+        return Ok(Vec::new());
+    }
     // The snapshot must open with the supplied recovery key before rollback
     // touches the live tree — a wrong key must never trigger a rollback
     // onto a database the operator cannot open.
@@ -1514,6 +1553,32 @@ fn repair_interrupted_restore(
         }
     }
     let restored = hragents_ipc::backup_set::rollback_snapshot(&state.data_dir, &snapshot)?;
+    // The failed restore deleted both anchor slots before crashing, and
+    // the snapshot set never carried them: re-anchor the rolled-back
+    // chain at its verified tail, or the login anchor gate stays
+    // blocked on a healthy database. Before journal/snapshot cleanup so
+    // a failure here leaves the repair retryable.
+    {
+        let live = probe_store(&state.db_path, &key).map_err(|_| CommandError {
+            code: "E_AUDIT_ANCHOR".into(),
+            message:
+                "rollback installed the snapshot but it does not reopen with the recovery key; retry the repair"
+                    .into(),
+        })?;
+        if let Ok((seq, Some(head))) = live.audit_tail() {
+            hragents_store::audit_anchor::write(
+                &state.data_dir,
+                &key,
+                seq,
+                &head,
+                hragents_core::time::UtcInstant::now().millis(),
+            )
+            .map_err(|error| CommandError {
+                code: "E_AUDIT_ANCHOR".into(),
+                message: format!("re-anchor after rollback failed: {error}; retry the repair"),
+            })?;
+        }
+    }
     cleanup_journals(&state.data_dir);
     let _ = std::fs::remove_dir_all(&snapshot);
     if let Ok(mut flag) = state.restore_interrupted.lock() {

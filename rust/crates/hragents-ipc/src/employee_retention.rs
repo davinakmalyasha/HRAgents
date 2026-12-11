@@ -290,30 +290,22 @@ impl AppService {
         let employee_id = employee.id;
         let employee_ref = employee_id.to_string();
         let compensations = self.store().list_compensations(employee_id)?;
-        let contracts: Vec<Contract> = self
-            .store()
-            .list_contracts()?
-            .into_iter()
-            .filter(|contract| contract.employee_id == employee_id)
-            .collect();
-        let leave_requests: Vec<LeaveRequest> = self
-            .store()
-            .list_leave_requests(None)?
-            .into_iter()
-            .filter(|request| request.employee_id == employee_id)
-            .collect();
+        // Per-employee indexed queries only: an archive must never
+        // hydrate a decade of contracts/leave/runs to extract one person.
+        let contracts: Vec<Contract> = self.store().contracts_for_employee(employee_id)?;
+        let leave_requests: Vec<LeaveRequest> =
+            self.store()
+                .list_leave_requests_filtered(None, Some(employee_id), None)?;
         let mut leave_balances: Vec<LeaveBalance> = Vec::new();
         for year in employee.hire_date.year()..=BusinessDate::today().year() {
             leave_balances.extend(
                 self.store()
-                    .list_leave_balances(year)?
-                    .into_iter()
-                    .filter(|balance| balance.employee_id == employee_id),
+                    .list_leave_balances_for_employee(employee_id, year)?,
             );
         }
         let payroll_runs: Vec<ArchivedPayrollRun> = self
             .store()
-            .list_payroll_runs()?
+            .payroll_runs_for_employee(employee_id)?
             .into_iter()
             .filter_map(|run| {
                 let line = run

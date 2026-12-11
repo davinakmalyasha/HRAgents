@@ -3357,6 +3357,18 @@ impl Store {
 
     /// Sequence number and hash of the current tail. Sequence numbering starts
     /// at one, so an empty chain reports `(0, None)`.
+    /// Payload of the newest audit row with `action`, if any.
+    pub fn latest_audit_payload_for_action(&self, action: &str) -> StoreResult<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM audit_log WHERE action = ?1 ORDER BY seq DESC LIMIT 1",
+                params![action],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn audit_tail(&self) -> StoreResult<(i64, Option<String>)> {
         Ok(self
             .conn
@@ -5307,6 +5319,30 @@ impl Store {
         Ok(runs)
     }
 
+    /// Runs containing one employee's line (payroll_lines employee index),
+    /// hydrated — archive/anonymize paths must not hydrate every run ever.
+    pub fn payroll_runs_for_employee(
+        &self,
+        employee_id: EmployeeId,
+    ) -> StoreResult<Vec<PayrollRun>> {
+        let mut statement = self.conn.prepare(
+            "SELECT r.id, r.kind, r.period, r.status, r.anomalies_json, r.totals_json, r.rate_table_ids_json,
+                    r.created_at, r.computed_at, r.approved_at, r.approved_by, r.supersede_reason,
+                    r.operator_inputs_json, r.computed_by
+             FROM payroll_runs r
+             JOIN payroll_lines l ON l.run_id = r.id
+             WHERE l.employee_id = ?1
+             GROUP BY r.id
+             ORDER BY r.period DESC, r.created_at DESC",
+        )?;
+        let rows = statement.query_map(params![employee_id.to_string()], payroll_run_row)?;
+        let mut runs = Vec::new();
+        for row in rows {
+            runs.push(self.hydrate_run(row?)?);
+        }
+        Ok(runs)
+    }
+
     /// Headers only (no line hydration) for list screens. A company with
     /// years of runs × hundreds of employees should never need every line to
     /// render a picker; the detail is fetched for the selected run alone.
@@ -6456,6 +6492,36 @@ impl Store {
              FROM contracts ORDER BY end_date IS NULL, end_date",
         )?;
         let rows = statement.query_map([], |row| {
+            Ok(Contract {
+                id: parse_id(&row.get::<_, String>(0)?, "contract")?,
+                employee_id: parse_id(&row.get::<_, String>(1)?, "employee")?,
+                kind: parse_contract_kind(&row.get::<_, String>(2)?)?,
+                start_date: parse_date(&row.get::<_, String>(3)?)?,
+                end_date: row
+                    .get::<_, Option<String>>(4)?
+                    .as_deref()
+                    .map(parse_date)
+                    .transpose()?,
+                status: parse_contract_status(&row.get::<_, String>(5)?)?,
+                document_id: row
+                    .get::<_, Option<String>>(6)?
+                    .as_deref()
+                    .map(|raw| parse_id::<DocumentId>(raw, "document"))
+                    .transpose()?,
+                created_at: instant(row.get(7)?)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// One employee's contracts (employee index), for archive/detail views
+    /// that must not load every contract ever written.
+    pub fn contracts_for_employee(&self, employee_id: EmployeeId) -> StoreResult<Vec<Contract>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, kind, start_date, end_date, status, document_id, created_at
+             FROM contracts WHERE employee_id = ?1 ORDER BY end_date IS NULL, end_date",
+        )?;
+        let rows = statement.query_map(params![employee_id.to_string()], |row| {
             Ok(Contract {
                 id: parse_id(&row.get::<_, String>(0)?, "contract")?,
                 employee_id: parse_id(&row.get::<_, String>(1)?, "employee")?,
