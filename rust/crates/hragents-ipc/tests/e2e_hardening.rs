@@ -229,6 +229,42 @@ fn erasure_requester_cannot_approve_or_execute_with_second_operator() {
 }
 
 #[test]
+fn erasure_requester_cannot_execute_even_after_second_operator_approves() {
+    let mut service = service();
+    let job = service.create_job("Backend Engineer", "Product").unwrap();
+    let (candidate_id, _application_id) = import_candidate(&mut service, job.id, "Erasure Person");
+    add_operator(&mut service, "second", Role::HrOperator);
+
+    let request = service
+        .create_erasure_request(
+            SubjectType::Candidate,
+            &candidate_id.to_string(),
+            "candidate exercised their right to erasure",
+        )
+        .unwrap();
+    // Second operator approves.
+    service.logout().ok();
+    service.login("second", PW2).unwrap();
+    service.reauth(PW2).unwrap();
+    service.approve_erasure(request.id).unwrap();
+    // The requester (Rina) still may not execute her own request.
+    service.logout().ok();
+    service.login("rina", PW).unwrap();
+    service.reauth(PW).unwrap();
+    assert_eq!(
+        service.execute_erasure(request.id).unwrap_err().code(),
+        "E_SELF_APPROVAL"
+    );
+    assert!(service.candidate(candidate_id).is_ok());
+    // The approver executes.
+    service.logout().ok();
+    service.login("second", PW2).unwrap();
+    service.reauth(PW2).unwrap();
+    service.execute_erasure(request.id).unwrap();
+    assert!(service.candidate(candidate_id).is_err());
+}
+
+#[test]
 fn anonymize_requires_full_access_role() {
     let mut service = service();
     let employee = service

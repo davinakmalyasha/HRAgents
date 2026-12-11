@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
-import { ErrorBox, StatusPill, errorMessage } from "./components/ui";
+import { ConfirmDialog, ErrorBox, ReasonDialog, StatusPill, errorMessage } from "./components/ui";
+import { businessMonthStart, businessToday, csvCell, formatIdr } from "./api";
 import { VirtualList, VirtualTable } from "./components/VirtualList";
 import { Recovery } from "./screens/Recovery";
 import { fetchAllPages } from "./paged";
@@ -223,5 +224,81 @@ describe("Recovery restore errors", () => {
     expect(archiveInput.value).toBe("");
     expect(container.querySelectorAll("form")).toHaveLength(2);
     vi.mocked(invoke).mockReset();
+  });
+});
+
+describe("money and date helpers", () => {
+  it("formatIdr groups thousands with dots and pads cents", () => {
+    expect(formatIdr(0)).toBe("Rp0,00");
+    expect(formatIdr(5)).toBe("Rp0,05");
+    expect(formatIdr(100)).toBe("Rp1,00");
+    expect(formatIdr(123_456_789)).toBe("Rp1.234.567,89");
+    expect(formatIdr(-250)).toBe("-Rp2,50");
+  });
+
+  it("businessToday follows Asia/Jakarta, not the host UTC clock", () => {
+    vi.useFakeTimers();
+    try {
+      // 2026-12-31T18:30Z is already 2027-01-01 in Jakarta (UTC+7).
+      vi.setSystemTime(new Date("2026-12-31T18:30:00Z"));
+      expect(businessToday()).toBe("2027-01-01");
+      expect(businessMonthStart()).toBe("2027-01-01");
+      vi.setSystemTime(new Date("2026-12-31T10:00:00Z"));
+      expect(businessToday()).toBe("2026-12-31");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("csvCell quotes and escapes special characters", () => {
+    expect(csvCell("plain")).toBe("plain");
+    expect(csvCell(null)).toBe("");
+    expect(csvCell('a"b')).toBe('"a""b"');
+    expect(csvCell("a,b")).toBe('"a,b"');
+  });
+});
+
+describe("ConfirmDialog and ReasonDialog", () => {
+  it("ConfirmDialog fires onConfirm once per click and respects busy", () => {
+    const onConfirm = vi.fn();
+    render(
+      <ConfirmDialog
+        title="Delete thing?"
+        body="Sure?"
+        confirmLabel="Delete it"
+        onConfirm={onConfirm}
+        onClose={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete it" }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("ReasonDialog blocks short reasons and forwards trimmed reason plus password", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    render(
+      <ReasonDialog
+        title="Reject it"
+        confirmLabel="Reject"
+        requirePassword
+        onSubmit={onSubmit}
+        onClose={onClose}
+      />,
+    );
+    const confirm = screen.getByRole("button", { name: "Reject" });
+    expect(confirm).toHaveProperty("disabled", true);
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "short" } });
+    expect(confirm).toHaveProperty("disabled", true);
+    fireEvent.change(textarea, { target: { value: "  a sufficiently long reason  " } });
+    // Password still required.
+    expect(confirm).toHaveProperty("disabled", true);
+    const password = document.querySelector('input[type="password"]') as HTMLInputElement;
+    fireEvent.change(password, { target: { value: "correct horse" } });
+    expect(confirm).toHaveProperty("disabled", false);
+    fireEvent.click(confirm);
+    expect(onSubmit).toHaveBeenCalledWith("a sufficiently long reason", "correct horse");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 });

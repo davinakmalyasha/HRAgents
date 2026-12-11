@@ -9525,6 +9525,201 @@ mod tests {
     }
 
     #[test]
+    fn bulk_retention_purge_refuses_self_approval_with_second_operator() {
+        let mut service = service();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let (candidate, _application) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Old Candidate".into(),
+                email: Some("old@example.com".into()),
+                phone: None,
+                source: "Referral".into(),
+                headline: None,
+                job_id: job.id,
+                consent: ConsentStatus::Granted,
+                document: None,
+            })
+            .unwrap();
+        let old_ms = UtcInstant::now()
+            .plus_seconds(-3 * 365 * 24 * 60 * 60)
+            .millis();
+        service
+            .store_mut()
+            .execute_batch(&format!(
+                "UPDATE candidates SET created_at = {old_ms} WHERE id = '{}'",
+                candidate.id
+            ))
+            .unwrap();
+        service.seed_retention_policies().unwrap();
+        service
+            .create_operator(
+                "Second Operator",
+                "second",
+                "second password phrase",
+                Role::HrOperator,
+            )
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service
+            .purge_retention_due(BusinessDate::today())
+            .unwrap_err();
+        assert_eq!(error.code(), "E_SELF_APPROVAL", "{error}");
+        assert!(service.candidate(candidate.id).is_ok());
+    }
+
+    #[test]
+    fn security_settings_require_reauth_validate_ranges_and_audit() {
+        let mut service = service();
+        // Vault-verified login deliberately carries no fresh reauth
+        // (the desktop shell's login path): setters must refuse.
+        service.logout().unwrap();
+        service.login_verified("rina").unwrap();
+        assert_eq!(
+            service.set_idle_lock_minutes(30).unwrap_err().code(),
+            "E_REAUTH_REQUIRED"
+        );
+        assert_eq!(
+            service.set_ask_retention_days(90).unwrap_err().code(),
+            "E_REAUTH_REQUIRED"
+        );
+        assert_eq!(
+            service.set_workweek_mask(31).unwrap_err().code(),
+            "E_REAUTH_REQUIRED"
+        );
+        service.reauth("correct horse battery staple").unwrap();
+        // Range validation (after reauth, before any write).
+        assert_eq!(
+            service.set_idle_lock_minutes(0).unwrap_err().code(),
+            "E_IDLE_LOCK"
+        );
+        assert_eq!(
+            service.set_idle_lock_minutes(121).unwrap_err().code(),
+            "E_IDLE_LOCK"
+        );
+        assert_eq!(
+            service.set_ask_retention_days(0).unwrap_err().code(),
+            "E_RETENTION_DAYS"
+        );
+        assert_eq!(
+            service.set_ask_retention_days(3_651).unwrap_err().code(),
+            "E_RETENTION_DAYS"
+        );
+        assert_eq!(
+            service.set_workweek_mask(0).unwrap_err().code(),
+            "E_WORKWEEK_MASK"
+        );
+        assert_eq!(
+            service.set_workweek_mask(128).unwrap_err().code(),
+            "E_WORKWEEK_MASK"
+        );
+        // Success writes the setting and its audit receipt together.
+        service.set_idle_lock_minutes(45).unwrap();
+        service.set_ask_retention_days(180).unwrap();
+        service.set_workweek_mask(62).unwrap();
+        assert_eq!(
+            service
+                .store()
+                .setting("security.idle_lock_minutes")
+                .unwrap(),
+            Some(serde_json::json!(45))
+        );
+        assert_eq!(
+            service.store().setting("ask.retention_days").unwrap(),
+            Some(serde_json::json!(180))
+        );
+        assert_eq!(
+            service.store().setting("payroll.workweek_mask").unwrap(),
+            Some(serde_json::json!(62))
+        );
+        let actions: Vec<String> = service
+            .audit_recent(50)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect();
+        for expected in [
+            "security.idle_lock_changed",
+            "ask.retention_changed",
+            "payroll.workweek_changed",
+        ] {
+            assert!(actions.contains(&expected.to_owned()), "{actions:?}");
+        }
+    }
+
+    #[test]
+    fn operator_ceiling_and_self_disable_guards() {
+        let mut service = service();
+        service.reauth("correct horse battery staple").unwrap();
+        let second = service
+            .create_operator(
+                "Second Operator",
+                "second",
+                "second password phrase",
+                Role::HrOperator,
+            )
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .create_operator(
+                "Third Operator",
+                "third",
+                "third password phrase",
+                Role::HrOperator,
+            )
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        // Fourth active operator exceeds the installation ceiling.
+        assert_eq!(
+            service
+                .create_operator(
+                    "Fourth Operator",
+                    "fourth",
+                    "fourth password phrase",
+                    Role::HrOperator,
+                )
+                .unwrap_err()
+                .code(),
+            "E_OPERATOR_LIMIT"
+        );
+        // Disabling yourself is refused outright.
+        let me = service
+            .store()
+            .list_operators()
+            .unwrap()
+            .into_iter()
+            .find(|operator| operator.username == "rina")
+            .unwrap();
+        assert_eq!(
+            service
+                .set_operator_active(me.id, false)
+                .unwrap_err()
+                .code(),
+            "E_SELF_DISABLE"
+        );
+        // Disabling another operator frees a seat; re-enabling respects
+        // the ceiling again.
+        let second_id: OperatorId = second.id.parse().unwrap();
+        service.set_operator_active(second_id, false).unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .create_operator(
+                "Fourth Operator",
+                "fourth",
+                "fourth password phrase",
+                Role::HrOperator,
+            )
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        assert_eq!(
+            service
+                .set_operator_active(second_id, true)
+                .unwrap_err()
+                .code(),
+            "E_OPERATOR_LIMIT"
+        );
+    }
+
+    #[test]
     fn operator_add_and_disable_keep_a_named_last_operator() {
         let mut service = service();
         let budi = service

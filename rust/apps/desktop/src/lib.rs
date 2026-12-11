@@ -5155,6 +5155,99 @@ mod tests {
         assert!(state.service.lock().unwrap().is_none());
     }
 
+    fn temp_data_dir(test_name: &str) -> PathBuf {
+        let unique = format!(
+            "hragents-test-{test_name}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        dir.join("data")
+    }
+
+    #[test]
+    fn approved_paths_are_single_use_and_unapproved_paths_refused() {
+        let state = unlocked_state();
+        let dir = temp_data_dir("approved-paths");
+        let file = dir.join("export.xlsx");
+        std::fs::write(&file, b"x").unwrap();
+
+        // Never approved: refused.
+        let refused = state.take_approved_path(&file.to_string_lossy());
+        assert_eq!(refused.unwrap_err().code, "E_PATH_NOT_CHOSEN");
+
+        let approved = state.approve_path(&file).unwrap();
+        assert_eq!(
+            state.take_approved_path(&file.to_string_lossy()).unwrap(),
+            approved
+        );
+        // Single-use: the second spend of the same approval fails.
+        let second = state.take_approved_path(&file.to_string_lossy());
+        assert_eq!(second.unwrap_err().code, "E_PATH_NOT_CHOSEN");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn restore_sibling_validation_refuses_planted_paths() {
+        let data_dir = temp_data_dir("restore-sibling");
+        let parent = data_dir.parent().unwrap();
+
+        // Well-formed staging sibling in the same parent: accepted.
+        let staging = parent.join("data-restore-12345");
+        std::fs::create_dir_all(&staging).unwrap();
+        assert_eq!(
+            validated_restore_sibling(&data_dir, &staging.to_string_lossy(), false),
+            Some(staging.clone())
+        );
+        // Well-formed snapshot sibling: accepted for snapshot=true.
+        let snapshot = parent.join("data-pre-restore-12345");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        assert_eq!(
+            validated_restore_sibling(&data_dir, &snapshot.to_string_lossy(), true),
+            Some(snapshot)
+        );
+        // Wrong naming pattern: refused even inside the parent.
+        let stray = parent.join("unrelated-dir");
+        std::fs::create_dir_all(&stray).unwrap();
+        assert_eq!(
+            validated_restore_sibling(&data_dir, &stray.to_string_lossy(), false),
+            None
+        );
+        // Right name, wrong parent (aimed outside the install sibling):
+        // refused — this is the planted-journal deletion guard.
+        let outside = std::env::temp_dir().join("data-restore-evil");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(
+            validated_restore_sibling(&data_dir, &outside.to_string_lossy(), false),
+            None
+        );
+        // Snapshot name does not pass as staging and vice versa.
+        assert_eq!(
+            validated_restore_sibling(&data_dir, &staging.to_string_lossy(), true),
+            None
+        );
+        let _ = std::fs::remove_dir_all(parent);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn restore_journal_discovery_is_scoped_to_this_install() {
+        let data_dir = temp_data_dir("journal-discovery");
+        let parent = data_dir.parent().unwrap();
+        let mine = parent.join("data-restore-111.journal.json");
+        let other = parent.join("other-restore-222.journal.json");
+        let not_journal = parent.join("data-restore-333.txt");
+        for path in [&mine, &other, &not_journal] {
+            std::fs::write(path, b"{}").unwrap();
+        }
+        let found = find_restore_journals(&data_dir);
+        assert_eq!(found, vec![mine]);
+        let _ = std::fs::remove_dir_all(parent);
+    }
+
     #[test]
     fn idle_guard_uses_the_threshold_and_resets_on_activity() {
         let state = unlocked_state();
