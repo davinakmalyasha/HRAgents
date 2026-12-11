@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -2222,6 +2222,75 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 23)?;
+            tx.commit()?;
+        }
+        if version < 24 && target >= 24 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Offer drafter tracking (approval separation of duties) plus
+            // the scale-audit index batch: sort orders and filtered scans
+            // that forced full-table sorts at 10k-employee scale.
+            if !column_exists(&tx, "offers", "created_by")? {
+                tx.execute_batch("ALTER TABLE offers ADD COLUMN created_by TEXT;")?;
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS employees_name_idx
+                     ON employees(full_name);
+                 CREATE INDEX IF NOT EXISTS candidates_created_idx
+                     ON candidates(created_at DESC);
+                 CREATE INDEX IF NOT EXISTS applications_priority_idx
+                     ON applications(priority DESC, created_at);
+                 CREATE INDEX IF NOT EXISTS documents_sha256_idx
+                     ON documents(sha256);
+                 CREATE INDEX IF NOT EXISTS documents_uploaded_idx
+                     ON documents(uploaded_at DESC);
+                 CREATE INDEX IF NOT EXISTS audit_action_created_idx
+                     ON audit_log(action, created_at);
+                 CREATE INDEX IF NOT EXISTS chat_messages_created_idx
+                     ON chat_messages(created_at);
+                 CREATE INDEX IF NOT EXISTS ask_proposals_created_idx
+                     ON ask_proposals(created_at);
+                 CREATE INDEX IF NOT EXISTS approvals_subject_idx
+                     ON approvals(status, kind, subject_type, subject_id);
+                 CREATE INDEX IF NOT EXISTS approvals_created_idx
+                     ON approvals(created_at DESC);
+                 CREATE INDEX IF NOT EXISTS contracts_status_end_idx
+                     ON contracts(status, end_date);
+                 CREATE INDEX IF NOT EXISTS offers_status_expires_idx
+                     ON offers(status, expires_on);
+                 CREATE INDEX IF NOT EXISTS leave_balances_year_idx
+                     ON leave_balances(year, employee_id);
+                 CREATE INDEX IF NOT EXISTS candidate_comms_created_idx
+                     ON candidate_communications(created_at DESC);
+                 CREATE INDEX IF NOT EXISTS candidate_comms_outbox_idx
+                     ON candidate_communications(status, direction, created_at);
+                 CREATE INDEX IF NOT EXISTS pending_effects_completed_idx
+                     ON pending_effects(completed_at DESC)
+                     WHERE completed_at IS NOT NULL;",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "24",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 24,
+                        "offer_created_by": true,
+                        "scale_indexes": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (24, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 24)?;
             tx.commit()?;
         }
         Ok(())
@@ -5791,6 +5860,10 @@ impl Store {
                 signature_name: row.get(11)?,
                 signature_hash: row.get(12)?,
                 signed_at: row.get::<_, Option<i64>>(13)?.map(instant).transpose()?,
+                created_by: optional_id::<OperatorId>(
+                    row.get::<_, Option<String>>(14)?.as_deref(),
+                    "operator",
+                )?,
                 created_at: instant(row.get(6)?)?,
                 decided_at: row.get::<_, Option<i64>>(7)?.map(instant).transpose()?,
             })
@@ -5800,7 +5873,7 @@ impl Store {
                 let mut statement = self.conn.prepare(
                     "SELECT id, application_id, status, salary_sen, start_date, expires_on,
                             created_at, decided_at, position_title, note, letter_document_id,
-                            signature_name, signature_hash, signed_at
+                            signature_name, signature_hash, signed_at, created_by
                      FROM offers WHERE application_id = ?1 ORDER BY created_at DESC",
                 )?;
                 for row in statement.query_map(params![application_id.to_string()], &mut push)? {
@@ -5811,7 +5884,7 @@ impl Store {
                 let mut statement = self.conn.prepare(
                     "SELECT id, application_id, status, salary_sen, start_date, expires_on,
                             created_at, decided_at, position_title, note, letter_document_id,
-                            signature_name, signature_hash, signed_at
+                            signature_name, signature_hash, signed_at, created_by
                      FROM offers ORDER BY created_at DESC",
                 )?;
                 for row in statement.query_map([], &mut push)? {
@@ -8649,8 +8722,9 @@ fn save_offer_on(conn: &Connection, offer: &hragents_core::hiring_comms::Offer) 
     conn.execute(
         "INSERT INTO offers
          (id, application_id, status, salary_sen, start_date, expires_on, created_at, decided_at,
-          position_title, note, letter_document_id, signature_name, signature_hash, signed_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+          position_title, note, letter_document_id, signature_name, signature_hash, signed_at,
+          created_by)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status,
             salary_sen=excluded.salary_sen, start_date=excluded.start_date,
             expires_on=excluded.expires_on, decided_at=excluded.decided_at,
@@ -8673,6 +8747,7 @@ fn save_offer_on(conn: &Connection, offer: &hragents_core::hiring_comms::Offer) 
             offer.signature_name,
             offer.signature_hash,
             offer.signed_at.map(|instant| instant.millis()),
+            offer.created_by.map(|id| id.to_string()),
         ],
     )?;
     Ok(())
@@ -9305,7 +9380,7 @@ mod tests {
                 now(),
             )
             .unwrap();
-        store.migrate_to(SCHEMA_VERSION).unwrap();
+        store.migrate_to(23).unwrap();
         assert_eq!(store.schema_version().unwrap(), 23);
         // Populated rows survive; summary starts empty.
         assert_eq!(
@@ -9330,6 +9405,41 @@ mod tests {
                 Some(assistant_id.clone())
             ))
         );
+    }
+
+    #[test]
+    fn v23_to_v24_migration_adds_offer_creator_and_scale_indexes() {
+        let mut store = store_at_version(23);
+        store.migrate_to(SCHEMA_VERSION).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 24);
+        let columns: Vec<String> = {
+            let mut statement = store.conn.prepare("PRAGMA table_info(offers)").unwrap();
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert!(
+            columns.iter().any(|name| name == "created_by"),
+            "{columns:?}"
+        );
+        for index in [
+            "employees_name_idx",
+            "documents_sha256_idx",
+            "audit_action_created_idx",
+            "approvals_subject_idx",
+            "candidate_comms_outbox_idx",
+        ] {
+            let found: i64 = store
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    params![index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "index {index} must exist after v24");
+        }
     }
 
     #[test]
@@ -9635,7 +9745,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 12);
+        assert_eq!(store.verify_audit().unwrap().entries, 13);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -9823,7 +9933,7 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24);
                  PRAGMA user_version = 1;",
             )
             .unwrap();

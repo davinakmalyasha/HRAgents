@@ -178,6 +178,11 @@ pub struct Offer {
     pub signature_hash: Option<String>,
     #[serde(default)]
     pub signed_at: Option<UtcInstant>,
+    /// Who drafted the offer (separation of duties at approval: the
+    /// drafter may not approve their own offer while a second active
+    /// operator exists). None for rows predating the tracking column.
+    #[serde(default)]
+    pub created_by: Option<crate::ids::OperatorId>,
     pub created_at: UtcInstant,
     pub decided_at: Option<UtcInstant>,
 }
@@ -227,6 +232,7 @@ impl Offer {
             signature_name: None,
             signature_hash: None,
             signed_at: None,
+            created_by: None,
             created_at: now,
             decided_at: None,
         })

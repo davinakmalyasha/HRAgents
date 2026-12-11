@@ -144,6 +144,14 @@ pub const REAUTH_KINDS: &[&str] = &[
     "resolve_payroll_anomaly",
     "set_thr_policy",
     "set_thr_pph21_policy",
+    // Consequential creations/irreversible acts the agent may propose but
+    // never execute on a bare unlocked-session confirm: the fresh
+    // password is the named-human gate (mirrors the kinds above).
+    "onboard_accepted_offer",
+    "create_loan",
+    "withdraw_consent",
+    "save_policy_document",
+    "set_leave_entitlement",
 ];
 
 pub const AGENT_SYSTEM: &str = "You are the HR copilot inside HRAgents Desktop, helping an authenticated HR operator. \

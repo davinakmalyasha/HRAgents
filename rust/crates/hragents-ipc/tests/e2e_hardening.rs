@@ -459,6 +459,44 @@ fn expired_offer_cannot_be_sent() {
 }
 
 #[test]
+fn offer_drafter_cannot_self_approve_with_second_operator() {
+    let mut service = service();
+    let job = service.create_job("Backend Engineer", "Product").unwrap();
+    let (_candidate, application_id) = import_candidate(&mut service, job.id, "Offer Person");
+    for stage in ["screening", "review", "interview", "offer"] {
+        service.advance_application(application_id, stage).unwrap();
+    }
+    let offer = service
+        .create_offer(
+            application_id,
+            "Backend Engineer",
+            Some(12_000_000 * 100),
+            Some(date("2026-04-01")),
+            Some(date("2026-12-31")),
+        )
+        .unwrap();
+    // A second active operator now exists: the drafter cannot self-approve.
+    service
+        .create_operator(
+            "Second Operator",
+            "second",
+            "second password phrase",
+            hragents_core::Role::HrOperator,
+        )
+        .unwrap();
+    service.reauth(PW).unwrap();
+    assert_eq!(
+        service.approve_offer(offer.id).unwrap_err().code(),
+        "E_SELF_APPROVAL"
+    );
+    // The second operator can.
+    service.logout().unwrap();
+    service.login("second", "second password phrase").unwrap();
+    service.reauth("second password phrase").unwrap();
+    service.approve_offer(offer.id).unwrap();
+}
+
+#[test]
 fn exited_employee_refuses_new_hr_actions() {
     let mut service = service();
     let employee = service

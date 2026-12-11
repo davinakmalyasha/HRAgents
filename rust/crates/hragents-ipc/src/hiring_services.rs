@@ -177,7 +177,7 @@ impl AppService {
                 "consent is not granted; offers are blocked",
             )));
         }
-        let offer = Offer::draft(
+        let mut offer = Offer::draft(
             application_id,
             position_title,
             salary_sen.map(Money::from_sen),
@@ -185,6 +185,7 @@ impl AppService {
             expires_on,
             now,
         )?;
+        offer.created_by = Some(self.require_active_pub()?.operator_id);
         let subject_id = offer.id.to_string();
         let title = offer.position_title.clone();
         self.transact_audit(
@@ -219,8 +220,25 @@ impl AppService {
     /// Offer approval is a named-human gate: fresh re-auth required.
     pub fn approve_offer(&mut self, id: OfferId) -> AppResult<Offer> {
         let now = UtcInstant::now();
-        self.require_reauth_pub()?;
+        let approver_id = self.require_reauth_pub()?.operator_id;
         let mut offer = self.offer(id)?;
+        // Separation of duties (mirrors decide_approval/decide_leave):
+        // the operator who drafted the offer may not approve it while a
+        // second active operator account exists. Single-operator installs
+        // stay usable (the reauth + audit receipt still name the actor).
+        if offer.created_by == Some(approver_id) {
+            let another_active = self
+                .store()
+                .list_operators()?
+                .iter()
+                .any(|operator| operator.active && operator.id != approver_id);
+            if another_active {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_SELF_APPROVAL",
+                    "the operator who drafted this offer cannot approve it while another operator account exists; sign in as a second operator to approve",
+                )));
+            }
+        }
         // Consent withdrawn after drafting must stop approval too:
         // `send_offer` already refuses, and approval must not be the
         // ungated step in between.
@@ -670,6 +688,26 @@ impl AppService {
     // Messaging
     // ------------------------------------------------------------------
 
+    /// An application-scoped message must belong to that candidate: a
+    /// mismatched pair would file one person's communication under
+    /// another's case file (and consent checks key off the pair).
+    fn require_application_matches_candidate(
+        &self,
+        candidate_id: CandidateId,
+        application_id: Option<ApplicationId>,
+    ) -> AppResult<()> {
+        if let Some(application_id) = application_id {
+            let application = self.store().application(application_id)?;
+            if application.candidate_id != candidate_id {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_MESSAGE_SUBJECT",
+                    "the application belongs to a different candidate",
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn draft_message(
         &mut self,
         candidate_id: CandidateId,
@@ -692,9 +730,7 @@ impl AppService {
                 "consent is not granted; messaging is blocked",
             )));
         }
-        if let Some(application_id) = application_id {
-            self.store().application(application_id)?;
-        }
+        self.require_application_matches_candidate(candidate_id, application_id)?;
         let message = CandidateMessage::draft(
             candidate_id,
             application_id,
@@ -823,6 +859,7 @@ impl AppService {
                 "consent is not granted; recording a reply is blocked",
             )));
         }
+        self.require_application_matches_candidate(candidate_id, application_id)?;
         let message = CandidateMessage::inbound(candidate_id, application_id, body, now)?;
         let subject_id = message.id.to_string();
         self.transact_audit(
