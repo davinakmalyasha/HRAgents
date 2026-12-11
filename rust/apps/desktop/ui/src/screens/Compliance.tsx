@@ -20,12 +20,15 @@ import { ConfirmDialog, ErrorBox, Field, Modal, ReasonDialog, StatusPill, errorM
 import { EmployeePicker } from "../components/EmployeePicker";
 import { VirtualList } from "../components/VirtualList";
 import { useT } from "../i18n";
+import { canMutate } from "../roles";
+import type { SessionView } from "../types";
 
 function message(caught: unknown): string {
   return errorMessage(caught);
 }
 
-export function ComplianceSection({ onError }: { onError: (error: string | null) => void }) {
+export function ComplianceSection({ onError, session }: { onError: (error: string | null) => void; session?: SessionView }) {
+  const readOnly = !canMutate(session?.role);
   const t = useT();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -78,6 +81,10 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
   }
 
   async function act(action: () => Promise<unknown>) {
+    if (readOnly) {
+      onError(t("role_readonly_note"));
+      return;
+    }
     setBusy(true);
     onError(null);
     try {
@@ -122,18 +129,18 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
             {(policies.data ?? []).length === 0 ? (
               <button
                 className="btn sm"
-                disabled={busy}
+                disabled={busy || readOnly}
                 onClick={() => act(() => command("seed_retention_policies", {}))}
               >
                 {t("compliance_seed")}
               </button>
             ) : null}
             {unblockedCandidates.length > 0 ? (
-              <button className="btn sm danger" disabled={busy} onClick={() => setPurgeOpen(true)}>
+              <button className="btn sm danger" disabled={busy || readOnly} onClick={() => setPurgeOpen(true)}>
                 {t("compliance_purge_due", { count: unblockedCandidates.length })}
               </button>
             ) : null}
-            <button className="btn sm" disabled={busy} onClick={() => setHoldOpen(true)}>
+            <button className="btn sm" disabled={busy || readOnly} onClick={() => setHoldOpen(true)}>
               <Plus size={13} /> {t("compliance_hold")}
             </button>
           </span>
@@ -187,7 +194,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                       <StatusPill tone="bad" label={t("compliance_due_badge")} />
                     )}
                     {item.subject_type === "employee" ? (
-                      <button className="btn sm" disabled={busy} onClick={() => setRetentionFor(item)}>
+                      <button className="btn sm" disabled={busy || readOnly} onClick={() => setRetentionFor(item)}>
                         {t("retention_review")}
                       </button>
                     ) : null}
@@ -217,7 +224,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                   </div>
                   <button
                     className="btn sm"
-                    disabled={busy}
+                    disabled={busy || readOnly}
                     onClick={() => setReleaseHoldFor(hold)}
                   >
                     {t("common_release")}
@@ -233,7 +240,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         <div className="card-head">
           <h2>{t("compliance_erasures")}</h2>
           <span className="sub">{t("compliance_erasures_sub")}</span>
-          <button className="btn sm" style={{ marginLeft: "auto" }} disabled={busy} onClick={() => setErasureOpen(true)}>
+          <button className="btn sm" style={{ marginLeft: "auto" }} disabled={busy || readOnly} onClick={() => setErasureOpen(true)}>
             <Plus size={13} /> {t("compliance_new_request")}
           </button>
         </div>
@@ -273,16 +280,16 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 />
                 {request.status === "pending" ? (
                   <span className="row" style={{ gap: 6 }}>
-                    <button className="btn sm primary" disabled={busy} onClick={() => setApproveErasureFor(request)}>
+                    <button className="btn sm primary" disabled={busy || readOnly} onClick={() => setApproveErasureFor(request)}>
                       {t("common_approve")}
                     </button>
-                    <button className="btn sm" disabled={busy} onClick={() => setRejectErasureFor(request)}>
+                    <button className="btn sm" disabled={busy || readOnly} onClick={() => setRejectErasureFor(request)}>
                       {t("common_reject")}
                     </button>
                   </span>
                 ) : null}
                 {request.status === "approved" ? (
-                  <button className="btn sm primary" disabled={busy} onClick={() => setExecuteOpen(request)}>
+                  <button className="btn sm primary" disabled={busy || readOnly} onClick={() => setExecuteOpen(request)}>
                     {t("common_execute")}
                   </button>
                 ) : null}
@@ -296,7 +303,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         <div className="card-head">
           <h2>{t("compliance_breaches")}</h2>
           <span className="sub">{t("compliance_breaches_sub")}</span>
-          <button className="btn sm" style={{ marginLeft: "auto" }} disabled={busy} onClick={() => setBreachOpen(true)}>
+          <button className="btn sm" style={{ marginLeft: "auto" }} disabled={busy || readOnly} onClick={() => setBreachOpen(true)}>
             <Plus size={13} /> {t("compliance_report")}
           </button>
         </div>
@@ -326,17 +333,17 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
                 />
                 <span className="row" style={{ gap: 6 }}>
                   {breach.status === "open" ? (
-                    <button className="btn sm" disabled={busy} onClick={() => setContainBreachFor(breach)}>
+                    <button className="btn sm" disabled={busy || readOnly} onClick={() => setContainBreachFor(breach)}>
                       {t("common_contain")}
                     </button>
                   ) : null}
                   {breach.status === "contained" ? (
-                    <button className="btn sm" disabled={busy} onClick={() => act(() => command("mark_breach_notified", { breach_id: breach.id }))}>
+                    <button className="btn sm" disabled={busy || readOnly} onClick={() => act(() => command("mark_breach_notified", { breach_id: breach.id }))}>
                       {t("compliance_mark_notified")}
                     </button>
                   ) : null}
                   {(breach.status === "contained" || breach.status === "notified") && (
-                    <button className="btn sm" disabled={busy} onClick={() => setCloseBreachFor(breach)}>
+                    <button className="btn sm" disabled={busy || readOnly} onClick={() => setCloseBreachFor(breach)}>
                       {t("close")}
                     </button>
                   )}
@@ -348,7 +355,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
       </section>
 
       {erasureOpen ? (
-        <ErasureDialog
+        <ErasureDialog readOnly={readOnly}
           onClose={() => setErasureOpen(false)}
           onCreated={async () => {
             setErasureOpen(false);
@@ -358,7 +365,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         />
       ) : null}
       {breachOpen ? (
-        <BreachDialog
+        <BreachDialog readOnly={readOnly}
           onClose={() => setBreachOpen(false)}
           onCreated={async () => {
             setBreachOpen(false);
@@ -368,7 +375,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         />
       ) : null}
       {holdOpen ? (
-        <HoldDialog
+        <HoldDialog readOnly={readOnly}
           onClose={() => setHoldOpen(false)}
           onCreated={async () => {
             setHoldOpen(false);
@@ -378,7 +385,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
         />
       ) : null}
       {purgeOpen ? (
-        <PurgeRetentionModal
+        <PurgeRetentionModal readOnly={readOnly}
           onClose={() => setPurgeOpen(false)}
           onPurged={async () => {
             setPurgeOpen(false);
@@ -388,7 +395,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
       ) : null}
 
       {retentionFor ? (
-        <EmployeeRetentionModal
+        <EmployeeRetentionModal readOnly={readOnly}
           item={retentionFor}
           onClose={() => setRetentionFor(null)}
           onCompleted={async () => {
@@ -399,7 +406,7 @@ export function ComplianceSection({ onError }: { onError: (error: string | null)
       ) : null}
 
       {executeOpen ? (
-        <ExecuteDialog
+        <ExecuteDialog readOnly={readOnly}
           request={executeOpen}
           onClose={() => setExecuteOpen(null)}
           onExecuted={async () => {
@@ -506,10 +513,12 @@ function ErasureDialog({
   onClose,
   onCreated,
   onError,
+  readOnly = false,
 }: {
   onClose: () => void;
   onCreated: () => Promise<void>;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const [subjectType, setSubjectType] = useState("candidate");
@@ -535,6 +544,7 @@ function ErasureDialog({
   const resolvedId = subjectType === "employee" ? (pickedEmployee?.id ?? "") : subjectId;
 
   async function submit(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -627,10 +637,12 @@ function EmployeeRetentionModal({
   item,
   onClose,
   onCompleted,
+  readOnly = false,
 }: {
   item: RetentionDueItem;
   onClose: () => void;
   onCompleted: () => Promise<void>;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const preview = useQuery({
@@ -701,6 +713,7 @@ function EmployeeRetentionModal({
   };
 
   async function run(archive: boolean) {
+    if (readOnly) return;
     if (!data) return;
     setBusy(true);
     setError(null);
@@ -855,9 +868,11 @@ function EmployeeRetentionModal({
 function PurgeRetentionModal({
   onClose,
   onPurged,
+  readOnly = false,
 }: {
   onClose: () => void;
   onPurged: () => Promise<void>;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const [password, setPassword] = useState("");
@@ -866,6 +881,7 @@ function PurgeRetentionModal({
   const [error, setError] = useState<string | null>(null);
 
   async function submit(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -920,11 +936,13 @@ function ExecuteDialog({
   onClose,
   onExecuted,
   onError,
+  readOnly = false,
 }: {
   request: ErasureRequest;
   onClose: () => void;
   onExecuted: () => Promise<void>;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const [password, setPassword] = useState("");
@@ -942,7 +960,7 @@ function ExecuteDialog({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (busy || blocked || blockersUnknown) return;
+    if (readOnly || busy || blocked || blockersUnknown) return;
     setBusy(true);
     setError(null);
     try {
@@ -1014,10 +1032,12 @@ function BreachDialog({
   onClose,
   onCreated,
   onError,
+  readOnly = false,
 }: {
   onClose: () => void;
   onCreated: () => Promise<void>;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const [title, setTitle] = useState("");
@@ -1027,6 +1047,7 @@ function BreachDialog({
   const [error, setError] = useState<string | null>(null);
 
   async function submit(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -1081,10 +1102,12 @@ function HoldDialog({
   onClose,
   onCreated,
   onError,
+  readOnly = false,
 }: {
   onClose: () => void;
   onCreated: () => Promise<void>;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const [subjectType, setSubjectType] = useState("candidate");
@@ -1095,6 +1118,7 @@ function HoldDialog({
   const [error, setError] = useState<string | null>(null);
 
   async function submit(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -1155,10 +1179,12 @@ export function ConsentLine({
   candidateId,
   consent,
   onChanged,
+  readOnly = false,
 }: {
   candidateId: string;
   consent: string;
   onChanged?: () => void | Promise<void>;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
@@ -1175,6 +1201,7 @@ export function ConsentLine({
   });
 
   async function grant(source: string) {
+    if (readOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -1194,6 +1221,7 @@ export function ConsentLine({
   }
 
   async function withdraw(reason: string) {
+    if (readOnly) return;
     setBusy(true);
     setError(null);
     try {

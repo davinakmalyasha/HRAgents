@@ -3010,6 +3010,14 @@ const STRINGS = {
   settings_add_operator_title: { en: "Add an HR operator", id: "Tambah operator HR" },
   settings_role: { en: "Role", id: "Peran" },
   settings_role_change: { en: "Change role", id: "Ubah peran" },
+  role_readonly_note: {
+    en: "Read-only auditor session: changes are disabled. You can review everything, but writing requires an operator seat.",
+    id: "Sesi auditor read-only: perubahan dinonaktifkan. Anda dapat meninjau semuanya, tetapi menulis memerlukan kursi operator.",
+  },
+  role_payroll_lane_note: {
+    en: "Your role cannot complete this step (payroll preparation and sign-off are separate seats).",
+    id: "Peran Anda tidak dapat menyelesaikan langkah ini (penyiapan dan penandatanganan penggajian adalah kursi terpisah).",
+  },
   settings_role_change_title: { en: "Change operator role", id: "Ubah peran operator" },
   settings_role_change_prompt: { en: "New role for {name} (@{username}). The change is audited and takes effect on their next sign-in.", id: "Peran baru untuk {name} (@{username}). Perubahan dicatat dalam audit dan berlaku pada saat masuk berikutnya." },
   settings_ask_retention: { en: "Ask history retention", id: "Retensi riwayat Ask" },

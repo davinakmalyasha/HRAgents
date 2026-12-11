@@ -30,6 +30,7 @@ import type {
 } from "../types";
 import { ErrorBox, Field, Modal, QueryState, ScoreBar, StatusPill, PasswordField, errorMessage } from "../components/ui";
 import { useStatusLabel } from "../status";
+import { canMutate } from "../roles";
 import { useT } from "../i18n";
 
 const DEFAULT_RUBRIC: Rubric = {
@@ -98,6 +99,7 @@ function stageTone(stage: Application["stage"]): "neutral" | "ok" | "warn" | "ba
 }
 
 export function Hire({ session, focusId }: { session: SessionView; focusId?: string }) {
+  const readOnly = !canMutate(session.role);
   const t = useT();
   const statusLabel = useStatusLabel();
   const queryClient = useQueryClient();
@@ -225,6 +227,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
 
 
   async function advanceStage(stage: string) {
+    if (readOnly) return;
     if (!activeApplication || stage === activeApplication.stage) return;
     setStageBusy(true);
     setError(null);
@@ -244,6 +247,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   }
 
   async function createDefaultJob() {
+    if (readOnly) return;
     setBusy(true);
     try {
       await command("create_job", { title: "General application", org_unit: "Company" });
@@ -268,13 +272,13 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
               <Briefcase size={15} /> {t("hire_create_first_job")}
             </button>
           ) : null}
-          <button className="btn" onClick={() => setJobOpen(true)}>
+          <button className="btn" onClick={() => setJobOpen(true)} disabled={readOnly} title={readOnly ? t("role_readonly_note") : undefined}>
             <Briefcase size={15} /> {t("hire_new_job")}
           </button>
-          <button className="btn primary" onClick={() => setImportOpen(true)} disabled={(jobs.data ?? []).length === 0}>
+          <button className="btn primary" onClick={() => setImportOpen(true)} disabled={readOnly || (jobs.data ?? []).length === 0}>
             <Upload size={15} /> {t("hire_import_cv")}
           </button>
-          <button className="btn" onClick={() => setBatchOpen(true)} disabled={(jobs.data ?? []).length === 0}>
+          <button className="btn" onClick={() => setBatchOpen(true)} disabled={readOnly || (jobs.data ?? []).length === 0}>
             {t("hire_batch_intake")}
           </button>
         </div>
@@ -443,7 +447,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 ) : (
                   <span className="small faint">{t("hire_rubric_none")}</span>
                 )}
-                <RubricEditor job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
+                <RubricEditor readOnly={readOnly} job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
                 <label className="row small" style={{ gap: 6, marginLeft: "auto" }}>
                   {t("hire_job_status_label")}
                   <select
@@ -514,7 +518,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                         ));
                       })()}
                     </select>
-                    <button className="btn sm" style={{ marginTop: 8 }} onClick={() => setExtractOpen(true)} disabled={busy || !activeRubric}>
+                    <button className="btn sm" style={{ marginTop: 8 }} onClick={() => setExtractOpen(true)} disabled={busy || readOnly || !activeRubric}>
                       <Sparkles size={13} /> {evaluation.data ? t("hire_reextract") : t("hire_extract")}
                     </button>
                   </div>
@@ -543,7 +547,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                   <button
                     className="btn danger"
                     onClick={() => setRejectOpen(true)}
-                    disabled={activeApplication.stage === "rejected" || candidate.consent !== "granted"}
+                    disabled={readOnly || activeApplication.stage === "rejected" || candidate.consent !== "granted"}
                   >
                     <ShieldAlert size={15} /> {t("hire_reject")}
                   </button>
@@ -566,19 +570,19 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 <Fact k={t("common_source")} v={candidate.source} />
                 <div className="fact">
                   <div className="k">{t("hire_consent")}</div>
-                  <div className="v"><ConsentLine candidateId={candidate.id} consent={candidate.consent} onChanged={refresh} /></div>
+                  <div className="v"><ConsentLine readOnly={readOnly} candidateId={candidate.id} consent={candidate.consent} onChanged={refresh} /></div>
                 </div>
                 <Fact k={t("hire_candidate_ref")} v={shortRef(candidate.id, "C")} />
                 <Fact k={t("nav_documents")} v={t("hire_documents_count", { count: candidate.document_ids.length })} />
               </div>
               <div className="card-pad grid" id="hire-schedule" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
-                <ScheduleSection application={activeApplication} onError={setError} openSignal={scheduleSignal} />
-                <InterviewSection application={activeApplication} onError={setError} />
-                <OfferSection application={activeApplication} jobTitle={(jobs.data ?? []).find((job) => job.id === activeApplication.job_id)?.title ?? "Role"} onError={setError} />
+                <ScheduleSection readOnly={readOnly} application={activeApplication} onError={setError} openSignal={scheduleSignal} />
+                <InterviewSection session={session} application={activeApplication} onError={setError} />
+                <OfferSection readOnly={readOnly} application={activeApplication} jobTitle={(jobs.data ?? []).find((job) => job.id === activeApplication.job_id)?.title ?? "Role"} onError={setError} />
               </div>
               <div className="card-pad grid" id="hire-messages" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
-                <MessageSection application={activeApplication} candidate={candidate} onError={setError} openSignal={messageSignal} />
-                <FeedbackSection application={activeApplication} onError={setError} />
+                <MessageSection readOnly={readOnly} application={activeApplication} candidate={candidate} onError={setError} openSignal={messageSignal} />
+                <FeedbackSection readOnly={readOnly} application={activeApplication} onError={setError} />
               </div>
               <div className="card-pad" style={{ borderTop: "1px solid var(--line)" }}>
                 <DocumentVault
@@ -1452,7 +1456,7 @@ function ExtractDialog({
   );
 }
 
-export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promise<void> }) {
+export function RubricEditor({ job, onSaved, readOnly = false }: { job: Job; onSaved: () => Promise<void>; readOnly?: boolean }) {
   const t = useT();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -1486,6 +1490,7 @@ export function RubricEditor({ job, onSaved }: { job: Job; onSaved: () => Promis
   const total = dimensions.reduce((s, d) => s + (Number(d.weight_bp) || 0), 0);
 
   async function save() {
+    if (readOnly) return;
     setBusy(true);
     setError(null);
     try {

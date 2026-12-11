@@ -17,11 +17,13 @@ export function DocumentVault({
   ownerId,
   ownerLabel,
   onError,
+  readOnly = false,
 }: {
   ownerType: DocumentOwnerType;
   ownerId: string;
   ownerLabel: string;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const queryClient = useQueryClient();
@@ -45,6 +47,7 @@ export function DocumentVault({
   }
 
   async function upload(file: File) {
+    if (readOnly) return;
     setBusy(true);
     onError(null);
     try {
@@ -87,6 +90,7 @@ export function DocumentVault({
   }
 
   async function verify(document: Document) {
+    if (readOnly) return;
     setBusy(true);
     onError(null);
     try {
@@ -127,7 +131,7 @@ export function DocumentVault({
               if (file) void upload(file);
             }}
           />
-          <button className="btn sm" disabled={busy} onClick={() => fileRef.current?.click()}>
+          <button className="btn sm" disabled={busy || readOnly} title={readOnly ? t("role_readonly_note") : undefined} onClick={() => fileRef.current?.click()}>
             <Upload size={13} /> {t("common_upload")}
           </button>
         </div>
@@ -163,7 +167,7 @@ export function DocumentVault({
                   <Eye size={13} /> {t("common_preview")}
                 </button>
                 {document.status === "pending" ? (
-                  <button className="btn sm" disabled={busy} onClick={() => verify(document)}>
+                  <button className="btn sm" disabled={busy || readOnly} title={readOnly ? t("role_readonly_note") : undefined} onClick={() => verify(document)}>
                     <CheckCircle2 size={13} /> {t("common_verify")}
                   </button>
                 ) : null}

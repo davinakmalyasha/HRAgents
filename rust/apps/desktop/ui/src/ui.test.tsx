@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog, ErrorBox, ReasonDialog, StatusPill, errorMessage } from "./components/ui";
 import { businessMonthStart, businessToday, csvCell, formatIdr } from "./api";
+import { canAdmin, canApprovePayroll, canComputePayroll, canMutate } from "./roles";
 import { VirtualList, VirtualTable } from "./components/VirtualList";
 import { Recovery } from "./screens/Recovery";
 import { fetchAllPages } from "./paged";
@@ -224,6 +225,22 @@ describe("Recovery restore errors", () => {
     expect(archiveInput.value).toBe("");
     expect(container.querySelectorAll("form")).toHaveLength(2);
     vi.mocked(invoke).mockReset();
+  });
+});
+
+describe("role capability mirrors", () => {
+  it("auditor mutates nothing; lanes split compute vs approve vs admin", () => {
+    expect(canMutate("read_only_auditor")).toBe(false);
+    expect(canMutate("payroll_preparer")).toBe(true);
+    expect(canMutate(undefined)).toBe(false);
+    expect(canComputePayroll("payroll_preparer")).toBe(true);
+    expect(canComputePayroll("payroll_approver")).toBe(false);
+    expect(canApprovePayroll("payroll_approver")).toBe(true);
+    expect(canApprovePayroll("payroll_preparer")).toBe(false);
+    expect(canApprovePayroll("hr_admin")).toBe(true);
+    expect(canAdmin("hr_admin")).toBe(true);
+    expect(canAdmin("payroll_approver")).toBe(false);
+    expect(canAdmin("read_only_auditor")).toBe(false);
   });
 });
 

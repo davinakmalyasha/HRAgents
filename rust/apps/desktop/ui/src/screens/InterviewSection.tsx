@@ -12,6 +12,8 @@ import type {
 } from "../types";
 import { ErrorBox, Field, StatusPill, errorMessage } from "../components/ui";
 import { useT } from "../i18n";
+import { canMutate } from "../roles";
+import type { SessionView } from "../types";
 
 function parseRubric(json: string): Rubric {
   try {
@@ -47,10 +49,13 @@ function parseEvidence(json: string): TranscriptEvidence[] {
 export function InterviewSection({
   application,
   onError,
+  session,
 }: {
   application: Application;
   onError: (error: string | null) => void;
+  session?: SessionView;
 }) {
+  const readOnly = !canMutate(session?.role);
   const t = useT();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -72,6 +77,7 @@ export function InterviewSection({
 
   async function act(action: () => Promise<unknown>) {
     if (busy) return null;
+    if (readOnly) { onError(t("role_readonly_note")); return null; }
     setBusy(true);
     onError(null);
     try {

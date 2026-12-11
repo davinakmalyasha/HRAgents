@@ -41,9 +41,11 @@ export function ScheduleSection({
   application,
   onError,
   openSignal = 0,
+  readOnly = false,
 }: {
   application: Application;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
   openSignal?: number;
 }) {
   const t = useT();
@@ -73,6 +75,7 @@ export function ScheduleSection({
   }
 
   async function act(action: () => Promise<unknown>) {
+    if (readOnly) { onError(t("role_readonly_note")); return; }
     setBusy(true);
     onError(null);
     try {
@@ -341,10 +344,12 @@ export function OfferSection({
   application,
   jobTitle,
   onError,
+  readOnly = false,
 }: {
   application: Application;
   jobTitle: string;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const toast = useToast();
@@ -372,6 +377,7 @@ export function OfferSection({
   }
 
   async function act(action: () => Promise<unknown>) {
+    if (readOnly) { onError(t("role_readonly_note")); return; }
     setBusy(true);
     onError(null);
     try {
@@ -783,10 +789,12 @@ export function MessageSection({
   candidate,
   onError,
   openSignal = 0,
+  readOnly = false,
 }: {
   application: Application;
   candidate: Candidate;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
   openSignal?: number;
 }) {
   const t = useT();
@@ -816,6 +824,7 @@ export function MessageSection({
   }
 
   async function act(action: () => Promise<unknown>) {
+    if (readOnly) { onError(t("role_readonly_note")); return; }
     setBusy(true);
     onError(null);
     try {
@@ -1190,9 +1199,11 @@ function MessageDialog({
 export function FeedbackSection({
   application,
   onError,
+  readOnly = false,
 }: {
   application: Application;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const queryClient = useQueryClient();
@@ -1204,6 +1215,7 @@ export function FeedbackSection({
   });
 
   async function generate() {
+    if (readOnly) { onError(t("role_readonly_note")); return; }
     setBusy(true);
     onError(null);
     try {
@@ -1223,7 +1235,7 @@ export function FeedbackSection({
     <div>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
         <div style={{ fontWeight: 620 }}>{t("feedback_title")}</div>
-        <button className="btn sm" disabled={busy} onClick={generate}>
+        <button className="btn sm" disabled={busy || readOnly} onClick={generate}>
           <FileText size={13} /> {report ? t("feedback_regenerate") : t("feedback_generate")} {t("feedback_from_eval")}
         </button>
       </div>

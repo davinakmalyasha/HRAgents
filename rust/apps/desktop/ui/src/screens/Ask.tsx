@@ -9,6 +9,8 @@ import { ProposalCard } from "../components/ProposalCard";
 import { MarkdownText } from "../components/MarkdownText";
 import { useAgent } from "../components/useAgent";
 import { useT } from "../i18n";
+import { canMutate } from "../roles";
+import type { SessionView } from "../types";
 import type { StringKey } from "../i18n";
 
 const SUGGESTIONS: { prompt: string; labelKey: StringKey }[] = [
@@ -19,7 +21,8 @@ const SUGGESTIONS: { prompt: string; labelKey: StringKey }[] = [
   { prompt: "What happens when consent is withdrawn?", labelKey: "ask_suggestion_consent" },
 ];
 
-export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void }) {
+export function Ask({ onNavigate, session }: { onNavigate: (surface: NavSurface) => void; session?: SessionView }) {
+  const readOnly = !canMutate(session?.role);
   const t = useT();
   const agent = useAgent();
   const [clearOpen, setClearOpen] = useState(false);
@@ -87,7 +90,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                       key={suggestion.prompt}
                       className="btn sm"
                       style={{ height: "auto", padding: "7px 10px", whiteSpace: "normal", textAlign: "left" }}
-                      onClick={() => { void agent.send(suggestion.prompt).then(scrollDown); }}
+                      onClick={() => { if (readOnly) { agent.setError(t("role_readonly_note")); return; } void agent.send(suggestion.prompt).then(scrollDown); }}
                     >
                       {t(suggestion.labelKey)}
                     </button>
@@ -97,7 +100,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
             ) : null}
           </div>
           <AgentInput
-            onSend={(value) => { void agent.send(value).then(scrollDown); }}
+            onSend={(value) => { if (readOnly) { agent.setError(t("role_readonly_note")); return; } void agent.send(value).then(scrollDown); }}
             busy={agent.busy}
             onCancel={() => agent.cancelTurn()}
           />
@@ -125,7 +128,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
                   key={suggestion.prompt}
                   className="list-row"
                   style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer", borderRadius: 8 }}
-                  onClick={() => { void agent.send(suggestion.prompt).then(scrollDown); }}
+                  onClick={() => { if (readOnly) { agent.setError(t("role_readonly_note")); return; } void agent.send(suggestion.prompt).then(scrollDown); }}
                 >
                   <span className="grow">
                     <span style={{ fontWeight: 520 }}>{t(suggestion.labelKey)}</span>
@@ -136,7 +139,7 @@ export function Ask({ onNavigate }: { onNavigate: (surface: NavSurface) => void 
             </div>
           </section>
 
-          <PolicyLibrary />
+          <PolicyLibrary readOnly={readOnly} />
 
           <section className="card">
             <div className="card-head">
@@ -247,7 +250,7 @@ export function AgentInput({
   );
 }
 
-function PolicyLibrary() {
+function PolicyLibrary({ readOnly = false }: { readOnly?: boolean }) {
   const t = useT();
   const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");
@@ -257,6 +260,7 @@ function PolicyLibrary() {
   const docs = useQuery({ queryKey: ["policy-docs"], queryFn: () => command<PolicyDocument[]>("list_policy_documents") });
 
   async function save(e: React.FormEvent) {
+    if (readOnly) return;
     e.preventDefault();
     setError(null);
     try {
@@ -269,6 +273,7 @@ function PolicyLibrary() {
   }
 
   async function remove(existing: string) {
+    if (readOnly) return;
     try {
       await command("delete_policy_document", { slug: existing });
       await docs.refetch();

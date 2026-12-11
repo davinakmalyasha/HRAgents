@@ -38,8 +38,13 @@ import { RateTablesModal } from "../components/RateTables";
 import { RecordReviewModal, ReviewIssues, StatutoryPacketDialog } from "../components/StatutoryReview";
 import { useT } from "../i18n";
 import { useStatusLabel } from "../status";
+import { canApprovePayroll, canComputePayroll, canMutate, canVerifyRates } from "../roles";
 
 export function Pay({ session, focusId }: { session: SessionView; focusId?: string }) {
+  const role = session.role;
+  const roleCanCompute = canComputePayroll(role);
+  const roleCanApprove = canApprovePayroll(role);
+  const roleCanMutate = canMutate(role);
   const t = useT();
   const toast = useToast();
   const statusLabel = useStatusLabel();
@@ -182,7 +187,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
             <button className="btn sm" onClick={() => setRatesOpen(true)}>
               {t("pay_enter_rates")}
             </button>
-            <button className="btn ghost sm" onClick={() => setSeedOpen(true)} disabled={busy}>
+            <button className="btn ghost sm" onClick={() => setSeedOpen(true)} disabled={busy || !roleCanCompute} title={!roleCanCompute ? t("role_payroll_lane_note") : undefined}>
               {t("pay_load_demo")}
             </button>
           </div>
@@ -325,6 +330,8 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
               onSupersede={() => setSupersedeOpen(true)}
               onExport={() => setExportOpen(true)}
               busy={busy}
+              canApprove={roleCanApprove}
+              canMutate={roleCanMutate}
             />
           ) : activeRun && activeDetail.isLoading ? (
             <div className="card-pad grid" style={{ gap: 10 }} aria-busy="true">
@@ -349,7 +356,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
         </section>
       </div>
 
-      {ratesOpen ? <RateTablesModal onClose={() => setRatesOpen(false)} /> : null}
+      {ratesOpen ? <RateTablesModal onClose={() => setRatesOpen(false)} canVerify={canVerifyRates(role)} canEdit={roleCanCompute} /> : null}
       {seedOpen ? (
         <ConfirmDialog
           title={t("pay_seed_title")}
@@ -370,6 +377,8 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
         <PreviewDialog
           kind={kind}
           period={period}
+          canCompute={roleCanCompute}
+          canApprove={roleCanApprove}
           onClose={() => setPreviewOpen(false)}
           onComputed={async (view) => {
             setPreviewOpen(false);
@@ -455,12 +464,16 @@ function RunDetail({
   onSupersede,
   onExport,
   busy,
+  canApprove,
+  canMutate,
 }: {
   run: PayrollRun;
   onApprove: () => void;
   onSupersede: () => void;
   onExport: () => void;
   busy: boolean;
+  canApprove: boolean;
+  canMutate: boolean;
 }) {
   const t = useT();
   const statusLabel = useStatusLabel();
@@ -529,7 +542,7 @@ function RunDetail({
           <MiniStat label={t("pay_employer_cost")} value={formatIdr(run.totals.employer_cost)} />
         </div>
         <div className="row" style={{ marginTop: 15, gap: 8 }}>
-          <button className="btn primary" onClick={onApprove} disabled={busy || run.status !== "computed" || blocking > 0 || readiness.isLoading || readiness.isError || (readiness.data?.reviews.length ?? 0) > 0}>
+          <button className="btn primary" onClick={onApprove} disabled={busy || !canApprove || run.status !== "computed" || blocking > 0 || readiness.isLoading || readiness.isError || (readiness.data?.reviews.length ?? 0) > 0} title={!canApprove ? t("role_payroll_lane_note") : undefined}>
             <LockKeyhole size={14} /> {t("pay_sign_off")}
           </button>
           {run.kind === "final" && (readiness.data?.reviews.length ?? 0) > 0 ? (
@@ -538,11 +551,11 @@ function RunDetail({
             </button>
           ) : null}
           {run.status === "computed" || run.status === "approved" ? (
-            <button className="btn ghost" onClick={onSupersede} disabled={busy}>
+            <button className="btn ghost" onClick={onSupersede} disabled={busy || !canApprove} title={!canApprove ? t("role_payroll_lane_note") : undefined}>
               {t("pay_supersede")}
             </button>
           ) : null}
-          <button className="btn" onClick={onExport} disabled={busy}>
+          <button className="btn" onClick={onExport} disabled={busy || !canMutate} title={!canMutate ? t("role_readonly_note") : undefined}>
             {t("pay_export_packet")}
           </button>
           <button className="btn" onClick={() => void exportAllPayslips()} disabled={bulkBusy || run.lines.length === 0}>
@@ -588,7 +601,7 @@ function RunDetail({
                   <span className="mono">{anomaly.code}</span> · {anomaly.detail}
                 </div>
                 {anomaly.severity === "error" ? (
-                  <button className="btn sm" onClick={() => setResolveCode({ code: anomaly.code, employeeId: anomaly.employee_id })}>
+                  <button className="btn sm" disabled={!canApprove} title={!canApprove ? t("role_payroll_lane_note") : undefined} onClick={() => setResolveCode({ code: anomaly.code, employeeId: anomaly.employee_id })}>
                     {t("pay_resolve")}
                   </button>
                 ) : null}
@@ -1092,11 +1105,15 @@ function draftFor(line: PayrollPreviewLine, kind: PayrollRun["kind"]): DecisionD
 function PreviewDialog({
   kind,
   period,
+  canCompute,
+  canApprove,
   onClose,
   onComputed,
 }: {
   kind: PayrollRun["kind"];
   period: string;
+  canCompute: boolean;
+  canApprove: boolean;
   onClose: () => void;
   onComputed: (view: PayrollView) => Promise<void>;
 }) {
@@ -1204,6 +1221,10 @@ function PreviewDialog({
   }
 
   async function confirmPolicy() {
+    if (!canApprove) {
+      setError(t("role_payroll_lane_note"));
+      return;
+    }
     setPolicyBusy(true);
     setError(null);
     try {
@@ -1219,6 +1240,10 @@ function PreviewDialog({
   }
 
   async function confirmPphPolicy() {
+    if (!canApprove) {
+      setError(t("role_payroll_lane_note"));
+      return;
+    }
     setPphBusy(true);
     setError(null);
     try {
@@ -1236,6 +1261,10 @@ function PreviewDialog({
   async function compute(event: React.FormEvent) {
     event.preventDefault();
     if (busy || !data) return;
+    if (!canCompute) {
+      setError(t("role_payroll_lane_note"));
+      return;
+    }
     if (kind === "thr" && reviewBlocking) {
       setError(t("pay_readiness_failed"));
       return;
@@ -1341,7 +1370,8 @@ function PreviewDialog({
             className="btn primary"
             form="payroll-preview-form"
             type="submit"
-            disabled={busy || !data || thrNeedsPolicy || reviewBlocking}
+            disabled={busy || !canCompute || !data || thrNeedsPolicy || reviewBlocking}
+            title={!canCompute ? t("role_payroll_lane_note") : undefined}
           >
             {busy ? t("pay_computing") : t("pay_compute_confirmed")}
           </button>

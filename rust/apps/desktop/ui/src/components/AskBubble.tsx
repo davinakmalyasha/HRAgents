@@ -5,11 +5,14 @@ import { ProposalCard } from "./ProposalCard";
 import { MarkdownText } from "./MarkdownText";
 import { useAgent } from "./useAgent";
 import { useT } from "../i18n";
+import { canMutate } from "../roles";
+import type { SessionView } from "../types";
 
 /** Floating assistant bubble, available on every surface. It runs the same
  *  full-LLM agent as the Ask page through a compact dock, so the operator
  *  never leaves their current record to get answers or draft actions. */
-export function AskBubble() {
+export function AskBubble({ session }: { session?: SessionView }) {
+  const readOnly = !canMutate(session?.role);
   const t = useT();
   const agent = useAgent();
   const [open, setOpen] = useState(false);
@@ -57,7 +60,7 @@ export function AskBubble() {
                   <ProposalCard
                     item={item}
                     confirming={agent.confirming}
-                    onConfirm={(entry, password) => { void agent.confirm(entry, password).then(scrollDown); }}
+                    onConfirm={(entry, password) => { if (readOnly) { agent.setError(t("role_readonly_note")); return; } void agent.confirm(entry, password).then(scrollDown); }}
                     onCancel={(entry) => agent.cancel(entry.id)}
                   />
                 </div>
@@ -73,10 +76,10 @@ export function AskBubble() {
             {agent.busy ? <div className="small faint">{t("agent_working")}</div> : null}
             {agent.items.length === 0 ? (
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
-                <button className="btn sm" type="button" style={{ height: "auto", padding: "6px 9px" }} onClick={() => { void agent.send(t("ask_suggestion_headcount")).then(scrollDown); }}>
+                <button className="btn sm" type="button" style={{ height: "auto", padding: "6px 9px" }} disabled={readOnly} onClick={() => { if (readOnly) { agent.setError(t("role_readonly_note")); return; } void agent.send(t("ask_suggestion_headcount")).then(scrollDown); }}>
                   {t("ask_suggestion_headcount")}
                 </button>
-                <button className="btn sm" type="button" style={{ height: "auto", padding: "6px 9px" }} onClick={() => { void agent.send(t("ask_suggestion_record_leave")).then(scrollDown); }}>
+                <button className="btn sm" type="button" style={{ height: "auto", padding: "6px 9px" }} disabled={readOnly} onClick={() => { if (readOnly) { agent.setError(t("role_readonly_note")); return; } void agent.send(t("ask_suggestion_record_leave")).then(scrollDown); }}>
                   {t("ask_suggestion_record_leave")}
                 </button>
               </div>
@@ -89,6 +92,7 @@ export function AskBubble() {
               const data = new FormData(event.currentTarget);
               const value = String(data.get("q") ?? "");
               if (!value.trim() || agent.busy) return;
+              if (readOnly) { agent.setError(t("role_readonly_note")); return; }
               event.currentTarget.reset();
               void agent.send(value).then(scrollDown);
             }}

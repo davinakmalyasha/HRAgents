@@ -562,12 +562,12 @@ export function App() {
           <Suspense fallback={<div className="empty">{t("loading")}</div>}>
             {surface === "today" ? <Today session={session.data} onNavigate={navigate} /> : null}
             {surface === "hire" ? <Hire session={session.data} focusId={focus?.surface === "hire" ? focus.id : undefined} /> : null}
-            {surface === "people" ? <People focusId={focus?.surface === "people" ? focus.id : undefined} /> : null}
+            {surface === "people" ? <People session={session.data} focusId={focus?.surface === "people" ? focus.id : undefined} /> : null}
             {surface === "pay" ? <Pay session={session.data} focusId={focus?.surface === "pay" ? focus.id : undefined} /> : null}
-            {surface === "attendance" ? <Attendance /> : null}
+            {surface === "attendance" ? <Attendance session={session.data} /> : null}
             {surface === "reports" ? <Reports onNavigate={navigate} /> : null}
             {surface === "documents" ? <DocumentsVault onNavigate={navigate} /> : null}
-            {surface === "ask" ? <Ask onNavigate={navigate} /> : null}
+            {surface === "ask" ? <Ask onNavigate={navigate} session={session.data} /> : null}
             {surface === "settings" ? <Settings session={session.data} /> : null}
           </Suspense>
           </ErrorBoundary>
@@ -713,7 +713,7 @@ export function App() {
           </div>
         </Modal>
       ) : null}
-      {session.data ? <AskBubble /> : null}
+      {session.data ? <AskBubble session={session.data} /> : null}
     </div>
   );
 }

@@ -20,9 +20,11 @@ import { useT } from "../i18n";
 export function GrowthTab({
   employee,
   onError,
+  readOnly = false,
 }: {
   employee: Employee;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const toast = useToast();
@@ -60,6 +62,7 @@ export function GrowthTab({
   }
 
   async function run(action: () => Promise<unknown>) {
+    if (readOnly) return;
     if (busy) return;
     setBusy(true);
     onError(null);
@@ -112,7 +115,7 @@ export function GrowthTab({
                 {cycle.status === "draft" ? (
                   <button
                     className="btn sm"
-                    disabled={busy}
+                    disabled={busy || readOnly}
                     onClick={() =>
                       run(() =>
                         command("set_review_cycle_status", { cycle_id: cycle.id, activate: true }),
@@ -172,7 +175,7 @@ export function GrowthTab({
             <input type="date" value={cycleEnd} onChange={(event) => setCycleEnd(event.target.value)} required />
           </Field>
           <div className="span-2 row">
-            <button className="btn" type="submit" disabled={busy || !cycleName}>
+            <button className="btn" type="submit" disabled={busy || readOnly || !cycleName}>
               <Plus size={14} /> {t("growth_create_cycle")}
             </button>
             <button
@@ -217,7 +220,7 @@ export function GrowthTab({
                 {assignment.status === "pending" ? (
                   <button
                     className="btn sm"
-                    disabled={busy}
+                    disabled={busy || readOnly}
                     onClick={() =>
                       run(() =>
                         command("send_review_assignment", { assignment_id: assignment.id }),
@@ -230,7 +233,7 @@ export function GrowthTab({
                 {assignment.status === "sent" ? (
                   <button
                     className="btn sm"
-                    disabled={busy}
+                    disabled={busy || readOnly}
                     onClick={() => setRespondFor(assignment)}
                   >
                     {t("growth_record_response")}
@@ -239,7 +242,7 @@ export function GrowthTab({
                 {assignment.status === "submitted" ? (
                   <button
                     className="btn sm"
-                    disabled={busy}
+                    disabled={busy || readOnly}
                     onClick={() => run(() => command("summarize_review", { assignment_id: assignment.id }))}
                   >
                     {t("common_summarize")}
@@ -295,7 +298,7 @@ export function GrowthTab({
               {goal.status === "active" ? (
                 <button
                   className="btn sm"
-                  disabled={busy}
+                  disabled={busy || readOnly}
                   onClick={() => setProgressFor(goal)}
                 >
                   {t("growth_update_progress")}
@@ -333,9 +336,11 @@ export function GrowthTab({
 export function OffboardingTab({
   employee,
   onError,
+  readOnly = false,
 }: {
   employee: Employee;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const queryClient = useQueryClient();
@@ -368,6 +373,7 @@ export function OffboardingTab({
   }
 
   async function run(action: () => Promise<unknown>) {
+    if (readOnly) return;
     if (busy) return;
     setBusy(true);
     onError(null);
@@ -416,7 +422,7 @@ export function OffboardingTab({
           />
           <button
             className="btn primary"
-            disabled={busy}
+            disabled={busy || readOnly}
             onClick={() =>
               run(() =>
                 command("start_offboarding", { employee_id: employee.id, last_day: lastDay }),
@@ -470,7 +476,7 @@ export function OffboardingTab({
           </div>
           <StatusPill tone={step.status === "done" ? "ok" : step.status === "skipped" ? "warn" : "neutral"} label={step.status} />
           {step.status !== "done" && step.status !== "skipped" && value.status !== "completed" ? (
-            <button className="btn sm" onClick={() => setSkipFor({ key: step.key, title: step.title })} disabled={busy}>
+            <button className="btn sm" onClick={() => setSkipFor({ key: step.key, title: step.title })} disabled={busy || readOnly}>
               {t("skip_step")}
             </button>
           ) : null}

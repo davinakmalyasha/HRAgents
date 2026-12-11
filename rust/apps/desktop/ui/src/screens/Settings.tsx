@@ -34,6 +34,7 @@ import type {
 import { ConfirmDialog, ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
 import { AnchorStatusCard } from "../components/AuditAnchor";
 import { useLanguage, useTheme, useT } from "../i18n";
+import { canAdmin, canMutate } from "../roles";
 import {
   checkForUpdate,
   installUpdate,
@@ -62,6 +63,8 @@ const WEEKDAY_OPTIONS = [
 ] as const;
 
 export function Settings({ session }: { session: SessionView }) {
+  const readOnly = !canMutate(session.role);
+  const canAdminRole = canAdmin(session.role);
   const t = useT();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -177,6 +180,7 @@ export function Settings({ session }: { session: SessionView }) {
   }, [workweek.data]);
 
   async function saveWorkweek(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     if (workweekMask == null) return;
     setWorkweekBusy(true);
@@ -242,6 +246,7 @@ export function Settings({ session }: { session: SessionView }) {
   }
 
   async function saveIdle(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setIdleBusy(true);
     setIdleError(null);
@@ -258,6 +263,7 @@ export function Settings({ session }: { session: SessionView }) {
   }
 
   async function backup() {
+    if (readOnly) return;
     setBusy(true);
     setBackupResult(null);
     try {
@@ -392,22 +398,22 @@ export function Settings({ session }: { session: SessionView }) {
             </div>
           </section>
 
-          <EmployeeImportCard />
+          <EmployeeImportCard readOnly={readOnly} />
 
-          <HolidayCard />
+          <HolidayCard readOnly={readOnly} />
 
           <div id="settings-provider">
-            <ProviderCard />
+            <ProviderCard readOnly={readOnly} />
           </div>
 
-          <AskRetentionCard />
+          <AskRetentionCard readOnly={readOnly} />
 
           <section className="card" id="settings-operators">
             <div className="card-head">
               <Users size={15} />
               <h2>{t("settings_operators")}</h2>
               <span className="sub">{t("settings_operators_sub")}</span>
-              <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => setOperatorOpen(true)} disabled={(operators.data ?? []).filter((operator) => operator.active).length >= 3}>
+              <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => setOperatorOpen(true)} disabled={!canAdminRole || (operators.data ?? []).filter((operator) => operator.active).length >= 3}>
                 <Plus size={13} /> {t("settings_add_operator")}
               </button>
             </div>
@@ -423,7 +429,7 @@ export function Settings({ session }: { session: SessionView }) {
                 {operator.id !== session.operator_id ? (
                   <button
                     className="btn ghost sm"
-                    onClick={() => setRoleFor(operator)}
+                    onClick={() => setRoleFor(operator)} disabled={!canAdminRole}
                   >
                     {t("settings_role_change")}
                   </button>
@@ -431,14 +437,14 @@ export function Settings({ session }: { session: SessionView }) {
                 {operator.active ? (
                   <button
                     className="btn ghost sm"
-                    onClick={() => setDisableFor(operator)}
+                    onClick={() => setDisableFor(operator)} disabled={!canAdminRole}
                   >
                     {t("settings_disable")}
                   </button>
                 ) : (
                   <button
                     className="btn ghost sm"
-                    onClick={() => setEnableFor(operator)}
+                    onClick={() => setEnableFor(operator)} disabled={!canAdminRole}
                   >
                     {t("settings_enable")}
                   </button>
@@ -694,7 +700,7 @@ export function Settings({ session }: { session: SessionView }) {
                   </button>
                 </div>
               </Field>
-              <button className="btn" onClick={backup} disabled={busy || !backupPath}>
+              <button className="btn" onClick={backup} disabled={busy || readOnly || !backupPath}>
                 {t("settings_create_backup")}
               </button>
               {backupResult ? <div className="small muted">{backupResult}</div> : null}
@@ -714,7 +720,7 @@ export function Settings({ session }: { session: SessionView }) {
             </div>
           </section>
 
-          <LegacyImportCard />
+          <LegacyImportCard readOnly={readOnly} />
         </div>
 
         <aside className="grid" style={{ alignContent: "start" }}>
@@ -802,7 +808,7 @@ export function Settings({ session }: { session: SessionView }) {
               {t("settings_recovery_copy")}
             </div>
             <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
-              <button className="btn sm" onClick={() => setRecoveryOpen(true)}>
+              <button className="btn sm" onClick={() => setRecoveryOpen(true)} disabled={!canAdminRole} title={!canAdminRole ? t("role_payroll_lane_note") : undefined}>
                 <KeyRound size={13} /> {t("settings_manage_recovery")}
               </button>
               <button className="btn sm" onClick={() => setPasswordOpen(true)}>
@@ -837,14 +843,14 @@ export function Settings({ session }: { session: SessionView }) {
                   min={1}
                   max={120}
                   value={idleMinutes}
-                  disabled={idleBusy}
+                  disabled={idleBusy || readOnly}
                   onChange={(event) => setIdleMinutes(Number(event.target.value))}
                 />
               </Field>
               <Field label={t("offboarding_confirm_password")}>
                 <PasswordField value={idlePassword} onChange={setIdlePassword} autoComplete="current-password" />
               </Field>
-              <button className="btn sm" type="submit" disabled={idleBusy || !idlePassword}>
+              <button className="btn sm" type="submit" disabled={idleBusy || readOnly || !idlePassword}>
                 <Lock size={13} /> {t("common_save")}
               </button>
             </form>
@@ -864,7 +870,7 @@ export function Settings({ session }: { session: SessionView }) {
                       <input
                         type="checkbox"
                         checked={workweekMask != null && (workweekMask & (1 << day.bit)) !== 0}
-                        disabled={workweekBusy || workweekMask == null}
+                        disabled={workweekBusy || readOnly || workweekMask == null}
                         onChange={() => {
                           setWorkweekMask((current) => (current == null ? current : current ^ (1 << day.bit)));
                           setWorkweekSaved(false);
@@ -877,7 +883,7 @@ export function Settings({ session }: { session: SessionView }) {
                 <Field label={t("offboarding_confirm_password")}>
                   <PasswordField value={workweekPassword} onChange={setWorkweekPassword} autoComplete="current-password" />
                 </Field>
-                <button className="btn sm" type="submit" disabled={workweekBusy || !workweekPassword || workweekMask == null || workweekMask === 0}>
+                <button className="btn sm" type="submit" disabled={workweekBusy || readOnly || !workweekPassword || workweekMask == null || workweekMask === 0}>
                   <Lock size={13} /> {t("common_save")}
                 </button>
               </form>
@@ -897,7 +903,7 @@ export function Settings({ session }: { session: SessionView }) {
       </div>
       {complianceError ? <ErrorBox>{complianceError}</ErrorBox> : null}
       <div id="settings-compliance">
-        <ComplianceSection onError={setComplianceError} />
+        <ComplianceSection onError={setComplianceError} session={session} />
       </div>
       {companyOpen ? (
         <Modal
@@ -919,6 +925,7 @@ export function Settings({ session }: { session: SessionView }) {
             style={{ gap: 10 }}
             onSubmit={async (event) => {
               event.preventDefault();
+              if (!canAdminRole) return;
               setCompanyBusy(true);
               setCompanyError(null);
               try {
@@ -1034,7 +1041,7 @@ function ChangeRoleDialog({
   );
 }
 
-function AskRetentionCard() {
+function AskRetentionCard({ readOnly = false }: { readOnly?: boolean }) {
   const t = useT();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -1051,6 +1058,7 @@ function AskRetentionCard() {
   }, [current.data]);
 
   async function submit(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     const parsed = Number(days);
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
@@ -1162,7 +1170,7 @@ function DisableOperatorDialog({
   );
 }
 
-function HolidayCard() {
+function HolidayCard({ readOnly = false }: { readOnly?: boolean }) {
   const t = useT();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -1177,6 +1185,7 @@ function HolidayCard() {
   });
 
   async function add(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     if (!date || !name.trim()) return;
     setBusy(true);
@@ -1195,6 +1204,7 @@ function HolidayCard() {
   }
 
   async function remove(holiday: PublicHoliday) {
+    if (readOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -1266,7 +1276,7 @@ function HolidayCard() {
   );
 }
 
-function ProviderCard() {
+function ProviderCard({ readOnly = false }: { readOnly?: boolean }) {
   const t = useT();
   const queryClient = useQueryClient();
   const [presetId, setPresetId] = useState("opencode_go");
@@ -1402,6 +1412,7 @@ function ProviderCard() {
   }, [preset?.id, apiKey, baseUrl, savedKey, Boolean(config.data)]);
 
   async function save(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -1440,6 +1451,7 @@ function ProviderCard() {
   const [confirmDisable, setConfirmDisable] = useState(false);
 
   async function clearProvider() {
+    if (readOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -1617,7 +1629,7 @@ function ProviderCard() {
   );
 }
 
-function LegacyImportCard() {
+function LegacyImportCard({ readOnly = false }: { readOnly?: boolean }) {
   const t = useT();
   const queryClient = useQueryClient();
   const [preview, setPreview] = useState<ImportOutcome | null>(null);
@@ -1641,6 +1653,7 @@ function LegacyImportCard() {
   }
 
   async function commit(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -2032,7 +2045,7 @@ function SecurityRow({ label, enabled, note }: { label: string; enabled: boolean
   );
 }
 
-function EmployeeImportCard() {
+function EmployeeImportCard({ readOnly = false }: { readOnly?: boolean }) {
   const t = useT();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -2048,11 +2061,11 @@ function EmployeeImportCard() {
         type="file"
         accept=".csv,text/csv"
         aria-label={t("settings_import_csv_aria")}
-        disabled={busy}
+        disabled={busy || readOnly}
         style={{ marginTop: 10 }}
         onChange={async (event) => {
           const file = event.target.files?.[0];
-          if (!file) return;
+          if (!file || readOnly) return;
           setBusy(true);
           setError(null);
           setResult(null);

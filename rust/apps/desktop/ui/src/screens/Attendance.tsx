@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Clock, Download, Pencil, Trash2 } from "lucide-react";
 import { businessToday, command, csvCell, downloadText } from "../api";
-import type { AttendanceCsvOutcome, AttendanceFinding, AttendanceSummary, Checkin, Employee, Shift } from "../types";
+import type { AttendanceCsvOutcome, AttendanceFinding, AttendanceSummary, Checkin, Employee, SessionView, Shift } from "../types";
+import { canMutate } from "../roles";
 import { ErrorBox, Field, Modal, PasswordField, QueryState, errorMessage, useToast } from "../components/ui";
 import { EmployeePicker } from "../components/EmployeePicker";
 import { formatMonthYear } from "../api";
@@ -30,7 +31,8 @@ function shiftMonth(year: number, month: number, delta: number): { year: number;
 
 const WEEKDAY_KEYS = ["attendance_mon", "attendance_tue", "attendance_wed", "attendance_thu", "attendance_fri", "attendance_sat", "attendance_sun"] as const;
 
-export function Attendance() {
+export function Attendance({ session }: { session?: SessionView }) {
+  const readOnly = !canMutate(session?.role);
   const t = useT();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -109,6 +111,7 @@ export function Attendance() {
   }
 
   async function createShift(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     const start = parseTime(shiftStart);
     const end = parseTime(shiftEnd);
@@ -143,6 +146,7 @@ export function Attendance() {
   }
 
   async function save(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     if (!employee) return;
     const inMinute = parseTime(inTime);
@@ -179,6 +183,7 @@ export function Attendance() {
   }
 
   async function importCsv() {
+    if (readOnly) return;
     if (!csvText) return;
     setCsvBusy(true);
     setError(null);
@@ -268,7 +273,7 @@ export function Attendance() {
               </div>
             </div>
             <div className="span-2">
-              <button className="btn sm" type="submit" disabled={shiftBusy || !shiftName.trim()}>{shiftBusy ? t("attendance_adding") : t("attendance_add_shift")}</button>
+              <button className="btn sm" type="submit" disabled={shiftBusy || readOnly || !shiftName.trim()}>{shiftBusy ? t("attendance_adding") : t("attendance_add_shift")}</button>
             </div>
           </form>
         </section>
@@ -289,7 +294,7 @@ export function Attendance() {
               <label className="small">{t("common_note")} <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} /></label>
             </div>
             <div className="row">
-              <button className="btn primary" type="submit" disabled={busy || !employee}>{busy ? t("attendance_saving") : t("attendance_save")}</button>
+              <button className="btn primary" type="submit" disabled={busy || readOnly || !employee}>{busy ? t("attendance_saving") : t("attendance_save")}</button>
               <span className="small faint">{t("attendance_shift_list", { shifts: (shifts.data ?? []).map((s) => s.name).join(", ") || t("attendance_no_shift_hint") })}</span>
             </div>
           </form>
@@ -420,7 +425,7 @@ export function Attendance() {
                 : t("attendance_preview_bad_header")}
             </div>
             <div className="row">
-              <button className="btn primary sm" type="button" disabled={!csvPreview.headerOk || csvPreview.rows === 0} onClick={() => void importCsv()}>
+              <button className="btn primary sm" type="button" disabled={readOnly || !csvPreview.headerOk || csvPreview.rows === 0} onClick={() => void importCsv()}>
                 {t("attendance_import_confirm", { count: csvPreview.rows })}
               </button>
               <button className="btn sm" type="button" onClick={() => setCsvText(null)}>{t("cancel")}</button>
@@ -441,7 +446,7 @@ export function Attendance() {
       </section>
 
       {editFor ? (
-        <EditCheckinDialog
+        <EditCheckinDialog readOnly={readOnly}
           checkin={editFor}
           onClose={() => setEditFor(null)}
           onSaved={async () => {
@@ -503,11 +508,13 @@ function EditCheckinDialog({
   onClose,
   onSaved,
   onError,
+  readOnly = false,
 }: {
   checkin: Checkin;
   onClose: () => void;
   onSaved: () => Promise<void>;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const [inTime, setInTime] = useState(formatMinute(checkin.in_minute));
@@ -517,6 +524,7 @@ function EditCheckinDialog({
   const [dialogError, setDialogError] = useState<string | null>(null);
 
   async function submit(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     const inMinute = parseTime(inTime);
     const outMinute = parseTime(outTime);

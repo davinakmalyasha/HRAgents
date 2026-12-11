@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { usePersistedState } from "../usePersistedState";
+import { canMutate } from "../roles";
 import { fetchAllPages } from "../paged";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -26,6 +27,7 @@ import type {
   LeaveCalendar,
   LeaveRequest,
   LeaveType,
+  SessionView,
   LeaveView,
   OnboardingPlan,
   Page,
@@ -41,7 +43,8 @@ import { DocumentRequests, DocumentVault } from "./Documents";
 
 type Tab = "overview" | "onboarding" | "leave" | "growth" | "offboarding" | "documents";
 
-export function People({ focusId }: { focusId?: string }) {
+export function People({ focusId, session }: { focusId?: string; session?: SessionView }) {
+  const readOnly = !canMutate(session?.role);
   const t = useT();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -140,13 +143,14 @@ export function People({ focusId }: { focusId?: string }) {
           >
             <Download size={15} /> {t("people_export_csv")}
           </button>
-          <button className="btn primary" onClick={() => setCreateOpen(true)}>
+          <button className="btn primary" onClick={() => setCreateOpen(true)} disabled={readOnly} title={readOnly ? t("role_readonly_note") : undefined}>
             <UserPlus size={15} /> {t("today_add_employee")}
           </button>
         </div>
       </div>
 
       {error ? <ErrorBox>{error}</ErrorBox> : null}
+      {readOnly ? <div className="notice" role="note">{t("role_readonly_note")}</div> : null}
 
       <div className="split">
         <section className="card" style={{ overflow: "hidden" }}>
@@ -237,7 +241,7 @@ export function People({ focusId }: { focusId?: string }) {
                     </div>
                   </div>
                   <div style={{ marginLeft: "auto", textAlign: "right" }}>
-                    <button className="btn sm" style={{ marginBottom: 8 }} onClick={() => setEditOpen(true)}>
+                    <button className="btn sm" style={{ marginBottom: 8 }} onClick={() => setEditOpen(true)} disabled={readOnly} title={readOnly ? t("role_readonly_note") : undefined}>
                       {t("people_edit_record")}
                     </button>
                     <button
@@ -313,7 +317,7 @@ export function People({ focusId }: { focusId?: string }) {
               </div>
 
               <div className="card-pad" role="tabpanel" id={`people-panel-${tab}`} aria-labelledby={`people-tab-${tab}`}>
-                {tab === "overview" ? <Overview key={active.id} employee={active} /> : null}
+                {tab === "overview" ? <Overview key={active.id} employee={active} readOnly={readOnly} /> : null}
                 {tab === "onboarding" ? (
                   <OnboardingTab
                     key={active.id}
@@ -324,16 +328,17 @@ export function People({ focusId }: { focusId?: string }) {
                       await queryClient.invalidateQueries({ queryKey: ["today"] });
                     }}
                     onError={setError}
+                    readOnly={readOnly}
                   />
                 ) : null}
                 {tab === "leave" ? (
-                  <LeaveTab key={active.id} employee={active} employees={employees.data ?? []} onError={setError} />
+                  <LeaveTab key={active.id} employee={active} employees={employees.data ?? []} onError={setError} readOnly={readOnly} />
                 ) : null}
-                {tab === "growth" ? <GrowthTab key={active.id} employee={active} onError={setError} /> : null}
-                {tab === "offboarding" ? <OffboardingTab key={active.id} employee={active} onError={setError} /> : null}
+                {tab === "growth" ? <GrowthTab key={active.id} employee={active} onError={setError} readOnly={readOnly} /> : null}
+                {tab === "offboarding" ? <OffboardingTab key={active.id} employee={active} onError={setError} readOnly={readOnly} /> : null}
                 {tab === "documents" ? (
                   <div className="grid" style={{ gap: 18 }} key={active.id}>
-                    <DocumentVault ownerType="employee" ownerId={active.id} ownerLabel={active.full_name} onError={setError} />
+                    <DocumentVault ownerType="employee" ownerId={active.id} ownerLabel={active.full_name} onError={setError} readOnly={readOnly} />
                     <DocumentRequests employeeId={active.id} employeeName={active.full_name} onError={setError} />
                   </div>
                 ) : null}
@@ -378,7 +383,7 @@ export function People({ focusId }: { focusId?: string }) {
   );
 }
 
-function Overview({ employee }: { employee: Employee }) {
+function Overview({ employee, readOnly = false }: { employee: Employee; readOnly?: boolean }) {
   const statusLabel = useStatusLabel();
   const t = useT();
   const queryClient = useQueryClient();
@@ -433,6 +438,7 @@ function Overview({ employee }: { employee: Employee }) {
   const [terminateFor, setTerminateFor] = useState<Contract | null>(null);
 
   async function createLoan(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -457,11 +463,13 @@ function Overview({ employee }: { employee: Employee }) {
   }
 
   async function closeLoan(loan: EmployeeLoan, reason: string, password: string) {
+    if (readOnly) return;
     await command("reauth", { password });
     await command("close_loan", { loan_id: loan.id, reason });
     await queryClient.invalidateQueries({ queryKey: ["loans", employee.id] });
   }
   async function saveCompensation(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -487,6 +495,7 @@ function Overview({ employee }: { employee: Employee }) {
   }
 
   async function createContract(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
@@ -509,6 +518,7 @@ function Overview({ employee }: { employee: Employee }) {
   }
 
   async function terminateContract(contract: Contract) {
+    if (readOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -564,7 +574,7 @@ function Overview({ employee }: { employee: Employee }) {
           <label className="small">{t("people_fixed_rp")}<input type="number" min="0" value={fixed} onChange={(event) => setFixed(event.target.value)} style={{ width: 110 }} /></label>
           <label className="small">{t("people_variable_rp")}<input type="number" min="0" value={variable} onChange={(event) => setVariable(event.target.value)} style={{ width: 110 }} /></label>
           <label className="small">{t("common_effective")}<input type="date" value={effective} onChange={(event) => setEffective(event.target.value)} required /></label>
-          <button className="btn sm" type="submit" disabled={busy}>{t("people_save_compensation")}</button>
+          <button className="btn sm" type="submit" disabled={busy || readOnly}>{t("people_save_compensation")}</button>
         </form>
       </section>
 
@@ -587,7 +597,7 @@ function Overview({ employee }: { employee: Employee }) {
                 <span className="small">{formatDate(contract.start_date)} → {contract.end_date ? formatDate(contract.end_date) : t("people_open_ended")}</span>
                 <StatusPill tone={contract.status === "active" ? "ok" : contract.status === "terminated" ? "bad" : "neutral"} label={contract.status} />
                 {contract.status === "active" ? (
-                  <button className="btn ghost sm" disabled={busy} onClick={() => setTerminateFor(contract)}>{t("people_terminate")}</button>
+                  <button className="btn ghost sm" disabled={busy || readOnly} onClick={() => setTerminateFor(contract)}>{t("people_terminate")}</button>
                 ) : null}
               </div>
             ))}
@@ -604,7 +614,7 @@ function Overview({ employee }: { employee: Employee }) {
           </label>
           <label className="small">{t("common_start")}<input type="date" value={start} onChange={(event) => setStart(event.target.value)} required /></label>
           <label className="small">{t("common_end")}<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
-          <button className="btn sm" type="submit" disabled={busy}>{t("people_add_contract")}</button>
+          <button className="btn sm" type="submit" disabled={busy || readOnly}>{t("people_add_contract")}</button>
         </form>
         {error ? <div className="small" style={{ color: "var(--danger)", marginTop: 6 }}>{error}</div> : null}
       </section>
@@ -651,7 +661,7 @@ function Overview({ employee }: { employee: Employee }) {
                 <span className="small">{t("people_loan_outstanding", { outstanding: formatIdr(loan.outstanding), principal: formatIdr(loan.principal) })}</span>
                 <span className="small muted">{t("people_loan_installment", { amount: formatIdr(loan.monthly_installment), date: formatDate(loan.start_date) })}</span>
                 {loan.status === "active" ? (
-                  <button className="btn ghost sm" disabled={busy} onClick={() => setCloseLoanFor(loan)}>{t("people_close_loan")}</button>
+                  <button className="btn ghost sm" disabled={busy || readOnly} onClick={() => setCloseLoanFor(loan)}>{t("people_close_loan")}</button>
                 ) : null}
               </div>
             ))}
@@ -662,7 +672,7 @@ function Overview({ employee }: { employee: Employee }) {
           <label className="small">{t("people_monthly_rp")}<input type="number" min="1" value={loanInstallment} onChange={(event) => setLoanInstallment(event.target.value)} style={{ width: 110 }} required /></label>
           <label className="small">{t("common_start")}<input type="date" value={loanStart} onChange={(event) => setLoanStart(event.target.value)} required /></label>
           <label className="small">{t("common_note")}<input value={loanNote} onChange={(event) => setLoanNote(event.target.value)} style={{ width: 160 }} /></label>
-          <button className="btn sm" type="submit" disabled={busy}>{t("people_add_loan")}</button>
+          <button className="btn sm" type="submit" disabled={busy || readOnly}>{t("people_add_loan")}</button>
         </form>
       </section>
 
@@ -710,11 +720,13 @@ function OnboardingTab({
   plan,
   onChange,
   onError,
+  readOnly = false,
 }: {
   employee: Employee;
   plan: OnboardingPlan | null;
   onChange: () => Promise<void>;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
@@ -767,7 +779,7 @@ function OnboardingTab({
         <div className="small" style={{ marginTop: 4, marginBottom: 12 }}>
           {t("people_start_onboarding_body", { name: employee.full_name })}
         </div>
-        <button className="btn primary" onClick={start} disabled={busy}>
+        <button className="btn primary" onClick={start} disabled={busy || readOnly}>
           <Plus size={15} /> {t("people_start_onboarding")}
         </button>
       </div>
@@ -809,7 +821,7 @@ function OnboardingTab({
           </div>
           <StatusPill tone={step.status === "done" ? "ok" : step.status === "skipped" ? "warn" : "neutral"} label={step.status} />
           {step.status !== "done" && step.status !== "skipped" && plan.status !== "completed" ? (
-            <button className="btn sm" onClick={() => setSkipFor({ key: step.key, title: step.title })} disabled={busy}>
+            <button className="btn sm" onClick={() => setSkipFor({ key: step.key, title: step.title })} disabled={busy || readOnly}>
               {t("skip_step")}
             </button>
           ) : null}
@@ -840,10 +852,12 @@ function LeaveTab({
   employee,
   employees,
   onError,
+  readOnly = false,
 }: {
   employee: Employee;
   employees: Employee[];
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const queryClient = useQueryClient();
@@ -916,6 +930,7 @@ function LeaveTab({
   }
 
   async function ensureEntitlement() {
+    if (readOnly) return;
     if (!effectiveType) return;
     const entitlement = Number(entitlementDays);
     if (!Number.isFinite(entitlement) || entitlement <= 0) {
@@ -958,6 +973,7 @@ function LeaveTab({
   }
 
   async function record(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     onError(null);
@@ -984,6 +1000,7 @@ function LeaveTab({
   }
 
   async function createType(event: React.FormEvent) {
+    if (readOnly) return;
     event.preventDefault();
     if (!newType.trim()) return;
     setBusy(true);
@@ -1000,6 +1017,7 @@ function LeaveTab({
   }
 
   async function decide(request: LeaveRequest, approve: boolean, note: string) {
+    if (readOnly) return;
     setBusy(true);
     onError(null);
     try {
@@ -1017,6 +1035,7 @@ function LeaveTab({
   }
 
   async function cancel(request: LeaveRequest, reason: string) {
+    if (readOnly) return;
     setBusy(true);
     onError(null);
     try {
@@ -1109,7 +1128,7 @@ function LeaveTab({
           <Field label={t("people_days")} hint={t("people_days_hint")}>
             <div className="row" style={{ gap: 6 }}>
               <input type="number" step="0.5" min="0.5" value={days} onChange={(event) => setDays(event.target.value)} />
-              <button className="btn sm" type="button" onClick={calculateWorkdays} disabled={busy}>
+              <button className="btn sm" type="button" onClick={calculateWorkdays} disabled={busy || readOnly}>
                 {t("people_auto")}
               </button>
             </div>
@@ -1159,11 +1178,11 @@ function LeaveTab({
                 />
                 {request.status === "pending" ? (
                   <span className="row" style={{ gap: 6 }}>
-                    <button className="btn sm primary" onClick={() => setApproveFor(request)} disabled={busy}>{t("common_approve")}</button>
-                    <button className="btn sm" onClick={() => setRejectFor(request)} disabled={busy}>{t("common_reject")}</button>
+                    <button className="btn sm primary" onClick={() => setApproveFor(request)} disabled={busy || readOnly}>{t("common_approve")}</button>
+                    <button className="btn sm" onClick={() => setRejectFor(request)} disabled={busy || readOnly}>{t("common_reject")}</button>
                   </span>
                 ) : request.status === "approved" ? (
-                  <button className="btn sm" onClick={() => setCancelFor(request)} disabled={busy}>{t("cancel")}</button>
+                  <button className="btn sm" onClick={() => setCancelFor(request)} disabled={busy || readOnly}>{t("cancel")}</button>
                 ) : null}
               </div>
             ))}

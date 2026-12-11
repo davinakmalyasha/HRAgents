@@ -100,7 +100,7 @@ function asRupiah(value: number | null): string {
   return value == null ? "" : String(value / 100);
 }
 
-export function RateTablesModal({ onClose }: { onClose: () => void }) {
+export function RateTablesModal({ onClose, canVerify = true, canEdit = true }: { onClose: () => void; canVerify?: boolean; canEdit?: boolean }) {
   const t = useT();
   const queryClient = useQueryClient();
   const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
@@ -199,6 +199,10 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
   async function verify(event: React.FormEvent) {
     event.preventDefault();
     if (!verifyFor) return;
+    if (!canVerify) {
+      setError(t("role_payroll_lane_note"));
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -271,11 +275,13 @@ export function RateTablesModal({ onClose }: { onClose: () => void }) {
                     <td className="small">{table.verified_by ?? "—"}<div className="faint">{table.source_note?.slice(0, 60) ?? ""}</div></td>
                     <td className="num">
                       <div className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
-                        <button className="btn ghost sm" type="button" onClick={() => openEdit(table)}>{t("rates_edit")}</button>
+                        <button className="btn ghost sm" type="button" disabled={!canEdit} title={!canEdit ? t("role_payroll_lane_note") : undefined} onClick={() => openEdit(table)}>{t("rates_edit")}</button>
                         {!table.verified ? (
                           <button
                             className="btn sm"
                             type="button"
+                            disabled={!canVerify}
+                            title={!canVerify ? t("role_payroll_lane_note") : undefined}
                             onClick={() => {
                               setVerifyFor(table);
                               setSource("");
