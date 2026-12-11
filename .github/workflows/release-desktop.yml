@@ -143,7 +143,13 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx --yes @tauri-apps/cli@2.13.0 build --config "$GITHUB_WORKSPACE/release-config.json" --bundles nsis
+        # Git Bash's MSYS Perl cannot build vendored OpenSSL (missing
+        # Params::Check); Strawberry Perl (as in the desktop CI's pwsh
+        # PATH) can. Put it first for the openssl-sys build script.
+        run: |
+          export PATH="/c/Strawberry/perl/bin:$PATH"
+          which perl
+          npx --yes @tauri-apps/cli@2.13.0 build --config "$GITHUB_WORKSPACE/release-config.json" --bundles nsis
 
       - name: Build unsigned installer (non-publish dispatch)
         if: >-
@@ -151,7 +157,10 @@ jobs:
           inputs.publish == false
         shell: bash
         working-directory: rust/apps/desktop
-        run: npx --yes @tauri-apps/cli@2.13.0 build --config "$GITHUB_WORKSPACE/release-config.json" --bundles nsis
+        run: |
+          export PATH="/c/Strawberry/perl/bin:$PATH"
+          which perl
+          npx --yes @tauri-apps/cli@2.13.0 build --config "$GITHUB_WORKSPACE/release-config.json" --bundles nsis
 
       - name: Show signed artifacts
         shell: bash
