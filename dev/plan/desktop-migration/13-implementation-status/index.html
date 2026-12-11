@@ -2085,7 +2085,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>249 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
+<td>251 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -3415,13 +3415,13 @@ green locally; docs workflow green on GitHub since the pin fix).</p>
   (bulk purge, erasure executor), security-settings and operator-ceiling
   guards, UI money/date/dialog tests (38 UI tests), offer SoD.</li>
 </ul>
-<p>Residuals, honestly (tail-only incremental audit verification landed
-immediately after this section was written: MAC-valid anchor prefix
-trusted, tail segment recomputed for backup/diagnostics/scheduler
-paths, full verification retained for explicit verify, export, and
-restore): the Hire pipeline still filters bounded paged fetches
-client-side (true server paging needs an applications query redesign);
-four proposal kinds exist as services without agent paths
+<p>Residuals, honestly (tail-only incremental audit verification and
+server-paged Hire applications landed immediately after this section
+was written: MAC-valid anchor prefix trusted, tail segment recomputed
+for backup/diagnostics/scheduler paths with full verification retained
+for explicit verify, export, and restore; Hire pipeline filters,
+sorts, and paginates in SQL with candidate names joined in): four
+proposal kinds exist as services without agent paths
 (<code>decline_schedule</code>, <code>send_review_assignment</code>, <code>cancel_leave</code>,
 <code>save_job_rubric</code>); role-based UI gating is partial (backend enforces;
 screens still offer some writes to auditor seats); the offline
