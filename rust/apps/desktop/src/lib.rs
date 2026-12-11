@@ -383,6 +383,24 @@ impl AppStateInner {
         &self,
         action: impl FnOnce(&mut AppService) -> Result<T, AppError>,
     ) -> CmdResult<T> {
+        self.with_service_inner(action, true)
+    }
+
+    /// Like `with_service_sync` but does NOT count as operator activity:
+    /// for meta/polling commands (app_info, notifications) whose periodic
+    /// renderer calls would otherwise defeat the idle lock forever.
+    pub(crate) fn with_service_sync_no_touch<T>(
+        &self,
+        action: impl FnOnce(&mut AppService) -> Result<T, AppError>,
+    ) -> CmdResult<T> {
+        self.with_service_inner(action, false)
+    }
+
+    fn with_service_inner<T>(
+        &self,
+        action: impl FnOnce(&mut AppService) -> Result<T, AppError>,
+        touch_activity: bool,
+    ) -> CmdResult<T> {
         let mut guard = self.service.lock().map_err(|_| CommandError {
             code: "E_STATE".into(),
             message: "state is poisoned".into(),
@@ -432,7 +450,9 @@ impl AppStateInner {
                 .clamp(1, 120);
             self.idle_limit_minutes.store(minutes, Ordering::Relaxed);
         }
-        self.touch();
+        if touch_activity {
+            self.touch();
+        }
         let result = action(service);
         if result.is_ok()
             && let Err(error) = service.refresh_audit_anchor()
@@ -826,6 +846,14 @@ pub(crate) fn with_service<T>(
     action: impl FnOnce(&mut AppService) -> Result<T, AppError>,
 ) -> CmdResult<T> {
     state.with_service_sync(action)
+}
+
+/// Polling/meta variant: does not reset the idle-lock activity clock.
+pub(crate) fn with_service_no_touch<T>(
+    state: &State<'_, AppState>,
+    action: impl FnOnce(&mut AppService) -> Result<T, AppError>,
+) -> CmdResult<T> {
+    state.with_service_sync_no_touch(action)
 }
 
 /// Run a service action on a blocking thread (provider/network-bound
@@ -1455,7 +1483,7 @@ fn app_info(app: AppHandle, state: State<'_, AppState>) -> CmdResult<AppInfo> {
         setup_required: state.mode() == AppMode::Setup,
         role: state
             .handle()
-            .with_service_sync(|service| {
+            .with_service_sync_no_touch(|service| {
                 Ok(service
                     .current_session()
                     .ok()
@@ -2816,6 +2844,16 @@ fn setting_set(state: State<'_, AppState>, key: String, value: serde_json::Value
         });
     }
     with_service(&state, |service| {
+        // Read-only auditor seats mutate nothing — UI preferences are a
+        // write like any other (the renderer fails silently on refusal).
+        let session = service
+            .current_session()
+            .map_err(|_| hragents_ipc::AppError::Unauthenticated)?;
+        if !session.role.can_mutate() {
+            return Err(hragents_ipc::AppError::Domain(
+                hragents_core::error::DomainError::Forbidden,
+            ));
+        }
         let now = hragents_core::time::UtcInstant::now();
         service.store_mut().transact(|tx| {
             tx.set_setting(&key, &value, now)?;
@@ -3861,7 +3899,9 @@ fn notifications(
     state: State<'_, AppState>,
     include_dismissed: bool,
 ) -> CmdResult<Vec<hragents_core::notifications::Notification>> {
-    with_service(&state, |service| service.notifications(include_dismissed))
+    // Polled every minute by the shell: must not count as activity or
+    // the idle lock can never fire while the window is open.
+    with_service_no_touch(&state, |service| service.notifications(include_dismissed))
 }
 
 #[tauri::command(rename_all = "snake_case")]

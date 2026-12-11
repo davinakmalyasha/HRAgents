@@ -886,6 +886,17 @@ pub fn reconcile_annual_pph21(
             .ok_or_else(|| DomainError::RateTableUnverified {
                 message: "the pph21_annual 'occupational' row has no flat_amount cap".into(),
             })?;
+    // PTKP is not optional either: a missing 'personal' row would price
+    // the exemption at zero and overstate every employee's annual tax.
+    if ptkp_table
+        .entry(Some("personal"))
+        .and_then(|entry| entry.flat_amount)
+        .is_none()
+    {
+        return Err(DomainError::RateTableUnverified {
+            message: "the pph21_ptkp table has no 'personal' amount row".into(),
+        });
+    }
 
     #[derive(Default)]
     struct Totals {
@@ -1401,7 +1412,16 @@ pub fn compute_monthly_line(
                 "a minimum_wage table is present but is not verified/effective for this period; verify it or remove the table before paying",
             ));
         }
-        None => {}
+        None => {
+            // No table at all: stay silent-blocking-free but never
+            // silent — a missing minimum-wage table means the
+            // below-minimum check simply does not run.
+            anomalies.push(PayrollAnomaly::warning(
+                "minimum_wage_not_configured",
+                Some(input.employee_id),
+                "no minimum_wage table is configured for this period; the below-minimum-wage check cannot run — configure and verify one",
+            ));
+        }
     }
 
     let kes = tables.get(RateTableKind::BpjsKesehatan);
@@ -1525,7 +1545,7 @@ pub fn compute_monthly_line(
                 };
                 let exemption = annual_exemption.mul_ratio(1, 12)?;
                 let tax = compute_pph21(table, gross, exemption)?;
-                anomalies.push(PayrollAnomaly::warning(
+                anomalies.push(PayrollAnomaly::error(
                     "pph21_simplified_method",
                     Some(input.employee_id),
                     "the pph21_ter table has no A/B/C category rows; the fallback progressive \

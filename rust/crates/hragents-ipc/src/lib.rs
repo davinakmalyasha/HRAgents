@@ -5715,7 +5715,18 @@ impl AppService {
         note: &str,
     ) -> AppResult<PayrollRun> {
         let now = UtcInstant::now();
-        let operator_id = self.require_reauth()?.operator_id;
+        let session = self.require_reauth()?;
+        let operator_id = session.operator_id;
+        // Checker lane only: preparer/auditor seats may not wave away
+        // blocking anomalies on a run — resolution removes the error
+        // from the run the approver sees, so the maker must not be the
+        // resolver (mirrors the approve maker–checker rule).
+        if !matches!(
+            session.role,
+            Role::HrOperator | Role::HrAdmin | Role::PayrollApprover
+        ) {
+            return Err(AppError::Domain(DomainError::Forbidden));
+        }
         if note.trim().len() < 10 {
             return Err(AppError::Domain(DomainError::validation(
                 "E_ANOMALY_NOTE",
@@ -5731,6 +5742,21 @@ impl AppService {
             )));
         }
         let mut run = self.store.payroll_run(run_id)?;
+        // Maker–checker: while a second active operator exists, the
+        // operator who computed the run cannot resolve its anomalies.
+        if run.computed_by == Some(operator_id) {
+            let another_active = self
+                .store
+                .list_operators()?
+                .iter()
+                .any(|operator| operator.active && operator.id != operator_id);
+            if another_active {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_SELF_APPROVAL",
+                    "the operator who computed this run cannot resolve its blocking anomalies while another operator account exists",
+                )));
+            }
+        }
         if run.approved_at.is_some() {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_RUN_APPROVED",
@@ -7073,6 +7099,14 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active()?;
         let run = self.store.payroll_run(run_id)?;
+        // The XLSX packet is the finance-facing artifact: only an
+        // APPROVED run may leave the building as a payslip packet.
+        if run.status != hragents_core::payroll::RunStatus::Approved {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_RUN_NOT_APPROVED",
+                "only an approved payroll run can be exported; sign off the run first",
+            )));
+        }
         let path = path.as_ref();
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -7215,10 +7249,13 @@ impl AppService {
         workbook
             .save(path)
             .map_err(|error| AppError::Export(error.to_string()))?;
+        hragents_store::security::protect_path(path).map_err(AppError::Export)?;
         let size = std::fs::metadata(path)
             .map_err(|error| AppError::Export(error.to_string()))?
             .len();
-        self.append_audit(
+        // No unaudited salary file: if the receipt cannot be written,
+        // the workbook does not stay on disk.
+        if let Err(error) = self.append_audit(
             "payroll.exported",
             "payroll_run",
             &run.id.to_string(),
@@ -7229,7 +7266,10 @@ impl AppService {
                 "size_bytes": size,
             }),
             now,
-        )?;
+        ) {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
         Ok(size)
     }
 
@@ -8369,6 +8409,26 @@ fn validate_rate_table_shape(table: &RateTable) -> AppResult<()> {
                     )));
                 }
             }
+            // The top bracket carries the marginal rate on the highest
+            // incomes; a zero there taxes top earners at nothing. (TER
+            // prices from employee_share_bp; annual from multiplier_bp
+            // falling back to the share — mirror compute.)
+            let effective_rate = |entry: &RateEntry| {
+                if table.kind == RateTableKind::Pph21Annual {
+                    entry.multiplier_bp.unwrap_or(entry.employee_share_bp)
+                } else {
+                    entry.employee_share_bp
+                }
+            };
+            if entries
+                .last()
+                .is_some_and(|entry| effective_rate(entry) <= 0)
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_RATE_BRACKET",
+                    format!("{key} top bracket needs a positive rate"),
+                )));
+            }
         }
     }
     // BPJS contribution tables must carry the entries payroll prices
@@ -8412,6 +8472,23 @@ fn validate_rate_table_shape(table: &RateTable) -> AppResult<()> {
         return Err(AppError::Domain(DomainError::validation(
             "E_RATE_SHARE",
             "bpjs_jkk/bpjs_jkm employer shares must be positive; a zero share prices the premium at zero",
+        )));
+    }
+    // Employee-share BPJS tables price from BOTH shares; a (0, 0) entry
+    // would verify cleanly and then contribute nothing per employee.
+    if matches!(
+        table.kind,
+        RateTableKind::BpjsKesehatan
+            | RateTableKind::BpjsKetenagakerjaanJht
+            | RateTableKind::BpjsKetenagakerjaanJp
+    ) && table
+        .entries
+        .iter()
+        .any(|entry| entry.employee_share_bp + entry.employer_share_bp <= 0)
+    {
+        return Err(AppError::Domain(DomainError::validation(
+            "E_RATE_SHARE",
+            "bpjs kesehatan/jht/jp entries need a positive employee or employer share; zero shares price contributions at zero",
         )));
     }
     if table.kind == RateTableKind::Pph21Ptkp {
@@ -12328,6 +12405,8 @@ mod tests {
                 vec![input],
             )
             .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(view.run.id).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cancelled.xlsx");
         let error = service
@@ -12519,6 +12598,8 @@ mod tests {
                 vec![input],
             )
             .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(view.run.id).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("payroll-2026-11.xlsx");
         let size = service.export_payroll_xlsx(view.run.id, &path).unwrap();
