@@ -2788,9 +2788,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       state.audit.push(makeAudit(state.audit.length, "payroll.approved", "payroll_run", run.period));
       return run as T;
     }
-    case "payroll_run_summaries":
-      requireSession();
-      return state.payroll.map(({ lines: _lines, rate_table_ids: _tables, operator_inputs: _inputs, ...rest }) => rest) as T;
     case "payroll_run": {
       requireSession();
       const run = state.payroll.find((item) => item.id === String(args.run_id));

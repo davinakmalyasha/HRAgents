@@ -4016,13 +4016,6 @@ fn supersede_payroll(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn payroll_run_summaries(
-    state: State<'_, AppState>,
-) -> CmdResult<Vec<hragents_ipc::PayrollRunSummary>> {
-    with_service(&state, |service| service.payroll_run_summaries())
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn payroll_run_summaries_page(
     state: State<'_, AppState>,
     limit: usize,
@@ -5144,7 +5137,7 @@ pub fn run() {
             supersede_payroll,
             export_payroll,
             cancel_operation,
-            payroll_run_summaries,
+
             payroll_run_summaries_page,
             payroll_run,
             payslip,
