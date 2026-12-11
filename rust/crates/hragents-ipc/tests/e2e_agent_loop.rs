@@ -295,7 +295,14 @@ fn loop_budget_spent_instruction_arrives_before_final_turn() {
         "last prompt: {}",
         prompts[4]
     );
-    assert!(service.ask_history().unwrap().is_empty());
+    // The failed turn still leaves its error receipt (token accounting
+    // must not lose spend on failure paths).
+    let history = service.ask_history().unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(
+        history[0].answer.contains("could not finish"),
+        "{history:?}"
+    );
 }
 
 #[test]
@@ -833,6 +840,19 @@ fn every_read_tool_runs_on_a_seeded_service() {
         ),
         ("loans", serde_json::json!({})),
         ("notifications_summary", serde_json::json!({})),
+        (
+            "payroll_run_anomalies",
+            serde_json::json!({"run_id": "nope"}),
+        ),
+        ("candidate_search", serde_json::json!({"query": "dimas"})),
+        (
+            "evaluation_detail",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        (
+            "documents_by_owner",
+            serde_json::json!({"owner_type": "candidate", "owner_id": candidate.id.to_string()}),
+        ),
     ];
     assert_eq!(
         cases.len(),
@@ -840,7 +860,7 @@ fn every_read_tool_runs_on_a_seeded_service() {
         "matrix must cover every read tool"
     );
     for (name, args) in &cases {
-        if *name == "payroll_readiness" {
+        if *name == "payroll_readiness" || *name == "payroll_run_anomalies" {
             // No run exists in this fixture (the happy path is covered by
             // long_archive_fixture_reviews_keep_payroll_path_unchanged);
             // a bogus id must fail closed as a tool error, not a panic.

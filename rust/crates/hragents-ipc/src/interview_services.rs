@@ -1118,6 +1118,42 @@ impl AppService {
                         "summary text needs between 20 and 4,000 characters".into(),
                     ));
                 }
+                // Deterministic text rules the prompt alone cannot enforce:
+                // no hire/no-hire verdict language, and every aggregate
+                // flag must be mentioned (a silent omission hides the
+                // exact caveats the panel needs).
+                let lowered = text.to_lowercase();
+                const VERDICT_PHRASES: &[&str] = &[
+                    "recommend hire",
+                    "recommend no-hire",
+                    "recommend no hire",
+                    "recommend rejecting",
+                    "should be hired",
+                    "should not be hired",
+                    "should be rejected",
+                    "hiring recommendation",
+                    "reject the candidate",
+                    "accept the candidate",
+                ];
+                if VERDICT_PHRASES
+                    .iter()
+                    .any(|phrase| lowered.contains(phrase))
+                {
+                    return Err(AppError::Agent(
+                        "ai summary contains a hire/no-hire recommendation; summaries describe evidence only"
+                            .into(),
+                    ));
+                }
+                for flag in &view.aggregate.flags {
+                    let humanized = flag.replace('_', " ");
+                    if !lowered.contains(&flag.to_lowercase())
+                        && !lowered.contains(&humanized.to_lowercase())
+                    {
+                        return Err(AppError::Agent(format!(
+                            "ai summary omits required flag {flag}"
+                        )));
+                    }
+                }
                 text
             }
             None => self.deterministic_summary(&view),

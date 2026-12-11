@@ -72,6 +72,10 @@ pub const READ_TOOLS: &[&str] = &[
     "interview_aggregate",
     "loans",
     "notifications_summary",
+    "payroll_run_anomalies",
+    "candidate_search",
+    "evaluation_detail",
+    "documents_by_owner",
 ];
 
 /// Every proposal kind the model may emit. Anything else is refused before a
@@ -177,7 +181,8 @@ review_cycles {}, review_assignments {cycle_id?}, offboarding_status {employee_i
 compliance_summary {}, consent_status {subject_type, subject_id}, rate_table_status {}, \
 statutory_review_status {}, audit_status {}, provider_status {}, list_operators {}, \
 payroll_preview_summary {year?, month?}, annual_summary {year?}, job_rubric {job_id}, \
-feedback_for {application_id}, interview_sessions {application_id}, interview_aggregate {session_id}, loans {employee_id?}, notifications_summary {}.\n\n\
+feedback_for {application_id}, interview_sessions {application_id}, interview_aggregate {session_id}, loans {employee_id?}, notifications_summary {}, \
+payroll_run_anomalies {run_id}, candidate_search {query}, evaluation_detail {application_id}, documents_by_owner {owner_type, owner_id}.\n\n\
 Proposal kinds (payload fields; dates YYYY-MM-DD, times minutes since midnight): \
 record_leave {employee_id, leave_type_id, start_date, end_date, days_x2?, half_day_start?, half_day_end?, reason}; \
 record_checkin {employee_id, date, in_minute, out_minute, note?}; update_checkin {checkin_id, in_minute, out_minute, note?}; \
@@ -1057,7 +1062,7 @@ pub fn execute_read_tool(
                         "in_minute": c.in_minute,
                         "out_minute": c.out_minute,
                         "source": format!("{:?}", c.source).to_lowercase(),
-                        "note": c.note,
+                        "note": c.note.map(|note| truncate_chars(&note, 120)),
                     })
                 })
                 .collect();
@@ -1731,6 +1736,119 @@ pub fn execute_read_tool(
                 })
                 .collect();
             Ok(serde_json::json!({"unread": unread, "items": items}))
+        }
+        "payroll_run_anomalies" => {
+            // Codes + subjects only: anomaly MESSAGES embed amounts
+            // (wage/minimum figures) that must not leave the device.
+            // The codes are what the resolve_payroll_anomaly proposal needs.
+            let run_id = arg_str(args, "run_id")
+                .ok_or_else(|| invalid("payroll_run_anomalies needs run_id"))?;
+            let run_id: hragents_core::ids::PayrollRunId = parse_id(&run_id, "payroll run")?;
+            let run = service.payroll_run(run_id)?;
+            Ok(serde_json::Value::Array(
+                run.anomalies
+                    .iter()
+                    .take(100)
+                    .map(|anomaly| {
+                        serde_json::json!({
+                            "code": anomaly.code,
+                            "employee_id": anomaly.employee_id.map(|id| id.to_string()),
+                            "severity": format!("{:?}", anomaly.severity).to_lowercase(),
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+        "candidate_search" => {
+            let query = arg_str(args, "query").unwrap_or_default();
+            let granted = consent_granted_ids(service);
+            let out: Vec<serde_json::Value> = service
+                .search_candidates(&query, 25)?
+                .into_iter()
+                .filter(|candidate| {
+                    granted
+                        .get(&candidate.id.to_string())
+                        .copied()
+                        .unwrap_or(false)
+                })
+                .map(|candidate| {
+                    serde_json::json!({
+                        "id": candidate.id.to_string(),
+                        "full_name": candidate.full_name,
+                        "email": candidate.email,
+                        "headline": candidate.headline,
+                    })
+                })
+                .collect();
+            Ok(serde_json::Value::Array(out))
+        }
+        "evaluation_detail" => {
+            let application_id = arg_str(args, "application_id")
+                .ok_or_else(|| invalid("evaluation_detail needs application_id"))?;
+            let application_id: hragents_core::ids::ApplicationId =
+                parse_id(&application_id, "application")?;
+            let application = service.store().application(application_id)?;
+            let granted = consent_granted_ids(service);
+            if !granted
+                .get(&application.candidate_id.to_string())
+                .copied()
+                .unwrap_or(false)
+            {
+                return Err(invalid(
+                    "candidate consent does not permit processing; evaluation withheld",
+                ));
+            }
+            match service.store().evaluation_for(application_id)? {
+                Some(evaluation) => Ok(serde_json::json!({
+                    "overall_bp": evaluation.overall_bp,
+                    "sigma_bp": evaluation.sigma_bp,
+                    "runs": evaluation.runs,
+                    "dimension_scores": evaluation.dimension_scores,
+                    "flags": evaluation.flags,
+                    "evidence": evaluation.evidence.iter().take(20).map(|item| {
+                        serde_json::json!({
+                            "dimension": item.dimension,
+                            "quote": truncate_chars(&item.quote, 200),
+                        })
+                    }).collect::<Vec<_>>(),
+                })),
+                None => Ok(serde_json::json!({"note": "no evaluation recorded"})),
+            }
+        }
+        "documents_by_owner" => {
+            let owner_raw = arg_str(args, "owner_type")
+                .ok_or_else(|| invalid("documents_by_owner needs owner_type"))?;
+            let owner_id = arg_str(args, "owner_id")
+                .ok_or_else(|| invalid("documents_by_owner needs owner_id"))?;
+            let owner_type = match owner_raw.to_lowercase().as_str() {
+                "employee" => hragents_core::people::DocumentOwnerType::Employee,
+                "candidate" => hragents_core::people::DocumentOwnerType::Candidate,
+                "company" => hragents_core::people::DocumentOwnerType::Company,
+                "payroll_run" => hragents_core::people::DocumentOwnerType::PayrollRun,
+                _ => return Err(invalid("documents_by_owner owner_type is not recognised")),
+            };
+            if owner_type == hragents_core::people::DocumentOwnerType::Candidate {
+                let granted = consent_granted_ids(service);
+                if !granted.get(&owner_id).copied().unwrap_or(false) {
+                    return Err(invalid(
+                        "candidate consent does not permit processing; documents withheld",
+                    ));
+                }
+            }
+            let out: Vec<serde_json::Value> = service
+                .list_documents(owner_type, &owner_id)?
+                .into_iter()
+                .take(25)
+                .map(|doc| {
+                    serde_json::json!({
+                        "id": doc.id.to_string(),
+                        "filename": doc.filename,
+                        "status": format!("{:?}", doc.status).to_lowercase(),
+                        "expires_on": doc.expires_on.map(|d| d.to_string()),
+                    })
+                })
+                .collect();
+            Ok(serde_json::Value::Array(out))
         }
         other => Err(invalid(format!("unknown tool {other:?}"))),
     }

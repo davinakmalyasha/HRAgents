@@ -785,21 +785,21 @@ impl AppService {
             .ok()
             .flatten()
             .unwrap_or_else(|| "this company".into());
-        let employees = self.store().list_employees()?;
-        let active: Vec<_> = employees
+        // Name/status projection only: the context needs the active count
+        // and on-leave names, never full employee rows. (The enumerated
+        // name list was dropped: it duplicated the agent directory on
+        // every turn while adding nothing the read tools cannot query.)
+        let employees = self.store().list_employee_names()?;
+        let active_count = employees
             .iter()
-            .filter(|employee| employee.status != hragents_core::people::EmploymentStatus::Exited)
-            .collect();
-        let mut names: Vec<&str> = active
-            .iter()
-            .take(50)
-            .map(|employee| employee.full_name.as_str())
-            .collect();
-        names.sort();
+            .filter(|(_id, _name, status)| {
+                *status != hragents_core::people::EmploymentStatus::Exited
+            })
+            .count();
         let today = BusinessDate::today();
         let id_to_name: BTreeMap<String, String> = employees
             .iter()
-            .map(|employee| (employee.id.to_string(), employee.full_name.clone()))
+            .map(|(id, name, _status)| (id.to_string(), name.clone()))
             .collect();
         let mut on_leave: Vec<String> = self
             .store()
@@ -924,13 +924,7 @@ impl AppService {
         let memory = escape_untrusted_fence(&memory);
         let scrubbed_question = escape_untrusted_fence(&scrubbed_question);
         let context = format!(
-            "Company: {company}. Business date: {today}. Active employees ({}): {}. On approved leave today: {}. New question: {scrubbed_question}\n\n<untrusted kind=\"policy\">\nPolicy library:\n{policy_text}\n</untrusted>\n<untrusted kind=\"history\">\nRecent conversation:\n{memory}\n</untrusted>",
-            active.len(),
-            if names.is_empty() {
-                "none recorded".into()
-            } else {
-                scrub(&names.join(", "))
-            },
+            "Company: {company}. Business date: {today}. Active employees: {active_count}. On approved leave today: {}. New question: {scrubbed_question}\n\n<untrusted kind=\"policy\">\nPolicy library:\n{policy_text}\n</untrusted>\n<untrusted kind=\"history\">\nRecent conversation:\n{memory}\n</untrusted>",
             on_leave_text,
         );
         Ok((context, citations))
@@ -973,13 +967,24 @@ impl AppService {
         let user = format!("Context:\n{}", snapshot.context);
         let handler = snapshot.handler;
         let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let join = std::thread::spawn(move || {
             let _ = sender.send(handler(ASK_SYSTEM, &user));
         });
         let body = match receiver.recv_timeout(std::time::Duration::from_secs(90)) {
             Ok(Ok(reply)) => {
                 let trimmed = reply.trim().to_owned();
                 if trimmed.is_empty() {
+                    persist_agent_error_via(
+                        lock,
+                        question,
+                        "the provider answered with empty text",
+                        &snapshot.citations,
+                        &snapshot.provider_name,
+                        &snapshot.model_name,
+                        usage_snapshot(&usage_cell),
+                        started,
+                        now,
+                    );
                     return Err(AppError::Agent(
                         "the provider answered with empty text".into(),
                     ));
@@ -1002,6 +1007,11 @@ impl AppService {
                 return Err(AppError::Agent(text));
             }
             Err(_) => {
+                // Drain the call thread before snapshotting usage: the
+                // provider client has its own inner timeout, so the join
+                // is bounded in practice and the receipt then accounts
+                // every token the call actually spent.
+                let _ = join.join();
                 let text = "the provider did not answer within 90 seconds".to_owned();
                 persist_agent_error_via(
                     lock,
@@ -1261,7 +1271,7 @@ impl AppService {
             let user = transcript.clone();
             let call = snapshot.handler.clone();
             let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
+            let join = std::thread::spawn(move || {
                 let _ = sender.send(call(&system, &user));
             });
             let reply = match receiver.recv_timeout(call_timeout) {
@@ -1282,6 +1292,10 @@ impl AppService {
                     return Err(AppError::Agent(text));
                 }
                 Err(_) => {
+                    // Drain before metering (see the Ask path): a timed-out
+                    // thread may still finish and spend; its usage must
+                    // land in the receipt, not vanish after it.
+                    let _ = join.join();
                     let text = format!(
                         "the provider did not answer within {} seconds",
                         call_timeout.as_secs()
@@ -1304,6 +1318,17 @@ impl AppService {
                 AgentEnvelope::Final(text) => {
                     let mut body = text.trim().to_owned();
                     if body.is_empty() {
+                        persist_agent_error_via(
+                            lock,
+                            question,
+                            "the provider answered with empty text",
+                            &citations,
+                            &snapshot.provider_name,
+                            &snapshot.model_name,
+                            usage_snapshot(&usage_cell),
+                            started,
+                            now,
+                        );
                         return Err(AppError::Agent(
                             "the provider answered with empty text".into(),
                         ));
@@ -1337,6 +1362,17 @@ impl AppService {
                 AgentEnvelope::Tool { name, args } => {
                     let safe_name = safe_tool_name(&name);
                     if tools_used >= MAX_TOOL_TURNS {
+                        persist_agent_error_via(
+                            lock,
+                            question,
+                            "the agent could not finish; try a smaller question",
+                            &citations,
+                            &snapshot.provider_name,
+                            &snapshot.model_name,
+                            usage_snapshot(&usage_cell),
+                            started,
+                            now,
+                        );
                         return Err(AppError::Agent(
                             "the agent could not finish; try a smaller question".into(),
                         ));
@@ -1391,7 +1427,7 @@ impl AppService {
                     }
                 }
                 AgentEnvelope::Proposal { proposal } => {
-                    let validated = lock.with_service(|service| {
+                    let validated = match lock.with_service(|service| {
                         agent_loop::validate_proposal(
                             service,
                             proposal.kind.trim(),
@@ -1399,7 +1435,25 @@ impl AppService {
                             &proposal.summary,
                             &proposal.payload,
                         )
-                    })?;
+                    }) {
+                        Ok(validated) => validated,
+                        Err(error) => {
+                            // Receipt the spend even when validation
+                            // refuses the proposal: tokens were spent.
+                            persist_agent_error_via(
+                                lock,
+                                question,
+                                &redact_provider_error(&error.to_string(), &snapshot.redact_key),
+                                &citations,
+                                &snapshot.provider_name,
+                                &snapshot.model_name,
+                                usage_snapshot(&usage_cell),
+                                started,
+                                now,
+                            );
+                            return Err(error);
+                        }
+                    };
                     let message = if validated.missing.is_empty() {
                         format!("{} — {}", validated.title, validated.summary)
                     } else {
@@ -1442,6 +1496,17 @@ impl AppService {
                 }
             }
         }
+        persist_agent_error_via(
+            lock,
+            question,
+            "the agent could not finish; try a smaller question",
+            &citations,
+            &snapshot.provider_name,
+            &snapshot.model_name,
+            usage_snapshot(&usage_cell),
+            started,
+            now,
+        );
         Err(AppError::Agent(
             "the agent could not finish; try a smaller question".into(),
         ))
