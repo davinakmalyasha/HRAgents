@@ -727,17 +727,24 @@ impl<C: LlmClient> ProviderExtractor<C> {
                     // evidence, never the number; an invented quote fails
                     // the substring check and fails this run.
                     let mut distinct: Vec<&LlmDimension> = Vec::new();
+                    // Content dedup FOR SCORING: the same boilerplate
+                    // sentence repeated at two document locations is one
+                    // piece of evidence, not two independent spans.
+                    let mut counted_quotes = std::collections::BTreeSet::new();
                     // Quotes are independent evidence only when their spans
                     // do not overlap (registry is run-wide, see above).
                     for found in quotes.drain(..) {
                         let quote = found.evidence_quote.trim();
-                        if quote.chars().count() < 3 {
-                            // Empty entries carry no evidence; skip them
-                            // rather than failing the run.
+                        // Fragments ("sql", "led") carry no evidence and
+                        // must never score: require a minimal sentence.
+                        if quote.chars().count() < 10 || quote.split_whitespace().count() < 2 {
                             continue;
                         }
                         let normalized = normalize_for_match(quote);
-                        if !document_norm.contains(&normalized) {
+                        if !counted_quotes.insert(normalized.clone()) {
+                            continue;
+                        }
+                        if !contains_bounded(&document_norm, &normalized) {
                             return Err(AgentError::Provider(format!(
                                 "dimension {} returned a quote that is not in the document",
                                 dimension.key
@@ -752,7 +759,10 @@ impl<C: LlmClient> ProviderExtractor<C> {
                             };
                             let start = search_from + relative;
                             let end = start + normalized.len();
-                            if spans.iter().all(|&(s, e)| end <= s || start >= e) {
+                            let bounded = (start == 0 || document_norm[..start].ends_with(' '))
+                                && (end == document_norm.len()
+                                    || document_norm[end..].starts_with(' '));
+                            if bounded && spans.iter().all(|&(s, e)| end <= s || start >= e) {
                                 chosen = Some((start, end));
                                 break;
                             }
@@ -837,6 +847,27 @@ fn parse_json(raw: &str) -> Result<LlmExtraction, AgentError> {
 
 /// Quotes are compared after collapsing whitespace and case so a provider's
 /// line wrapping cannot create a fake mismatch, while invented text still fails.
+/// True when `needle` occurs in `haystack` at word boundaries (string
+/// edges or spaces around the match): substrings hiding inside larger
+/// words ("sql" inside "postgresql") are not evidence quotes.
+fn contains_bounded(haystack: &str, needle: &str) -> bool {
+    let mut from = 0_usize;
+    while from < haystack.len() {
+        let Some(relative) = haystack[from..].find(needle) else {
+            return false;
+        };
+        let start = from + relative;
+        let end = start + needle.len();
+        let before_ok = start == 0 || haystack[..start].ends_with(' ');
+        let after_ok = end == haystack.len() || haystack[end..].starts_with(' ');
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
 fn normalize_for_match(value: &str) -> String {
     value
         .split_whitespace()

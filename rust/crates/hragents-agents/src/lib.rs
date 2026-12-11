@@ -67,12 +67,19 @@ impl KeywordExtractor {
     }
 
     fn keywords(dimension: &Dimension) -> Vec<String> {
+        // Function words from key/label phrasing ("Impact and ownership",
+        // "dan pengalaman") must never become scoring keywords: "and"
+        // alone would fire on virtually every CV.
+        const STOPWORDS: &[&str] = &[
+            "and", "the", "for", "with", "you", "your", "are", "dan", "yang", "untuk", "dengan",
+            "adalah", "pada", "dari", "ini", "itu", "sebagai", "oleh", "atau", "can", "all",
+        ];
         let mut keywords: Vec<String> = dimension
             .key
             .split(['_', '-'])
             .chain(dimension.label.split([' ', '_', '-']))
             .map(str::to_lowercase)
-            .filter(|term| term.len() >= 3)
+            .filter(|term| term.len() >= 3 && !STOPWORDS.contains(&term.as_str()))
             .collect();
         // Per-dimension vocabularies keep engineering calibrated; every other
         // dimension falls back to generic action verbs so non-engineering CVs
@@ -203,28 +210,41 @@ impl Extractor for KeywordExtractor {
             // ("built built built" in ten sentences) saturate a
             // dimension; distinct-match saturates only on vocabulary.
             let mut matched: std::collections::BTreeSet<String> = Default::default();
-            let mut sentence_scores: Vec<(usize, usize)> = Vec::new();
+            let mut sentence_scores: Vec<(usize, usize, String)> = Vec::new();
             for (index, sentence) in lower_sentences.iter().enumerate() {
                 // Word-boundary match: "led" must not fire inside
-                // "handled", nor "rust" inside "trust".
-                let tokens: Vec<&str> = sentence
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|token| !token.is_empty())
-                    .collect();
+                // "handled", nor "rust" inside "trust". Tokens carry
+                // their clause id (split on , ; .) so a negation in the
+                // next clause ("Built systems, no failures reported")
+                // cannot negate this clause's keyword.
+                let mut tokens: Vec<(&str, usize)> = Vec::new();
+                for (clause_id, clause) in sentence.split([',', ';', '.']).enumerate() {
+                    for token in clause
+                        .split(|c: char| !c.is_alphanumeric())
+                        .filter(|token| !token.is_empty())
+                    {
+                        tokens.push((token, clause_id));
+                    }
+                }
                 let mut hits: Vec<&String> = Vec::new();
                 for keyword in &keywords {
-                    let Some(position) = tokens.iter().position(|token| *token == keyword.as_str())
+                    let Some(position) = tokens
+                        .iter()
+                        .position(|(token, _)| *token == keyword.as_str())
                     else {
                         continue;
                     };
-                    // Bidirectional negation window: "no experience with
-                    // Rust" (negation before) and "Rust experience: none"
-                    // (negation after) must both score nothing.
+                    let clause = tokens[position].1;
+                    // Bidirectional negation window, same clause only:
+                    // "no experience with Rust" (before) and "Rust
+                    // experience: none" (after) must both score nothing.
                     let window_start = position.saturating_sub(4);
                     let window_end = (position + 5).min(tokens.len());
                     let negated = tokens[window_start..window_end].iter().enumerate().any(
-                        |(offset, token)| {
-                            window_start + offset != position && NEGATIONS.contains(token)
+                        |(offset, (token, clause_id))| {
+                            window_start + offset != position
+                                && *clause_id == clause
+                                && NEGATIONS.contains(token)
                         },
                     );
                     if !negated {
@@ -236,10 +256,15 @@ impl Extractor for KeywordExtractor {
                     // non-negated keywords.
                     let distinct: std::collections::BTreeSet<&String> =
                         hits.iter().copied().collect();
+                    let anchor_keyword = distinct
+                        .iter()
+                        .next()
+                        .map(|keyword| (*keyword).clone())
+                        .unwrap_or_default();
                     for keyword in distinct {
                         matched.insert(keyword.clone());
                     }
-                    sentence_scores.push((index, hits.len()));
+                    sentence_scores.push((index, hits.len(), anchor_keyword));
                 }
             }
             let score_bp = ((matched.len() as i64) * 3_000).min(10_000);
@@ -247,10 +272,10 @@ impl Extractor for KeywordExtractor {
             if let Some(document_id) = request.document_id {
                 // Up to two best sentences as evidence, not just one.
                 sentence_scores.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-                for (index, sentence_hits) in sentence_scores.into_iter().take(2) {
+                for (index, sentence_hits, anchor) in sentence_scores.into_iter().take(2) {
                     evidence.push(Evidence {
                         dimension: dimension.key.clone(),
-                        quote: truncate(sentences[index], 240),
+                        quote: keyword_window(sentences[index], &anchor),
                         source_document_id: document_id,
                         confidence_bp: (5_000 + sentence_hits as i64 * 1_000).min(9_000),
                         page: None,
@@ -266,6 +291,31 @@ impl Extractor for KeywordExtractor {
             evidence,
         })
     }
+}
+
+/// Evidence window centered on the matched keyword (≤240 chars): a
+/// keyword late in a long sentence must appear in its own evidence
+/// quote. Falls back to plain truncation when the keyword is absent.
+fn keyword_window(sentence: &str, keyword: &str) -> String {
+    if sentence.chars().count() <= 240 {
+        return sentence.trim().to_owned();
+    }
+    let lower = sentence.to_lowercase();
+    let Some(byte_pos) = lower.find(keyword) else {
+        return truncate(sentence, 240);
+    };
+    let char_pos = lower[..byte_pos].chars().count();
+    let chars: Vec<char> = sentence.chars().collect();
+    let start = char_pos.saturating_sub(100);
+    let end = (char_pos + 140).min(chars.len());
+    let mut window: String = chars[start..end].iter().collect();
+    if start > 0 {
+        window = format!("…{window}");
+    }
+    if end < chars.len() {
+        window.push('…');
+    }
+    window.trim().to_owned()
 }
 
 fn truncate(text: &str, limit: usize) -> String {
