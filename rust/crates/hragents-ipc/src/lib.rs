@@ -3996,10 +3996,10 @@ impl AppService {
                 )
             }
         };
-        let sort = match sort.as_deref() {
-            Some(value @ ("newest" | "oldest" | "name" | "stage" | "priority")) => value,
-            _ => "newest",
-        };
+        let sort = sort
+            .as_deref()
+            .filter(|value| matches!(*value, "newest" | "oldest" | "name" | "stage" | "priority"))
+            .unwrap_or("newest");
         let (items, total) = self.store.list_applications_paged(
             job_id,
             stage_text.as_deref(),
