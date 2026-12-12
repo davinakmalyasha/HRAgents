@@ -906,8 +906,10 @@ immediately after this section: `decline_schedule`,
 reauth on the latter two); role-based UI gating landed end-to-end
 (`roles.ts` mirrors the backend lanes; People/Compliance/Hire/
 Attendance/Ask/Pay/Settings write controls disable or guard per seat);
-the offline extractor's per-dimension saturation calibration is
-unchanged.
+the offline extractor's saturation calibration was unchanged at
+writing (per-dimension normalized saturation landed immediately after:
+depth-to-cap scales with vocabulary size while 1–2 hit scores and the
+mid-size band keep legacy calibration).
 Process gates unchanged from §6i: Authenticode certificate
 procurement, external accountant attestation, native-speaker Bahasa
 review, real-company pilot.
