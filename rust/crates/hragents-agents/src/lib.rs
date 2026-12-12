@@ -267,7 +267,30 @@ impl Extractor for KeywordExtractor {
                     sentence_scores.push((index, hits.len(), anchor_keyword));
                 }
             }
-            let score_bp = ((matched.len() as i64) * 3_000).min(10_000);
+            // Per-dimension normalized saturation: the distinct-hit count
+            // needed to reach 10000 scales with the dimension's vocabulary
+            // size, so a 6-term vocabulary ("experience") and a 15-term
+            // one ("skills") saturate at comparable evidence DEPTH instead
+            // of both capping at 4 hits. The first two hits score the
+            // legacy 3000bp step for every dimension (merit-floor semantics
+            // unchanged); only the climb from 6000 to the cap is spread
+            // over (k - 2) hits, and the mid-size band keeps the legacy
+            // table exactly.
+            let saturation_k: i64 = match keywords.len() {
+                0..=6 => 3,
+                7..=10 => 4,
+                11..=15 => 5,
+                _ => 6,
+            };
+            let matched_count = matched.len() as i64;
+            let score_bp = if saturation_k == 4 {
+                (matched_count * 3_000).min(10_000)
+            } else if matched_count <= 2 {
+                matched_count * 3_000
+            } else {
+                let step = 4_000 / (saturation_k - 2);
+                (6_000 + (matched_count - 2) * step).min(10_000)
+            };
             scores.insert(dimension.key.clone(), score_bp);
             if let Some(document_id) = request.document_id {
                 // Up to two best sentences as evidence, not just one.
@@ -369,6 +392,43 @@ mod tests {
             label: label.into(),
             weight_bp: 5_000,
         }
+    }
+
+    #[test]
+    fn saturation_scales_with_dimension_vocabulary_size() {
+        let extractor = KeywordExtractor::new();
+        let dims = || {
+            vec![
+                dimension("skills", "Technical skills"),
+                dimension("experience", "Experience"),
+            ]
+        };
+        // Two hits each: identical scores (presence is comparable).
+        let two = extractor
+            .extract(&ExtractionRequest {
+                document_text: "Rust built with 5 years experience.".into(),
+                document_id: Some(DocumentId::new()),
+                dimensions: dims(),
+            })
+            .unwrap();
+        assert_eq!(two.runs[0].dimension_scores["skills"], 6_000);
+        assert_eq!(two.runs[0].dimension_scores["experience"], 6_000);
+        // Three hits each: the small-vocabulary dimension saturates, the
+        // large-vocabulary one does not yet.
+        let three = extractor
+            .extract(&ExtractionRequest {
+                document_text: "Rust Python built with 5 years experience worked.".into(),
+                document_id: Some(DocumentId::new()),
+                dimensions: dims(),
+            })
+            .unwrap();
+        assert_eq!(three.runs[0].dimension_scores["experience"], 10_000);
+        assert!(
+            three.runs[0].dimension_scores["skills"] < 10_000,
+            "skills (large vocabulary) must not saturate at 3 hits: {:?}",
+            three.runs[0].dimension_scores
+        );
+        assert!(three.runs[0].dimension_scores["skills"] > 6_000);
     }
 
     #[test]
