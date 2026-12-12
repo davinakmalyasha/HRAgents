@@ -900,11 +900,14 @@ was written: MAC-valid anchor prefix trusted, tail segment recomputed
 for backup/diagnostics/scheduler paths with full verification retained
 for explicit verify, export, and restore; Hire pipeline filters,
 sorts, and paginates in SQL with candidate names joined in): four
-proposal kinds exist as services without agent paths
-(`decline_schedule`, `send_review_assignment`, `cancel_leave`,
-`save_job_rubric`); role-based UI gating is partial (backend enforces;
-screens still offer some writes to auditor seats); the offline
-extractor's per-dimension saturation calibration is unchanged.
+proposal kinds exist as services without agent paths (all four landed
+immediately after this section: `decline_schedule`,
+`send_review_assignment`, `cancel_leave` and `save_job_rubric` with
+reauth on the latter two); role-based UI gating landed end-to-end
+(`roles.ts` mirrors the backend lanes; People/Compliance/Hire/
+Attendance/Ask/Pay/Settings write controls disable or guard per seat);
+the offline extractor's per-dimension saturation calibration is
+unchanged.
 Process gates unchanged from §6i: Authenticode certificate
 procurement, external accountant attestation, native-speaker Bahasa
 review, real-company pilot.
