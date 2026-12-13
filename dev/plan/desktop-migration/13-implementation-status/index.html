@@ -1560,6 +1560,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6r-document-delete-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6r. Document delete (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2177,6 +2188,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6r-document-delete-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6r. Document delete (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2239,7 +2261,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>263 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
+<td>264 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2794,7 +2816,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,314 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3865,12 +3887,20 @@ duration (F10 remainder).</p>
   stayed unaudited). Desktop gained a <code>sha2</code> dependency for streaming
   manifest hashing.</li>
 </ul>
+<h2 id="6r-document-delete-2026-12-13">6r. Document delete (2026-12-13)<a class="headerlink" href="#6r-document-delete-2026-12-13" title="Permanent link">&para;</a></h2>
+<p>Documents can now be deleted from the vault (admin lane, mandatory
+reason, audited): row + candidate denormalized lists + offer-letter
+references are cleaned in the same transaction as the blob-deletion
+effect. Guards: interview transcripts are evidence and refuse
+deletion; an offer letter refuses once the offer has been sent (it is
+part of the signed record) and is cleared while still Draft/Approved.
+Gate: 264 commands (264/264/264), 395 error codes, 2,318 i18n keys.</p>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,314-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,318-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -3893,10 +3923,10 @@ duration (F10 remainder).</p>
    preloads, CSV locale), §6o (streaming attendance import,
    leave-recap aggregation, search truncation flag, server-paged
    audit viewer), §6p (bulk anomaly resolution, persisted drafts).</li>
-<li>UI follow-ups: document delete/replace (needs a backend command and
-   an audit design), Settings split into tabs with lazy queries (the
-   jump-nav is a stopgap), and a report date-range parameter on
-   <code>company_report</code>. (Archived-employee list/verify and import-batch
+<li>UI follow-ups: Settings split into tabs with lazy queries (the
+   jump-nav is a stopgap) and a report date-range parameter on
+   <code>company_report</code> (delete+re-upload covers document replace;
+   landed in §6r). (Archived-employee list/verify and import-batch
    history were wired in the 2026-12-10 pass.)</li>
 </ol>
 
