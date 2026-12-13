@@ -369,6 +369,7 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
 
       {createOpen ? (
         <CreateEmployeeDialog
+          onWarning={(warning) => toast.error(warning)}
           onClose={() => setCreateOpen(false)}
           onCreated={async (employee) => {
             setCreateOpen(false);
@@ -1552,9 +1553,11 @@ function EditEmployeeDialog({
 function CreateEmployeeDialog({
   onClose,
   onCreated,
+  onWarning,
 }: {
   onClose: () => void;
   onCreated: (employee: Employee) => Promise<void>;
+  onWarning?: (message: string) => void;
 }) {
   const t = useT();
   const [employeeNo, setEmployeeNo] = useState("");
@@ -1567,8 +1570,19 @@ function CreateEmployeeDialog({
   const [jkk, setJkk] = useState("1");
   const [bankName, setBankName] = useState("");
   const [bankAccount, setBankAccount] = useState("");
+  const [ptkp, setPtkp] = useState("TK/0");
+  const [baseSalary, setBaseSalary] = useState("");
+  const [fixedAllowances, setFixedAllowances] = useState("");
+  const [contractKind, setContractKind] = useState<Contract["kind"]>("permanent");
+  const [contractEnd, setContractEnd] = useState("");
+  const [leaveTypeId, setLeaveTypeId] = useState("");
+  const [entitlementDays, setEntitlementDays] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const leaveTypes = useQuery({
+    queryKey: ["leave-types"],
+    queryFn: () => command<LeaveType[]>("list_leave_types"),
+  });
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -1584,13 +1598,63 @@ function CreateEmployeeDialog({
           hire_date: hireDate,
           email: email || null,
           phone: null,
-          ptkp_status: "TK/0",
+          ptkp_status: ptkp.trim() || "TK/0",
           dependents: Number(dependents),
           jkk_risk_class: Number(jkk),
           bank_name: bankName,
           bank_account: bankAccount || null,
         },
       });
+      // Payroll-ready follow-ups in the same breath: compensation,
+      // contract, and leave entitlement land with the record instead
+      // of surfacing later as preview blockers. A failed follow-up
+      // never eats the created employee — it warns and the operator
+      // lands on the record to fix it there.
+      const problems: string[] = [];
+      const follow = async (label: string, action: () => Promise<unknown>) => {
+        try {
+          await action();
+        } catch (caught) {
+          problems.push(`${label}: ${errorMessage(caught)}`);
+        }
+      };
+      const rupiah = (value: string) => Math.round(Number(value || 0) * 100);
+      if (baseSalary.trim() !== "" || fixedAllowances.trim() !== "") {
+        await follow(t("people_create_follow_compensation"), () =>
+          command("set_compensation", {
+            input: {
+              employee_id: employee.id,
+              effective_from: hireDate,
+              base_salary: rupiah(baseSalary),
+              fixed_allowances: rupiah(fixedAllowances),
+              variable_allowances: 0,
+            },
+          }),
+        );
+      }
+      await follow(t("people_create_follow_contract"), () =>
+        command("create_contract", {
+          input: {
+            employee_id: employee.id,
+            kind: contractKind,
+            start_date: hireDate,
+            end_date: contractEnd || null,
+          },
+        }),
+      );
+      if (leaveTypeId && entitlementDays.trim() !== "") {
+        await follow(t("people_create_follow_entitlement"), () =>
+          command("set_leave_entitlement", {
+            employee_id: employee.id,
+            leave_type_id: leaveTypeId,
+            year: Number(hireDate.slice(0, 4)),
+            days: Number(entitlementDays),
+          }),
+        );
+      }
+      if (problems.length > 0) {
+        onWarning?.(`${t("people_create_partial")} ${problems.join("; ")}`);
+      }
       await onCreated(employee);
     } catch (caught) {
       setError(errorMessage(caught));
@@ -1608,7 +1672,7 @@ function CreateEmployeeDialog({
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn primary" form="employee-form" type="submit" disabled={busy || !name || !title}>
+          <button className="btn primary" form="employee-form" type="submit" disabled={busy || !name || !title || (contractKind === "fixed_term" && !contractEnd)}>
             {busy ? t("common_saving") : t("people_create_record")}
             <ArrowRight size={15} />
           </button>
@@ -1647,6 +1711,37 @@ function CreateEmployeeDialog({
         </Field>
         <Field label={t("people_bank_account")}>
           <input value={bankAccount} onChange={(event) => setBankAccount(event.target.value)} />
+        </Field>
+        <Field label={t("people_ptkp_status")} hint={t("people_ptkp_hint")}>
+          <input value={ptkp} onChange={(event) => setPtkp(event.target.value)} />
+        </Field>
+        <Field label={t("people_base_salary")} hint={t("people_create_payroll_hint")}>
+          <input type="number" min="0" value={baseSalary} onChange={(event) => setBaseSalary(event.target.value)} placeholder="8000000" />
+        </Field>
+        <Field label={t("people_create_allowances")}>
+          <input type="number" min="0" value={fixedAllowances} onChange={(event) => setFixedAllowances(event.target.value)} placeholder="1000000" />
+        </Field>
+        <Field label={t("people_contract_kind")}>
+          <select value={contractKind} onChange={(event) => setContractKind(event.target.value as Contract["kind"])}>
+            <option value="permanent">{t("people_contract_permanent")}</option>
+            <option value="fixed_term">{t("people_contract_fixed_term")}</option>
+            <option value="probation">{t("people_contract_probation")}</option>
+            <option value="intern">{t("people_contract_intern")}</option>
+          </select>
+        </Field>
+        <Field label={t("common_end")} hint={contractKind === "fixed_term" ? t("people_create_contract_end_hint") : undefined}>
+          <input type="date" value={contractEnd} onChange={(event) => setContractEnd(event.target.value)} />
+        </Field>
+        <Field label={t("people_create_leave_type")} hint={t("people_create_entitlement_hint")}>
+          <select value={leaveTypeId} onChange={(event) => setLeaveTypeId(event.target.value)}>
+            <option value="">{t("people_create_no_entitlement")}</option>
+            {(leaveTypes.data ?? []).map((leaveType) => (
+              <option key={leaveType.id} value={leaveType.id}>{leaveType.name}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label={t("people_create_entitlement_days")}>
+          <input type="number" min="0" max="365" value={entitlementDays} onChange={(event) => setEntitlementDays(event.target.value)} disabled={!leaveTypeId} />
         </Field>
         {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}
       </form>

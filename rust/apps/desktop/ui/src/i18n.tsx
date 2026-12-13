@@ -1789,6 +1789,29 @@ const STRINGS = {
   },
   people_dependents_hint: { en: "Used for PTKP and PPh 21.", id: "Digunakan untuk PTKP dan PPh 21." },
   people_create_title: { en: "Add an employee", id: "Tambah karyawan" },
+  people_create_payroll_hint: {
+    en: "Optional: set compensation now so the employee is payroll-ready from day one.",
+    id: "Opsional: atur kompensasi sekarang agar karyawan siap penggajian sejak hari pertama.",
+  },
+  people_create_allowances: { en: "Fixed allowances (IDR)", id: "Tunjangan tetap (Rp)" },
+  people_create_contract_end_hint: {
+    en: "A fixed-term contract needs an end date.",
+    id: "Kontrak waktu tertentu memerlukan tanggal akhir.",
+  },
+  people_create_leave_type: { en: "Opening leave entitlement", id: "Hak cuti awal" },
+  people_create_entitlement_hint: {
+    en: "Optional opening balance for the hire year.",
+    id: "Saldo awal opsional untuk tahun masuk.",
+  },
+  people_create_entitlement_days: { en: "Entitlement days", id: "Hari hak cuti" },
+  people_create_no_entitlement: { en: "None", id: "Tidak ada" },
+  people_create_follow_compensation: { en: "compensation", id: "kompensasi" },
+  people_create_follow_contract: { en: "contract", id: "kontrak" },
+  people_create_follow_entitlement: { en: "leave entitlement", id: "hak cuti" },
+  people_create_partial: {
+    en: "Employee created, but payroll setup is incomplete:",
+    id: "Karyawan dibuat, tetapi penyiapan penggajian belum lengkap:",
+  },
   people_create_subtitle: {
     en: "The payroll profile is part of the record, so the first run does not guess.",
     id: "Profil penggajian adalah bagian dari data, sehingga proses pertama tidak menebak.",
