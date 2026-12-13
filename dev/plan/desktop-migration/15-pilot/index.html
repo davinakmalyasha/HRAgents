@@ -1371,6 +1371,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="1. Entry criteria (all must be true before recruiting pilots)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#authenticode-procurement-paid-distribution-not-pilot-blocking" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authenticode procurement (paid distribution, not pilot-blocking)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1756,6 +1773,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="1. Entry criteria (all must be true before recruiting pilots)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#authenticode-procurement-paid-distribution-not-pilot-blocking" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authenticode procurement (paid distribution, not pilot-blocking)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1910,6 +1944,33 @@ No pilot starts until the entry criteria in §1 are all green.</p>
 </table>
 <p>If any row is red, recruiting does not start. Unsigned smoke builds from
 <code>release-desktop.yml</code> are never pilot builds.</p>
+<h3 id="authenticode-procurement-paid-distribution-not-pilot-blocking">Authenticode procurement (paid distribution, not pilot-blocking)<a class="headerlink" href="#authenticode-procurement-paid-distribution-not-pilot-blocking" title="Permanent link">&para;</a></h3>
+<p>The release workflow already signs when secrets exist (PFX import →
+<code>certificateThumbprint</code> inside Tauri bundling → timestamp → verify
+before publish); without them it builds unsigned by design. To enable:</p>
+<ol>
+<li>Procure an OV or EV code-signing certificate for the publishing
+   entity (DigiCert/GlobalSign/Sectigo OV is sufficient; EV adds
+   instant SmartScreen reputation but costs more and usually ships on
+   a hardware token — prefer a cloud/HSM-backed OV PFX you can export).</li>
+<li>Export the certificate + private key as one password-protected
+   <code>.pfx</code> (PKCS#12). Keep the password and the file offline; the repo
+   never sees either in plaintext.</li>
+<li>Encode it and store both values as repository secrets:
+   <code>WINDOWS_CERTIFICATE_BASE64</code> (base64 of the .pfx bytes, e.g.
+   <code>base64 -w0 codesign.pfx</code>) and <code>WINDOWS_CERTIFICATE_PASSWORD</code>.</li>
+<li>Dispatch <code>release-desktop</code> with <code>publish: true</code>; confirm the log
+   line "Authenticode signing enabled in release config" and that the
+   post-build verification step passes.</li>
+<li>Verify the published installer on a clean Windows machine:
+   <code>Get-AuthenticodeSignature .\HRAgents_*-setup.exe</code> must report
+   <code>Status: Valid</code> with the expected signer and a timestamp countersignature.</li>
+<li>Expect SmartScreen reputation to build over downloads (OV) — the
+   first-run "unknown publisher" prompt in the pilot is therefore
+   expected and documented, not a defect. Calendar the certificate
+   expiry: renewing means replacing the two secrets and re-dispatching;
+   already-timestamped releases keep verifying after expiry.</li>
+</ol>
 <h2 id="2-pilot-company-profile">2. Pilot company profile<a class="headerlink" href="#2-pilot-company-profile" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Indonesian SME, 30–150 employees.</li>
