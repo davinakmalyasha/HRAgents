@@ -1152,6 +1152,10 @@ duration (F10 remainder).
   substring match in SQL, filtered total + pager) instead of a
   200-row client-side window. Gate: 260 commands (260/260/260),
   2,304 i18n keys.
+  The streaming attendance import is phased the same way (begin /
+  per-2,000-row chunk commits / finish, each under a brief lock; the
+  desktop command orchestrates the phases), so a 220k-row import no
+  longer holds the service mutex for its whole duration.
 
 ## 6p. Bulk anomaly resolution + persisted preview drafts (2026-12-13)
 
