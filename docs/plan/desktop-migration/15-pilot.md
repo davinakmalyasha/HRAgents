@@ -21,6 +21,34 @@ No pilot starts until the entry criteria in §1 are all green.
 If any row is red, recruiting does not start. Unsigned smoke builds from
 `release-desktop.yml` are never pilot builds.
 
+### Authenticode procurement (paid distribution, not pilot-blocking)
+
+The release workflow already signs when secrets exist (PFX import →
+`certificateThumbprint` inside Tauri bundling → timestamp → verify
+before publish); without them it builds unsigned by design. To enable:
+
+1. Procure an OV or EV code-signing certificate for the publishing
+   entity (DigiCert/GlobalSign/Sectigo OV is sufficient; EV adds
+   instant SmartScreen reputation but costs more and usually ships on
+   a hardware token — prefer a cloud/HSM-backed OV PFX you can export).
+2. Export the certificate + private key as one password-protected
+   `.pfx` (PKCS#12). Keep the password and the file offline; the repo
+   never sees either in plaintext.
+3. Encode it and store both values as repository secrets:
+   `WINDOWS_CERTIFICATE_BASE64` (base64 of the .pfx bytes, e.g.
+   `base64 -w0 codesign.pfx`) and `WINDOWS_CERTIFICATE_PASSWORD`.
+4. Dispatch `release-desktop` with `publish: true`; confirm the log
+   line "Authenticode signing enabled in release config" and that the
+   post-build verification step passes.
+5. Verify the published installer on a clean Windows machine:
+   `Get-AuthenticodeSignature .\HRAgents_*-setup.exe` must report
+   `Status: Valid` with the expected signer and a timestamp countersignature.
+6. Expect SmartScreen reputation to build over downloads (OV) — the
+   first-run "unknown publisher" prompt in the pilot is therefore
+   expected and documented, not a defect. Calendar the certificate
+   expiry: renewing means replacing the two secrets and re-dispatching;
+   already-timestamped releases keep verifying after expiry.
+
 ## 2. Pilot company profile
 
 - Indonesian SME, 30–150 employees.
