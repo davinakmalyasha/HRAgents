@@ -4160,6 +4160,37 @@ async fn payroll_preview(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn payroll_preview_drafts(
+    state: State<'_, AppState>,
+    kind: hragents_core::payroll::PayrollKind,
+    period: String,
+) -> CmdResult<serde_json::Value> {
+    let period = BusinessDate::parse(&period).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| {
+        service.payroll_preview_drafts(kind, period)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_payroll_preview_drafts(
+    state: State<'_, AppState>,
+    kind: hragents_core::payroll::PayrollKind,
+    period: String,
+    drafts: serde_json::Value,
+) -> CmdResult<()> {
+    let period = BusinessDate::parse(&period).map_err(|error| CommandError {
+        code: "E_DATE".into(),
+        message: error.to_string(),
+    })?;
+    with_service(&state, |service| {
+        service.save_payroll_preview_drafts(kind, period, drafts)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn export_payroll(
     state: State<'_, AppState>,
     run_id: String,
@@ -4265,6 +4296,19 @@ fn resolve_payroll_anomaly(
     let employee_id: Option<EmployeeId> = employee_id.map(|raw| parse_id(&raw)).transpose()?;
     with_service(&state, |service| {
         service.resolve_payroll_anomaly(run_id, &code, employee_id, &note)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn resolve_payroll_anomaly_bulk(
+    state: State<'_, AppState>,
+    run_id: String,
+    code: String,
+    note: String,
+) -> CmdResult<PayrollRun> {
+    let run_id: PayrollRunId = parse_id(&run_id)?;
+    with_service(&state, |service| {
+        service.resolve_payroll_anomaly_bulk(run_id, &code, &note)
     })
 }
 
@@ -5451,6 +5495,8 @@ pub fn run() {
             compensation_for,
             compute_payroll_from_preview,
             payroll_preview,
+            payroll_preview_drafts,
+            save_payroll_preview_drafts,
             payroll_period_info,
             set_thr_policy,
             set_thr_pph21_policy,
@@ -5459,6 +5505,7 @@ pub fn run() {
             close_loan,
             annual_tax_reconciliation,
             resolve_payroll_anomaly,
+            resolve_payroll_anomaly_bulk,
             approve_payroll,
             supersede_payroll,
             export_payroll,

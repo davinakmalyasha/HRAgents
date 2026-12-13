@@ -6021,6 +6021,80 @@ impl AppService {
         })
     }
 
+    fn preview_drafts_key(kind: PayrollKind, period: BusinessDate) -> String {
+        let period = match kind {
+            PayrollKind::Monthly | PayrollKind::Thr => period.start_of_month(),
+            PayrollKind::Final | PayrollKind::Adjustment => period,
+        };
+        format!(
+            "payroll_preview_drafts:{}:{period}",
+            format!("{kind:?}").to_lowercase()
+        )
+    }
+
+    /// Server-persisted preview decision drafts for one (kind, period):
+    /// closing the preview dialog or locking the app no longer loses
+    /// hundreds of per-employee decisions. Drafts are advisory state
+    /// only — compute always re-derives and re-validates from a fresh
+    /// preview, and a successful compute clears them.
+    pub fn payroll_preview_drafts(
+        &self,
+        kind: PayrollKind,
+        period: BusinessDate,
+    ) -> AppResult<serde_json::Value> {
+        self.require_read()?;
+        Ok(self
+            .store
+            .setting(&Self::preview_drafts_key(kind, period))?
+            .unwrap_or_else(|| serde_json::json!({})))
+    }
+
+    pub fn save_payroll_preview_drafts(
+        &mut self,
+        kind: PayrollKind,
+        period: BusinessDate,
+        drafts: serde_json::Value,
+    ) -> AppResult<()> {
+        self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
+        self.require_active()?;
+        if !drafts.is_object() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_PREVIEW_DRAFTS",
+                "preview drafts must be a JSON object keyed by employee id",
+            )));
+        }
+        if serde_json::to_string(&drafts)
+            .map_err(|error| {
+                AppError::Domain(DomainError::validation(
+                    "E_PREVIEW_DRAFTS",
+                    error.to_string(),
+                ))
+            })?
+            .len()
+            > 1_000_000
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_PREVIEW_DRAFTS",
+                "preview drafts exceed the 1 MB limit",
+            )));
+        }
+        let now = UtcInstant::now();
+        let key = Self::preview_drafts_key(kind, period);
+        let count = drafts.as_object().map(|d| d.len()).unwrap_or(0);
+        let kind_label = format!("{kind:?}").to_lowercase();
+        self.transact_audit(
+            "payroll.preview_drafts_saved",
+            "payroll_period",
+            &period.to_string(),
+            serde_json::json!({"kind": kind_label, "drafts": count}),
+            now,
+            |tx| {
+                tx.set_setting(&key, &drafts, now)?;
+                Ok(())
+            },
+        )
+    }
+
     pub fn compute_payroll(
         &mut self,
         kind: PayrollKind,
@@ -6248,7 +6322,12 @@ impl AppService {
                 })
             })
             .collect::<Vec<_>>();
+        let drafts_key = Self::preview_drafts_key(kind, period);
         self.store.transact(|tx| {
+            // Consumed: preview drafts for this (kind, period) served
+            // their purpose — a stale draft must never resurrect into
+            // the next preview of a recomputed run.
+            tx.delete_setting(&drafts_key)?;
             tx.save_payroll_run(&run)?;
             tx.append_audit(
                 &actor,
@@ -6301,6 +6380,31 @@ impl AppService {
         code: &str,
         employee_id: Option<EmployeeId>,
         note: &str,
+    ) -> AppResult<PayrollRun> {
+        self.resolve_payroll_anomaly_inner(run_id, code, employee_id, note, false)
+    }
+
+    /// Bulk variant: resolve EVERY error anomaly with this code in one
+    /// transaction under one shared reason (month-end timeclock outages
+    /// flag hundreds of employees with the same code; per-employee
+    /// modals do not scale). Same gates as the scoped resolver; the
+    /// audit receipt lists every affected employee id.
+    pub fn resolve_payroll_anomaly_bulk(
+        &mut self,
+        run_id: PayrollRunId,
+        code: &str,
+        note: &str,
+    ) -> AppResult<PayrollRun> {
+        self.resolve_payroll_anomaly_inner(run_id, code, None, note, true)
+    }
+
+    fn resolve_payroll_anomaly_inner(
+        &mut self,
+        run_id: PayrollRunId,
+        code: &str,
+        employee_id: Option<EmployeeId>,
+        note: &str,
+        allow_all: bool,
     ) -> AppResult<PayrollRun> {
         let now = UtcInstant::now();
         let session = self.require_reauth()?;
@@ -6362,7 +6466,7 @@ impl AppService {
         let mut distinct = affected.clone();
         distinct.sort();
         distinct.dedup();
-        if distinct.len() > 1 && employee_id.is_none() {
+        if !allow_all && distinct.len() > 1 && employee_id.is_none() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_ANOMALY_AMBIGUOUS",
                 format!(
@@ -6405,6 +6509,8 @@ impl AppService {
                     "code": code,
                     "employee_id": employee_id.map(|id| id.to_string()),
                     "affected": affected.len(),
+                    "bulk": allow_all,
+                    "affected_employee_ids": distinct.iter().map(|id| id.map(|e| e.to_string())).collect::<Vec<_>>(),
                     "note": note,
                     "operator": operator_id.to_string(),
                     "reauth": true,
@@ -11308,12 +11414,12 @@ mod tests {
         );
         assert!(service.approve_payroll(view.run.id).is_err());
         service.reauth("correct horse battery staple").unwrap();
+        // Bulk resolution clears the remainder under one shared reason.
         let cleared = service
-            .resolve_payroll_anomaly(
+            .resolve_payroll_anomaly_bulk(
                 view.run.id,
                 code,
-                Some(second_employee.id),
-                "second employee showed the JKK card; recorded here",
+                "remaining employee showed the JKK card; recorded here",
             )
             .unwrap();
         assert!(cleared.anomalies.iter().all(|anomaly| anomaly.code != code));

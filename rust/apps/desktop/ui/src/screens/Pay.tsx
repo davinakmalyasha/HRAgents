@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchAllPages } from "../paged";
 import {
@@ -479,8 +479,14 @@ function RunDetail({
   const statusLabel = useStatusLabel();
   const wideTable = useWideTable();
   const blocking = run.anomalies.filter((anomaly) => anomaly.severity === "error").length;
+  const errorByCode = new Map<string, number>();
+  for (const anomaly of run.anomalies) {
+    if (anomaly.severity === "error") {
+      errorByCode.set(anomaly.code, (errorByCode.get(anomaly.code) ?? 0) + 1);
+    }
+  }
   const [payslipFor, setPayslipFor] = useState<string | null>(null);
-  const [resolveCode, setResolveCode] = useState<{ code: string; employeeId: string | null } | null>(null);
+  const [resolveCode, setResolveCode] = useState<{ code: string; employeeId: string | null; bulk?: boolean; bulkCount?: number } | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkDone, setBulkDone] = useState(0);
@@ -603,9 +609,24 @@ function RunDetail({
                   <span className="mono">{anomaly.code}</span> · {anomaly.detail}
                 </div>
                 {anomaly.severity === "error" ? (
-                  <button className="btn sm" disabled={!canApprove} title={!canApprove ? t("role_payroll_lane_note") : undefined} onClick={() => setResolveCode({ code: anomaly.code, employeeId: anomaly.employee_id })}>
-                    {t("pay_resolve")}
-                  </button>
+                  <>
+                    <button className="btn sm" disabled={!canApprove} title={!canApprove ? t("role_payroll_lane_note") : undefined} onClick={() => setResolveCode({ code: anomaly.code, employeeId: anomaly.employee_id })}>
+                      {t("pay_resolve")}
+                    </button>
+                    {(errorByCode.get(anomaly.code) ?? 0) > 1 &&
+                    run.anomalies.findIndex((entry) => entry.code === anomaly.code && entry.severity === "error") === index ? (
+                      <button
+                        className="btn sm"
+                        disabled={!canApprove}
+                        title={!canApprove ? t("role_payroll_lane_note") : undefined}
+                        onClick={() =>
+                          setResolveCode({ code: anomaly.code, employeeId: null, bulk: true, bulkCount: errorByCode.get(anomaly.code) })
+                        }
+                      >
+                        {t("pay_resolve_all", { count: errorByCode.get(anomaly.code) ?? 0 })}
+                      </button>
+                    ) : null}
+                  </>
                 ) : null}
               </div>
             ))}
@@ -673,6 +694,8 @@ function RunDetail({
           runId={run.id}
           code={resolveCode.code}
           employeeId={resolveCode.employeeId}
+          bulk={resolveCode.bulk ?? false}
+          bulkCount={resolveCode.bulkCount ?? 0}
           employeeName={
             run.lines.find((line) => line.employee_id === resolveCode.employeeId)?.employee_name ?? null
           }
@@ -714,6 +737,8 @@ function ResolveAnomalyModal({
   code,
   employeeId,
   employeeName,
+  bulk = false,
+  bulkCount = 0,
   onClose,
   onResolved,
 }: {
@@ -721,6 +746,8 @@ function ResolveAnomalyModal({
   code: string;
   employeeId: string | null;
   employeeName: string | null;
+  bulk?: boolean;
+  bulkCount?: number;
   onClose: () => void;
   onResolved: () => Promise<void>;
 }) {
@@ -736,7 +763,11 @@ function ResolveAnomalyModal({
     setError(null);
     try {
       await command("reauth", { password });
-      await command("resolve_payroll_anomaly", { run_id: runId, code, employee_id: employeeId, note });
+      if (bulk) {
+        await command("resolve_payroll_anomaly_bulk", { run_id: runId, code, note });
+      } else {
+        await command("resolve_payroll_anomaly", { run_id: runId, code, employee_id: employeeId, note });
+      }
       await onResolved();
     } catch (caught) {
       setError(message(caught));
@@ -748,7 +779,7 @@ function ResolveAnomalyModal({
   return (
     <Modal
       title={t("pay_resolve_title")}
-      subtitle={employeeName ?? t("pay_resolve_subtitle")}
+      subtitle={bulk ? t("pay_resolve_all_subtitle", { count: bulkCount, code }) : (employeeName ?? t("pay_resolve_subtitle"))}
       onClose={onClose}
       footer={
         <>
@@ -1131,9 +1162,16 @@ function PreviewDialog({
   onComputed: (view: PayrollView) => Promise<void>;
 }) {
   const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
   const preview = useQuery({
     queryKey: ["payroll-preview", period, kind],
     queryFn: () => command<PayrollPreview>("payroll_preview", { period, kind }),
+  });
+  const savedDrafts = useQuery({
+    queryKey: ["preview-drafts", kind, period],
+    queryFn: () =>
+      command<Record<string, Partial<DecisionDraft>>>("payroll_preview_drafts", { kind, period }),
   });
   const thrReview = useQuery({
     queryKey: ["thr-policy-review"],
@@ -1157,7 +1195,41 @@ function PreviewDialog({
   const [bulkField, setBulkField] = useState<"bonus" | "additional" | "other">("bonus");
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [bulkAmount, setBulkAmount] = useState("");
+  const [draftsBusy, setDraftsBusy] = useState(false);
+  const draftsLoadedFor = useRef<string | null>(null);
   const PAGE_SIZE = 25;
+
+  // Restore server-saved decision drafts once per (kind, period):
+  // closing this dialog or locking the app no longer discards them.
+  useEffect(() => {
+    if (!data || !savedDrafts.data) return;
+    const key = `${kind}:${period}`;
+    if (draftsLoadedFor.current === key) return;
+    draftsLoadedFor.current = key;
+    setDrafts((current) => {
+      const next = { ...current };
+      for (const line of data.lines) {
+        const saved = savedDrafts.data?.[line.input.employee_id];
+        if (saved) {
+          next[line.input.employee_id] = { ...draftFor(line, kind), ...saved };
+        }
+      }
+      return next;
+    });
+  }, [data, savedDrafts.data, kind, period]);
+
+  async function saveDrafts() {
+    setDraftsBusy(true);
+    try {
+      await command("save_payroll_preview_drafts", { kind, period, drafts });
+      await queryClient.invalidateQueries({ queryKey: ["preview-drafts", kind, period] });
+      toast.ok(t("pay_drafts_saved"));
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setDraftsBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!data) return;
@@ -1403,8 +1475,19 @@ function PreviewDialog({
         {error ? <ErrorBox>{error}</ErrorBox> : null}
         {data ? (
           <>
-            <div className="small muted">
-              {t("pay_preview_meta", { count: data.lines.length, blocking: data.blocking })}
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <div className="small muted">
+                {t("pay_preview_meta", { count: data.lines.length, blocking: data.blocking })}
+              </div>
+              <button
+                className="btn sm"
+                type="button"
+                disabled={draftsBusy || !canCompute}
+                title={!canCompute ? t("role_payroll_lane_note") : undefined}
+                onClick={() => void saveDrafts()}
+              >
+                {draftsBusy ? t("common_saving") : t("pay_drafts_save")}
+              </button>
             </div>
             {data.incomplete.length > 0 ? (
               <div className="notice" style={{ alignItems: "flex-start" }}>

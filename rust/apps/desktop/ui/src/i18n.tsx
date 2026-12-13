@@ -2459,6 +2459,11 @@ const STRINGS = {
   pay_no_blocking: { en: "No blocking anomalies", id: "Tidak ada anomali penghambat" },
   pay_anomalies: { en: "Anomalies", id: "Anomali" },
   pay_resolve: { en: "Resolve", id: "Selesaikan" },
+  pay_resolve_all: { en: "Resolve all ({count})", id: "Selesaikan semua ({count})" },
+  pay_resolve_all_subtitle: {
+    en: "Resolve {code} for all {count} affected employee(s) with one shared reason. The audit receipt lists every employee.",
+    id: "Selesaikan {code} untuk semua {count} karyawan terdampak dengan satu alasan bersama. Kuitansi audit mencantumkan setiap karyawan.",
+  },
   pay_employee: { en: "Employee", id: "Karyawan" },
   pay_bpjs: { en: "BPJS", id: "BPJS" },
   pay_pph21: { en: "PPh 21", id: "PPh 21" },
@@ -2529,6 +2534,11 @@ const STRINGS = {
   },
   pay_confirm_password: { en: "Confirm your password", id: "Konfirmasi kata sandi Anda" },
   pay_preview_title: { en: "Review payroll inputs", id: "Tinjau masukan penggajian" },
+  pay_drafts_save: { en: "Save draft decisions", id: "Simpan draf keputusan" },
+  pay_drafts_saved: {
+    en: "Draft decisions saved on this device — they restore when you reopen this preview.",
+    id: "Draf keputusan tersimpan di perangkat ini — akan dipulihkan saat pratinjau dibuka kembali.",
+  },
   pay_preview_subtitle: {
     en: "{period} · hire/exit, holidays, and approved leave are server-derived; attendance is confirmed here",
     id: "{period} · masuk/keluar, hari libur, dan cuti disetujui berasal dari server; kehadiran dikonfirmasi di sini",
@@ -2545,6 +2555,10 @@ const STRINGS = {
   },
   pay_incomplete_missing_compensation: { en: "no compensation set", id: "kompensasi belum diatur" },
   pay_incomplete_missing_shift: { en: "assigned shift no longer exists", id: "shift yang ditugaskan tidak ada lagi" },
+  error_E_PREVIEW_DRAFTS: {
+    en: "Preview drafts must be a JSON object keyed by employee id (max 1 MB).",
+    id: "Preview drafts must be a JSON object keyed by employee id (max 1 MB).",
+  },
   error_E_PAYROLL_INCOMPLETE: {
     en: "Complete these employee records before computing payroll.",
     id: "Complete these employee records before computing payroll.",

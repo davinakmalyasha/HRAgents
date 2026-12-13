@@ -2652,6 +2652,12 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "remove_public_holiday":
       requireSession();
       return true as T;
+    case "payroll_preview_drafts":
+      requireSession();
+      return {} as T;
+    case "save_payroll_preview_drafts":
+      requireSession();
+      return undefined as T;
     case "payroll_preview": {
       requireSession();
       const period = String(args.period);
@@ -3750,10 +3756,20 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       state.approvals.unshift(approval);
       return approval as T;
     }
-    case "resolve_payroll_anomaly": {
+    case "resolve_payroll_anomaly":
+    case "resolve_payroll_anomaly_bulk": {
       requireSession();
       const run = state.payroll.find((item) => item.id === String(args.run_id));
       if (!run) throw { code: "E_NOT_FOUND", message: "Payroll run not found" };
+      const bulk = args.employee_id == null;
+      run.anomalies = run.anomalies.filter(
+        (anomaly) =>
+          !(
+            anomaly.code === String(args.code ?? "") &&
+            anomaly.severity === "error" &&
+            (bulk || anomaly.employee_id === String(args.employee_id ?? ""))
+          ),
+      );
       state.audit.push(makeAudit(state.audit.length, "payroll.anomaly_resolved", "payroll_run", String(args.code ?? "")));
       return run as T;
     }
