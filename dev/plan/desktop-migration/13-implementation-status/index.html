@@ -2838,7 +2838,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,318 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,325 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3920,7 +3920,13 @@ references are cleaned in the same transaction as the blob-deletion
 effect. Guards: interview transcripts are evidence and refuse
 deletion; an offer letter refuses once the offer has been sent (it is
 part of the signed record) and is cleared while still Draft/Approved.
-Gate: 264 commands (264/264/264), 395 error codes, 2,318 i18n keys.</p>
+Gate: 264 commands (264/264/264), 395 error codes, 2,318 i18n keys.
+The offer dialog is now a terms dialog: candidate + job context in
+the subtitle, live IDR salary echo with invalid/empty guidance (empty
+salary warns that onboarding will land comp-less), expiry-before-start
+validation, and an internal note field carried end-to-end (core
+<code>Offer::draft</code> note, service, desktop, agent proposal + card) —
+previously the note existed in the model but no surface could set it.</p>
 <h2 id="6s-phased-long-jobs-mutex-yielding-2026-12-13">6s. Phased long jobs (mutex yielding) (2026-12-13)<a class="headerlink" href="#6s-phased-long-jobs-mutex-yielding-2026-12-13" title="Permanent link">&para;</a></h2>
 <p>Backup creation and audit export no longer hold the service mutex
 across their expensive phases. Backups run in three phases:
@@ -3943,12 +3949,13 @@ disk-bound but brief relative to hashing.</p>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,318-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,325-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
    Adjustment runs remain blocked by design until modelled.</li>
-<li>The richer offer-terms dialog. (Message templates landed in §6k.)</li>
+<li>Offer-terms dialog: DONE (§6r addendum — note field end-to-end,
+   salary echo/guidance, date validation, candidate/job context).</li>
 <li>Long-job mutex yielding: DONE (§6s backups/audit export phased;
    streaming attendance import phased in §6o's follow-up — begin /
    chunk / finish under brief locks). Receipt-less restore keep and
