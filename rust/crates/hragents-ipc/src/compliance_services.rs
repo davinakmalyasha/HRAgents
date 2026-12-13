@@ -31,6 +31,25 @@ pub struct EffectStatusView {
     pub dead: Vec<DeadLetterEffectView>,
 }
 
+/// Write shape for retention-policy create/update (desktop + agent).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RetentionPolicyInput {
+    /// Record types the sweep understands; anything else is refused
+    /// (an inert custom policy that silently never fires is worse
+    /// than no policy).
+    pub record_type: String,
+    pub retention_months: u32,
+    /// `purge` | `anonymize` | `archive` (lowercase).
+    pub action: String,
+    pub legal_basis: String,
+    #[serde(default = "default_true")]
+    pub active: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RetentionDueItem {
     pub record_type: String,
@@ -52,27 +71,53 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active_pub()?;
+        // payroll_run/audit_log seed INACTIVE: the sweep has no
+        // executable action for them today (archiving runs/audit rows
+        // is not implemented), and presenting them as governing
+        // retention while silently doing nothing is worse than an
+        // honest informational row the operator can activate later.
         let defaults = vec![
-            ("candidate", 24, "purge", "consent + legitimate interest"),
-            ("application", 24, "purge", "consent + legitimate interest"),
+            (
+                "candidate",
+                24,
+                "purge",
+                "consent + legitimate interest",
+                true,
+            ),
+            (
+                "application",
+                24,
+                "purge",
+                "consent + legitimate interest",
+                true,
+            ),
             (
                 "communication",
                 24,
                 "purge",
                 "consent + legitimate interest",
+                true,
             ),
             (
                 "employee_contact",
                 84,
                 "anonymize",
                 "statutory payroll retention",
+                true,
             ),
-            ("payroll_run", 120, "archive", "statutory payroll retention"),
+            (
+                "payroll_run",
+                120,
+                "archive",
+                "statutory payroll retention",
+                false,
+            ),
             (
                 "audit_log",
                 120,
                 "archive",
                 "tamper-evident evidence, never erased",
+                false,
             ),
         ];
         let existing_ids: std::collections::BTreeSet<String> = self
@@ -82,7 +127,7 @@ impl AppService {
             .map(|policy| policy.id)
             .collect();
         let mut policies = Vec::new();
-        for (record_type, months, action, basis) in defaults {
+        for (record_type, months, action, basis, active) in defaults {
             let id = format!("retention-{record_type}");
             if existing_ids.contains(&id) {
                 continue;
@@ -97,7 +142,7 @@ impl AppService {
                     _ => hragents_core::compliance::RetentionAction::Purge,
                 },
                 legal_basis: basis.into(),
-                active: true,
+                active,
             });
         }
         let count = policies.len();
@@ -119,6 +164,165 @@ impl AppService {
     pub fn list_retention_policies(&self) -> AppResult<Vec<RetentionPolicy>> {
         self.require_session_pub()?;
         Ok(self.store().list_retention_policies()?)
+    }
+
+    fn retention_policy_from_input(
+        &self,
+        id: String,
+        input: &RetentionPolicyInput,
+    ) -> AppResult<RetentionPolicy> {
+        const KNOWN_TYPES: &[&str] = &[
+            "candidate",
+            "application",
+            "communication",
+            "employee_contact",
+            "payroll_run",
+            "audit_log",
+        ];
+        let record_type = input.record_type.trim().to_lowercase();
+        if !KNOWN_TYPES.contains(&record_type.as_str()) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_RETENTION_TYPE",
+                format!(
+                    "unknown retention record type {record_type}; expected one of {}",
+                    KNOWN_TYPES.join(", ")
+                ),
+            )));
+        }
+        if input.retention_months > 1200 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_RETENTION_MONTHS",
+                "retention months must be between 0 and 1200",
+            )));
+        }
+        let action = match input.action.trim().to_lowercase().as_str() {
+            "purge" => hragents_core::compliance::RetentionAction::Purge,
+            "anonymize" => hragents_core::compliance::RetentionAction::Anonymize,
+            "archive" => hragents_core::compliance::RetentionAction::Archive,
+            _ => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_RETENTION_ACTION",
+                    "retention action must be purge, anonymize, or archive",
+                )));
+            }
+        };
+        if input.legal_basis.trim().chars().count() < 3 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_RETENTION_BASIS",
+                "a retention policy needs a legal basis of at least 3 characters",
+            )));
+        }
+        Ok(RetentionPolicy {
+            id,
+            record_type,
+            retention_months: input.retention_months,
+            action,
+            legal_basis: input.legal_basis.trim().to_owned(),
+            active: input.active,
+        })
+    }
+
+    pub fn create_retention_policy(
+        &mut self,
+        input: RetentionPolicyInput,
+    ) -> AppResult<RetentionPolicy> {
+        let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        self.require_active_pub()?;
+        let mut policy = self.retention_policy_from_input(String::new(), &input)?;
+        // One active governor per record type keeps due computation
+        // unambiguous; reactivation goes through update.
+        if policy.active
+            && self
+                .store()
+                .list_retention_policies()?
+                .iter()
+                .any(|existing| existing.active && existing.record_type == policy.record_type)
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_RETENTION_DUPLICATE",
+                format!(
+                    "an active retention policy already governs {}; edit or deactivate it first",
+                    policy.record_type
+                ),
+            )));
+        }
+        policy.id = format!(
+            "retention-{}-{}",
+            policy.record_type,
+            uuid::Uuid::new_v4().simple()
+        );
+        let subject_id = policy.id.clone();
+        let record_type = policy.record_type.clone();
+        let months = policy.retention_months;
+        self.transact_audit(
+            "retention.policy_created",
+            "retention_policy",
+            &subject_id,
+            serde_json::json!({"record_type": record_type, "months": months}),
+            now,
+            |tx| {
+                tx.save_retention_policy(&policy)?;
+                Ok(policy)
+            },
+        )
+    }
+
+    pub fn update_retention_policy(
+        &mut self,
+        policy_id: &str,
+        input: RetentionPolicyInput,
+    ) -> AppResult<RetentionPolicy> {
+        let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        self.require_active_pub()?;
+        let existing = self
+            .store()
+            .list_retention_policies()?
+            .into_iter()
+            .find(|policy| policy.id == policy_id)
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "retention_policy",
+                    id: policy_id.to_owned(),
+                })
+            })?;
+        let policy = self.retention_policy_from_input(existing.id.clone(), &input)?;
+        if policy.record_type != existing.record_type {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_RETENTION_TYPE",
+                "a policy's record type cannot change; create a new policy instead",
+            )));
+        }
+        if policy.active
+            && self.store().list_retention_policies()?.iter().any(|other| {
+                other.id != policy.id && other.active && other.record_type == policy.record_type
+            })
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_RETENTION_DUPLICATE",
+                format!(
+                    "another active policy already governs {}; deactivate it first",
+                    policy.record_type
+                ),
+            )));
+        }
+        let subject_id = policy.id.clone();
+        self.transact_audit(
+            "retention.policy_updated",
+            "retention_policy",
+            &subject_id,
+            serde_json::json!({
+                "record_type": policy.record_type,
+                "months": policy.retention_months,
+                "active": policy.active,
+            }),
+            now,
+            |tx| {
+                tx.save_retention_policy(&policy)?;
+                Ok(policy)
+            },
+        )
     }
 
     pub fn create_retention_hold(
@@ -194,6 +398,12 @@ impl AppService {
         let policies = self.store().list_retention_policies()?;
         let holds = self.store().list_retention_holds()?;
         let mut due = Vec::new();
+        // candidate/application/communication policies all govern the
+        // same candidate rows: emit ONE due item per candidate (the
+        // earliest due_on wins), or every count downstream — purge
+        // preview, badge, scheduler report — inflates ×3.
+        let mut candidate_due: std::collections::BTreeMap<String, RetentionDueItem> =
+            std::collections::BTreeMap::new();
         for policy in policies.iter().filter(|policy| policy.active) {
             match policy.record_type.as_str() {
                 "candidate" | "application" | "communication" => {
@@ -204,7 +414,7 @@ impl AppService {
                             let blocked = holds.iter().any(|hold| {
                                 hold.subject_id == candidate.id.to_string() && hold.blocks(today)
                             });
-                            due.push(RetentionDueItem {
+                            let item = RetentionDueItem {
                                 record_type: policy.record_type.clone(),
                                 subject_type: "candidate".into(),
                                 subject_id: candidate.id.to_string(),
@@ -213,7 +423,13 @@ impl AppService {
                                 due_on: due_on.to_string(),
                                 action: format!("{:?}", policy.action).to_lowercase(),
                                 blocked_by_hold: blocked,
-                            });
+                            };
+                            match candidate_due.get(&item.subject_id) {
+                                Some(existing) if existing.due_on <= item.due_on => {}
+                                _ => {
+                                    candidate_due.insert(item.subject_id.clone(), item);
+                                }
+                            }
                         }
                     }
                 }
@@ -248,6 +464,7 @@ impl AppService {
                 _ => {}
             }
         }
+        due.extend(candidate_due.into_values());
         due.sort_by(|a, b| a.due_on.cmp(&b.due_on));
         Ok(due)
     }

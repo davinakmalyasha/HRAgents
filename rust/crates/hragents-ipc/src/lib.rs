@@ -49,8 +49,8 @@ pub mod interview_services;
 mod offer_letter;
 pub mod scheduler;
 
-pub use compliance_services::RetentionDueItem;
 pub use compliance_services::{DeadLetterEffectView, EffectStatusView};
+pub use compliance_services::{RetentionDueItem, RetentionPolicyInput};
 pub use employee_retention::{
     AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
     EmployeeRetentionPreview, EmployeeRetentionResult,
@@ -423,10 +423,26 @@ pub struct PayrollPreviewLine {
     pub anomalies: Vec<String>,
 }
 
+/// An eligible employee the preview could not price (no compensation
+/// effective at period start, or a dangling shift assignment). Listed
+/// instead of failing the whole company preview: incomplete records
+/// are visible before payroll day, and compute refuses to run while
+/// any exist — nobody is silently dropped from a run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollPreviewIncomplete {
+    pub employee_id: EmployeeId,
+    pub employee_no: String,
+    pub full_name: String,
+    /// Stable reason codes: `missing_compensation` | `missing_shift`.
+    pub reasons: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PayrollPreview {
     pub period: BusinessDate,
+    pub kind: PayrollKind,
     pub lines: Vec<PayrollPreviewLine>,
+    pub incomplete: Vec<PayrollPreviewIncomplete>,
     pub blocking: usize,
     pub requires_confirmation: bool,
     pub thr_policy: String,
@@ -2138,8 +2154,23 @@ impl AppService {
             });
         }
         let mut employees = Vec::new();
+        // Optional payroll-readiness columns (base_salary_sen,
+        // allowance_sen, contract_kind, contract_end_date, leave_type,
+        // entitlement_days): a migrated workforce must land
+        // payroll-ready in one import, not as unpaid husks that block
+        // the whole preview until hand-completed per person.
+        let mut compensations: Vec<Option<Compensation>> = Vec::new();
+        let mut contracts: Vec<Option<Contract>> = Vec::new();
+        let mut entitlements: Vec<Option<LeaveBalance>> = Vec::new();
         let mut errors = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
+        let leave_types_by_name: std::collections::BTreeMap<String, LeaveTypeId> = self
+            .store
+            .list_leave_types()?
+            .into_iter()
+            .map(|row| (row.name.trim().to_lowercase(), row.id))
+            .collect();
+        let operator_name = self.require_active_pub()?.operator_name.clone();
         for (raw_index, line) in lines {
             let line_number = raw_index - 1;
             let row = parse_csv_line(line);
@@ -2229,6 +2260,150 @@ impl AppService {
                 errors.push(format!("line {}: {error}", line_number + 2));
                 continue;
             }
+            // --- optional compensation (sen integers, never floats) ---
+            let parse_sen = |name: &str| -> Result<Option<i64>, String> {
+                let raw = value(name);
+                if raw.is_empty() {
+                    return Ok(None);
+                }
+                match raw.parse::<i64>() {
+                    Ok(sen) if sen >= 0 => Ok(Some(sen)),
+                    _ => Err(format!(
+                        "line {}: {name} must be a non-negative integer (sen)",
+                        line_number + 2
+                    )),
+                }
+            };
+            let (base_sen, allowance_sen) =
+                match (parse_sen("base_salary_sen"), parse_sen("allowance_sen")) {
+                    (Ok(base), Ok(allowance)) => (base, allowance),
+                    (Err(message), _) | (_, Err(message)) => {
+                        errors.push(message);
+                        continue;
+                    }
+                };
+            let compensation = match (base_sen, allowance_sen) {
+                (None, None) => None,
+                (Some(base), allowance) => {
+                    match Compensation::new(
+                        employee.id,
+                        hire_date,
+                        Money::from_sen(base),
+                        Money::from_sen(allowance.unwrap_or(0)),
+                        Money::ZERO,
+                        operator_name.clone(),
+                        now,
+                    ) {
+                        Ok(row) => Some(row),
+                        Err(error) => {
+                            errors.push(format!("line {}: {error}", line_number + 2));
+                            continue;
+                        }
+                    }
+                }
+                (None, Some(_)) => {
+                    errors.push(format!(
+                        "line {}: base_salary_sen is required when allowance_sen is given",
+                        line_number + 2
+                    ));
+                    continue;
+                }
+            };
+            // --- optional contract ---
+            let contract_raw = value("contract_kind").to_lowercase();
+            let contract = if contract_raw.is_empty() {
+                None
+            } else {
+                let kind = match contract_raw.as_str() {
+                    "permanent" => ContractKind::Permanent,
+                    "fixed_term" => ContractKind::FixedTerm,
+                    "probation" => ContractKind::Probation,
+                    "intern" => ContractKind::Intern,
+                    _ => {
+                        errors.push(format!(
+                            "line {}: contract_kind must be permanent, fixed_term, probation, or intern",
+                            line_number + 2
+                        ));
+                        continue;
+                    }
+                };
+                let end_raw = value("contract_end_date");
+                let end_date = if end_raw.is_empty() {
+                    None
+                } else {
+                    match BusinessDate::parse(&end_raw) {
+                        Ok(date) => Some(date),
+                        Err(_) => {
+                            errors.push(format!(
+                                "line {}: contract_end_date must be YYYY-MM-DD",
+                                line_number + 2
+                            ));
+                            continue;
+                        }
+                    }
+                };
+                if kind == ContractKind::FixedTerm && end_date.is_none() {
+                    errors.push(format!(
+                        "line {}: contract_end_date is required for a fixed_term contract",
+                        line_number + 2
+                    ));
+                    continue;
+                }
+                Some(Contract {
+                    id: ContractId::new(),
+                    employee_id: employee.id,
+                    kind,
+                    start_date: hire_date,
+                    end_date,
+                    status: ContractStatus::Active,
+                    document_id: None,
+                    created_at: now,
+                })
+            };
+            // --- optional leave entitlement (named type must exist) ---
+            let entitlement_type = value("leave_type");
+            let entitlement_days_raw = value("entitlement_days");
+            let entitlement = if entitlement_type.is_empty() && entitlement_days_raw.is_empty() {
+                None
+            } else if entitlement_type.is_empty() || entitlement_days_raw.is_empty() {
+                errors.push(format!(
+                    "line {}: leave_type and entitlement_days must be given together",
+                    line_number + 2
+                ));
+                continue;
+            } else {
+                let Some(leave_type_id) = leave_types_by_name
+                    .get(&entitlement_type.trim().to_lowercase())
+                    .copied()
+                else {
+                    errors.push(format!(
+                        "line {}: unknown leave_type {entitlement_type}",
+                        line_number + 2
+                    ));
+                    continue;
+                };
+                match entitlement_days_raw.parse::<i32>() {
+                    Ok(days) if (0..=365).contains(&days) => Some(LeaveBalance {
+                        employee_id: employee.id,
+                        leave_type_id,
+                        year: hire_date.year(),
+                        entitled_x2: days * 2,
+                        adjustment_x2: 0,
+                        used_x2: 0,
+                        pending_x2: 0,
+                    }),
+                    _ => {
+                        errors.push(format!(
+                            "line {}: entitlement_days must be an integer 0-365",
+                            line_number + 2
+                        ));
+                        continue;
+                    }
+                }
+            };
+            compensations.push(compensation);
+            contracts.push(contract);
+            entitlements.push(entitlement);
             employees.push(employee);
         }
         if !errors.is_empty() {
@@ -2246,8 +2421,17 @@ impl AppService {
         let actor = self.actor()?;
         let imported = employees.len();
         self.store.transact(|tx| {
-            for employee in &employees {
+            for (index, employee) in employees.iter().enumerate() {
                 tx.save_employee(employee)?;
+                if let Some(compensation) = &compensations[index] {
+                    tx.save_compensation(compensation)?;
+                }
+                if let Some(contract) = &contracts[index] {
+                    tx.save_contract(contract)?;
+                }
+                if let Some(balance) = &entitlements[index] {
+                    tx.save_leave_balance(balance)?;
+                }
                 tx.append_audit(
                     &actor,
                     "employee.imported",
@@ -2258,6 +2442,9 @@ impl AppService {
                         "name": employee.full_name,
                         "org_unit": employee.org_unit,
                         "source": "csv",
+                        "compensation": compensations[index].is_some(),
+                        "contract": contracts[index].is_some(),
+                        "entitlement": entitlements[index].is_some(),
                     }),
                     now,
                 )?;
@@ -2366,7 +2553,25 @@ impl AppService {
         // seat separation depended on a second operator existing.
         self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         self.require_active()?;
-        let preview = self.payroll_preview(period)?;
+        let preview = self.payroll_preview_for_kind(period, kind)?;
+        // The preview lists unpriceable employees instead of failing;
+        // compute is where the roster must be complete — a run that
+        // silently excludes people who expected pay is the failure
+        // mode this gate exists to prevent.
+        if !preview.incomplete.is_empty() {
+            let names: Vec<String> = preview
+                .incomplete
+                .iter()
+                .map(|item| format!("{} ({})", item.full_name, item.reasons.join(", ")))
+                .collect();
+            return Err(AppError::Domain(DomainError::validation(
+                "E_PAYROLL_INCOMPLETE",
+                format!(
+                    "complete these employee records before computing payroll: {}",
+                    names.join("; ")
+                ),
+            )));
+        }
         let (policy, confirmed) = self.thr_policy_state()?;
         let (thr_pph21_withhold, thr_pph21_confirmed) = self.thr_pph21_state()?;
         if kind == PayrollKind::Thr && !confirmed {
@@ -5297,6 +5502,19 @@ impl AppService {
     }
 
     pub fn payroll_preview(&mut self, period: BusinessDate) -> AppResult<PayrollPreview> {
+        self.payroll_preview_for_kind(period, PayrollKind::Monthly)
+    }
+
+    /// Kind-aware preview: the statutory-review gate shown to the
+    /// operator must be the gate compute will enforce for THIS kind
+    /// (Final additionally requires the severance-formula review).
+    /// Employees who cannot be priced land in `incomplete` instead of
+    /// failing the whole preview; compute refuses while any remain.
+    pub fn payroll_preview_for_kind(
+        &mut self,
+        period: BusinessDate,
+        kind: PayrollKind,
+    ) -> AppResult<PayrollPreview> {
         self.require_read()?;
         // Bulk salary read: one audited receipt per preview (the Payslip
         // screen opens previews repeatedly; per-employee rows would flood
@@ -5386,8 +5604,7 @@ impl AppService {
         let shifts_by_id: HashMap<hragents_core::ids::ShiftId, &hragents_core::attendance::Shift> =
             shifts.iter().map(|shift| (shift.id, shift)).collect();
         let mut lines = Vec::new();
-        let mut missing_compensation = Vec::new();
-        let mut missing_shift = Vec::new();
+        let mut incomplete: Vec<PayrollPreviewIncomplete> = Vec::new();
         for employee in self.store.list_employees()? {
             if employee.hire_date > month_end {
                 continue;
@@ -5410,7 +5627,12 @@ impl AppService {
                 .max_by_key(|row| row.effective_from)
                 .cloned()
             else {
-                missing_compensation.push(employee.full_name.clone());
+                incomplete.push(PayrollPreviewIncomplete {
+                    employee_id: employee.id,
+                    employee_no: employee.employee_no.clone(),
+                    full_name: employee.full_name.clone(),
+                    reasons: vec!["missing_compensation".to_owned()],
+                });
                 continue;
             };
             // Per-employee calendar: the assigned shift's workweek (plus
@@ -5422,7 +5644,12 @@ impl AppService {
                 .shift_id
                 .and_then(|sid| shifts_by_id.get(&sid).copied());
             if employee.shift_id.is_some() && assigned_shift.is_none() {
-                missing_shift.push(employee.full_name.clone());
+                incomplete.push(PayrollPreviewIncomplete {
+                    employee_id: employee.id,
+                    employee_no: employee.employee_no.clone(),
+                    full_name: employee.full_name.clone(),
+                    reasons: vec!["missing_shift".to_owned()],
+                });
                 continue;
             }
             let employee_calendar = hragents_core::calendar::WorkCalendar::new(
@@ -5649,33 +5876,17 @@ impl AppService {
                 anomalies,
             });
         }
-        if !missing_compensation.is_empty() {
-            return Err(AppError::Domain(DomainError::validation(
-                "E_COMPENSATION_MISSING",
-                format!(
-                    "set compensation before previewing payroll for: {}",
-                    missing_compensation.join(", ")
-                ),
-            )));
-        }
-        if !missing_shift.is_empty() {
-            return Err(AppError::Domain(DomainError::validation(
-                "E_SHIFT_NOT_FOUND",
-                format!(
-                    "assigned shift no longer exists for: {}; reassign a shift or clear the assignment before previewing payroll",
-                    missing_shift.join(", ")
-                ),
-            )));
-        }
         let blocking = lines
             .iter()
             .filter(|line| line.requires_confirmation)
             .count();
-        let reviews = self.review_issues_for_kind(PayrollKind::Monthly, period)?;
+        let reviews = self.review_issues_for_kind(kind, period)?;
         let review_ready = reviews.is_empty();
         Ok(PayrollPreview {
             period,
+            kind,
             lines,
+            incomplete,
             blocking,
             requires_confirmation: blocking > 0,
             thr_policy,
@@ -10229,9 +10440,21 @@ mod tests {
         verify_all_rates(&mut service);
         let period = BusinessDate::parse("2026-11-01").unwrap();
         let ayu_id = ayu.id;
+        // Preview succeeds and lists both employees as incomplete
+        // (never guesses a salary); compute refuses until complete.
+        let incomplete_preview = service.payroll_preview(period).unwrap();
+        assert_eq!(incomplete_preview.incomplete.len(), 2);
         assert!(
-            service.payroll_preview(period).is_err(),
-            "payroll must not guess a missing salary"
+            incomplete_preview
+                .incomplete
+                .iter()
+                .all(|item| item.reasons.iter().any(|r| r == "missing_compensation"))
+        );
+        let refused =
+            service.compute_payroll_from_preview(PayrollKind::Monthly, period, Vec::new());
+        assert_eq!(
+            refused.map_err(|error| error.code()).unwrap_err(),
+            "E_PAYROLL_INCOMPLETE"
         );
         for (employee, base) in [(ayu, 10_000_000_i64), (budi, 8_000_000_i64)] {
             service
@@ -10277,6 +10500,131 @@ mod tests {
         assert_eq!(outcome.imported, 0);
         assert!(!outcome.errors.is_empty());
         assert_eq!(service.list_employees().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn employee_csv_import_can_land_payroll_ready() {
+        let mut service = service();
+        let leave_type = service
+            .create_leave_type_full("Annual leave", 12, true)
+            .unwrap();
+        let csv = format!(
+            "employee_no,full_name,job_title,org_unit,hire_date,base_salary_sen,allowance_sen,contract_kind,contract_end_date,leave_type,entitlement_days\n\
+             E-201,Ready Person,Engineer,Product,2026-01-05,800000000,100000000,fixed_term,2027-01-04,{},12\n",
+            leave_type.name
+        );
+        let outcome = service.import_employees_csv(&csv).unwrap();
+        assert_eq!(outcome.imported, 1, "{:?}", outcome.errors);
+        let employee = service.list_employees().unwrap()[0].clone();
+        let comp = service
+            .compensation_for(employee.id, BusinessDate::parse("2026-01-05").unwrap())
+            .unwrap()
+            .expect("compensation imported");
+        assert_eq!(comp.base_salary, Money::from_sen(800_000_000));
+        assert_eq!(comp.fixed_allowances, Money::from_sen(100_000_000));
+        let contracts = service.list_contracts(Some(employee.id)).unwrap();
+        assert_eq!(contracts.len(), 1);
+        assert_eq!(format!("{:?}", contracts[0].kind), "FixedTerm");
+        let balance = service
+            .store()
+            .leave_balance(employee.id, leave_type.id, 2026)
+            .unwrap()
+            .expect("entitlement imported");
+        assert_eq!(balance.entitled_x2, 24);
+        // Payroll-ready: the preview prices this employee instead of
+        // listing them as incomplete.
+        let preview = service
+            .payroll_preview(BusinessDate::parse("2026-02-01").unwrap())
+            .unwrap();
+        assert!(
+            preview.incomplete.is_empty(),
+            "imported employee must be payroll-ready: {:?}",
+            preview.incomplete
+        );
+        // Invalid money is a hard per-line error (all-or-nothing).
+        let bad = "employee_no,full_name,job_title,org_unit,hire_date,base_salary_sen\n\
+                   E-202,Negative Money,Engineer,Product,2026-01-05,-500\n";
+        let outcome = service.import_employees_csv(bad).unwrap();
+        assert_eq!(outcome.imported, 0);
+        assert!(outcome.errors.iter().any(|e| e.contains("base_salary_sen")));
+        assert_eq!(service.list_employees().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn retention_sweep_dedupes_candidate_policies_and_crud_is_guarded() {
+        let mut service = service();
+        service.seed_retention_policies().unwrap();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let (candidate, _) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Old Candidate".into(),
+                email: None,
+                phone: None,
+                source: "LinkedIn".into(),
+                headline: None,
+                job_id: job.id,
+                consent: ConsentStatus::Pending,
+                document: None,
+            })
+            .unwrap();
+        // Force the candidate policy due immediately via update (CRUD).
+        let candidate_policy = service
+            .list_retention_policies()
+            .unwrap()
+            .into_iter()
+            .find(|policy| policy.record_type == "candidate")
+            .unwrap();
+        service
+            .update_retention_policy(
+                &candidate_policy.id,
+                RetentionPolicyInput {
+                    record_type: "candidate".into(),
+                    retention_months: 0,
+                    action: "purge".into(),
+                    legal_basis: "consent + legitimate interest".into(),
+                    active: true,
+                },
+            )
+            .unwrap();
+        // A second ACTIVE candidate policy is refused.
+        let duplicate = service.create_retention_policy(RetentionPolicyInput {
+            record_type: "candidate".into(),
+            retention_months: 6,
+            action: "purge".into(),
+            legal_basis: "consent + legitimate interest".into(),
+            active: true,
+        });
+        assert_eq!(
+            duplicate.map_err(|error| error.code()).unwrap_err(),
+            "E_RETENTION_DUPLICATE"
+        );
+        // Three active candidate-governing policies (candidate /
+        // application / communication) still yield ONE due item.
+        let due = service.retention_sweep(BusinessDate::today()).unwrap();
+        let mine: Vec<_> = due
+            .iter()
+            .filter(|item| item.subject_id == candidate.id.to_string())
+            .collect();
+        assert_eq!(mine.len(), 1, "candidate must appear once: {mine:?}");
+        // Deactivating the due policy clears the item.
+        service
+            .update_retention_policy(
+                &candidate_policy.id,
+                RetentionPolicyInput {
+                    record_type: "candidate".into(),
+                    retention_months: 0,
+                    action: "purge".into(),
+                    legal_basis: "consent + legitimate interest".into(),
+                    active: false,
+                },
+            )
+            .unwrap();
+        let due = service.retention_sweep(BusinessDate::today()).unwrap();
+        assert!(
+            due.iter()
+                .all(|item| item.subject_id != candidate.id.to_string()),
+            "inactive policy must produce no due items"
+        );
     }
 
     #[test]
@@ -11264,10 +11612,11 @@ mod tests {
         assert_eq!(line.input.working_days, 25);
         assert_eq!(line.eligible_workdays, 25);
 
-        // A dangling shift reference is a hard preview error, not a silent
-        // fallthrough to another shift's calendar. (Seeded with FK checks
-        // off: the production save path rightly refuses this state, so it
-        // can only arise from legacy/direct-store rows.)
+        // A dangling shift reference lands the employee in the preview's
+        // incomplete list (never a silent fallthrough to another shift's
+        // calendar — and compute refuses while it is unresolved).
+        // (Seeded with FK checks off: the production save path rightly
+        // refuses this state, so it can only arise from legacy rows.)
         let dangling = hragents_core::ids::ShiftId::new();
         service
             .store()
@@ -11276,10 +11625,24 @@ mod tests {
                 employee.id
             ))
             .unwrap();
-        let error = service
+        let preview = service
             .payroll_preview(BusinessDate::parse("2026-11-01").unwrap())
-            .unwrap_err();
-        assert_eq!(error.code(), "E_SHIFT_NOT_FOUND");
+            .unwrap();
+        assert!(preview.lines.is_empty());
+        assert_eq!(preview.incomplete.len(), 1);
+        assert_eq!(
+            preview.incomplete[0].reasons,
+            vec!["missing_shift".to_owned()]
+        );
+        let refused = service.compute_payroll_from_preview(
+            PayrollKind::Monthly,
+            BusinessDate::parse("2026-11-01").unwrap(),
+            Vec::new(),
+        );
+        assert_eq!(
+            refused.map_err(|error| error.code()).unwrap_err(),
+            "E_PAYROLL_INCOMPLETE"
+        );
     }
 
     #[test]

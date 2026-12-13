@@ -10,7 +10,7 @@ use tauri::State;
 
 use hragents_ipc::{
     AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
-    EmployeeRetentionPreview, EmployeeRetentionResult, RetentionDueItem,
+    EmployeeRetentionPreview, EmployeeRetentionResult, RetentionDueItem, RetentionPolicyInput,
 };
 
 fn parse_subject_type(raw: &str) -> CmdResult<SubjectType> {
@@ -32,6 +32,25 @@ pub fn seed_retention_policies(state: State<'_, AppState>) -> CmdResult<Vec<Rete
 #[tauri::command(rename_all = "snake_case")]
 pub fn list_retention_policies(state: State<'_, AppState>) -> CmdResult<Vec<RetentionPolicy>> {
     with_service(&state, |service| service.list_retention_policies())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn create_retention_policy(
+    state: State<'_, AppState>,
+    input: RetentionPolicyInput,
+) -> CmdResult<RetentionPolicy> {
+    with_service(&state, |service| service.create_retention_policy(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn update_retention_policy(
+    state: State<'_, AppState>,
+    policy_id: String,
+    input: RetentionPolicyInput,
+) -> CmdResult<RetentionPolicy> {
+    with_service(&state, |service| {
+        service.update_retention_policy(&policy_id, input)
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -2265,6 +2265,42 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "list_retention_policies":
       requireSession();
       return [...state.retentionPolicies] as T;
+    case "create_retention_policy": {
+      requireSession();
+      const input = args.input as {
+        record_type: string;
+        retention_months: number;
+        action: RetentionPolicy["action"];
+        legal_basis: string;
+        active?: boolean;
+      };
+      const policy: RetentionPolicy = {
+        id: `retention-${input.record_type}-${uuid()}`,
+        record_type: input.record_type,
+        retention_months: input.retention_months,
+        action: input.action,
+        legal_basis: input.legal_basis,
+        active: input.active ?? true,
+      };
+      state.retentionPolicies.push(policy);
+      return policy as T;
+    }
+    case "update_retention_policy": {
+      requireSession();
+      const input = args.input as {
+        retention_months: number;
+        action: RetentionPolicy["action"];
+        legal_basis: string;
+        active?: boolean;
+      };
+      const existing = state.retentionPolicies.find((item) => item.id === String(args.policy_id));
+      if (!existing) throw { code: "E_NOT_FOUND", message: "Retention policy not found." };
+      existing.retention_months = input.retention_months;
+      existing.action = input.action;
+      existing.legal_basis = input.legal_basis;
+      existing.active = input.active ?? true;
+      return { ...existing } as T;
+    }
     case "create_retention_hold": {
       requireSession();
       const hold: RetentionHold = {
@@ -2593,6 +2629,8 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       if (!employee) throw { code: "E_PAYROLL_EMPTY", message: "No employees" };
       return {
         period,
+        kind: (args.kind as string) ?? "monthly",
+        incomplete: [],
         lines: [
           {
             input: {

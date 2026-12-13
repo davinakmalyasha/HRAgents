@@ -1591,6 +1591,13 @@ pub fn execute_read_tool(
                 "thr_policy": preview.thr_policy,
                 "thr_policy_confirmed": preview.thr_policy_confirmed,
                 "review_ready": preview.review_ready,
+                "incomplete": preview.incomplete.iter().take(25).map(|item| {
+                    serde_json::json!({
+                        "employee_no": item.employee_no,
+                        "name": item.full_name,
+                        "reasons": item.reasons,
+                    })
+                }).collect::<Vec<_>>(),
                 "reviews_outstanding": preview.reviews.iter().filter(|r| !r.reviewed).count(),
                 "preview_lines": lines,
             }))

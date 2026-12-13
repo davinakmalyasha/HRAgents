@@ -21,7 +21,13 @@ export interface ReviewSubject {
   contentHash?: string;
 }
 
-export function ReviewIssues({ issues }: { issues: StatutoryReviewStatus[] }) {
+export function ReviewIssues({
+  issues,
+  onRecord,
+}: {
+  issues: StatutoryReviewStatus[];
+  onRecord?: (issue: StatutoryReviewStatus) => void;
+}) {
   const t = useT();
   if (issues.length === 0) {
     return (
@@ -51,6 +57,11 @@ export function ReviewIssues({ issues }: { issues: StatutoryReviewStatus[] }) {
             <div className="mono faint" style={{ marginTop: 4 }}>
               {t("review_hash", { hash: issue.content_hash.slice(0, 16) })}
             </div>
+          ) : null}
+          {onRecord && issue.content_hash ? (
+            <button className="btn sm" type="button" style={{ marginTop: 6 }} onClick={() => onRecord(issue)}>
+              <ShieldCheck size={13} /> {t("review_record")}
+            </button>
           ) : null}
         </div>
       ))}

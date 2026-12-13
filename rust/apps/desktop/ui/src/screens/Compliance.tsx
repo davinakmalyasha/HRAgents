@@ -38,6 +38,7 @@ export function ComplianceSection({ onError, session }: { onError: (error: strin
   const [executeOpen, setExecuteOpen] = useState<ErasureRequest | null>(null);
   const [purgeOpen, setPurgeOpen] = useState(false);
   const [retentionFor, setRetentionFor] = useState<RetentionDueItem | null>(null);
+  const [policyFor, setPolicyFor] = useState<RetentionPolicy | "new" | null>(null);
   const [releaseHoldFor, setReleaseHoldFor] = useState<RetentionHold | null>(null);
   const [approveErasureFor, setApproveErasureFor] = useState<ErasureRequest | null>(null);
   const [approvePassword, setApprovePassword] = useState("");
@@ -135,6 +136,9 @@ export function ComplianceSection({ onError, session }: { onError: (error: strin
                 {t("compliance_seed")}
               </button>
             ) : null}
+            <button className="btn sm" disabled={busy || readOnly} onClick={() => setPolicyFor("new")}>
+              <Plus size={13} /> {t("compliance_policy_new")}
+            </button>
             {unblockedCandidates.length > 0 ? (
               <button className="btn sm danger" disabled={busy || readOnly} onClick={() => setPurgeOpen(true)}>
                 {t("compliance_purge_due", { count: unblockedCandidates.length })}
@@ -152,7 +156,7 @@ export function ComplianceSection({ onError, session }: { onError: (error: strin
         ) : (
           <table className="table">
             <thead>
-              <tr><th scope="col">{t("compliance_col_record")}</th><th scope="col">{t("compliance_col_keep")}</th><th scope="col">{t("compliance_col_then")}</th><th scope="col">{t("compliance_col_basis")}</th></tr>
+              <tr><th scope="col">{t("compliance_col_record")}</th><th scope="col">{t("compliance_col_keep")}</th><th scope="col">{t("compliance_col_then")}</th><th scope="col">{t("compliance_col_basis")}</th><th scope="col">{t("compliance_policy_active")}</th><th scope="col"><span className="sr-only">{t("compliance_policy_edit")}</span></th></tr>
             </thead>
             <tbody>
               {(policies.data ?? []).map((policy) => (
@@ -161,6 +165,12 @@ export function ComplianceSection({ onError, session }: { onError: (error: strin
                   <td className="small">{t("compliance_months", { count: policy.retention_months })}</td>
                   <td><StatusPill tone="info" label={policy.action} /></td>
                   <td className="small muted">{policy.legal_basis}</td>
+                  <td><StatusPill tone={policy.active ? "ok" : "neutral"} label={policy.active ? t("compliance_policy_active") : t("compliance_policy_inactive")} /></td>
+                  <td>
+                    <button className="btn sm" disabled={busy || readOnly} onClick={() => setPolicyFor(policy)}>
+                      {t("compliance_policy_edit")}
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -379,6 +389,17 @@ export function ComplianceSection({ onError, session }: { onError: (error: strin
           onClose={() => setHoldOpen(false)}
           onCreated={async () => {
             setHoldOpen(false);
+            await refresh();
+          }}
+          onError={onError}
+        />
+      ) : null}
+      {policyFor ? (
+        <RetentionPolicyDialog
+          policy={policyFor === "new" ? null : policyFor}
+          onClose={() => setPolicyFor(null)}
+          onSaved={async () => {
+            setPolicyFor(null);
             await refresh();
           }}
           onError={onError}
@@ -1290,5 +1311,111 @@ export function ConsentLine({
         />
       ) : null}
     </span>
+  );
+}
+
+const POLICY_RECORD_TYPES = [
+  "candidate",
+  "application",
+  "communication",
+  "employee_contact",
+  "payroll_run",
+  "audit_log",
+] as const;
+
+function RetentionPolicyDialog({
+  policy,
+  onClose,
+  onSaved,
+  onError,
+}: {
+  policy: RetentionPolicy | null;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  onError: (error: string | null) => void;
+}) {
+  const t = useT();
+  const [recordType, setRecordType] = useState(policy?.record_type ?? "candidate");
+  const [months, setMonths] = useState(String(policy?.retention_months ?? 24));
+  const [action, setAction] = useState<RetentionPolicy["action"]>(policy?.action ?? "purge");
+  const [basis, setBasis] = useState(policy?.legal_basis ?? "");
+  const [active, setActive] = useState(policy?.active ?? true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    onError(null);
+    try {
+      const input = {
+        record_type: recordType,
+        retention_months: Number(months),
+        action,
+        legal_basis: basis.trim(),
+        active,
+      };
+      if (policy) {
+        await command("update_retention_policy", { policy_id: policy.id, input });
+      } else {
+        await command("create_retention_policy", { input });
+      }
+      await onSaved();
+    } catch (caught) {
+      const text = message(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={policy ? t("compliance_policy_edit") : t("compliance_policy_new")}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" type="button" onClick={onClose}>{t("cancel")}</button>
+          <button
+            className="btn primary"
+            form="retention-policy-form"
+            type="submit"
+            disabled={busy || basis.trim().length < 3 || !Number.isFinite(Number(months)) || Number(months) < 0}
+          >
+            {busy ? t("common_saving") : t("compliance_policy_edit")}
+          </button>
+        </>
+      }
+    >
+      <form id="retention-policy-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <Field label={t("compliance_policy_type")}>
+          <select value={recordType} disabled={policy !== null} onChange={(event) => setRecordType(event.target.value)}>
+            {POLICY_RECORD_TYPES.map((kind) => (
+              <option key={kind} value={kind}>{kind.replaceAll("_", " ")}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label={t("compliance_policy_months")}>
+          <input type="number" min={0} max={1200} value={months} onChange={(event) => setMonths(event.target.value)} required />
+        </Field>
+        <Field label={t("compliance_policy_action")}>
+          <select value={action} onChange={(event) => setAction(event.target.value as RetentionPolicy["action"])}>
+            <option value="purge">purge</option>
+            <option value="anonymize">anonymize</option>
+            <option value="archive">archive</option>
+          </select>
+        </Field>
+        <Field label={t("compliance_policy_basis")}>
+          <input value={basis} onChange={(event) => setBasis(event.target.value)} required />
+        </Field>
+        <label className="row small" style={{ gap: 8 }}>
+          <input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} />
+          {t("compliance_policy_active")}
+        </label>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
   );
 }

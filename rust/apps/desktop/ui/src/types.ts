@@ -499,9 +499,18 @@ export interface PayrollPreviewLine {
   anomalies: string[];
 }
 
+export interface PayrollPreviewIncomplete {
+  employee_id: string;
+  employee_no: string;
+  full_name: string;
+  reasons: string[];
+}
+
 export interface PayrollPreview {
   period: string;
+  kind: "monthly" | "thr" | "final" | "adjustment";
   lines: PayrollPreviewLine[];
+  incomplete: PayrollPreviewIncomplete[];
   blocking: number;
   requires_confirmation: boolean;
   thr_policy: "no_absence_proration" | "prorate_by_absence";

@@ -1130,8 +1130,8 @@ function PreviewDialog({
 }) {
   const t = useT();
   const preview = useQuery({
-    queryKey: ["payroll-preview", period],
-    queryFn: () => command<PayrollPreview>("payroll_preview", { period }),
+    queryKey: ["payroll-preview", period, kind],
+    queryFn: () => command<PayrollPreview>("payroll_preview", { period, kind }),
   });
   const thrReview = useQuery({
     queryKey: ["thr-policy-review"],
@@ -1149,6 +1149,7 @@ function PreviewDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [thrReviewOpen, setThrReviewOpen] = useState(false);
+  const [recordIssue, setRecordIssue] = useState<StatutoryReviewStatus | null>(null);
   const [rowSearch, setRowSearch] = useState("");
   const [rowPage, setRowPage] = useState(0);
   const [bulkField, setBulkField] = useState<"bonus" | "additional" | "other">("bonus");
@@ -1366,6 +1367,11 @@ function PreviewDialog({
   const reviewBlocking = kind === "thr"
     ? thrReview.isLoading || thrReview.isError || !thrReview.data?.reviewed
     : Boolean(data && !data.review_ready);
+  const incompleteBlocking = (data?.incomplete?.length ?? 0) > 0;
+
+  function openRecord(issue: StatutoryReviewStatus) {
+    setRecordIssue(issue);
+  }
 
   return (
     <>
@@ -1381,8 +1387,8 @@ function PreviewDialog({
             className="btn primary"
             form="payroll-preview-form"
             type="submit"
-            disabled={busy || !canCompute || !data || thrNeedsPolicy || reviewBlocking}
-            title={!canCompute ? t("role_payroll_lane_note") : undefined}
+            disabled={busy || !canCompute || !data || thrNeedsPolicy || reviewBlocking || incompleteBlocking}
+            title={!canCompute ? t("role_payroll_lane_note") : incompleteBlocking ? t("pay_incomplete_title", { count: data?.incomplete.length ?? 0 }) : undefined}
           >
             {busy ? t("pay_computing") : t("pay_compute_confirmed")}
           </button>
@@ -1398,7 +1404,35 @@ function PreviewDialog({
             <div className="small muted">
               {t("pay_preview_meta", { count: data.lines.length, blocking: data.blocking })}
             </div>
-            {kind !== "thr" && data.reviews.length > 0 ? <ReviewIssues issues={data.reviews} /> : null}
+            {data.incomplete.length > 0 ? (
+              <div className="notice" style={{ alignItems: "flex-start" }}>
+                <AlertTriangle size={15} />
+                <div>
+                  <div style={{ fontWeight: 600 }}>
+                    {t("pay_incomplete_title", { count: data.incomplete.length })}
+                  </div>
+                  <ul className="small" style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+                    {data.incomplete.map((item) => (
+                      <li key={item.employee_id}>
+                        {item.employee_no} · {item.full_name} —{" "}
+                        {item.reasons
+                          .map((reason) =>
+                            reason === "missing_compensation"
+                              ? t("pay_incomplete_missing_compensation")
+                              : reason === "missing_shift"
+                                ? t("pay_incomplete_missing_shift")
+                                : reason,
+                          )
+                          .join(", ")}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            ) : null}
+            {kind !== "thr" && data.reviews.length > 0 ? (
+              <ReviewIssues issues={data.reviews} onRecord={openRecord} />
+            ) : null}
             {kind === "thr" && thrReview.isError ? (
               <ErrorBox>
                 {`${t("pay_readiness_failed")} ${errorMessage(thrReview.error)}`}{" "}
@@ -1752,6 +1786,19 @@ function PreviewDialog({
         }}
         onClose={() => setThrReviewOpen(false)}
         onRecorded={() => void thrReview.refetch()}
+      />
+    ) : null}
+    {recordIssue ? (
+      <RecordReviewModal
+        subject={{
+          kind: recordIssue.subject_kind,
+          id: recordIssue.subject_id,
+          scope: recordIssue.subject_kind === "rate_table" ? "rate_table" : "thr_policy",
+          label: recordIssue.label,
+          contentHash: recordIssue.content_hash,
+        }}
+        onClose={() => setRecordIssue(null)}
+        onRecorded={() => void preview.refetch()}
       />
     ) : null}
     </>

@@ -4062,12 +4062,17 @@ fn payroll_period_info(state: State<'_, AppState>, period: String) -> CmdResult<
 async fn payroll_preview(
     state: State<'_, AppState>,
     period: String,
+    kind: Option<hragents_core::payroll::PayrollKind>,
 ) -> CmdResult<hragents_ipc::PayrollPreview> {
     let period = BusinessDate::parse(&period).map_err(|error| CommandError {
         code: "E_DATE".into(),
         message: error.to_string(),
     })?;
-    with_service_blocking(&state, move |service| service.payroll_preview(period)).await
+    let kind = kind.unwrap_or(hragents_core::payroll::PayrollKind::Monthly);
+    with_service_blocking(&state, move |service| {
+        service.payroll_preview_for_kind(period, kind)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -5276,6 +5281,8 @@ pub fn run() {
             feedback_for,
             seed_retention_policies,
             list_retention_policies,
+            create_retention_policy,
+            update_retention_policy,
             create_retention_hold,
             release_retention_hold,
             list_retention_holds,
