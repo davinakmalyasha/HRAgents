@@ -299,14 +299,17 @@ function rowsFor(item: AgentChatItem, t: (key: StringKey) => string): [string, s
         [t("agent_f_candidate"), s(p.candidate_name) || s(p.candidate_id)],
         [t("agent_f_body"), body],
       ];
-    case "create_offer":
-      return [
+    case "create_offer": {
+      const rows: [string, string][] = [
         [t("agent_f_candidate"), s(p.candidate_name) || s(p.application_id)],
         [t("agent_f_position"), s(p.position_title)],
         [t("agent_f_salary"), fmtMoneySen(p.salary_sen)],
         [t("agent_f_start"), s(p.start_date)],
         [t("agent_f_expires"), s(p.expires_on)],
       ];
+      if (s(p.note)) rows.push([t("agent_f_note"), s(p.note)]);
+      return rows;
+    }
     case "approve_offer":
     case "send_offer":
     case "generate_offer_letter":

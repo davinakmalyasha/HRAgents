@@ -70,15 +70,17 @@ pub fn create_offer(
     salary_sen: Option<i64>,
     start_date: Option<BusinessDate>,
     expires_on: Option<BusinessDate>,
+    note: Option<String>,
 ) -> CmdResult<Offer> {
     let application_id: ApplicationId = parse_id(&application_id)?;
     with_service(&state, |service| {
-        service.create_offer(
+        service.create_offer_with_note(
             application_id,
             &position_title,
             salary_sen,
             start_date,
             expires_on,
+            note,
         )
     })
 }

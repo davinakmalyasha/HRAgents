@@ -578,7 +578,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
               <div className="card-pad grid" id="hire-schedule" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
                 <ScheduleSection readOnly={readOnly} application={activeApplication} onError={setError} openSignal={scheduleSignal} />
                 <InterviewSection session={session} application={activeApplication} onError={setError} />
-                <OfferSection readOnly={readOnly} application={activeApplication} jobTitle={(jobs.data ?? []).find((job) => job.id === activeApplication.job_id)?.title ?? "Role"} onError={setError} />
+                <OfferSection readOnly={readOnly} application={activeApplication} jobTitle={(jobs.data ?? []).find((job) => job.id === activeApplication.job_id)?.title ?? "Role"} jobMeta={(() => { const job = (jobs.data ?? []).find((item) => item.id === activeApplication.job_id); return job ? `${job.org_unit} · ${job.employment_type}` : ""; })()} onError={setError} />
               </div>
               <div className="card-pad grid" id="hire-messages" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
                 <MessageSection readOnly={readOnly} application={activeApplication} candidate={candidate} onError={setError} openSignal={messageSignal} />

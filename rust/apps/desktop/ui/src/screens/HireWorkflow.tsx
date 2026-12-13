@@ -347,11 +347,13 @@ function ScheduleDialog({
 export function OfferSection({
   application,
   jobTitle,
+  jobMeta = "",
   onError,
   readOnly = false,
 }: {
   application: Application;
   jobTitle: string;
+  jobMeta?: string;
   onError: (error: string | null) => void;
   readOnly?: boolean;
 }) {
@@ -597,6 +599,8 @@ export function OfferSection({
         <OfferDialog
           application={application}
           jobTitle={jobTitle}
+          jobMeta={jobMeta}
+          candidateName={candidateName}
           onClose={() => setOpen(false)}
           onCreated={async () => {
             setOpen(false);
@@ -611,12 +615,16 @@ export function OfferSection({
 function OfferDialog({
   application,
   jobTitle,
+  jobMeta = "",
+  candidateName = "",
   onClose,
   onCreated,
   onError,
 }: {
   application: Application;
   jobTitle: string;
+  jobMeta?: string;
+  candidateName?: string;
   onClose: () => void;
   onCreated: () => Promise<void>;
   onError: (error: string | null) => void;
@@ -626,8 +634,14 @@ function OfferDialog({
   const [salary, setSalary] = useState("");
   const [startDate, setStartDate] = useState("");
   const [expiresOn, setExpiresOn] = useState("");
+  const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const salarySen = salary.trim() === "" ? null : Math.round(Number(salary) * 100);
+  const salaryInvalid =
+    salary.trim() !== "" && (!Number.isFinite(Number(salary)) || Number(salary) < 0);
+  const datesInvalid = Boolean(startDate && expiresOn && expiresOn < startDate);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -637,9 +651,10 @@ function OfferDialog({
       await command("create_offer", {
         application_id: application.id,
         position_title: title,
-        salary_sen: salary ? Math.round(Number(salary) * 100) : null,
+        salary_sen: salarySen,
         start_date: startDate || null,
         expires_on: expiresOn || null,
+        note: note.trim() || null,
       });
       await onCreated();
     } catch (caught) {
@@ -654,12 +669,16 @@ function OfferDialog({
   return (
     <Modal
       title={t("offer_draft_title")}
-      subtitle={t("offer_draft_subtitle")}
+      subtitle={
+        candidateName
+          ? `${candidateName}${jobMeta ? ` · ${jobMeta}` : ""}`
+          : t("offer_draft_subtitle")
+      }
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn primary" form="offer-form" type="submit" disabled={busy || !title}>
+          <button className="btn primary" form="offer-form" type="submit" disabled={busy || !title || salaryInvalid || datesInvalid}>
             {busy ? t("common_saving") : t("offer_save_draft")}
           </button>
         </>
@@ -669,14 +688,23 @@ function OfferDialog({
         <Field label={t("offer_position")} span>
           <input value={title} onChange={(event) => setTitle(event.target.value)} required />
         </Field>
-        <Field label={t("offer_salary")}>
+        <Field label={t("offer_salary")} hint={salaryInvalid ? t("offer_salary_invalid") : salarySen && salarySen > 0 ? t("offer_salary_echo", { amount: formatIdr(salarySen) }) : undefined}>
           <input type="number" min="0" value={salary} onChange={(event) => setSalary(event.target.value)} placeholder="12000000" />
         </Field>
         <Field label={t("offer_start_date")}>
           <input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
         </Field>
-        <Field label={t("offer_expires_on")}>
+        <Field label={t("offer_expires_on")} hint={datesInvalid ? t("offer_dates_invalid") : undefined}>
           <input type="date" value={expiresOn} onChange={(event) => setExpiresOn(event.target.value)} />
+        </Field>
+        {salary.trim() === "" ? (
+          <div className="notice span-2">
+            <WalletIcon size={15} />
+            <div>{t("offer_salary_missing_hint")}</div>
+          </div>
+        ) : null}
+        <Field label={t("offer_note")} hint={t("offer_note_hint")} span>
+          <textarea value={note} onChange={(event) => setNote(event.target.value)} maxLength={1000} style={{ minHeight: 72 }} />
         </Field>
         {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}
       </form>

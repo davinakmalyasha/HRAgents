@@ -384,6 +384,10 @@ const STRINGS = {
   error_E_OFFER_LETTER_STATE: { en: "OFFER LETTER STATE.", id: "OFFER LETTER STATE." },
   error_E_OFFER_NOT_ACCEPTED: { en: "OFFER NOT Accepted.", id: "OFFER NOT Accepted." },
   error_E_OFFER_SALARY: { en: "OFFER SALARY.", id: "OFFER SALARY." },
+  error_E_OFFER_NOTE: {
+    en: "The offer note must be at most 1,000 characters.",
+    id: "The offer note must be at most 1,000 characters.",
+  },
   error_E_OFFER_STAGE: { en: "OFFER STAGE.", id: "OFFER STAGE." },
   error_E_OFFER_TITLE: { en: "OFFER TITLE.", id: "OFFER TITLE." },
   error_E_ONBOARDING_CLOSED: { en: "Onboarding CLOSED.", id: "Onboarding CLOSED." },
@@ -2220,6 +2224,21 @@ const STRINGS = {
   offer_save_draft: { en: "Save draft", id: "Simpan draf" },
   offer_position: { en: "Position", id: "Posisi" },
   offer_salary: { en: "Monthly salary (IDR)", id: "Gaji bulanan (IDR)" },
+  offer_salary_echo: { en: "= {amount} / month", id: "= {amount} / bulan" },
+  offer_salary_invalid: { en: "Enter a salary of 0 or more.", id: "Masukkan gaji 0 atau lebih." },
+  offer_salary_missing_hint: {
+    en: "No salary set: onboarding will create this employee without compensation, and payroll preview will list them as incomplete until pay is added in People.",
+    id: "Gaji belum diatur: onboarding akan membuat karyawan ini tanpa kompensasi, dan pratinjau penggajian akan mencantumkannya sebagai belum lengkap sampai gaji ditambahkan di People.",
+  },
+  offer_dates_invalid: {
+    en: "Expiry cannot precede the start date.",
+    id: "Kedaluwarsa tidak boleh mendahului tanggal mulai.",
+  },
+  offer_note: { en: "Internal note (optional)", id: "Catatan internal (opsional)" },
+  offer_note_hint: {
+    en: "Terms context for the file (allowances, probation, sign-on). Not sent to the candidate.",
+    id: "Konteks ketentuan untuk berkas (tunjangan, masa percobaan, bonus tanda tangan). Tidak dikirim ke kandidat.",
+  },
   offer_start_date: { en: "Start date", id: "Tanggal mulai" },
   offer_expires_on: { en: "Expires on", id: "Kedaluwarsa pada" },
   offer_approve_title: { en: "Approve this offer?", id: "Setujui penawaran ini?" },

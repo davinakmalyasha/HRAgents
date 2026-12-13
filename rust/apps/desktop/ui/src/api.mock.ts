@@ -2078,7 +2078,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         start_date: (args.start_date as string | null) ?? null,
         expires_on: (args.expires_on as string | null) ?? null,
         status: "draft",
-        note: null,
+        note: (args.note as string | null) ?? null,
         letter_document_id: null,
         signature_name: null,
         signature_hash: null,

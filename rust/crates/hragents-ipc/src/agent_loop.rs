@@ -208,7 +208,7 @@ draft_message {candidate_id, application_id?, kind, channel, subject?, body} (ki
 queue_message {message_id}; cancel_message {message_id, reason}; record_inbound_reply {candidate_id, application_id?, body}; \
 save_message_template {id?, name, kind, channel, subject?, body} (kind rejection/offer/interview/update, channel email/whatsapp/phone/note; omit id to create, pass the template id from message_templates to update; {name} in the body is filled with the candidate name at draft time); \
 delete_message_template {template_id}; \
-create_offer {application_id, position_title, salary_sen?, start_date?, expires_on?} (draft only); \
+create_offer {application_id, position_title, salary_sen?, start_date?, expires_on?, note?} (draft only); \
 approve_offer {offer_id}; send_offer {offer_id}; generate_offer_letter {offer_id}; onboard_accepted_offer {offer_id}; \
 generate_feedback {application_id}; \
 propose_schedule {application_id, slots:[{date, start_minute, duration_minutes, mode, location?}]} (mode onsite/remote/phone); \
@@ -2906,6 +2906,7 @@ pub fn validate_proposal(
                     "salary_sen": salary_sen,
                     "start_date": canonical_date(&start_raw),
                     "expires_on": canonical_date(&expires_raw),
+                    "note": p("note"),
                 }),
                 missing,
             ))
@@ -4691,12 +4692,13 @@ impl AppService {
             }
             "create_offer" => {
                 let salary_sen = p.get("salary_sen").and_then(|v| v.as_i64());
-                self.create_offer(
+                self.create_offer_with_note(
                     parse_id(&s("application_id"), "application")?,
                     &s("position_title"),
                     salary_sen,
                     opt_date("start_date")?,
                     opt_date("expires_on")?,
+                    opt_string(&s("note")),
                 )?;
                 Ok(format!(
                     "Draft offer created for {}: {}.",

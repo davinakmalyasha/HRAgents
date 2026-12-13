@@ -11830,10 +11830,10 @@ mod tests {
             Some(Money::from_rupiah(12_000_000).unwrap()),
             None,
             None,
+            Some("Start after the current notice period.".into()),
             now(),
         )
         .unwrap();
-        offer.note = Some("Start after the current notice period.".into());
         offer.approve().unwrap();
         offer.send().unwrap();
         store.save_offer(&offer).unwrap();

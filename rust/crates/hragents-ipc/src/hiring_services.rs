@@ -170,6 +170,25 @@ impl AppService {
         start_date: Option<BusinessDate>,
         expires_on: Option<BusinessDate>,
     ) -> AppResult<Offer> {
+        self.create_offer_with_note(
+            application_id,
+            position_title,
+            salary_sen,
+            start_date,
+            expires_on,
+            None,
+        )
+    }
+
+    pub fn create_offer_with_note(
+        &mut self,
+        application_id: ApplicationId,
+        position_title: &str,
+        salary_sen: Option<i64>,
+        start_date: Option<BusinessDate>,
+        expires_on: Option<BusinessDate>,
+        note: Option<String>,
+    ) -> AppResult<Offer> {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let application = self.store().application(application_id)?;
@@ -196,11 +215,13 @@ impl AppService {
             salary_sen.map(Money::from_sen),
             start_date,
             expires_on,
+            note,
             now,
         )?;
         offer.created_by = Some(self.require_active_pub()?.operator_id);
         let subject_id = offer.id.to_string();
         let title = offer.position_title.clone();
+        let has_note = offer.note.is_some();
         self.transact_audit(
             "offer.created",
             "offer",
@@ -208,6 +229,7 @@ impl AppService {
             serde_json::json!({
                 "application_id": application_id.to_string(),
                 "position": title,
+                "has_note": has_note,
             }),
             now,
             |tx| {

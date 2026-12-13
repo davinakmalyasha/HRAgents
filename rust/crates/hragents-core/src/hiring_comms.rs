@@ -195,6 +195,7 @@ impl Offer {
         salary_sen: Option<Money>,
         start_date: Option<BusinessDate>,
         expires_on: Option<BusinessDate>,
+        note: Option<String>,
         now: UtcInstant,
     ) -> DomainResult<Self> {
         let position_title = position_title.into();
@@ -220,6 +221,18 @@ impl Offer {
                 "offer expiry cannot precede the start date",
             ));
         }
+        let note = note
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if note
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > 1_000)
+        {
+            return Err(DomainError::validation(
+                "E_OFFER_NOTE",
+                "offer note must be at most 1,000 characters",
+            ));
+        }
         Ok(Self {
             id: OfferId::new(),
             application_id,
@@ -228,7 +241,7 @@ impl Offer {
             start_date,
             expires_on,
             status: OfferStatus::Draft,
-            note: None,
+            note,
             letter_document_id: None,
             signature_name: None,
             signature_hash: None,
@@ -703,6 +716,7 @@ mod tests {
             Some(Money::from_rupiah(12_000_000).unwrap()),
             Some(BusinessDate::parse("2026-12-01").unwrap()),
             Some(BusinessDate::parse("2026-12-15").unwrap()),
+            None,
             now(),
         )
         .unwrap();
@@ -722,6 +736,7 @@ mod tests {
             None,
             None,
             Some(BusinessDate::parse("2026-11-10").unwrap()),
+            None,
             now(),
         )
         .unwrap();
