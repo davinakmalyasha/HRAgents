@@ -1235,10 +1235,10 @@ disk-bound but brief relative to hashing.
    reason, loan repayments reversed, sign-off queue item closed):
    Adjustment runs remain blocked by design until modelled.
 4. The richer offer-terms dialog. (Message templates landed in §6k.)
-5. Durability residual from §6l: phase-split the streaming attendance
-   import (chunk commits under brief locks via an import session).
-   Backups and audit export yielded in §6s; receipt-less restore keep
-   and backup pending-records landed in §6q.
+5. Long-job mutex yielding: DONE (§6s backups/audit export phased;
+   streaming attendance import phased in §6o's follow-up — begin /
+   chunk / finish under brief locks). Receipt-less restore keep and
+   backup pending-records landed in §6q.
 6. Journey residuals: document delete/replace needs a backend command
    and audit design (also item 8); preview salary changes mid-period
    remain advisory-only (single-rate preview by design).

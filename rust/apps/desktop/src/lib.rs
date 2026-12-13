@@ -4587,10 +4587,57 @@ async fn import_attendance_file(
     path: String,
 ) -> CmdResult<AttendanceCsvOutcome> {
     let approved = state.take_approved_path(&path)?;
-    with_service_blocking(&state, move |service| {
-        service.import_attendance_csv_file(&approved)
+    let handle = state.handle();
+    // Phased orchestration: each phase takes the service lock briefly
+    // (begin validates, each chunk commits 2,000 rows, finish
+    // receipts) so a 220k-row month-end import never holds the lock
+    // — and freezes payroll work — for its whole duration.
+    tauri::async_runtime::spawn_blocking(move || {
+        let begin =
+            handle.with_service_sync(|service| service.begin_attendance_file_import(&approved))?;
+        if !begin.errors.is_empty() || begin.rows_total == 0 {
+            return Ok(AttendanceCsvOutcome {
+                imported: 0,
+                skipped: 0,
+                errors: begin.errors,
+            });
+        }
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        let mut offset = 0usize;
+        let mut chunks = 0usize;
+        loop {
+            let chunk = handle.with_service_sync(|service| {
+                service.commit_attendance_file_chunk(&approved, &begin.file_sha256, offset, 2_000)
+            })?;
+            imported += chunk.inserted;
+            skipped += chunk.skipped;
+            chunks += 1;
+            offset = chunk.next_offset;
+            if chunk.done {
+                break;
+            }
+        }
+        handle.with_service_sync(|service| {
+            service.finish_attendance_file_import(
+                &approved,
+                &begin.file_sha256,
+                imported,
+                skipped,
+                chunks,
+            )
+        })?;
+        Ok(AttendanceCsvOutcome {
+            imported,
+            skipped,
+            errors: Vec::new(),
+        })
     })
     .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("attendance import task failed: {error}"),
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
