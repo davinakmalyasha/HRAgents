@@ -6,6 +6,16 @@ use hragents_agents::{ExtractionRequest, Extractor, KeywordExtractor};
 use hragents_core::Role;
 use hragents_core::approvals::ApprovalRequest;
 use hragents_core::audit::{AuditActor, AuditEntry};
+
+/// One filtered page of the audit viewer (newest first) with the
+/// filtered total for pager disclosure.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditPageView {
+    pub entries: Vec<AuditEntry>,
+    pub total: usize,
+    pub limit: usize,
+    pub offset: usize,
+}
 use hragents_core::auth::{AuthService, Operator, Session, SessionPolicy};
 use hragents_core::compensation::Compensation;
 use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
@@ -617,9 +627,23 @@ pub(crate) struct ApprovalDecision<'a> {
     pub operator_id: OperatorId,
 }
 
-pub fn search_store(store: &Store, query: &str) -> AppResult<Vec<SearchHit>> {
+/// Global-search result with an honest truncation flag: per-kind
+/// caps (10/10/10, 30 total) mean "no highlight" can mean "beyond the
+/// cap", so the UI discloses when more matches exist than shown.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchView {
+    pub hits: Vec<SearchHit>,
+    pub truncated: bool,
+}
+
+pub fn search_store(store: &Store, query: &str) -> AppResult<SearchView> {
     let mut hits = Vec::new();
-    for employee in store.search_employees(query, 10)? {
+    let mut truncated = false;
+    // Sentinel fetch (cap + 1) per kind detects truncation without
+    // separate COUNT queries.
+    let employees = store.search_employees(query, 11)?;
+    truncated |= employees.len() > 10;
+    for employee in employees.into_iter().take(10) {
         hits.push(SearchHit {
             kind: "employee".into(),
             id: employee.id.to_string(),
@@ -629,7 +653,9 @@ pub fn search_store(store: &Store, query: &str) -> AppResult<Vec<SearchHit>> {
             parent_id: None,
         });
     }
-    for candidate in store.search_candidates(query, 10)? {
+    let candidates = store.search_candidates(query, 11)?;
+    truncated |= candidates.len() > 10;
+    for candidate in candidates.into_iter().take(10) {
         hits.push(SearchHit {
             kind: "candidate".into(),
             id: candidate.id.to_string(),
@@ -641,7 +667,9 @@ pub fn search_store(store: &Store, query: &str) -> AppResult<Vec<SearchHit>> {
             parent_id: None,
         });
     }
-    for (document_id, owner_type, owner_id, filename) in store.search_documents(query, 10)? {
+    let documents = store.search_documents(query, 11)?;
+    truncated |= documents.len() > 10;
+    for (document_id, owner_type, owner_id, filename) in documents.into_iter().take(10) {
         hits.push(SearchHit {
             kind: "document".into(),
             id: document_id,
@@ -653,8 +681,11 @@ pub fn search_store(store: &Store, query: &str) -> AppResult<Vec<SearchHit>> {
     }
     // Jobs and policy docs make search useful beyond names. Both are
     // bounded SQL substring searches — never whole-table loads.
-    if query.trim().chars().count() >= 2 && hits.len() < 30 {
-        for job in store.search_jobs(query, 30 - hits.len())? {
+    if query.trim().chars().count() >= 2 {
+        let room = 30usize.saturating_sub(hits.len());
+        let jobs = store.search_jobs(query, room + 1)?;
+        truncated |= jobs.len() > room;
+        for job in jobs.into_iter().take(room) {
             hits.push(SearchHit {
                 kind: "job".into(),
                 id: job.id.to_string(),
@@ -663,13 +694,11 @@ pub fn search_store(store: &Store, query: &str) -> AppResult<Vec<SearchHit>> {
                 parent_kind: None,
                 parent_id: None,
             });
-            if hits.len() >= 30 {
-                break;
-            }
         }
-    }
-    if query.trim().chars().count() >= 2 && hits.len() < 30 {
-        for doc in store.search_policy_documents(query, 30 - hits.len())? {
+        let room = 30usize.saturating_sub(hits.len());
+        let docs = store.search_policy_documents(query, room + 1)?;
+        truncated |= docs.len() > room;
+        for doc in docs.into_iter().take(room) {
             hits.push(SearchHit {
                 kind: "policy".into(),
                 id: doc.slug.clone(),
@@ -678,12 +707,9 @@ pub fn search_store(store: &Store, query: &str) -> AppResult<Vec<SearchHit>> {
                 parent_kind: None,
                 parent_id: None,
             });
-            if hits.len() >= 30 {
-                break;
-            }
         }
     }
-    Ok(hits)
+    Ok(SearchView { hits, truncated })
 }
 
 fn decoded_base64_len(value: &str) -> i64 {
@@ -8850,6 +8876,25 @@ impl AppService {
         Ok(self.store.audit_recent(limit.clamp(1, 1_000))?)
     }
 
+    /// Filtered, paged audit viewer query (newest first + filtered
+    /// total) — filtering happens in SQL, not over a 200-row window.
+    pub fn audit_recent_filtered(
+        &self,
+        filter: &str,
+        limit: usize,
+        offset: usize,
+    ) -> AppResult<AuditPageView> {
+        self.require_read()?;
+        let limit = limit.clamp(1, 200);
+        let (entries, total) = self.store.audit_entries_filtered(filter, limit, offset)?;
+        Ok(AuditPageView {
+            entries,
+            total,
+            limit,
+            offset,
+        })
+    }
+
     /// Export the audit chain as JSON: every entry with its actor, payload hash,
     /// and chain links, plus a verification summary. The export itself is
     /// audited. Verification of the file after restore is the compliance proof.
@@ -8949,7 +8994,7 @@ impl AppService {
         Ok(size)
     }
 
-    pub fn search(&self, query: &str) -> AppResult<Vec<SearchHit>> {
+    pub fn search(&self, query: &str) -> AppResult<SearchView> {
         self.require_read()?;
         search_store(self.store(), query)
     }
@@ -10739,6 +10784,52 @@ mod tests {
         assert_eq!(outcome.imported, 0);
         assert!(outcome.errors.iter().any(|e| e.contains("base_salary_sen")));
         assert_eq!(service.list_employees().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn attendance_file_import_streams_skips_identical_and_is_idempotent() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        // Pre-existing identical check-in for 2026-01-05 (manual path).
+        let existing = hragents_core::attendance::Checkin::record(
+            employee.id,
+            BusinessDate::parse("2026-01-05").unwrap(),
+            480,
+            1020,
+            hragents_core::attendance::CheckinSource::Manual,
+            None,
+            UtcInstant::now(),
+        )
+        .unwrap();
+        service.store_mut().save_checkin(&existing).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("attendance.csv");
+        // Semicolon-delimited, day-first dates (id-ID timeclock dialect).
+        std::fs::write(
+            &path,
+            "employee_no;date;in;out\n\
+             E-001;05/01/2026;08:00;17:00\n\
+             E-001;06/01/2026;08:00;17:00\n\
+             E-001;07/01/2026;08:00;17:00\n",
+        )
+        .unwrap();
+        let outcome = service.import_attendance_csv_file(&path).unwrap();
+        assert_eq!(outcome.imported, 2, "{:?}", outcome.errors);
+        assert_eq!(outcome.skipped, 1);
+        assert!(outcome.errors.is_empty());
+        // Re-running the same file is a no-op (all identical).
+        let again = service.import_attendance_csv_file(&path).unwrap();
+        assert_eq!((again.imported, again.skipped), (0, 3));
+        // A conflicting row refuses the whole file before any write.
+        std::fs::write(
+            &path,
+            "employee_no,date,in,out\nE-001,2026-01-06,09:00,17:00\n",
+        )
+        .unwrap();
+        let refused = service.import_attendance_csv_file(&path).unwrap();
+        assert_eq!(refused.imported, 0);
+        assert!(refused.errors.iter().any(|e| e.contains("already exists")));
     }
 
     #[test]
@@ -14837,8 +14928,9 @@ mod tests {
         let path = dir.path().join("backup.db");
         assert!(service.backup(&path).unwrap() > 0);
         let hits = service.search("Ayu").unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].kind, "employee");
+        assert_eq!(hits.hits.len(), 1);
+        assert!(!hits.truncated);
+        assert_eq!(hits.hits[0].kind, "employee");
     }
 
     #[cfg(feature = "sqlcipher")]

@@ -228,6 +228,13 @@ export interface ApprovalRequest {
   decision_note: string | null;
 }
 
+export interface AuditPageView {
+  entries: AuditEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface AuditEntry {
   seq: number;
   entry_id: string;
@@ -408,6 +415,11 @@ export interface PayrollRun {
 export interface PayrollView {
   run: PayrollRun;
   blocking: number;
+}
+
+export interface SearchView {
+  hits: SearchHit[];
+  truncated: boolean;
 }
 
 export interface SearchHit {

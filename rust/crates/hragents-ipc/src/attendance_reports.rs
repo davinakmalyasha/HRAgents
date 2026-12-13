@@ -10,6 +10,13 @@ use hragents_core::ids::{ApplicationId, EmployeeId, JobId, MessageId, ShiftId};
 use hragents_core::reports::{self, CompanyReport, HiringFunnelRow, LeaveRecapRow, PayrollCostRow};
 use hragents_core::time::{BusinessDate, UtcInstant};
 
+/// File-path attendance import bounds (the string path keeps its
+/// smaller 10 MB / 50k-row limits via `check_csv_bounds`).
+const MAX_ATTENDANCE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ATTENDANCE_FILE_ROWS: usize = 1_000_000;
+const ATTENDANCE_IMPORT_CHUNK: usize = 2_000;
+const ATTENDANCE_ERROR_CAP: usize = 200;
+
 fn parse_minutes(value: &str) -> Option<i64> {
     let (hours, minutes) = value.split_once(':')?;
     let hours: i64 = hours.trim().parse().ok()?;
@@ -436,6 +443,412 @@ impl AppService {
         })
     }
 
+    /// Streaming attendance import from a dialog-approved file path:
+    /// pass 1 validates every row (and fingerprints the file), pass 2
+    /// commits in 2,000-row transactions with one audit receipt per
+    /// chunk plus a completion receipt. A 10k-employee month is
+    /// ~220k rows — the string import's 50k cap and per-row audit
+    /// entries cannot ingest it. Semantics match the string path:
+    /// any invalid row refuses the whole import before anything is
+    /// written; identical existing check-ins count as skipped,
+    /// conflicting ones refuse.
+    pub fn import_attendance_csv_file(
+        &mut self,
+        path: &std::path::Path,
+    ) -> AppResult<AttendanceCsvOutcome> {
+        use sha2::{Digest, Sha256};
+        use std::io::{BufRead, BufReader};
+
+        self.require_role(&[
+            hragents_core::Role::HrOperator,
+            hragents_core::Role::HrAdmin,
+            hragents_core::Role::PayrollPreparer,
+        ])?;
+        self.require_active_pub()?;
+        let now = UtcInstant::now();
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| AppError::Export(format!("read attendance file: {error}")))?;
+        if metadata.len() > MAX_ATTENDANCE_FILE_BYTES {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CSV_TOO_LARGE",
+                "attendance CSV file exceeds the 512 MB limit",
+            )));
+        }
+        let by_no: std::collections::BTreeMap<String, EmployeeId> = self
+            .store()
+            .list_employees()?
+            .into_iter()
+            .map(|employee| (employee.employee_no, employee.id))
+            .collect();
+
+        // ---- Pass 1: validate everything, fingerprint the file ----
+        let mut hasher = Sha256::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut error_total = 0usize;
+        let push_error = |errors: &mut Vec<String>, total: &mut usize, message: String| {
+            *total += 1;
+            if errors.len() < ATTENDANCE_ERROR_CAP {
+                errors.push(message);
+            }
+        };
+        let mut seen: std::collections::HashSet<(EmployeeId, BusinessDate)> =
+            std::collections::HashSet::new();
+        let mut min_date: Option<BusinessDate> = None;
+        let mut max_date: Option<BusinessDate> = None;
+        let mut rows_total = 0usize;
+        let mut delimiter = ',';
+        let mut header_indexes: Option<[usize; 4]> = None;
+        {
+            let file = std::fs::File::open(path)
+                .map_err(|error| AppError::Export(format!("read attendance file: {error}")))?;
+            let reader = BufReader::new(file);
+            for (raw_index, line) in reader.lines().enumerate() {
+                let line = line
+                    .map_err(|error| AppError::Export(format!("read attendance file: {error}")))?;
+                hasher.update(line.as_bytes());
+                hasher.update(b"\n");
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if header_indexes.is_none() {
+                    delimiter = super::detect_csv_delimiter(&line);
+                    let headers: Vec<String> = super::parse_csv_line_delim(&line, delimiter)
+                        .into_iter()
+                        .map(|value| value.trim().trim_start_matches('\u{feff}').to_lowercase())
+                        .collect();
+                    let find = |name: &str| headers.iter().position(|h| h == name);
+                    let required = ["employee_no", "date", "in", "out"];
+                    if let Some(missing) = required.iter().find(|name| find(name).is_none()) {
+                        return Ok(AttendanceCsvOutcome {
+                            imported: 0,
+                            skipped: 0,
+                            errors: vec![format!("missing required column: {missing}")],
+                        });
+                    }
+                    header_indexes = Some([
+                        find("employee_no").unwrap(),
+                        find("date").unwrap(),
+                        find("in").unwrap(),
+                        find("out").unwrap(),
+                    ]);
+                    continue;
+                }
+                rows_total += 1;
+                if rows_total > MAX_ATTENDANCE_FILE_ROWS {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_CSV_TOO_LARGE",
+                        "attendance CSV file exceeds the 1,000,000 row limit",
+                    )));
+                }
+                let indexes = header_indexes.unwrap();
+                let row = super::parse_csv_line_delim(&line, delimiter);
+                let get = |position: usize| {
+                    row.get(position)
+                        .map(|value| value.trim().to_owned())
+                        .unwrap_or_default()
+                };
+                let line_number = raw_index + 1;
+                let employee_no = get(indexes[0]);
+                let Some(employee_id) = by_no.get(&employee_no).copied() else {
+                    push_error(
+                        &mut errors,
+                        &mut error_total,
+                        format!("line {line_number}: unknown employee_no {employee_no}"),
+                    );
+                    continue;
+                };
+                let Some(date) = super::parse_import_date(&get(indexes[1])) else {
+                    push_error(
+                        &mut errors,
+                        &mut error_total,
+                        format!(
+                            "line {line_number}: date must be YYYY-MM-DD, DD/MM/YYYY, or DD-MM-YYYY"
+                        ),
+                    );
+                    continue;
+                };
+                if !seen.insert((employee_id, date)) {
+                    push_error(
+                        &mut errors,
+                        &mut error_total,
+                        format!("line {line_number}: duplicate employee/date {employee_no} {date}"),
+                    );
+                    continue;
+                }
+                min_date = Some(min_date.map_or(date, |current| current.min(date)));
+                max_date = Some(max_date.map_or(date, |current| current.max(date)));
+                let in_minute = parse_minutes(&get(indexes[2]));
+                let out_minute = parse_minutes(&get(indexes[3]));
+                match (in_minute, out_minute) {
+                    (None, _) => push_error(
+                        &mut errors,
+                        &mut error_total,
+                        format!("line {line_number}: in must be HH:MM"),
+                    ),
+                    (_, None) => push_error(
+                        &mut errors,
+                        &mut error_total,
+                        format!("line {line_number}: out must be HH:MM"),
+                    ),
+                    (Some(in_minute), Some(out_minute)) => {
+                        if let Err(error) = hragents_core::attendance::Checkin::record(
+                            employee_id,
+                            date,
+                            in_minute,
+                            out_minute,
+                            CheckinSource::Import,
+                            None,
+                            now,
+                        ) {
+                            push_error(
+                                &mut errors,
+                                &mut error_total,
+                                format!("line {line_number}: {error}"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if header_indexes.is_none() {
+            return Ok(AttendanceCsvOutcome {
+                imported: 0,
+                skipped: 0,
+                errors: vec!["CSV is empty".into()],
+            });
+        }
+        if rows_total == 0 && error_total == 0 {
+            return Ok(AttendanceCsvOutcome {
+                imported: 0,
+                skipped: 0,
+                errors: vec!["no data rows found".into()],
+            });
+        }
+        // Existing-checkin conflicts are part of validation (all-or-
+        // nothing): identical rows will skip in pass 2, conflicting
+        // rows refuse here, before anything is written.
+        let mut existing: std::collections::HashMap<(EmployeeId, BusinessDate), (i64, i64)> =
+            std::collections::HashMap::new();
+        if error_total == 0
+            && let (Some(min_date), Some(max_date)) = (min_date, max_date)
+        {
+            for checkin in self.store.list_checkins_in_range(min_date, max_date)? {
+                if seen.contains(&(checkin.employee_id, checkin.date)) {
+                    existing.insert(
+                        (checkin.employee_id, checkin.date),
+                        (checkin.in_minute, checkin.out_minute),
+                    );
+                }
+            }
+            // Re-walk the file's pairs against existing rows: conflicts
+            // are per (employee, date) with differing times.
+            let mut conflicts: Vec<String> = Vec::new();
+            {
+                let file = std::fs::File::open(path)
+                    .map_err(|error| AppError::Export(format!("read attendance file: {error}")))?;
+                let reader = BufReader::new(file);
+                let indexes = header_indexes.unwrap();
+                for (raw_index, line) in reader.lines().enumerate() {
+                    let line = line.map_err(|error| {
+                        AppError::Export(format!("read attendance file: {error}"))
+                    })?;
+                    if line.trim().is_empty() || raw_index == 0 {
+                        continue;
+                    }
+                    let row = super::parse_csv_line_delim(&line, delimiter);
+                    let get = |position: usize| {
+                        row.get(position)
+                            .map(|value| value.trim().to_owned())
+                            .unwrap_or_default()
+                    };
+                    let (Some(employee_id), Some(date)) = (
+                        by_no.get(&get(indexes[0])).copied(),
+                        super::parse_import_date(&get(indexes[1])),
+                    ) else {
+                        continue;
+                    };
+                    if let Some(&(in_minute, out_minute)) = existing.get(&(employee_id, date))
+                        && (parse_minutes(&get(indexes[2])) != Some(in_minute)
+                            || parse_minutes(&get(indexes[3])) != Some(out_minute))
+                    {
+                        conflicts.push(format!(
+                            "line {}: a check-in already exists for {} {date} with different times; correct it in Attendance instead of re-importing",
+                            raw_index + 1,
+                            get(indexes[0])
+                        ));
+                    }
+                }
+            }
+            for conflict in conflicts {
+                push_error(&mut errors, &mut error_total, conflict);
+            }
+        }
+        if error_total > 0 {
+            if error_total > errors.len() {
+                errors.push(format!("…and {} more error(s)", error_total - errors.len()));
+            }
+            return Ok(AttendanceCsvOutcome {
+                imported: 0,
+                skipped: 0,
+                errors,
+            });
+        }
+        let file_sha256 = hragents_core::audit::hex_sha256(&hasher.finalize());
+
+        // ---- Pass 2: chunked commit (file must be unchanged) ----
+        let actor = self.require_active_pub()?.actor();
+        let indexes = header_indexes.unwrap();
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        let mut chunk_no = 0usize;
+        // Chunk commit: collect, classify against existing rows, transact.
+        let mut pending: Vec<hragents_core::attendance::Checkin> = Vec::new();
+        let flush = |service: &mut Self,
+                     pending: &mut Vec<hragents_core::attendance::Checkin>,
+                     existing: &std::collections::HashMap<
+            (EmployeeId, BusinessDate),
+            (i64, i64),
+        >,
+                     imported: &mut usize,
+                     skipped: &mut usize,
+                     chunk_no: &mut usize,
+                     file_sha256: &str|
+         -> AppResult<()> {
+            if pending.is_empty() {
+                return Ok(());
+            }
+            *chunk_no += 1;
+            let mut to_insert: Vec<hragents_core::attendance::Checkin> = Vec::new();
+            let mut chunk_skipped = 0usize;
+            for checkin in pending.drain(..) {
+                let key = (checkin.employee_id, checkin.date);
+                match existing.get(&key) {
+                    Some(&(in_minute, out_minute))
+                        if in_minute == checkin.in_minute && out_minute == checkin.out_minute =>
+                    {
+                        chunk_skipped += 1;
+                    }
+                    Some(_) => {
+                        return Err(AppError::Domain(DomainError::conflict(
+                            "E_CHECKIN_EXISTS",
+                            format!(
+                                "check-in for {} on {} changed during import; re-run the import",
+                                checkin.employee_id, checkin.date
+                            ),
+                        )));
+                    }
+                    None => to_insert.push(checkin),
+                }
+            }
+            let inserted = to_insert.len();
+            service.store_mut().transact(|tx| {
+                for checkin in &to_insert {
+                    tx.save_checkin(checkin)?;
+                }
+                tx.append_audit(
+                    &actor,
+                    "attendance.import_chunk",
+                    "attendance_import",
+                    file_sha256,
+                    serde_json::json!({
+                        "chunk": *chunk_no,
+                        "inserted": inserted,
+                        "skipped": chunk_skipped,
+                        "file_sha256": file_sha256,
+                    }),
+                    now,
+                )?;
+                Ok(())
+            })?;
+            *imported += inserted;
+            *skipped += chunk_skipped;
+            Ok(())
+        };
+        {
+            let file = std::fs::File::open(path)
+                .map_err(|error| AppError::Export(format!("read attendance file: {error}")))?;
+            let reader = BufReader::new(file);
+            let mut verify_hasher = Sha256::new();
+            let mut first_line = true;
+            for line in reader.lines() {
+                let line = line
+                    .map_err(|error| AppError::Export(format!("read attendance file: {error}")))?;
+                verify_hasher.update(line.as_bytes());
+                verify_hasher.update(b"\n");
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if first_line {
+                    first_line = false;
+                    continue;
+                }
+                let row = super::parse_csv_line_delim(&line, delimiter);
+                let get = |position: usize| {
+                    row.get(position)
+                        .map(|value| value.trim().to_owned())
+                        .unwrap_or_default()
+                };
+                let employee_id = by_no[&get(indexes[0])];
+                let date =
+                    super::parse_import_date(&get(indexes[1])).expect("pass 1 validated every row");
+                pending.push(hragents_core::attendance::Checkin::record(
+                    employee_id,
+                    date,
+                    parse_minutes(&get(indexes[2])).expect("pass 1 validated minutes"),
+                    parse_minutes(&get(indexes[3])).expect("pass 1 validated minutes"),
+                    CheckinSource::Import,
+                    None,
+                    now,
+                )?);
+                if pending.len() >= ATTENDANCE_IMPORT_CHUNK {
+                    flush(
+                        self,
+                        &mut pending,
+                        &existing,
+                        &mut imported,
+                        &mut skipped,
+                        &mut chunk_no,
+                        &file_sha256,
+                    )?;
+                }
+            }
+            let verified = hragents_core::audit::hex_sha256(&verify_hasher.finalize());
+            if verified != file_sha256 {
+                return Err(AppError::Export(
+                    "attendance file changed during import; nothing further was written — re-run the import"
+                        .into(),
+                ));
+            }
+        }
+        flush(
+            self,
+            &mut pending,
+            &existing,
+            &mut imported,
+            &mut skipped,
+            &mut chunk_no,
+            &file_sha256,
+        )?;
+        self.append_audit(
+            "attendance.import_completed",
+            "attendance_import",
+            &file_sha256,
+            serde_json::json!({
+                "file_sha256": file_sha256,
+                "imported": imported,
+                "skipped": skipped,
+                "rows": rows_total,
+                "chunks": chunk_no,
+            }),
+            now,
+        )?;
+        Ok(AttendanceCsvOutcome {
+            imported,
+            skipped,
+            errors: Vec::new(),
+        })
+    }
+
     pub fn attendance_summary(
         &self,
         employee_id: EmployeeId,
@@ -606,43 +1019,54 @@ impl AppService {
         let headcount = reports::headcount_by_org(units);
         let total_active = headcount.iter().map(|row| row.active).sum();
 
+        // Newest 12 approved/computed runs (header-only pages, no
+        // whole-table hydrate); truncation is reported, not silent.
         let mut payroll_cost: Vec<PayrollCostRow> = Vec::new();
-        for run in self.store().list_payroll_run_summaries()? {
-            if !matches!(
-                run.status,
-                hragents_core::payroll::RunStatus::Approved
-                    | hragents_core::payroll::RunStatus::Computed
-            ) {
-                continue;
-            }
-            payroll_cost.push(PayrollCostRow {
-                year: run.period.year(),
-                month: run.period.month(),
-                employees: run.totals.employees as u32,
-                net_sen: run.totals.net.sen(),
-            });
-            if payroll_cost.len() >= 12 {
-                break;
+        let mut payroll_cost_truncated = false;
+        {
+            let mut offset = 0usize;
+            'outer: loop {
+                let (page, total) = self.store().list_payroll_run_summaries_paged(100, offset)?;
+                if page.is_empty() {
+                    break;
+                }
+                for run in &page {
+                    if !matches!(
+                        run.status,
+                        hragents_core::payroll::RunStatus::Approved
+                            | hragents_core::payroll::RunStatus::Computed
+                    ) {
+                        continue;
+                    }
+                    if payroll_cost.len() >= 12 {
+                        payroll_cost_truncated = true;
+                        break 'outer;
+                    }
+                    payroll_cost.push(PayrollCostRow {
+                        year: run.period.year(),
+                        month: run.period.month(),
+                        employees: run.totals.employees as u32,
+                        net_sen: run.totals.net.sen(),
+                    });
+                }
+                offset += page.len();
+                if offset >= total {
+                    break;
+                }
             }
         }
 
-        let all_requests = self.store().list_leave_requests(None)?;
+        // ONE grouped SQL aggregation for the whole roster (was: every
+        // request scanned per employee, capped at the first 200).
+        let recap_counts: std::collections::HashMap<_, (u32, u32)> = self
+            .store()
+            .leave_recap_counts()?
+            .into_iter()
+            .map(|(employee_id, approved, pending)| (employee_id, (approved, pending)))
+            .collect();
         let mut leave_recap: Vec<LeaveRecapRow> = Vec::new();
-        for employee in employees.iter().take(200) {
-            let approved = all_requests
-                .iter()
-                .filter(|request| {
-                    request.employee_id == employee.id
-                        && matches!(request.status, hragents_core::leave::LeaveStatus::Approved)
-                })
-                .count() as u32;
-            let pending = all_requests
-                .iter()
-                .filter(|request| {
-                    request.employee_id == employee.id
-                        && matches!(request.status, hragents_core::leave::LeaveStatus::Pending)
-                })
-                .count() as u32;
+        for employee in &employees {
+            let (approved, pending) = recap_counts.get(&employee.id).copied().unwrap_or((0, 0));
             if approved > 0 || pending > 0 {
                 leave_recap.push(LeaveRecapRow {
                     employee_id: employee.id,
@@ -696,6 +1120,7 @@ impl AppService {
             headcount,
             total_active,
             payroll_cost,
+            payroll_cost_truncated,
             leave_recap,
             hiring_funnel,
         })

@@ -40,6 +40,10 @@ pub struct CompanyReport {
     pub headcount: Vec<HeadcountRow>,
     pub total_active: u32,
     pub payroll_cost: Vec<PayrollCostRow>,
+    /// True when more than the displayed newest payroll-cost rows
+    /// exist (the section shows the latest 12 by design).
+    #[serde(default)]
+    pub payroll_cost_truncated: bool,
     pub leave_recap: Vec<LeaveRecapRow>,
     pub hiring_funnel: Vec<HiringFunnelRow>,
 }

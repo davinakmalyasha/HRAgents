@@ -362,7 +362,7 @@ fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let size = service.backup(&backup)?;
     println!("backup: {} bytes at {}", size, backup.display());
     let hits = service.search("Ayu")?;
-    println!("search: {} hit(s) for 'Ayu'", hits.len());
+    println!("search: {} hit(s) for 'Ayu'", hits.hits.len());
     println!("demo complete");
     Ok(())
 }

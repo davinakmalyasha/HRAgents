@@ -3065,13 +3065,30 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         head_hash: state.audit[state.audit.length - 1]?.entry_hash ?? null,
       } satisfies AuditVerification as T;
     }
-    case "audit_recent":
+    case "audit_recent_filtered": {
       requireSession();
-      return [...state.audit].reverse().slice(0, Number(args.limit ?? 20)) as T;
+      const filter = String(args.filter ?? "").toLowerCase();
+      const limit = Math.min(200, Math.max(1, Number(args.limit ?? 50)));
+      const offset = Math.max(0, Number(args.offset ?? 0));
+      const newestFirst = [...state.audit].reverse();
+      const matched = filter
+        ? newestFirst.filter((entry) =>
+            `${entry.action} ${entry.subject_type} ${entry.subject_id} ${entry.actor.display_name ?? entry.actor.actor_id}`
+              .toLowerCase()
+              .includes(filter),
+          )
+        : newestFirst;
+      return {
+        entries: matched.slice(offset, offset + limit),
+        total: matched.length,
+        limit,
+        offset,
+      } as T;
+    }
     case "search": {
       requireSession();
       const query = String(args.query ?? "").toLowerCase();
-      if (!query) return [] as SearchHit[] as T;
+      if (!query) return { hits: [], truncated: false } as T;
       const hits: SearchHit[] = [
         ...state.employees
           .filter((employee) => employee.full_name.toLowerCase().includes(query) || employee.job_title.toLowerCase().includes(query))
@@ -3096,7 +3113,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
           .filter((doc) => `${doc.title} ${doc.body}`.toLowerCase().includes(query))
           .map((doc) => ({ kind: "policy", id: doc.slug, title: doc.title, subtitle: doc.body.slice(0, 80) })),
       ];
-      return hits as T;
+      return { hits, truncated: hits.length >= 30 } as T;
     }
     case "payslip":
     case "payslips_bulk": {
@@ -3188,6 +3205,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         .slice(0, limit) as T;
     }
     case "import_attendance_csv":
+    case "import_attendance_file":
       requireSession();
       return { imported: 0, skipped: 0, errors: ["Browser preview does not import CSV files"] } as T;
     case "record_checkin": {
@@ -3237,7 +3255,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       return { employee_id: String(args.employee_id), year: Number(args.year), month: Number(args.month), workdays: 22, present_days: 20, absent_days: 2, late_minutes: 15, overtime_minutes: 60, worked_minutes: 9600 } as T;
     case "company_report":
       requireSession();
-      return { headcount: [{ org_unit: "Product", active: 1 }, { org_unit: "Design", active: 1 }], total_active: 2, payroll_cost: [], leave_recap: [], hiring_funnel: state.jobs.map((job) => ({ job_id: job.id, title: job.title, applied: 1, interviewed: 0, offered: 0, hired: 0 })) } as T;
+      return { headcount: [{ org_unit: "Product", active: 1 }, { org_unit: "Design", active: 1 }], total_active: 2, payroll_cost: [], payroll_cost_truncated: false, leave_recap: [], hiring_funnel: state.jobs.map((job) => ({ job_id: job.id, title: job.title, applied: 1, interviewed: 0, offered: 0, hired: 0 })) } as T;
     case "org_tree":
       requireSession();
       return state.employees.map((e) => [e.employee_no, e.full_name, e.org_unit]) as T;

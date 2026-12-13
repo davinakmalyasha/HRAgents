@@ -19,7 +19,7 @@ use hragents_ipc::{
     BatchScoreOutcome, BatchStageProgress, CompanyProfileView, CreateContractInput,
     CreateEmployeeInput, EmployeeCsvOutcome, EvaluationView, ImportBatchView, ImportCandidateInput,
     LeaveView, PayrollDecision, PayrollPeriodInfo, PayrollView, PayslipView, RecordLeaveInput,
-    RecordStatutoryReviewInput, SearchHit, SessionView, SetCompensationInput, SetupInput,
+    RecordStatutoryReviewInput, SearchView, SessionView, SetCompensationInput, SetupInput,
     StatutoryPacketExport, TodayView, UpdateEmployeeInput,
 };
 use serde::Serialize;
@@ -376,7 +376,7 @@ impl AppStateInner {
         action(guard.as_ref().expect("read store")).map_err(Into::into)
     }
 
-    pub(crate) fn search_readonly(&self, query: &str) -> CmdResult<Vec<SearchHit>> {
+    pub(crate) fn search_readonly(&self, query: &str) -> CmdResult<SearchView> {
         self.with_read_store(|store| hragents_ipc::search_store(store, query))
     }
 
@@ -4358,6 +4358,21 @@ fn import_attendance_csv(
     with_service(&state, |service| service.import_attendance_csv(&csv))
 }
 
+/// Streaming file import for month-end volumes (220k rows): the path
+/// is single-use dialog-approved, the file never transits the
+/// renderer as text.
+#[tauri::command(rename_all = "snake_case")]
+async fn import_attendance_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> CmdResult<AttendanceCsvOutcome> {
+    let approved = state.take_approved_path(&path)?;
+    with_service_blocking(&state, move |service| {
+        service.import_attendance_csv_file(&approved)
+    })
+    .await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn create_shift(
     state: State<'_, AppState>,
@@ -4788,11 +4803,15 @@ async fn export_diagnostics(state: State<'_, AppState>, path: String) -> CmdResu
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn audit_recent(
+fn audit_recent_filtered(
     state: State<'_, AppState>,
+    filter: String,
     limit: usize,
-) -> CmdResult<Vec<hragents_core::audit::AuditEntry>> {
-    with_service(&state, |service| service.audit_recent(limit))
+    offset: usize,
+) -> CmdResult<hragents_ipc::AuditPageView> {
+    with_service(&state, |service| {
+        service.audit_recent_filtered(&filter, limit, offset)
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -5013,7 +5032,7 @@ async fn export_audit(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn search(state: State<'_, AppState>, query: String) -> CmdResult<Vec<SearchHit>> {
+async fn search(state: State<'_, AppState>, query: String) -> CmdResult<SearchView> {
     let handle = state.handle();
     tauri::async_runtime::spawn_blocking(move || handle.search_readonly(&query))
         .await
@@ -5450,6 +5469,7 @@ pub fn run() {
             payslips_bulk,
             create_shift,
             import_attendance_csv,
+            import_attendance_file,
             list_shifts,
             record_checkin,
             attendance_summary,
@@ -5480,7 +5500,7 @@ pub fn run() {
             repair_audit_anchor,
             reanchor_audit_chain,
             export_diagnostics,
-            audit_recent,
+            audit_recent_filtered,
             export_audit,
             upload_document,
             list_documents,

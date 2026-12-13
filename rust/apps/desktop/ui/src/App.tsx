@@ -29,7 +29,7 @@ import { command, isDesktop, formatDate } from "./api";
 import { notifySessionUnlocked, useT, useTheme } from "./i18n";
 import { reminderDetail, reminderTitle } from "./localized-text";
 import type { StringKey } from "./i18n";
-import type { AppInfo, Notification, SearchHit, SessionView, TodayView } from "./types";
+import type { AppInfo, Notification, SearchHit, SearchView, SessionView, TodayView } from "./types";
 import type { Surface } from "./nav";
 import { Login } from "./screens/Login";
 import { AskBubble } from "./components/AskBubble";
@@ -152,10 +152,11 @@ export function App() {
   const deferredSearch = useDeferredValue(search);
   const results = useQuery({
     queryKey: ["search", deferredSearch],
-    queryFn: () => command<SearchHit[]>("search", { query: deferredSearch }),
+    queryFn: () => command<SearchView>("search", { query: deferredSearch }),
     enabled: deferredSearch.trim().length > 1 && Boolean(session.data),
   });
-  const hits = results.data ?? [];
+  const hits = results.data?.hits ?? [];
+  const searchTruncated = results.data?.truncated ?? false;
 
   function openSearchHit(hit: SearchHit) {
     const surface: Surface = hit.kind === "candidate" || hit.kind === "job"
@@ -500,6 +501,7 @@ export function App() {
                 {hits.length === 0 ? (
                   <div className="card-pad small muted">{results.isLoading ? t("app_searching") : t("common_no_results")}</div>
                 ) : (
+                  <>
                   <VirtualList
                     items={hits}
                     getKey={(hit) => `${hit.kind}-${hit.id}`}
@@ -534,6 +536,10 @@ export function App() {
                       </button>
                     )}
                   />
+                  {searchTruncated ? (
+                    <div className="card-pad small muted">{t("app_search_truncated")}</div>
+                  ) : null}
+                  </>
                 )}
               </div>
             ) : null}

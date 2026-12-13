@@ -3310,6 +3310,70 @@ impl Store {
         Ok(entries)
     }
 
+    /// Server-side filtered page of recent audit entries (newest
+    /// first) plus the filtered total. The Settings viewer previously
+    /// fetched the newest 200 and filtered client-side — at
+    /// month-end volumes (220k attendance receipts/month) payroll
+    /// events aged out of the window within hours. Matching is a
+    /// plain substring (`instr`, no LIKE wildcards) over action,
+    /// subject, and the actor JSON.
+    pub fn audit_entries_filtered(
+        &self,
+        filter: &str,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<(Vec<AuditEntry>, usize)> {
+        const WHERE: &str = "WHERE instr(action, ?1) > 0 OR instr(subject_type, ?1) > 0 \
+             OR instr(subject_id, ?1) > 0 OR instr(actor_json, ?1) > 0";
+        let total: usize = self
+            .conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM audit_log {WHERE}"),
+                params![filter],
+                |row| row.get::<_, i64>(0),
+            )?
+            .max(0) as usize;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT seq, entry_id, created_at, actor_json, action, subject_type, subject_id,
+                    payload_json, prev_hash, entry_hash
+             FROM audit_log {WHERE} ORDER BY seq DESC LIMIT ?2 OFFSET ?3"
+        ))?;
+        let rows = statement.query_map(
+            params![filter, sql_limit(limit), sql_limit(offset)],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, String>(9)?,
+                ))
+            },
+        )?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let row = row?;
+            entries.push(AuditEntry {
+                seq: row.0,
+                entry_id: parse_id(&row.1, "audit_entry")?,
+                created_at: instant(row.2)?,
+                actor: serde_json::from_str(&row.3).map_err(json_err)?,
+                action: row.4,
+                subject_type: row.5,
+                subject_id: row.6,
+                payload: serde_json::from_str(&row.7).map_err(json_err)?,
+                prev_hash: row.8,
+                entry_hash: row.9,
+            });
+        }
+        Ok((entries, total))
+    }
+
     /// Page through the audit chain oldest-first (for streaming export
     /// without materialising the whole log).
     pub fn audit_entries_page(&self, offset: usize, limit: usize) -> StoreResult<Vec<AuditEntry>> {
@@ -5692,6 +5756,32 @@ impl Store {
     /// render a picker; the detail is fetched for the selected run alone.
     pub fn list_payroll_run_summaries(&self) -> StoreResult<Vec<PayrollRunSummary>> {
         Ok(self.list_payroll_run_summaries_paged(usize::MAX, 0)?.0)
+    }
+
+    /// Approved/pending leave-request counts per employee in ONE
+    /// grouped query (the company report previously scanned every
+    /// request per employee, capped at the first 200 employees).
+    pub fn leave_recap_counts(
+        &self,
+    ) -> StoreResult<Vec<(hragents_core::ids::EmployeeId, u32, u32)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT employee_id,
+                    SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END)
+             FROM leave_requests GROUP BY employee_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                parse_id(&row.get::<_, String>(0)?, "employee")?,
+                row.get::<_, i64>(1)?.max(0) as u32,
+                row.get::<_, i64>(2)?.max(0) as u32,
+            ))
+        })?;
+        let mut counts = Vec::new();
+        for row in rows {
+            counts.push(row?);
+        }
+        Ok(counts)
     }
 
     /// Bounded page of run summaries (newest period first) with count.

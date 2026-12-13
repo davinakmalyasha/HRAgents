@@ -676,6 +676,10 @@ const STRINGS = {
   },
   app_search_aria: { en: "Global search", id: "Pencarian global" },
   app_searching: { en: "Searching…", id: "Mencari…" },
+  app_search_truncated: {
+    en: "Showing the first matches only — refine your search to see more.",
+    id: "Menampilkan hasil pertama saja — persempit pencarian untuk melihat lainnya.",
+  },
   app_search_results: { en: "Search results", id: "Hasil pencarian" },
   app_notifications: { en: "Notifications", id: "Notifikasi" },
   app_mark_all_read: { en: "Mark all read", id: "Tandai semua dibaca" },
@@ -965,6 +969,10 @@ const STRINGS = {
     id: "{period} · {count} orang · {amount}",
   },
   reports_no_runs: { en: "No approved runs yet.", id: "Belum ada proses yang disetujui." },
+  reports_payroll_latest: {
+    en: "Showing the latest 12 runs only.",
+    id: "Menampilkan hanya 12 proses terbaru.",
+  },
   reports_hiring_funnel: { en: "Hiring funnel", id: "Corong rekrutmen" },
   reports_funnel_row: {
     en: "{title}: {applied} applied · {interviewed} interviewed · {offered} offered · {hired} hired",
@@ -1000,9 +1008,10 @@ const STRINGS = {
   attendance_add_shift: { en: "Add shift", id: "Tambah shift" },
   attendance_import_title: { en: "Import check-ins", id: "Impor check-in" },
   attendance_import_hint: {
-    en: "CSV columns: employee_no, date (YYYY-MM-DD), in (HH:MM), out (HH:MM). All rows validate before the batch is written.",
-    id: "Kolom CSV: employee_no, date (YYYY-MM-DD), in (HH:MM), out (HH:MM). Semua baris divalidasi sebelum batch ditulis.",
+    en: "CSV columns: employee_no, date (YYYY-MM-DD, DD/MM/YYYY, or DD-MM-YYYY), in (HH:MM), out (HH:MM). Comma or semicolon delimited. All rows validate before the batch is written.",
+    id: "Kolom CSV: employee_no, date (YYYY-MM-DD, DD/MM/YYYY, atau DD-MM-YYYY), in (JJ:MM), out (JJ:MM). Pemisah koma atau titik koma. Semua baris divalidasi sebelum batch ditulis.",
   },
+  attendance_import_file_button: { en: "Import CSV file (large files)", id: "Impor berkas CSV (berkas besar)" },
   attendance_import_aria: { en: "Import attendance CSV", id: "Impor CSV kehadiran" },
   attendance_imported: { en: "Imported {count} check-in(s).", id: "{count} check-in diimpor." },
   attendance_import_skipped: {
@@ -2817,6 +2826,12 @@ const STRINGS = {
   },
   settings_audit_filter_aria: { en: "Filter audit entries", id: "Saring entri audit" },
   settings_recent: { en: "{count} recent", id: "{count} terbaru" },
+  settings_audit_prev: { en: "Newer", id: "Lebih baru" },
+  settings_audit_next: { en: "Older", id: "Lebih lama" },
+  settings_audit_pager: {
+    en: "Page {page} of {pages} · {total} matching",
+    id: "Halaman {page} dari {pages} · {total} cocok",
+  },
   settings_recent_aria: { en: "Recent audit entries", id: "Entri audit terbaru" },
   settings_no_audit: { en: "No audit entries yet.", id: "Belum ada entri audit." },
   settings_audit_note: {

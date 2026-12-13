@@ -11,6 +11,7 @@ interface CompanyReport {
   headcount: { org_unit: string; active: number }[];
   total_active: number;
   payroll_cost: { year: number; month: number; employees: number; net_sen: number }[];
+  payroll_cost_truncated?: boolean;
   leave_recap: { employee_id: string; employee_no: string; full_name: string; approved: number; pending: number }[];
   hiring_funnel: { job_id: string; title: string; applied: number; interviewed: number; offered: number; hired: number }[];
 }
@@ -138,6 +139,7 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
                     </li>
                   ))}
                   {data.payroll_cost.length === 0 ? <li className="faint">{t("reports_no_runs")}</li> : null}
+                  {data.payroll_cost_truncated ? <li className="faint">{t("reports_payroll_latest")}</li> : null}
                 </ul>
               </section>
               <section className="card card-pad">

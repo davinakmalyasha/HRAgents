@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Clock, Download, Pencil, Trash2 } from "lucide-react";
-import { businessToday, command, csvCell, downloadText } from "../api";
+import { ChevronLeft, ChevronRight, Clock, Download, Pencil, Trash2, Upload } from "lucide-react";
+import { businessToday, command, csvCell, downloadText, isDesktop } from "../api";
 import type { AttendanceCsvOutcome, AttendanceFinding, AttendanceSummary, Checkin, Employee, SessionView, Shift } from "../types";
 import { canMutate } from "../roles";
 import { ErrorBox, Field, Modal, PasswordField, QueryState, errorMessage, useToast } from "../components/ui";
@@ -179,6 +179,30 @@ export function Attendance({ session }: { session?: SessionView }) {
       );
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function importFromDisk() {
+    if (readOnly) return;
+    setCsvBusy(true);
+    setError(null);
+    setCsvResult(null);
+    try {
+      const picked = await command<string | null>("pick_open_file", {
+        filter_name: "CSV",
+        extension: "csv",
+      });
+      if (!picked) return;
+      const outcome = await command<AttendanceCsvOutcome>("import_attendance_file", { path: picked });
+      setCsvResult(outcome);
+      if (outcome.imported > 0) {
+        toast.ok(t("attendance_imported", { count: outcome.imported }));
+        await refresh();
+      }
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setCsvBusy(false);
     }
   }
 
@@ -403,6 +427,11 @@ export function Attendance({ session }: { session?: SessionView }) {
               }
             }}
           />
+          {isDesktop ? (
+            <button className="btn sm" type="button" disabled={csvBusy || readOnly} onClick={() => void importFromDisk()}>
+              <Upload size={13} /> {t("attendance_import_file_button")}
+            </button>
+          ) : null}
           <button
             className="btn sm"
             type="button"

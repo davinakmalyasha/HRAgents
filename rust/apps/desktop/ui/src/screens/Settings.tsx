@@ -17,7 +17,7 @@ import { businessToday, command, formatDateTime, isDesktop } from "../api";
 import type {
   AppInfo,
   AuditAnchorStatus,
-  AuditEntry,
+  AuditPageView,
   AuditVerification,
   CompanyProfileView,
   EffectStatusView,
@@ -73,6 +73,7 @@ export function Settings({ session }: { session: SessionView }) {
   const [verifyResult, setVerifyResult] = useState<AuditVerification | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [auditFilter, setAuditFilter] = useState("");
+  const [auditPage, setAuditPage] = useState(0);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [operatorOpen, setOperatorOpen] = useState(false);
@@ -117,9 +118,15 @@ export function Settings({ session }: { session: SessionView }) {
     queryKey: ["company-profile"],
     queryFn: () => command<CompanyProfileView>("company_profile"),
   });
+  const AUDIT_PAGE_SIZE = 50;
   const audit = useQuery({
-    queryKey: ["audit-recent", 200],
-    queryFn: () => command<AuditEntry[]>("audit_recent", { limit: 200 }),
+    queryKey: ["audit-recent", auditFilter.trim(), auditPage],
+    queryFn: () =>
+      command<AuditPageView>("audit_recent_filtered", {
+        filter: auditFilter.trim(),
+        limit: AUDIT_PAGE_SIZE,
+        offset: auditPage * AUDIT_PAGE_SIZE,
+      }),
   });
   const anchor = useQuery({
     queryKey: ["audit-anchor"],
@@ -546,7 +553,7 @@ export function Settings({ session }: { session: SessionView }) {
                 username={currentUsername}
                 onChanged={() => {
                   void queryClient.invalidateQueries({ queryKey: ["audit-anchor"] });
-                  void queryClient.invalidateQueries({ queryKey: ["audit-recent", 200] });
+                  void queryClient.invalidateQueries({ queryKey: ["audit-recent"] });
                 }}
               />
               {effects.data && effects.data.dead.length > 0 ? (
@@ -675,38 +682,32 @@ export function Settings({ session }: { session: SessionView }) {
               <div className="row" style={{ gap: 8 }}>
                 <input
                   value={auditFilter}
-                  onChange={(event) => setAuditFilter(event.target.value)}
+                  onChange={(event) => {
+                    setAuditFilter(event.target.value);
+                    setAuditPage(0);
+                  }}
                   placeholder={t("settings_audit_filter_placeholder")}
                   aria-label={t("settings_audit_filter_aria")}
                   style={{ flex: 1, height: 34, border: "1px solid var(--line)", borderRadius: 8, padding: "0 10px" }}
                 />
-                <span className="small faint">{t("settings_recent", { count: audit.data?.length ?? 0 })}</span>
+                <span className="small faint">{t("settings_recent", { count: audit.data?.total ?? 0 })}</span>
               </div>
               <div
                 tabIndex={0}
                 aria-label={t("settings_recent_aria")}
                 style={{ maxHeight: 260, overflow: "auto", border: "1px solid var(--line)", borderRadius: 8 }}
               >
-                {(audit.data ?? [])
-                  .filter((entry) => {
-                    const needle = auditFilter.trim().toLowerCase();
-                    if (!needle) return true;
-                    return `${entry.action} ${entry.actor.display_name ?? entry.actor.actor_id} ${entry.subject_type} ${entry.subject_id}`
-                      .toLowerCase()
-                      .includes(needle);
-                  })
-                  .slice(0, 100)
-                  .map((entry) => (
-                    <div className="list-row" key={entry.entry_id}>
-                      <div className="grow">
-                        <div className="title">{entry.action.replaceAll(".", " · ")}</div>
-                        <div className="meta">
-                          {entry.actor.display_name ?? entry.actor.actor_id} · {formatDateTime(entry.created_at)}
-                        </div>
+                {(audit.data?.entries ?? []).map((entry) => (
+                  <div className="list-row" key={entry.entry_id}>
+                    <div className="grow">
+                      <div className="title">{entry.action.replaceAll(".", " · ")}</div>
+                      <div className="meta">
+                        {entry.actor.display_name ?? entry.actor.actor_id} · {formatDateTime(entry.created_at)}
                       </div>
-                      <span className="mono faint">{entry.entry_hash.slice(0, 12)}…</span>
                     </div>
-                  ))}
+                    <span className="mono faint">{entry.entry_hash.slice(0, 12)}…</span>
+                  </div>
+                ))}
                 {audit.isError ? (
                   <div className="card-pad">
                     <ErrorBox>
@@ -716,10 +717,37 @@ export function Settings({ session }: { session: SessionView }) {
                       </button>
                     </ErrorBox>
                   </div>
-                ) : (audit.data ?? []).length === 0 ? (
+                ) : (audit.data?.entries ?? []).length === 0 ? (
                   <div className="card-pad small muted">{t("settings_no_audit")}</div>
                 ) : null}
               </div>
+              {(audit.data?.total ?? 0) > AUDIT_PAGE_SIZE ? (
+                <div className="row" style={{ gap: 8, alignItems: "center" }}>
+                  <button
+                    className="btn sm"
+                    type="button"
+                    disabled={auditPage <= 0 || audit.isFetching}
+                    onClick={() => setAuditPage((page) => Math.max(0, page - 1))}
+                  >
+                    {t("settings_audit_prev")}
+                  </button>
+                  <span className="small faint">
+                    {t("settings_audit_pager", {
+                      page: auditPage + 1,
+                      pages: Math.max(1, Math.ceil((audit.data?.total ?? 0) / AUDIT_PAGE_SIZE)),
+                      total: audit.data?.total ?? 0,
+                    })}
+                  </span>
+                  <button
+                    className="btn sm"
+                    type="button"
+                    disabled={audit.isFetching || (auditPage + 1) * AUDIT_PAGE_SIZE >= (audit.data?.total ?? 0)}
+                    onClick={() => setAuditPage((page) => page + 1)}
+                  >
+                    {t("settings_audit_next")}
+                  </button>
+                </div>
+              ) : null}
               <div className="small muted">
                 {t("settings_audit_note")}
               </div>
