@@ -6005,23 +6005,55 @@ impl Store {
     /// request per employee, capped at the first 200 employees).
     pub fn leave_recap_counts(
         &self,
+        range: Option<(
+            hragents_core::time::BusinessDate,
+            hragents_core::time::BusinessDate,
+        )>,
     ) -> StoreResult<Vec<(hragents_core::ids::EmployeeId, u32, u32)>> {
-        let mut statement = self.conn.prepare(
-            "SELECT employee_id,
-                    SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END)
-             FROM leave_requests GROUP BY employee_id",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                parse_id(&row.get::<_, String>(0)?, "employee")?,
-                row.get::<_, i64>(1)?.max(0) as u32,
-                row.get::<_, i64>(2)?.max(0) as u32,
-            ))
-        })?;
+        let (sql, bound) = match &range {
+            Some((start, end)) => (
+                "SELECT employee_id,
+                        SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END)
+                 FROM leave_requests
+                 WHERE start_date <= ?1 AND end_date >= ?2 GROUP BY employee_id",
+                Some((end.to_string(), start.to_string())),
+            ),
+            None => (
+                "SELECT employee_id,
+                        SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END)
+                 FROM leave_requests GROUP BY employee_id",
+                None,
+            ),
+        };
+        let mut statement = self.conn.prepare(sql)?;
         let mut counts = Vec::new();
-        for row in rows {
-            counts.push(row?);
+        match &bound {
+            Some((end, start)) => {
+                let rows = statement.query_map(params![end, start], |row| {
+                    Ok((
+                        parse_id(&row.get::<_, String>(0)?, "employee")?,
+                        row.get::<_, i64>(1)?.max(0) as u32,
+                        row.get::<_, i64>(2)?.max(0) as u32,
+                    ))
+                })?;
+                for row in rows {
+                    counts.push(row?);
+                }
+            }
+            None => {
+                let rows = statement.query_map([], |row| {
+                    Ok((
+                        parse_id(&row.get::<_, String>(0)?, "employee")?,
+                        row.get::<_, i64>(1)?.max(0) as u32,
+                        row.get::<_, i64>(2)?.max(0) as u32,
+                    ))
+                })?;
+                for row in rows {
+                    counts.push(row?);
+                }
+            }
         }
         Ok(counts)
     }

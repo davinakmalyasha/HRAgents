@@ -185,7 +185,7 @@ Read tools (args in braces): company_snapshot {}, list_employees {query?}, leave
 leave_balance {employee_id, year?}, pending_leave {}, leave_requests {employee_id?}, \
 list_jobs {}, applications {job_id?}, rank {job_id}, payroll_runs {}, payroll_readiness {run_id}, \
 attendance {employee_id, year, month}, briefing {}, doc_health {}, policy_search {query}, \
-today_queue {}, company_report {}, org_tree {}, candidate_detail {application_id}, \
+today_queue {}, company_report {year?}, org_tree {}, candidate_detail {application_id}, \
 employee_detail {employee_id}, onboarding_status {employee_id}, contracts {employee_id}, \
 list_shifts {}, list_checkins {employee_id, year?, month?}, leave_calendar {year?, month?}, \
 schedule_proposals {application_id?}, offers {application_id?}, messages {application_id?}, \
@@ -909,7 +909,8 @@ pub fn execute_read_tool(
             }))
         }
         "company_report" => {
-            let report = service.company_report()?;
+            let report =
+                service.company_report_year(arg_i64(args, "year").map(|year| year as i32))?;
             // Explicit projection: monthly net-pay sen never leaves the
             // device through the agent (Reports surface keeps amounts).
             Ok(serde_json::json!({

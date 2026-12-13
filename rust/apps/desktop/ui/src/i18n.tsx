@@ -948,6 +948,12 @@ const STRINGS = {
   },
 
   reports_heading: { en: "Reports", id: "Laporan" },
+  reports_year_filter: { en: "Year", id: "Tahun" },
+  reports_year_all: { en: "All years", id: "Semua tahun" },
+  error_E_REPORT_YEAR: {
+    en: "The report year must be between 2000 and 2100.",
+    id: "The report year must be between 2000 and 2100.",
+  },
   reports_subtitle: {
     en: "Headcount, payroll cost, leave, and hiring — read-only, same data HR already sees.",
     id: "Jumlah karyawan, biaya gaji, cuti, dan rekrutmen — hanya baca, data yang sama yang sudah dilihat HR.",

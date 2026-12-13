@@ -4714,8 +4714,11 @@ fn attendance_summary(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn company_report(state: State<'_, AppState>) -> CmdResult<hragents_core::reports::CompanyReport> {
-    with_service(&state, |service| service.company_report())
+fn company_report(
+    state: State<'_, AppState>,
+    year: Option<i32>,
+) -> CmdResult<hragents_core::reports::CompanyReport> {
+    with_service(&state, |service| service.company_report_year(year))
 }
 
 #[tauri::command(rename_all = "snake_case")]

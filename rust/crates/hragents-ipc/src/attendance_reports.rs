@@ -1148,7 +1148,37 @@ impl AppService {
     }
 
     pub fn company_report(&self) -> AppResult<CompanyReport> {
+        self.company_report_year(None)
+    }
+
+    /// Company report optionally scoped to a calendar year (payroll
+    /// cost rows and leave-recap counts only; headcount and the hiring
+    /// funnel stay current-state). `None` is the historic all-time view.
+    pub fn company_report_year(&self, year: Option<i32>) -> AppResult<CompanyReport> {
         self.require_session_pub()?;
+        let year_range = match year {
+            Some(year) if (2000..=2100).contains(&year) => Some((
+                BusinessDate::parse(&format!("{year}-01-01")).map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_REPORT_YEAR",
+                        "the report year is not a valid calendar year",
+                    ))
+                })?,
+                BusinessDate::parse(&format!("{year}-12-31")).map_err(|_| {
+                    AppError::Domain(DomainError::validation(
+                        "E_REPORT_YEAR",
+                        "the report year is not a valid calendar year",
+                    ))
+                })?,
+            )),
+            Some(_) => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_REPORT_YEAR",
+                    "the report year must be between 2000 and 2100",
+                )));
+            }
+            None => None,
+        };
         let employees = self.store().list_employees()?;
         let mut units: Vec<(String, u32)> = Vec::new();
         for employee in &employees {
@@ -1175,6 +1205,11 @@ impl AppService {
                     break;
                 }
                 for run in &page {
+                    if let Some(year) = year
+                        && run.period.year() != year
+                    {
+                        continue;
+                    }
                     if !matches!(
                         run.status,
                         hragents_core::payroll::RunStatus::Approved
@@ -1204,7 +1239,7 @@ impl AppService {
         // request scanned per employee, capped at the first 200).
         let recap_counts: std::collections::HashMap<_, (u32, u32)> = self
             .store()
-            .leave_recap_counts()?
+            .leave_recap_counts(year_range)?
             .into_iter()
             .map(|(employee_id, approved, pending)| (employee_id, (approved, pending)))
             .collect();

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Download } from "lucide-react";
 import { QueryState } from "../components/ui";
-import { command, csvCell, downloadText, formatIdr, senToDecimalString } from "../api";
+import { businessToday, command, csvCell, downloadText, formatIdr, senToDecimalString } from "../api";
 import type { Job, RankedApplication } from "../types";
 import type { Surface } from "../nav";
 import { useT } from "../i18n";
@@ -23,7 +23,12 @@ function exportCsv(filename: string, headers: string[], rows: string[][]) {
 
 export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: string) => void }) {
   const t = useT();
-  const report = useQuery({ queryKey: ["company-report"], queryFn: () => command<CompanyReport>("company_report") });
+  const [year, setYear] = useState("");
+  const currentYear = Number(businessToday().slice(0, 4));
+  const report = useQuery({
+    queryKey: ["company-report", year],
+    queryFn: () => command<CompanyReport>("company_report", { year: year ? Number(year) : null }),
+  });
   const org = useQuery({ queryKey: ["org-tree"], queryFn: () => command<[string, string, string][]>("org_tree") });
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => command<Job[]>("list_jobs") });
   const [jobId, setJobId] = useState("");
@@ -43,6 +48,15 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
           <p>{t("reports_subtitle")}</p>
         </div>
         <div className="page-actions">
+          <label className="small">
+            {t("reports_year_filter")}{" "}
+            <select value={year} onChange={(event) => setYear(event.target.value)} aria-label={t("reports_year_filter")}>
+              <option value="">{t("reports_year_all")}</option>
+              {[0, 1, 2, 3, 4].map((back) => (
+                <option key={currentYear - back} value={currentYear - back}>{currentYear - back}</option>
+              ))}
+            </select>
+          </label>
           <span className="pill"><BarChart3 size={11} /> {t("reports_read_only")}</span>
           <button
             className="btn sm"
