@@ -1175,6 +1175,26 @@ duration (F10 remainder).
   left every row failing the per-row note rule at compute.
   Gate: 263 commands (263/263/263), 393 error codes, 2,314 i18n keys.
 
+## 6q. Restore keep-path + backup pending-record (2026-12-13)
+
+- **Receipt-less restore keep:** the restore journal now records the
+  backup manifest (synced) after extraction, before install. Repair
+  can then KEEP a mid-install crash victim — live DB opens under the
+  supplied key with manifest schema/audit count, and every manifest
+  member hash-matches the live tree — finishing in place (rebase →
+  receipt → anchor) instead of rolling a complete restore back. This
+  closes the cross-key wedge for every crash point after extraction;
+  earlier points still roll back via the snapshot (now also probed
+  with the snapshot's legacy keyfile key, §6l).
+- **Backup pending-record:** `backup_set_system` persists a
+  `backup_pending:` intent in settings BEFORE `create()` installs the
+  archive and clears it only after the audit append succeeds; startup
+  warns loudly about intents left by a crash in that window (complete
+  archive, no receipt). The single-DB `backup()` path now also
+  deletes its copy when the audit append fails (previously the copy
+  stayed unaudited). Desktop gained a `sha2` dependency for streaming
+  manifest hashing.
+
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
@@ -1186,11 +1206,12 @@ duration (F10 remainder).
    reason, loan repayments reversed, sign-off queue item closed):
    Adjustment runs remain blocked by design until modelled.
 4. The richer offer-terms dialog. (Message templates landed in §6k.)
-5. Durability residuals from §6l: receipt-less keep for mid-install
-   cross-key restores (manifest-verified), backup-set pending-record
-   audit ordering, and long-job mutex yielding (progress/cancel already
-   exists for payroll export; imports/backups/audit export still hold
-   the lock end-to-end on the read connection's behalf).
+5. Durability residual from §6l: long-job mutex yielding. Imports,
+   backups, and audit export run on blocking threads but hold the
+   service mutex end-to-end (payroll XLSX export is the exception
+   with progress/cancel); chunked phase-based lock acquisition (the
+   agent `TurnLock` pattern) is the remaining design work. Receipt-less
+   restore keep and backup pending-records landed in §6q.
 6. Journey residuals: document delete/replace needs a backend command
    and audit design (also item 8); preview salary changes mid-period
    remain advisory-only (single-rate preview by design).

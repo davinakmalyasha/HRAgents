@@ -1159,6 +1159,59 @@ fn files_byte_identical(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
+/// Streaming SHA-256 of a file (hex), for manifest verification.
+fn sha256_file(path: &std::path::Path) -> Result<String, String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = [0u8; 65_536];
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hragents_core::audit::hex_sha256(&hasher.finalize()))
+}
+
+/// Every manifest member present in the live tree with a matching
+/// SHA-256 — the proof an interrupted install actually landed whole.
+fn manifest_matches_live_tree(data_dir: &std::path::Path, manifest: &serde_json::Value) -> bool {
+    let Some(files) = manifest.get("files").and_then(|files| files.as_object()) else {
+        return false;
+    };
+    !files.is_empty()
+        && files.iter().all(|(name, hash)| {
+            let Some(hash) = hash.as_str() else {
+                return false;
+            };
+            let path = data_dir.join(name);
+            path.is_file() && sha256_file(&path).is_ok_and(|actual| actual == hash)
+        })
+}
+
+/// The manifest recorded in the restore journal for this snapshot
+/// (written after extraction, before install). None when the crash
+/// happened before extraction completed — then no keep is possible.
+fn journal_manifest_for_snapshot(
+    data_dir: &std::path::Path,
+    snapshot: &std::path::Path,
+) -> Option<serde_json::Value> {
+    let snapshot_str = snapshot.display().to_string();
+    find_restore_journals(data_dir)
+        .into_iter()
+        .find_map(|journal| {
+            let raw = std::fs::read_to_string(&journal).ok()?;
+            let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+            if value.get("snapshot")?.as_str()? != snapshot_str {
+                return None;
+            }
+            value.get("manifest").cloned()
+        })
+}
+
 fn restore_already_completed(
     data_dir: &std::path::Path,
     db_path: &std::path::Path,
@@ -1305,6 +1358,27 @@ fn restore_backup_set(
     })?;
     // Verify the archive and extract it beside the live data first.
     let manifest = hragents_ipc::backup_set::restore(&archive, &staging, Some(&key))?;
+    // Record the manifest in the journal BEFORE installing: if the
+    // install crashes after the live tree was replaced but before the
+    // receipt/anchor landed, repair can verify the live tree against
+    // this manifest and KEEP the restore (rebase + receipt + anchor)
+    // instead of always rolling back.
+    write_file_synced(
+        &journal,
+        serde_json::json!({
+            "version": 1,
+            "staging": staging.display().to_string(),
+            "snapshot": snapshot.display().to_string(),
+            "started_stamp": stamp,
+            "manifest": manifest,
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .map_err(|error| CommandError {
+        code: "E_RESTORE".into(),
+        message: format!("update restore journal with manifest: {error}"),
+    })?;
     std::fs::create_dir_all(&snapshot).map_err(|error| CommandError {
         code: "E_RESTORE".into(),
         message: format!("create snapshot dir: {error}"),
@@ -1605,6 +1679,70 @@ fn repair_interrupted_restore(
             })
     {
         if let Ok((seq, Some(head))) = store.audit_tail() {
+            hragents_store::audit_anchor::write(
+                &state.data_dir,
+                &key,
+                seq,
+                &head,
+                hragents_core::time::UtcInstant::now().millis(),
+            )
+            .map_err(|error| CommandError {
+                code: "E_AUDIT_ANCHOR".into(),
+                message: error,
+            })?;
+        }
+        drop(store);
+        cleanup_journals(&state.data_dir);
+        if let Ok(mut flag) = state.restore_interrupted.lock() {
+            *flag = None;
+        }
+        return Ok(Vec::new());
+    }
+    // Receipt-less keep: the install replaced the live tree but crashed
+    // before the receipt/anchor (or during rebase). The journal's
+    // manifest is the proof standard: the live DB must open under the
+    // supplied key with the manifest's schema + audit count, and EVERY
+    // manifest member must hash-match the live tree. Only then finish
+    // the install in place (rebase → receipt → anchor) instead of
+    // rolling a complete restore back — the cross-key case where the
+    // snapshot belongs to another key generation and cannot be probed.
+    if let Some(manifest) = journal_manifest_for_snapshot(&state.data_dir, &snapshot)
+        && manifest_matches_live_tree(&state.data_dir, &manifest)
+        && let Ok(store) = probe_store(&state.db_path, &key)
+        && store.integrity_check().is_ok_and(|check| check == "ok")
+        && store.verify_audit().is_ok_and(|verification| {
+            verification.entries as u64
+                == manifest
+                    .get("audit_entries")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(u64::MAX)
+        })
+        && store.schema_version().is_ok_and(|version| {
+            version
+                == manifest
+                    .get("schema_version")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(i64::MIN)
+        })
+    {
+        drop(store);
+        let mut store = hragents_store::Store::open_encrypted(&state.db_path, &key)?;
+        store.rebase_document_paths(&state.data_dir.join("documents"))?;
+        store.append_audit(
+            &hragents_core::audit::AuditActor::system("restore"),
+            "backup.restored",
+            "installation",
+            &snapshot.display().to_string(),
+            serde_json::json!({
+                "snapshot": snapshot.display().to_string(),
+                "audit_entries": manifest.get("audit_entries"),
+                "documents": manifest.get("documents"),
+                "repaired_without_receipt": true,
+            }),
+            hragents_core::time::UtcInstant::now(),
+        )?;
+        let (seq, head) = store.audit_tail()?;
+        if let Some(head) = head {
             hragents_store::audit_anchor::write(
                 &state.data_dir,
                 &key,
@@ -5764,6 +5902,48 @@ mod tests {
         }
         let found = find_restore_journals(&data_dir);
         assert_eq!(found, vec![mine]);
+        let _ = std::fs::remove_dir_all(parent);
+    }
+
+    #[test]
+    fn manifest_verification_and_journal_lookup() {
+        let data_dir = temp_data_dir("manifest-verify");
+        let parent = data_dir.parent().unwrap();
+        std::fs::create_dir_all(data_dir.join("documents")).unwrap();
+        std::fs::write(data_dir.join("hragents.db"), b"db-bytes").unwrap();
+        std::fs::write(data_dir.join("documents").join("cv.txt"), b"cv-bytes").unwrap();
+        let manifest = serde_json::json!({
+            "schema_version": 25,
+            "audit_entries": 7,
+            "documents": 1,
+            "files": {
+                "hragents.db": sha256_file(&data_dir.join("hragents.db")).unwrap(),
+                "documents/cv.txt": sha256_file(&data_dir.join("documents").join("cv.txt")).unwrap(),
+            },
+        });
+        assert!(manifest_matches_live_tree(&data_dir, &manifest));
+        // Tampered member fails verification.
+        std::fs::write(data_dir.join("documents").join("cv.txt"), b"tampered").unwrap();
+        assert!(!manifest_matches_live_tree(&data_dir, &manifest));
+        std::fs::write(data_dir.join("documents").join("cv.txt"), b"cv-bytes").unwrap();
+
+        // Journal lookup is scoped to the recorded snapshot path.
+        let snapshot = parent.join("data-pre-restore-999");
+        let journal = parent.join("data-restore-999.journal.json");
+        std::fs::write(
+            &journal,
+            serde_json::json!({
+                "version": 1,
+                "staging": parent.join("data-restore-999").display().to_string(),
+                "snapshot": snapshot.display().to_string(),
+                "manifest": manifest,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let found = journal_manifest_for_snapshot(&data_dir, &snapshot).expect("manifest");
+        assert_eq!(found["schema_version"], 25);
+        assert!(journal_manifest_for_snapshot(&data_dir, &parent.join("nope")).is_none());
         let _ = std::fs::remove_dir_all(parent);
     }
 

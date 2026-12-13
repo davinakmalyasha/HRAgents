@@ -1111,6 +1111,19 @@ impl AppService {
             }
             _ => {}
         }
+        match store.settings_with_prefix("backup_pending:") {
+            Ok(keys) if !keys.is_empty() => {
+                hragents_core::logging::warn(
+                    "backup",
+                    &format!(
+                        "{} incomplete backup-set creation(s) without an audit receipt ({}); verify the destination archive before relying on it",
+                        keys.len(),
+                        keys.join(", ")
+                    ),
+                );
+            }
+            _ => {}
+        }
         let document_key = passphrase.map(document_crypto::derive_key);
         if let Some(key) = &document_key {
             encrypt_legacy_documents(&documents_dir, key)?;
@@ -9116,13 +9129,19 @@ impl AppService {
         self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let size = self.store.backup_to(&path)?;
-        self.append_audit(
+        // No unaudited database copy may stay on disk (mirror of the
+        // backup-set path): if the receipt cannot be written, the
+        // copy does not stay.
+        if let Err(error) = self.append_audit(
             "backup.created",
             "system",
             &path.as_ref().display().to_string(),
             serde_json::json!({"size_bytes": size}),
             now,
-        )?;
+        ) {
+            let _ = std::fs::remove_file(path.as_ref());
+            return Err(error);
+        }
         Ok(size)
     }
 
@@ -9152,6 +9171,24 @@ impl AppService {
             .unwrap_or_else(|| Path::new("."));
         let key_file = data_dir.join(hragents_store::keyfile::KEY_FILE_NAME);
         let keys_file = hragents_store::keyvault::KeyVault::path(data_dir);
+        // Pending-record BEFORE create() installs the archive (its
+        // internal rename is the commit point): a crash between the
+        // rename and the audit append below would otherwise leave a
+        // complete archive with no audit row, silently. The intent
+        // lives in settings (durable with the DB), is reported at
+        // startup while un-cleared, and clears only after the audit.
+        let intent_key = format!(
+            "backup_pending:{}",
+            hragents_core::audit::hex_sha256(path.as_ref().display().to_string().as_bytes())
+        );
+        self.store.set_setting(
+            &intent_key,
+            &serde_json::json!({
+                "path": path.as_ref().display().to_string(),
+                "started_at_ms": now.millis(),
+            }),
+            now,
+        )?;
         let size = backup_set::create(
             path.as_ref(),
             self.store.path(),
@@ -9172,7 +9209,14 @@ impl AppService {
             now,
         ) {
             let _ = std::fs::remove_file(path.as_ref());
+            let _ = self.store.delete_setting(&intent_key);
             return Err(error);
+        }
+        if let Err(error) = self.store.delete_setting(&intent_key) {
+            hragents_core::logging::warn(
+                "backup",
+                &format!("clearing backup intent failed (startup will re-report it): {error}"),
+            );
         }
         Ok(size)
     }
