@@ -1538,6 +1538,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6p-bulk-anomaly-resolution-persisted-preview-drafts-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6p. Bulk anomaly resolution + persisted preview drafts (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2133,6 +2144,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6p-bulk-anomaly-resolution-persisted-preview-drafts-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6p. Bulk anomaly resolution + persisted preview drafts (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2195,7 +2217,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>260 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
+<td>263 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2750,7 +2772,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,304 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,309 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3779,12 +3801,29 @@ duration (F10 remainder).</p>
   200-row client-side window. Gate: 260 commands (260/260/260),
   2,304 i18n keys.</li>
 </ul>
+<h2 id="6p-bulk-anomaly-resolution-persisted-preview-drafts-2026-12-13">6p. Bulk anomaly resolution + persisted preview drafts (2026-12-13)<a class="headerlink" href="#6p-bulk-anomaly-resolution-persisted-preview-drafts-2026-12-13" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Bulk anomaly policies:</strong> <code>resolve_payroll_anomaly_bulk</code> clears
+  every error anomaly of one code under one shared reason in a single
+  transaction (same checker-lane, maker–checker, reauth, and
+  adjustment gates as the scoped resolver; the audit receipt lists
+  every affected employee). The Pay anomaly list groups by code with
+  a "Resolve all (N)" action — month-end outages flagging hundreds of
+  employees no longer need hundreds of modals.</li>
+<li><strong>Persisted preview drafts:</strong> per-employee payroll decisions save
+  server-side (<code>payroll_preview_drafts:{kind}:{period}</code> settings,
+  audited, size-bounded) and restore when the preview reopens;
+  a successful compute clears them in the run transaction so stale
+  drafts never resurrect. Compute still re-derives from a fresh
+  preview (drafts are advisory state, never authority).
+  Gate: 263 commands (263/263/263), 393 error codes, 2,309 i18n keys.</li>
+</ul>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,304-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,309-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -3795,15 +3834,19 @@ duration (F10 remainder).</p>
    audit ordering, and long-job mutex yielding (progress/cancel already
    exists for payroll export; imports/backups/audit export still hold
    the lock end-to-end on the read connection's behalf).</li>
-<li>Journey residual: server-persisted preview decision drafts keyed by
-   preview hash (P5 tail, with item 7).</li>
+<li>Journey residuals from §6p: bulk preview confirmations over the
+   FILTERED row set (the dialog's bulk-apply covers amounts only, and
+   bulk-applied rows still fail the per-row note rule — a bulk
+   "deduct all missing, reason X" policy with server-generated
+   per-employee notes is the remaining piece).</li>
 <li>Big-company throughput residuals: persisted payroll previews
-   (compute validates a stored preview hash instead of recomputing)
-   and bulk confirmations/anomaly policies over filtered sets.
-   Landed: §6n (bulk payslips, seat recycling + checker binding,
-   older-schema restore, preview preloads, CSV locale) and §6o
-   (streaming attendance import, leave-recap aggregation, search
-   truncation flag, server-paged audit viewer).</li>
+   (compute validates a stored preview hash instead of recomputing —
+   drafts landed in §6p; the preview cache itself remains) and bulk
+   preview confirmations (item 6). Landed: §6n (bulk payslips, seat
+   recycling + checker binding, older-schema restore, preview
+   preloads, CSV locale), §6o (streaming attendance import,
+   leave-recap aggregation, search truncation flag, server-paged
+   audit viewer), §6p (bulk anomaly resolution, persisted drafts).</li>
 <li>UI follow-ups: document delete/replace (needs a backend command and
    an audit design), Settings split into tabs with lazy queries (the
    jump-nav is a stopgap), and a report date-range parameter on
