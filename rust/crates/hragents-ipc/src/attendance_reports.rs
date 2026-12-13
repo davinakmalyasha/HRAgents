@@ -2,7 +2,7 @@
 //! helpers (mailto links and calendar files). No network, no SMTP: the human
 //! sends through their own mail app; the app only prepares exact text.
 
-use super::{AppError, AppResult, AppService, AttendanceCsvOutcome, parse_csv_line};
+use super::{AppError, AppResult, AppService, AttendanceCsvOutcome};
 use hragents_core::attendance::{self, CheckinSource, Shift};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{ApplicationStage, JobStatus};
@@ -285,7 +285,10 @@ impl AppService {
         let (_, header) = lines.next().ok_or_else(|| {
             AppError::Domain(DomainError::validation("E_CSV_EMPTY", "CSV is empty"))
         })?;
-        let headers: Vec<String> = parse_csv_line(header)
+        // Semicolon-delimited exports (id-ID Excel/timeclocks) sniff
+        // from the header; dates accept day-first forms too.
+        let delimiter = super::detect_csv_delimiter(header);
+        let headers: Vec<String> = super::parse_csv_line_delim(header, delimiter)
             .into_iter()
             .map(|value| value.trim().trim_start_matches('\u{feff}').to_lowercase())
             .collect();
@@ -310,7 +313,7 @@ impl AppService {
         let mut seen = std::collections::BTreeSet::new();
         for (raw_index, line) in lines {
             let line_number = raw_index - 1;
-            let row = parse_csv_line(line);
+            let row = super::parse_csv_line_delim(line, delimiter);
             let value = |name: &str| {
                 index(name)
                     .and_then(|position| row.get(position))
@@ -325,10 +328,13 @@ impl AppService {
                 ));
                 continue;
             };
-            let date = match BusinessDate::parse(&value("date")) {
-                Ok(date) => date,
-                Err(_) => {
-                    errors.push(format!("line {}: date must be YYYY-MM-DD", line_number + 2));
+            let date = match super::parse_import_date(&value("date")) {
+                Some(date) => date,
+                None => {
+                    errors.push(format!(
+                        "line {}: date must be YYYY-MM-DD, DD/MM/YYYY, or DD-MM-YYYY",
+                        line_number + 2
+                    ));
                     continue;
                 }
             };

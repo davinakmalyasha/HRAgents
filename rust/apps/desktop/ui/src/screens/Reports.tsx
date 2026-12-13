@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Download } from "lucide-react";
 import { QueryState } from "../components/ui";
-import { command, csvCell, downloadText, formatIdr } from "../api";
+import { command, csvCell, downloadText, formatIdr, senToDecimalString } from "../api";
 import type { Job, RankedApplication } from "../types";
 import type { Surface } from "../nav";
 import { useT } from "../i18n";
@@ -16,7 +16,7 @@ interface CompanyReport {
 }
 
 function exportCsv(filename: string, headers: string[], rows: string[][]) {
-  const body = [headers.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\n");
+  const body = [headers.map(csvCell).join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\n");
   downloadText(filename, body, "text/csv;charset=utf-8");
 }
 
@@ -61,7 +61,7 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
               exportCsv(
                 "payroll-cost-by-month.csv",
                 ["period", "employees", "net_idr"],
-                data.payroll_cost.map((row) => [`${row.year}-${String(row.month).padStart(2, "0")}`, String(row.employees), String(row.net_sen / 100)]),
+                data.payroll_cost.map((row) => [`${row.year}-${String(row.month).padStart(2, "0")}`, String(row.employees), senToDecimalString(row.net_sen)]),
               );
             }}
           >

@@ -2733,6 +2733,16 @@ const STRINGS = {
     id: "Kata sandi untuk {name}, untuk mengaktifkan @{username}",
   },
   settings_enable: { en: "Enable", id: "Aktifkan" },
+  settings_remove_wrap: { en: "Remove sign-in wrap", id: "Hapus wrap masuk" },
+  settings_remove_wrap_title: { en: "Remove sign-in wrap permanently", id: "Hapus wrap masuk secara permanen" },
+  settings_remove_wrap_hint: {
+    en: "Frees this disabled operator's seat. They can no longer be re-enabled.",
+    id: "Membebaskan kursi operator nonaktif ini. Mereka tidak dapat diaktifkan kembali.",
+  },
+  settings_remove_wrap_prompt: {
+    en: "Password for {name}: permanently remove @{username}'s sign-in wrap. The account stays for audit history but can never sign in or be re-enabled. This frees a seat for a new operator.",
+    id: "Kata sandi untuk {name}: hapus permanen wrap masuk @{username}. Akun tetap ada untuk riwayat audit tetapi tidak dapat masuk atau diaktifkan kembali. Ini membebaskan kursi untuk operator baru.",
+  },
   settings_holiday_remove_title: { en: "Remove holiday", id: "Hapus hari libur" },
   settings_holiday_remove_body: {
     en: "Remove “{name}” ({date}) from the work calendar? Leave and attendance calculations will treat it as a working day from now on.",

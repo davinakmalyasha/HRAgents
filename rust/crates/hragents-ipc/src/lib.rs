@@ -2167,7 +2167,8 @@ impl AppService {
         let (_, header) = lines.next().ok_or_else(|| {
             AppError::Domain(DomainError::validation("E_CSV_EMPTY", "CSV is empty"))
         })?;
-        let headers: Vec<String> = parse_csv_line(header)
+        let delimiter = detect_csv_delimiter(header);
+        let headers: Vec<String> = parse_csv_line_delim(header, delimiter)
             .into_iter()
             .map(|value| value.trim().trim_start_matches('\u{feff}').to_lowercase())
             .collect();
@@ -2213,7 +2214,7 @@ impl AppService {
         let operator_name = self.require_active_pub()?.operator_name.clone();
         for (raw_index, line) in lines {
             let line_number = raw_index - 1;
-            let row = parse_csv_line(line);
+            let row = parse_csv_line_delim(line, delimiter);
             let value = |name: &str| {
                 index(name)
                     .and_then(|position| row.get(position))
@@ -2239,11 +2240,11 @@ impl AppService {
                 ));
                 continue;
             }
-            let hire_date = match BusinessDate::parse(&value("hire_date")) {
-                Ok(date) => date,
-                Err(_) => {
+            let hire_date = match parse_import_date(&value("hire_date")) {
+                Some(date) => date,
+                None => {
                     errors.push(format!(
-                        "line {}: hire_date must be YYYY-MM-DD",
+                        "line {}: hire_date must be YYYY-MM-DD, DD/MM/YYYY, or DD-MM-YYYY",
                         line_number + 2
                     ));
                     continue;
@@ -2371,11 +2372,11 @@ impl AppService {
                 let end_date = if end_raw.is_empty() {
                     None
                 } else {
-                    match BusinessDate::parse(&end_raw) {
-                        Ok(date) => Some(date),
-                        Err(_) => {
+                    match parse_import_date(&end_raw) {
+                        Some(date) => Some(date),
+                        None => {
                             errors.push(format!(
-                                "line {}: contract_end_date must be YYYY-MM-DD",
+                                "line {}: contract_end_date must be YYYY-MM-DD, DD/MM/YYYY, or DD-MM-YYYY",
                                 line_number + 2
                             ));
                             continue;
@@ -4773,6 +4774,43 @@ impl AppService {
         })
     }
 
+    /// Guards for permanently removing a disabled operator's vault
+    /// wrap (the vault mutation itself is desktop-side, beside every
+    /// other vault write). Wrap removal frees a seat-cap slot for
+    /// good: a disabled operator whose wrap lingers counts against
+    /// the three-operator ceiling forever, yet can never sign in
+    /// while disabled — and reactivation (which needs the wrap) must
+    /// be a deliberate, visible choice the admin makes by NOT
+    /// removing it.
+    pub fn check_remove_operator_vault_wrap(&mut self, operator_id: OperatorId) -> AppResult<()> {
+        let current_id = self.require_reauth()?.operator_id;
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        if operator_id == current_id {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_SELF_DISABLE",
+                "you cannot remove the vault wrap of the operator you are signed in as",
+            )));
+        }
+        let target = self
+            .store
+            .list_operators()?
+            .into_iter()
+            .find(|operator| operator.id == operator_id)
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::NotFound {
+                    entity: "operator",
+                    id: operator_id.to_string(),
+                })
+            })?;
+        if target.active {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OPERATOR_ACTIVE",
+                "disable the operator before removing their vault wrap; while active, wrap retention keeps reactivation possible",
+            )));
+        }
+        Ok(())
+    }
+
     pub fn set_operator_active(
         &mut self,
         operator_id: OperatorId,
@@ -5575,7 +5613,9 @@ impl AppService {
             .and_then(|value| value.as_u64())
             .map_or(30, |value| u32::try_from(value).unwrap_or(30).max(1));
         let leave_balances = self.store.list_leave_balances(period.year())?;
-        let loans = self.store.loans(None)?;
+        let loans = self
+            .store
+            .active_loans_started_on_or_before(period.end_of_month())?;
         let calendar = self.work_calendar()?;
         let holidays: Vec<BusinessDate> = calendar.holidays().iter().copied().collect();
         let month_start = period.start_of_month();
@@ -5643,6 +5683,20 @@ impl AppService {
         }
         let shifts_by_id: HashMap<hragents_core::ids::ShiftId, &hragents_core::attendance::Shift> =
             shifts.iter().map(|shift| (shift.id, shift)).collect();
+        // One compensation preload for the whole roster (rows effective
+        // on/before month-end cover both the as-of-eligible-start pick
+        // and mid-period change detection) instead of one statement
+        // preparation per employee at 10k scale.
+        let mut compensations_by_employee: HashMap<
+            hragents_core::ids::EmployeeId,
+            Vec<Compensation>,
+        > = HashMap::new();
+        for row in self.store.compensations_effective_on_or_before(month_end)? {
+            compensations_by_employee
+                .entry(row.employee_id)
+                .or_default()
+                .push(row);
+        }
         let mut lines = Vec::new();
         let mut incomplete: Vec<PayrollPreviewIncomplete> = Vec::new();
         for employee in self.store.list_employees()? {
@@ -5657,10 +5711,13 @@ impl AppService {
             // Resolve compensation as of the eligible start, not period
             // start: offer onboarding (and any mid-month hire) makes pay
             // effective on the hire date, so a period-start lookup would
-            // report "missing" for every normal mid-month hire. One fetch
-            // per employee serves both this and the mid-period-change
-            // detection below (rows come back effective-descending).
-            let comp_rows = self.store.list_compensations(employee.id)?;
+            // report "missing" for every normal mid-month hire. The
+            // preloaded rows serve both this and the mid-period-change
+            // detection below (effective-descending per employee).
+            let comp_rows: &[Compensation] = compensations_by_employee
+                .get(&employee.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let Some(compensation) = comp_rows
                 .iter()
                 .filter(|row| row.effective_from <= eligible_start)
@@ -6247,20 +6304,14 @@ impl AppService {
             )));
         }
         let mut run = self.store.payroll_run(run_id)?;
-        // Maker–checker: while a second active operator exists, the
-        // operator who computed the run cannot resolve its anomalies.
-        if run.computed_by == Some(operator_id) {
-            let another_active = self
-                .store
-                .list_operators()?
-                .iter()
-                .any(|operator| operator.active && operator.id != operator_id);
-            if another_active {
-                return Err(AppError::Domain(DomainError::conflict(
-                    "E_SELF_APPROVAL",
-                    "the operator who computed this run cannot resolve its blocking anomalies while another operator account exists",
-                )));
-            }
+        // Maker–checker: while a second approver-capable operator
+        // exists, the operator who computed the run cannot resolve its
+        // anomalies.
+        if run.computed_by == Some(operator_id) && self.another_checker_exists(operator_id)? {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_SELF_APPROVAL",
+                "the operator who computed this run cannot resolve its blocking anomalies while another approver-capable operator exists",
+            )));
         }
         if run.approved_at.is_some() {
             return Err(AppError::Domain(DomainError::conflict(
@@ -6313,8 +6364,12 @@ impl AppService {
         }
         let actor = self.actor()?;
         let subject_id = run.id.to_string();
+        let run_id = run.id;
+        let anomalies = run.anomalies.clone();
         self.store.transact(|tx| {
-            tx.save_payroll_run(&run)?;
+            // Targeted anomalies-column update: resolving one employee's
+            // anomaly must not rewrite every line of the run.
+            tx.update_payroll_run_anomalies(run_id, &anomalies)?;
             tx.append_audit(
                 &actor,
                 "payroll.anomaly_resolved",
@@ -6333,6 +6388,21 @@ impl AppService {
             Ok(())
         })?;
         Ok(run)
+    }
+
+    /// Whether another ACTIVE operator holds an approver-capable role
+    /// (the payroll checker lane). Maker–checker binds only against a
+    /// checker who could actually sign off — a read-only auditor or a
+    /// preparer seat must not deadlock month-end approval.
+    fn another_checker_exists(&self, operator_id: OperatorId) -> AppResult<bool> {
+        Ok(self.store.list_operators()?.iter().any(|operator| {
+            operator.active
+                && operator.id != operator_id
+                && matches!(
+                    operator.role,
+                    Role::HrOperator | Role::HrAdmin | Role::PayrollApprover
+                )
+        }))
     }
 
     pub fn approve_payroll(&mut self, run_id: PayrollRunId) -> AppResult<PayrollRun> {
@@ -6355,25 +6425,23 @@ impl AppService {
             )));
         }
         // Maker–checker separation of duties: the operator who computed a
-        // run cannot also sign it off while a second active operator
-        // exists. Single-operator installs stay usable, but the
-        // self-sign-off is flagged in the audit payload below.
+        // run cannot also sign it off while a second APPROVER-CAPABLE
+        // active operator exists. Counting any active account (a
+        // read-only auditor, a preparer) bound makers forever on
+        // installs whose second seat could never check. Single-checker
+        // installs stay usable; self-sign-off is flagged in the audit.
         let mut self_sign_off_single_operator = false;
         // Legacy runs have no recorded maker (`computed_by = None`): they
-        // must not slip past maker–checker either. With a second active
-        // operator present they need a recompute (which stamps provenance)
-        // or sign-off by someone other than the only plausible maker.
+        // must not slip past maker–checker either. With a second
+        // approver-capable operator present they need a recompute
+        // (which stamps provenance) or sign-off by another checker.
         if run.computed_by.is_none() || run.computed_by == Some(operator_id) {
-            let another_active = self
-                .store
-                .list_operators()?
-                .iter()
-                .any(|operator| operator.active && operator.id != operator_id);
-            if another_active {
+            let another_checker = self.another_checker_exists(operator_id)?;
+            if another_checker {
                 let message = if run.computed_by.is_none() {
-                    "this legacy payroll run has no recorded maker; recompute it so provenance is stamped, then a second operator can sign it off while another operator account exists"
+                    "this legacy payroll run has no recorded maker; recompute it so provenance is stamped, then another approver-capable operator can sign it off"
                 } else {
-                    "the operator who computed this payroll run cannot also sign it off while another operator account exists; sign in as a second operator to approve"
+                    "the operator who computed this payroll run cannot also sign it off while another approver-capable operator exists; sign in as a second approver to approve"
                 };
                 return Err(AppError::Domain(DomainError::conflict(
                     "E_SELF_APPROVAL",
@@ -7513,6 +7581,55 @@ impl AppService {
                     "that employee has no line in this payroll run",
                 ))
             })?;
+        let company = self.store.company_name()?;
+        let view = self.payslip_view_for(&run, line, &company)?;
+        // Audited read: `require_read` above is the gate; the receipt
+        // append is allowlisted so auditor seats can view payslips
+        // without being able to mutate anything.
+        self.append_audit(
+            "payslip.viewed",
+            "payroll_run",
+            &run.id.to_string(),
+            serde_json::json!({"employee_id": employee_id.to_string()}),
+            UtcInstant::now(),
+        )?;
+        Ok(view)
+    }
+
+    /// Every payslip view of a run from ONE run hydration and ONE audit
+    /// receipt. The per-employee command re-parses the whole run and
+    /// commits an audit transaction per slip — quadratic at 10k payslips.
+    pub fn payslips_bulk(&mut self, run_id: PayrollRunId) -> AppResult<Vec<PayslipView>> {
+        self.require_read()?;
+        let run = self.store.payroll_run(run_id)?;
+        if run.status == hragents_core::payroll::RunStatus::Cancelled {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_RUN_CANCELLED",
+                "a cancelled payroll run has no payslips",
+            )));
+        }
+        let company = self.store.company_name()?;
+        let mut views = Vec::with_capacity(run.lines.len());
+        for line in &run.lines {
+            views.push(self.payslip_view_for(&run, line, &company)?);
+        }
+        self.append_audit(
+            "payslip.bulk_viewed",
+            "payroll_run",
+            &run.id.to_string(),
+            serde_json::json!({"count": views.len()}),
+            UtcInstant::now(),
+        )?;
+        Ok(views)
+    }
+
+    fn payslip_view_for(
+        &self,
+        run: &hragents_core::payroll::PayrollRun,
+        line: &hragents_core::payroll::PayrollLine,
+        company: &Option<String>,
+    ) -> AppResult<PayslipView> {
+        let employee_id = line.employee_id;
         line.check_invariants()?;
         let employee = match self.store.employee(employee_id) {
             Ok(employee) => Some(employee),
@@ -7550,22 +7667,12 @@ impl AppService {
             item("BPJS JKM", line.bpjs_jkm_employer),
         ];
         employer_contributions.retain(|item| !item.amount.is_zero());
-        // Audited read: `require_read` above is the gate; the receipt
-        // append is allowlisted so auditor seats can view payslips
-        // without being able to mutate anything.
-        self.append_audit(
-            "payslip.viewed",
-            "payroll_run",
-            &run.id.to_string(),
-            serde_json::json!({"employee_id": employee_id.to_string()}),
-            UtcInstant::now(),
-        )?;
         Ok(PayslipView {
             run_id: run.id,
             kind: run.kind,
             period: run.period,
             status: run.status,
-            company: self.store.company_name()?,
+            company: company.clone(),
             employee_name: line.employee_name.clone(),
             employee_no: employee
                 .as_ref()
@@ -9240,7 +9347,9 @@ fn default_rubric() -> Rubric {
     }
 }
 
-pub(crate) fn parse_csv_line(line: &str) -> Vec<String> {
+/// Quote-aware CSV line split on an explicit delimiter (Indonesian
+/// Excel/timeclock exports are semicolon-delimited).
+pub(crate) fn parse_csv_line_delim(line: &str, delimiter: char) -> Vec<String> {
     let mut fields = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
@@ -9259,7 +9368,7 @@ pub(crate) fn parse_csv_line(line: &str) -> Vec<String> {
             }
         } else if character == '"' {
             quoted = true;
-        } else if character == ',' {
+        } else if character == delimiter {
             fields.push(current.trim().to_owned());
             current.clear();
         } else {
@@ -9268,6 +9377,48 @@ pub(crate) fn parse_csv_line(line: &str) -> Vec<String> {
     }
     fields.push(current.trim().to_owned());
     fields
+}
+
+/// Sniff the delimiter from a header line: whichever of `,` / `;`
+/// appears more often outside quotes wins (comma is the default).
+pub(crate) fn detect_csv_delimiter(header: &str) -> char {
+    let (mut commas, mut semicolons, mut quoted) = (0usize, 0usize, false);
+    for character in header.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            ',' if !quoted => commas += 1,
+            ';' if !quoted => semicolons += 1,
+            _ => {}
+        }
+    }
+    if semicolons > commas { ';' } else { ',' }
+}
+
+/// Import-date parser: ISO `YYYY-MM-DD` first, then the day-first
+/// forms Indonesian timeclock/bank exports use (`DD/MM/YYYY`,
+/// `DD-MM-YYYY`). Anything else is rejected, never guessed.
+pub(crate) fn parse_import_date(value: &str) -> Option<BusinessDate> {
+    let value = value.trim();
+    if let Ok(date) = BusinessDate::parse(value) {
+        return Some(date);
+    }
+    let parts: Vec<&str> = value.split(['/', '-']).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let numbers: Vec<i64> = parts
+        .iter()
+        .map(|part| part.trim().parse::<i64>().ok())
+        .collect::<Option<Vec<i64>>>()?;
+    let [first, second, third] = numbers.as_slice() else {
+        return None;
+    };
+    let (year, month, day) = if parts[0].trim().len() == 4 {
+        (*first, *second, *third)
+    } else {
+        (*third, *second, *first)
+    };
+    BusinessDate::parse(&format!("{year:04}-{month:02}-{day:02}")).ok()
 }
 
 fn default_onboarding_steps(template: &str) -> Vec<OnboardingStep> {
@@ -10588,6 +10739,32 @@ mod tests {
         assert_eq!(outcome.imported, 0);
         assert!(outcome.errors.iter().any(|e| e.contains("base_salary_sen")));
         assert_eq!(service.list_employees().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn import_date_accepts_iso_and_day_first_forms_only() {
+        let iso = BusinessDate::parse("2026-01-05").unwrap();
+        assert_eq!(parse_import_date("2026-01-05"), Some(iso));
+        assert_eq!(parse_import_date("05/01/2026"), Some(iso));
+        assert_eq!(parse_import_date("05-01-2026"), Some(iso));
+        assert_eq!(parse_import_date("2026/01/05"), Some(iso));
+        assert_eq!(parse_import_date("01/13/2026"), None);
+        assert_eq!(parse_import_date("32/01/2026"), None);
+        assert_eq!(parse_import_date("Jan 5 2026"), None);
+        assert_eq!(parse_import_date(""), None);
+    }
+
+    #[test]
+    fn csv_delimiter_sniffs_semicolon_exports() {
+        assert_eq!(detect_csv_delimiter("a,b,c"), ',');
+        assert_eq!(detect_csv_delimiter("a;b;c"), ';');
+        assert_eq!(detect_csv_delimiter("employee_no;date;in;out"), ';');
+        // Semicolon inside quotes does not count.
+        assert_eq!(detect_csv_delimiter("\"a;b\",c,d"), ',');
+        assert_eq!(
+            parse_csv_line_delim("E-1;\"PT; Nusantara\";x", ';'),
+            vec!["E-1".to_owned(), "PT; Nusantara".to_owned(), "x".to_owned()]
+        );
     }
 
     #[test]

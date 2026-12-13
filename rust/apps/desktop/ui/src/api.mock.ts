@@ -1735,6 +1735,12 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         active: true,
         created_at: now(),
       } as T;
+    case "remove_operator_vault_wrap":
+      requireSession();
+      if (String(args.current_password ?? "").length < 1) {
+        throw { code: "E_REAUTH_REQUIRED", message: "Password required" };
+      }
+      return undefined as T;
     case "list_review_cycles":
       requireSession();
       return [...state.reviewCycles] as T;
@@ -3092,19 +3098,20 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       ];
       return hits as T;
     }
-    case "payslip": {
+    case "payslip":
+    case "payslips_bulk": {
       requireSession();
       const run = state.payroll.find((item) => item.id === String(args.run_id));
-      const line = run?.lines.find((item) => item.employee_id === String(args.employee_id));
-      if (!run || !line) {
+      if (!run) {
         throw { code: "E_PAYSLIP_NOT_FOUND", message: "Payslip line not found" };
       }
-      const employee = state.employees.find((item) => item.id === line.employee_id);
       const items = (entries: [string, number][]) =>
         entries
           .filter(([, amount]) => amount !== 0)
           .map(([label, amount]) => ({ label, amount }));
-      return {
+      const buildView = (line: PayrollRun["lines"][number]) => {
+        const employee = state.employees.find((item) => item.id === line.employee_id);
+        return {
         run_id: run.id,
         kind: run.kind,
         period: run.period,
@@ -3140,7 +3147,16 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         net: line.net,
         employer_cost: line.employer_cost,
         notes: line.notes,
-      } as T;
+      };
+      };
+      if ("employee_id" in args && args.employee_id != null) {
+        const line = run.lines.find((item) => item.employee_id === String(args.employee_id));
+        if (!line) {
+          throw { code: "E_PAYSLIP_NOT_FOUND", message: "Payslip line not found" };
+        }
+        return buildView(line) as T;
+      }
+      return run.lines.map((line) => buildView(line)) as T;
     }
     case "backup_set":
       requireSession();

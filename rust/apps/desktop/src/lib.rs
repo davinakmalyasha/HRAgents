@@ -1906,6 +1906,10 @@ fn recover_with_key(
     service.reset_password_for_recovery(&username, &password)?;
     let company = service.company_name()?;
     let operator = vault_operator(&service, &username)?;
+    // Fresh reauth stamp (recovery just proved/set this password) so
+    // the stranded-operator cleanup below can use guarded mutations.
+    let _ = service.reauth(&password);
+    let recovered_operator_id = operator.operator_id.clone();
     hragents_store::keyvault::KeyVault::rebuild(
         &state.data_dir,
         company.as_deref(),
@@ -1914,6 +1918,29 @@ fn recover_with_key(
         &key,
         hragents_store::keyvault::KdfParams::default(),
     )?;
+    // The rebuild discarded every other operator's wrap: those accounts
+    // can never sign in again, yet would stay "active" in the database
+    // — burning seat-cap slots and phantom-binding checker rules.
+    // Deactivate them in the same recovery; a guard refusal is logged,
+    // never allowed to fail the recovery itself.
+    let recovered_id: hragents_core::ids::OperatorId = parse_id(&recovered_operator_id)?;
+    let stranded: Vec<hragents_core::ids::OperatorId> = service
+        .store()
+        .list_operators()?
+        .into_iter()
+        .filter(|candidate| candidate.id != recovered_id && candidate.active)
+        .map(|candidate| candidate.id)
+        .collect();
+    for stranded_id in stranded {
+        if let Err(error) = service.set_operator_active(stranded_id, false) {
+            hragents_core::logging::warn(
+                "session",
+                &format!(
+                    "recovery cleanup: could not deactivate stranded operator {stranded_id}: {error:?}"
+                ),
+            );
+        }
+    }
     let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
     finish_recovery_rotation(&state, &rotation, &mut service)?;
     service.record_recovery_event()?;
@@ -1969,6 +1996,10 @@ fn recover_enroll_operator(
     let session = service.enroll_operator_after_recovery(&username, &display_name, &password)?;
     let company = service.company_name()?;
     let operator = vault_operator(&service, &username.trim().to_lowercase())?;
+    // Fresh reauth stamp (recovery just proved/set this password) so
+    // the stranded-operator cleanup below can use guarded mutations.
+    let _ = service.reauth(&password);
+    let recovered_operator_id = operator.operator_id.clone();
     hragents_store::keyvault::KeyVault::rebuild(
         &state.data_dir,
         company.as_deref(),
@@ -1977,6 +2008,29 @@ fn recover_enroll_operator(
         &key,
         hragents_store::keyvault::KdfParams::default(),
     )?;
+    // The rebuild discarded every other operator's wrap: those accounts
+    // can never sign in again, yet would stay "active" in the database
+    // — burning seat-cap slots and phantom-binding checker rules.
+    // Deactivate them in the same recovery; a guard refusal is logged,
+    // never allowed to fail the recovery itself.
+    let recovered_id: hragents_core::ids::OperatorId = parse_id(&recovered_operator_id)?;
+    let stranded: Vec<hragents_core::ids::OperatorId> = service
+        .store()
+        .list_operators()?
+        .into_iter()
+        .filter(|candidate| candidate.id != recovered_id && candidate.active)
+        .map(|candidate| candidate.id)
+        .collect();
+    for stranded_id in stranded {
+        if let Err(error) = service.set_operator_active(stranded_id, false) {
+            hragents_core::logging::warn(
+                "session",
+                &format!(
+                    "recovery cleanup: could not deactivate stranded operator {stranded_id}: {error:?}"
+                ),
+            );
+        }
+    }
     let _ = hragents_store::keyfile::retire(&hragents_store::keyfile::key_path(&state.data_dir));
     finish_recovery_rotation(&state, &rotation, &mut service)?;
     service.record_recovery_event()?;
@@ -3719,6 +3773,36 @@ fn disable_operator(
     })
 }
 
+/// Permanently remove a DISABLED operator's vault wrap, freeing their
+/// seat-cap slot. The database row and its audit history stay; only
+/// the sign-in wrap goes (re-enabling afterwards is impossible — this
+/// is the leaver path, distinct from temporary disable).
+#[tauri::command(rename_all = "snake_case")]
+fn remove_operator_vault_wrap(
+    state: State<'_, AppState>,
+    operator_id: String,
+    current_password: String,
+) -> CmdResult<()> {
+    let operator_id_parsed: hragents_core::ids::OperatorId = parse_id(&operator_id)?;
+    with_service(&state, |service| {
+        service.reauth(&current_password)?;
+        service.check_remove_operator_vault_wrap(operator_id_parsed)
+    })?;
+    let mut vault =
+        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+            code: "E_VAULT".into(),
+            message: "the key vault is missing".into(),
+        })?;
+    vault.remove_operator(&operator_id)?;
+    with_service(&state, |service| {
+        service.record_security_event(
+            "operator.vault_wrap_removed",
+            serde_json::json!({"operator_id": operator_id}),
+        )
+    })?;
+    Ok(())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn enable_operator(
     state: State<'_, AppState>,
@@ -4226,6 +4310,12 @@ fn payslip(
     let run_id: PayrollRunId = parse_id(&run_id)?;
     let employee_id: EmployeeId = parse_id(&employee_id)?;
     with_service(&state, |service| service.payslip(run_id, employee_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn payslips_bulk(state: State<'_, AppState>, run_id: String) -> CmdResult<Vec<PayslipView>> {
+    let run_id: PayrollRunId = parse_id(&run_id)?;
+    with_service(&state, |service| service.payslips_bulk(run_id))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -5321,6 +5411,7 @@ pub fn run() {
             set_operator_role,
             disable_operator,
             enable_operator,
+            remove_operator_vault_wrap,
             rate_tables,
             upsert_rate_table,
             verify_rate_table,
@@ -5356,6 +5447,7 @@ pub fn run() {
             payroll_run_summaries_page,
             payroll_run,
             payslip,
+            payslips_bulk,
             create_shift,
             import_attendance_csv,
             list_shifts,

@@ -544,6 +544,16 @@ impl StoreTx<'_> {
         save_payroll_run_on(self.conn, run)
     }
 
+    /// Rewrite ONLY the anomalies column (anomaly resolution must not
+    /// delete + re-insert every payroll line of the run per employee).
+    pub fn update_payroll_run_anomalies(
+        &mut self,
+        run_id: PayrollRunId,
+        anomalies: &[hragents_core::payroll::PayrollAnomaly],
+    ) -> StoreResult<()> {
+        update_payroll_run_anomalies_on(self.conn, run_id, anomalies)
+    }
+
     pub fn save_loan(&mut self, loan: &EmployeeLoan) -> StoreResult<()> {
         save_loan_on(self.conn, loan)
     }
@@ -3738,6 +3748,24 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Every compensation row effective on/before `date`, grouped-ready
+    /// (ordered by employee, then effective descending). Payroll
+    /// preview preloads once instead of one query per employee.
+    pub fn compensations_effective_on_or_before(
+        &self,
+        date: hragents_core::time::BusinessDate,
+    ) -> StoreResult<Vec<Compensation>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, effective_from, base_salary_sen,
+                    fixed_allowances_sen, variable_allowances_sen, currency,
+                    created_at, created_by
+             FROM compensation WHERE effective_from <= ?1
+             ORDER BY employee_id, effective_from DESC",
+        )?;
+        let rows = statement.query_map(params![date.to_string()], compensation_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn save_contract(&mut self, contract: &Contract) -> StoreResult<()> {
         save_contract_on(&self.conn, contract)
     }
@@ -5438,6 +5466,14 @@ impl Store {
         self.transact(|tx| tx.save_payroll_run(run))
     }
 
+    pub fn update_payroll_run_anomalies(
+        &mut self,
+        run_id: PayrollRunId,
+        anomalies: &[hragents_core::payroll::PayrollAnomaly],
+    ) -> StoreResult<()> {
+        self.transact(|tx| tx.update_payroll_run_anomalies(run_id, anomalies))
+    }
+
     pub fn save_loan(&mut self, loan: &EmployeeLoan) -> StoreResult<()> {
         self.transact(|tx| tx.save_loan(loan))
     }
@@ -5448,6 +5484,23 @@ impl Store {
 
     pub fn loans(&self, employee_id: Option<EmployeeId>) -> StoreResult<Vec<EmployeeLoan>> {
         loans_on(&self.conn, employee_id)
+    }
+
+    /// Active loans started on/before `date` — payroll preview preload
+    /// (the all-loans-ever scan grew unboundedly with company age).
+    pub fn active_loans_started_on_or_before(
+        &self,
+        date: hragents_core::time::BusinessDate,
+    ) -> StoreResult<Vec<EmployeeLoan>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, principal_sen, monthly_installment_sen, outstanding_sen,
+                    start_date, status, note, created_at, updated_at
+             FROM employee_loans
+             WHERE status = 'active' AND start_date <= ?1
+             ORDER BY start_date DESC, created_at DESC",
+        )?;
+        let rows = statement.query_map(params![date.to_string()], loan_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn sync_notifications(&mut self, items: &[Notification]) -> StoreResult<usize> {
@@ -8291,6 +8344,24 @@ fn loans_on(conn: &Connection, employee_id: Option<EmployeeId>) -> StoreResult<V
         None => statement.query_map([], loan_row)?,
     };
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn update_payroll_run_anomalies_on(
+    conn: &Connection,
+    run_id: PayrollRunId,
+    anomalies: &[hragents_core::payroll::PayrollAnomaly],
+) -> StoreResult<()> {
+    let changed = conn.execute(
+        "UPDATE payroll_runs SET anomalies_json = ?2 WHERE id = ?1",
+        params![run_id.to_string(), serde_json::to_string(anomalies)?],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound {
+            entity: "payroll_run",
+            id: run_id.to_string(),
+        });
+    }
+    Ok(())
 }
 
 fn save_payroll_run_on(conn: &Connection, run: &PayrollRun) -> StoreResult<()> {

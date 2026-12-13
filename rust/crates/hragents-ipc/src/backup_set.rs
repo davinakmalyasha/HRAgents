@@ -408,15 +408,32 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
     };
     // Cross-check the manifest's schema claim against the restored file
     // through a no-migrate open (a migrating open would rewrite the very
-    // version being checked).
-    let restored_version = match key.as_deref() {
-        Some(key) => Store::open_read_only_encrypted(&db, key)?.schema_version()?,
-        None => Store::open_read_only(&db)?.schema_version()?,
+    // version being checked). The audit-entry count is verified HERE,
+    // before migration: every migration step appends its own
+    // schema.migrated audit rows, so a pre-upgrade backup restored on a
+    // newer binary legitimately gains entries during the migrating
+    // open below — comparing after migration made every older-schema
+    // backup unrestorable on the current binary.
+    let (restored_version, restored_entries) = match key.as_deref() {
+        Some(key) => {
+            let store = Store::open_read_only_encrypted(&db, key)?;
+            (store.schema_version()?, store.verify_audit()?.entries)
+        }
+        None => {
+            let store = Store::open_read_only(&db)?;
+            (store.schema_version()?, store.verify_audit()?.entries)
+        }
     };
     if restored_version != manifest.schema_version {
         return Err(AppError::Export(format!(
             "restored database schema {restored_version} disagrees with the backup manifest ({})",
             manifest.schema_version
+        )));
+    }
+    if restored_entries != manifest.audit_entries {
+        return Err(AppError::Export(format!(
+            "audit entries changed: manifest {}, restored {restored_entries}",
+            manifest.audit_entries
         )));
     }
     let store = match key.as_deref() {
@@ -428,13 +445,9 @@ pub fn restore(archive: &Path, dest: &Path, key_override: Option<&str>) -> AppRe
             "restored database integrity failed".into(),
         ));
     }
-    let entries = store.verify_audit()?.entries;
-    if entries != manifest.audit_entries {
-        return Err(AppError::Export(format!(
-            "audit entries changed: manifest {}, restored {entries}",
-            manifest.audit_entries
-        )));
-    }
+    // Post-migration the chain must still verify end-to-end (migration
+    // appends only its own schema.migrated receipts).
+    store.verify_audit()?;
     drop(store);
     fs::rename(&staging, dest)
         .map_err(|error| AppError::Export(format!("install restored data: {error}")))?;
@@ -851,6 +864,67 @@ mod tests {
         let archive = craft_archive(dir.path(), &manifest, &[]);
         let error = restore(&archive, &dir.path().join("out2"), None).unwrap_err();
         assert!(error.to_string().contains("not supported"), "{error}");
+    }
+
+    #[test]
+    fn restore_accepts_an_older_schema_backup_on_the_current_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hragents.db");
+        {
+            let store = Store::open(&db).unwrap();
+            store.checkpoint().unwrap();
+        }
+        // Simulate a backup taken by the previous schema generation:
+        // migrations 24+ removed from the ledger, user_version rewound.
+        // The audit chain is untouched (raw SQL appends nothing).
+        let older = hragents_store::SCHEMA_VERSION - 2;
+        let audit_entries = {
+            let store = Store::open(&db).unwrap();
+            store
+                .execute_batch(&format!(
+                    "DELETE FROM schema_migrations WHERE version > {older}; PRAGMA user_version = {older};"
+                ))
+                .unwrap();
+            store.verify_audit().unwrap().entries
+        };
+        // Craft a truthful manifest for the rewound database.
+        let mut files = BTreeMap::new();
+        files.insert(DB_MEMBER.to_owned(), sha256_file(&db).unwrap());
+        let manifest = Manifest {
+            format: FORMAT.into(),
+            created_at_ms: 0,
+            schema_version: older,
+            audit_entries,
+            key_included: false,
+            keys_included: false,
+            key_protection: "omitted".into(),
+            documents: 0,
+            files,
+        };
+        let archive = dir.path().join("older.hrbackup");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file(MANIFEST, options).unwrap();
+            zip.write_all(&serde_json::to_vec_pretty(&manifest).unwrap())
+                .unwrap();
+            zip.start_file(DB_MEMBER, options).unwrap();
+            zip.write_all(&fs::read(&db).unwrap()).unwrap();
+            zip.finish().unwrap();
+        }
+        // Restore on the current binary: migration appends its own
+        // schema.migrated rows during the migrating open, which must
+        // not trip the manifest audit-count check.
+        let dest = dir.path().join("restored-older");
+        restore(&archive, &dest, None).unwrap();
+        let migrated = Store::open_read_only(dest.join(DB_MEMBER)).unwrap();
+        assert_eq!(
+            migrated.schema_version().unwrap(),
+            hragents_store::SCHEMA_VERSION
+        );
+        assert!(migrated.verify_audit().unwrap().entries > audit_entries);
     }
 
     #[test]

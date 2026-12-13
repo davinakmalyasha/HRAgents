@@ -39,7 +39,10 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 /** Download text content as a file (CSV exports, ICS invites, payslip HTML). */
 export function downloadText(filename: string, text: string, mime = "text/plain;charset=utf-8"): void {
-  const blob = new Blob([text], { type: mime });
+  // UTF-8 BOM on CSV so id-ID Excel opens exports as UTF-8 instead of
+  // ANSI (mojibake on Indonesian names).
+  const content = mime.includes("text/csv") && !text.startsWith("\uFEFF") ? `\uFEFF${text}` : text;
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -52,8 +55,23 @@ export function downloadText(filename: string, text: string, mime = "text/plain;
 
 /** Escape one CSV cell (quotes, commas, newlines) for generated exports. */
 export function csvCell(value: string | number | null | undefined): string {
-  const text = value === null || value === undefined ? "" : String(value);
-  return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  let text = value === null || value === undefined ? "" : String(value);
+  // Formula-injection guard: a string cell starting with =, +, -, @
+  // (spreadsheet formula triggers) is neutralized with a leading
+  // apostrophe. Numbers are exempt (a negative amount is data).
+  if (typeof value === "string" && /^[=+\-@\t\r|%]/.test(text)) {
+    text = `'${text}`;
+  }
+  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+/** Exact sen→decimal string for CSV money (no float division). */
+export function senToDecimalString(sen: number): string {
+  const negative = sen < 0;
+  const absolute = Math.abs(sen);
+  const whole = Math.floor(absolute / 100);
+  const cents = String(absolute % 100).padStart(2, "0");
+  return `${negative ? "-" : ""}${whole}.${cents}`;
 }
 
 export function formatIdr(sen: number): string {

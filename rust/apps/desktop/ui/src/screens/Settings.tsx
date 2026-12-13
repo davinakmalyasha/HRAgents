@@ -109,6 +109,7 @@ export function Settings({ session }: { session: SessionView }) {
   const workweekAdopted = useRef(false);
   const [disableFor, setDisableFor] = useState<OperatorView | null>(null);
   const [enableFor, setEnableFor] = useState<OperatorView | null>(null);
+  const [removeWrapFor, setRemoveWrapFor] = useState<OperatorView | null>(null);
   const [roleFor, setRoleFor] = useState<OperatorView | null>(null);
 
   const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
@@ -442,12 +443,21 @@ export function Settings({ session }: { session: SessionView }) {
                     {t("settings_disable")}
                   </button>
                 ) : (
-                  <button
-                    className="btn ghost sm"
-                    onClick={() => setEnableFor(operator)} disabled={!canAdminRole}
-                  >
-                    {t("settings_enable")}
-                  </button>
+                  <>
+                    <button
+                      className="btn ghost sm"
+                      onClick={() => setEnableFor(operator)} disabled={!canAdminRole}
+                    >
+                      {t("settings_enable")}
+                    </button>
+                    <button
+                      className="btn ghost sm"
+                      onClick={() => setRemoveWrapFor(operator)} disabled={!canAdminRole}
+                      title={t("settings_remove_wrap_hint")}
+                    >
+                      {t("settings_remove_wrap")}
+                    </button>
+                  </>
                 )}
               </div>
             ))}
@@ -473,6 +483,19 @@ export function Settings({ session }: { session: SessionView }) {
                 onClose={() => setDisableFor(null)}
                 onDone={async () => {
                   setDisableFor(null);
+                  await queryClient.invalidateQueries({ queryKey: ["operators"] });
+                  toast.ok(t("ui_action_done"));
+                }}
+              />
+            ) : null}
+            {removeWrapFor ? (
+              <DisableOperatorDialog
+                action="remove_wrap"
+                operator={removeWrapFor}
+                sessionName={session.display_name}
+                onClose={() => setRemoveWrapFor(null)}
+                onDone={async () => {
+                  setRemoveWrapFor(null);
                   await queryClient.invalidateQueries({ queryKey: ["operators"] });
                   toast.ok(t("ui_action_done"));
                 }}
@@ -1144,7 +1167,7 @@ function DisableOperatorDialog({
   onClose,
   onDone,
 }: {
-  action: "disable" | "enable";
+  action: "disable" | "enable" | "remove_wrap";
   operator: OperatorView;
   sessionName: string;
   onClose: () => void;
@@ -1161,7 +1184,14 @@ function DisableOperatorDialog({
     setBusy(true);
     setError(null);
     try {
-      await command(action === "disable" ? "disable_operator" : "enable_operator", { operator_id: operator.id, current_password: password });
+      await command(
+        action === "disable"
+          ? "disable_operator"
+          : action === "enable"
+            ? "enable_operator"
+            : "remove_operator_vault_wrap",
+        { operator_id: operator.id, current_password: password },
+      );
       await onDone();
     } catch (caught) {
       setError(message(caught));
@@ -1170,16 +1200,30 @@ function DisableOperatorDialog({
     }
   }
 
+  const titleKey =
+    action === "disable"
+      ? "settings_disable_operator_title"
+      : action === "enable"
+        ? "settings_enable_operator_title"
+        : "settings_remove_wrap_title";
+  const promptKey =
+    action === "disable"
+      ? "settings_disable_operator_prompt"
+      : action === "enable"
+        ? "settings_enable_operator_prompt"
+        : "settings_remove_wrap_prompt";
   return (
     <Modal
-      title={t(action === "disable" ? "settings_disable_operator_title" : "settings_enable_operator_title")}
-      subtitle={t(action === "disable" ? "settings_disable_operator_prompt" : "settings_enable_operator_prompt", { name: sessionName, username: operator.username })}
+      title={t(titleKey)}
+      subtitle={t(promptKey, { name: sessionName, username: operator.username })}
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
-          <button className={action === "disable" ? "btn danger" : "btn primary"} form="disable-operator-form" type="submit" disabled={busy || !password}>
-            {busy ? t("common_saving") : t(action === "disable" ? "settings_disable" : "settings_enable")}
+          <button className={action === "enable" ? "btn primary" : "btn danger"} form="disable-operator-form" type="submit" disabled={busy || !password}>
+            {busy
+              ? t("common_saving")
+              : t(action === "disable" ? "settings_disable" : action === "enable" ? "settings_enable" : "settings_remove_wrap")}
           </button>
         </>
       }

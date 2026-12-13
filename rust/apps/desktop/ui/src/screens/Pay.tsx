@@ -492,9 +492,11 @@ function RunDetail({
     setBulkDone(0);
     setBulkError(null);
     try {
+      // One server call hydrates the run once (the per-employee command
+      // re-parsed every line and committed an audit row per slip).
+      const slips = await command<PayslipView[]>("payslips_bulk", { run_id: run.id });
       const parts: string[] = [];
-      for (const line of run.lines) {
-        const slip = await command<PayslipView>("payslip", { run_id: run.id, employee_id: line.employee_id });
+      for (const slip of slips) {
         const html = payslipHtml(slip, t);
         parts.push(html.slice(html.indexOf("<body>") + "<body>".length, html.lastIndexOf("</body>")));
         setBulkDone(parts.length);
