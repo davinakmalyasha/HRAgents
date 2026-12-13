@@ -2838,7 +2838,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,325 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,336 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3921,6 +3921,12 @@ effect. Guards: interview transcripts are evidence and refuse
 deletion; an offer letter refuses once the offer has been sent (it is
 part of the signed record) and is cleared while still Draft/Approved.
 Gate: 264 commands (264/264/264), 395 error codes, 2,318 i18n keys.
+Manual employee creation is payroll-ready in one step: the dialog
+collects PTKP status (previously hard-coded TK/0), base salary +
+fixed allowances, contract kind/end date, and an opening leave
+entitlement, applying them right after creation (a failed follow-up
+warns and lands the operator on the record instead of losing the
+employee). Counts now: 396 error codes, 2,336 i18n keys.
 The offer dialog is now a terms dialog: candidate + job context in
 the subtitle, live IDR salary echo with invalid/empty guidance (empty
 salary warns that onboarding will land comp-less), expiry-before-start
@@ -3949,7 +3955,7 @@ disk-bound but brief relative to hashing.</p>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,325-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,336-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
