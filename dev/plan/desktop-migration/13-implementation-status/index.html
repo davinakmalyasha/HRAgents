@@ -2706,7 +2706,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,292 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,294 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3678,15 +3678,21 @@ duration (F10 remainder).</p>
   <code>audit_log</code> policies are inactive until an executable action exists
   for them; full create/update/deactivate CRUD landed (service +
   commands + Compliance dialog with active toggle; one active governor
-  per record type enforced; record type immutable after creation).
-  Gate: 257 commands (257/257/257), 391 error codes, 2,292 i18n keys.</li>
+  per record type enforced; record type immutable after creation).</li>
+<li><strong>P8 import handoffs:</strong> the single-candidate import dialog attaches
+  the CV in the same step (base64 over IPC; <code>DocumentInput.bytes</code>
+  accepts base64 or number arrays), so extraction no longer needs a
+  second upload; batch commit extracts real name/email from the
+  document text (offline heuristics) instead of leaving filename-stem
+  names in the pipeline until scoring.
+  Gate: 257 commands (257/257/257), 391 error codes, 2,294 i18n keys.</li>
 </ul>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,292-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,294-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -3697,9 +3703,8 @@ duration (F10 remainder).</p>
    audit ordering, and long-job mutex yielding (progress/cancel already
    exists for payroll export; imports/backups/audit export still hold
    the lock end-to-end on the read connection's behalf).</li>
-<li>Journey residuals: CV attached at single-candidate import and
-   extracted names at batch commit (P8); server-persisted preview
-   decision drafts keyed by preview hash (P5 tail, with item 7).</li>
+<li>Journey residual: server-persisted preview decision drafts keyed by
+   preview hash (P5 tail, with item 7).</li>
 <li>Big-company throughput batch: chunked server-side attendance import,
    persisted payroll previews without N+1/full rewrites, bulk
    confirmations and anomaly policies, server-side bulk payslip export,
