@@ -62,7 +62,7 @@ const WEEKDAY_OPTIONS = [
   { bit: 6, key: "people_weekday_sun" },
 ] as const;
 
-export function Settings({ session }: { session: SessionView }) {
+export function Settings({ session, focusId }: { session: SessionView; focusId?: string | null }) {
   const readOnly = !canMutate(session.role);
   const canAdminRole = canAdmin(session.role);
   const t = useT();
@@ -74,6 +74,9 @@ export function Settings({ session }: { session: SessionView }) {
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [auditFilter, setAuditFilter] = useState("");
   const [auditPage, setAuditPage] = useState(0);
+  type SettingsTab = "general" | "access" | "provider" | "backup-audit" | "data-tools";
+  // Deep links (Today → erasure/breach) land on the compliance/audit tab.
+  const [tab, setTab] = useState<SettingsTab>(focusId ? "backup-audit" : "general");
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [operatorOpen, setOperatorOpen] = useState(false);
@@ -113,10 +116,11 @@ export function Settings({ session }: { session: SessionView }) {
   const [removeWrapFor, setRemoveWrapFor] = useState<OperatorView | null>(null);
   const [roleFor, setRoleFor] = useState<OperatorView | null>(null);
 
-  const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info") });
+  const info = useQuery({ queryKey: ["app-info"], queryFn: () => command<AppInfo>("app_info"), enabled: tab === "general" });
   const company = useQuery({
     queryKey: ["company-profile"],
     queryFn: () => command<CompanyProfileView>("company_profile"),
+    enabled: tab === "general",
   });
   const AUDIT_PAGE_SIZE = 50;
   const audit = useQuery({
@@ -127,14 +131,17 @@ export function Settings({ session }: { session: SessionView }) {
         limit: AUDIT_PAGE_SIZE,
         offset: auditPage * AUDIT_PAGE_SIZE,
       }),
+    enabled: tab === "backup-audit",
   });
   const anchor = useQuery({
     queryKey: ["audit-anchor"],
     queryFn: () => command<AuditAnchorStatus>("audit_anchor_status"),
+    enabled: tab === "backup-audit",
   });
   const effects = useQuery({
     queryKey: ["effect-status"],
     queryFn: () => command<EffectStatusView>("effect_status"),
+    enabled: tab === "backup-audit",
   });
   const backupHealth = useQuery({
     queryKey: ["backup-health"],
@@ -149,20 +156,24 @@ export function Settings({ session }: { session: SessionView }) {
       }
       return (raw as { last_success_at?: number; last_error?: string; last_error_at?: number } | null) ?? null;
     },
+    enabled: tab === "backup-audit",
   });
-  const operators = useQuery({ queryKey: ["operators"], queryFn: () => command<OperatorView[]>("list_operators") });
-  const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables") });
+  const operators = useQuery({ queryKey: ["operators"], queryFn: () => command<OperatorView[]>("list_operators"), enabled: tab === "access" || tab === "backup-audit" });
+  const tables = useQuery({ queryKey: ["rate-tables"], queryFn: () => command<RateTable[]>("rate_tables"), enabled: tab === "backup-audit" });
   const tableReviews = useQuery({
     queryKey: ["rate-table-review-status"],
     queryFn: () => command<StatutoryReviewStatus[]>("rate_table_review_status"),
+    enabled: tab === "backup-audit",
   });
   const idle = useQuery({
     queryKey: ["idle-lock"],
     queryFn: () => command<number | null>("setting_get", { key: "security.idle_lock_minutes" }),
+    enabled: tab === "general",
   });
   const workweek = useQuery({
     queryKey: ["workweek-mask"],
     queryFn: () => command<number>("workweek_mask"),
+    enabled: tab === "general",
   });
   const required = new Set(["bpjs_kesehatan", "bpjs_ketenagakerjaan_jht", "bpjs_ketenagakerjaan_jp", "bpjs_jkk", "bpjs_jkm", "pph21_ter", "pph21_ptkp"]);
   const verifiedRequired = (tables.data ?? []).filter((table) => table.verified && required.has(table.kind)).length;
@@ -315,6 +326,7 @@ export function Settings({ session }: { session: SessionView }) {
 
       <nav
         aria-label={t("settings_jump_nav")}
+        role="tablist"
         style={{
           position: "sticky",
           top: 0,
@@ -327,28 +339,29 @@ export function Settings({ session }: { session: SessionView }) {
           background: "var(--surface-muted)",
         }}
       >
-        {[
-          ["settings-appearance", t("settings_appearance")],
-          ["settings-company", t("settings_company")],
-          ["settings-provider", t("settings_provider")],
-          ["settings-operators", t("settings_operators")],
-          ["settings-audit", t("settings_audit_chain")],
-          ["settings-backup", t("settings_backup")],
-          ["settings-compliance", t("compliance_retention")],
-        ].map(([id, label]) => (
+        {([
+          ["general", t("settings_tab_general")],
+          ["access", t("settings_tab_access")],
+          ["provider", t("settings_provider")],
+          ["backup-audit", t("settings_tab_backup_audit")],
+          ["data-tools", t("settings_tab_data_tools")],
+        ] as const).map(([id, label]) => (
           <button
             key={id}
-            className="btn ghost sm"
+            role="tab"
+            aria-selected={tab === id}
+            className={tab === id ? "btn sm" : "btn ghost sm"}
             type="button"
-            onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            onClick={() => setTab(id)}
           >
             {label}
           </button>
         ))}
       </nav>
 
-      <div className="grid two-col">
+      <div className={tab === "provider" || tab === "data-tools" ? "grid" : "grid two-col"}>
         <div className="grid" style={{ alignContent: "start" }}>
+      {tab === "general" && (<>
           <section className="card card-pad" id="settings-appearance">
             <div style={{ fontWeight: 620 }}>{t("settings_appearance")}</div>
             <div className="small muted" style={{ marginTop: 4 }}>
@@ -377,7 +390,9 @@ export function Settings({ session }: { session: SessionView }) {
                 : t("settings_i18n_pending")}
             </div>
           </section>
+      </>)}
 
+      {tab === "general" && (<>
           <section className="card" id="settings-company">
             <div className="card-head">
               <Building2 size={15} />
@@ -405,17 +420,27 @@ export function Settings({ session }: { session: SessionView }) {
               <Fact k={t("settings_role_model")} v={t("settings_role_model_value")} />
             </div>
           </section>
+      </>)}
 
+      {tab === "data-tools" && (<>
           <EmployeeImportCard readOnly={readOnly} />
+      </>)}
 
+      {tab === "data-tools" && (<>
           <HolidayCard readOnly={readOnly} />
+      </>)}
 
+      {tab === "provider" && (<>
           <div id="settings-provider">
             <ProviderCard readOnly={readOnly} />
           </div>
+      </>)}
 
+      {tab === "data-tools" && (<>
           <AskRetentionCard readOnly={readOnly} />
+      </>)}
 
+      {tab === "access" && (<>
           <section className="card" id="settings-operators">
             <div className="card-head">
               <Users size={15} />
@@ -522,7 +547,9 @@ export function Settings({ session }: { session: SessionView }) {
               />
             ) : null}
           </section>
+      </>)}
 
+      {tab === "backup-audit" && (<>
           <section className="card" id="settings-audit">
             <div className="card-head">
               <ShieldCheck size={15} />
@@ -753,7 +780,9 @@ export function Settings({ session }: { session: SessionView }) {
               </div>
             </div>
           </section>
+      </>)}
 
+      {tab === "backup-audit" && (<>
           <section className="card" id="settings-backup">
             <div className="card-head">
               <HardDriveDownload size={15} />
@@ -794,11 +823,15 @@ export function Settings({ session }: { session: SessionView }) {
               ) : null}
             </div>
           </section>
+      </>)}
 
+      {tab === "data-tools" && (<>
           <LegacyImportCard readOnly={readOnly} />
+      </>)}
         </div>
 
         <aside className="grid" style={{ alignContent: "start" }}>
+      {tab === "backup-audit" && (<>
           <section className="card">
             <div className="card-head">
               <Database size={15} />
@@ -844,7 +877,9 @@ export function Settings({ session }: { session: SessionView }) {
               </table>
             )}
           </section>
+      </>)}
 
+      {tab === "access" && (<>
           <section className="card card-pad">
             <div style={{ fontWeight: 620 }}>{t("settings_security")}</div>
             <div className="grid" style={{ gap: 9, marginTop: 10 }}>
@@ -876,7 +911,9 @@ export function Settings({ session }: { session: SessionView }) {
               </div>
             </div>
           </section>
+      </>)}
 
+      {tab === "access" && (<>
           <section className="card card-pad">
             <div style={{ fontWeight: 620 }}>{t("settings_recovery_key")}</div>
             <div className="small muted" style={{ marginTop: 4 }}>
@@ -891,7 +928,9 @@ export function Settings({ session }: { session: SessionView }) {
               </button>
             </div>
           </section>
+      </>)}
 
+      {tab === "general" && (<>
           <section className="card card-pad">
             <div style={{ fontWeight: 620 }}>{t("settings_updates")}</div>
             <div className="small muted" style={{ marginTop: 4 }}>
@@ -899,7 +938,9 @@ export function Settings({ session }: { session: SessionView }) {
             </div>
             <UpdateChecker version={info.data?.version ?? null} />
           </section>
+      </>)}
 
+      {tab === "general" && (<>
           <section className="card card-pad">
             <div style={{ fontWeight: 620 }}>{t("settings_session")}</div>
             <div className="small muted" style={{ marginTop: 6 }}>
@@ -967,9 +1008,11 @@ export function Settings({ session }: { session: SessionView }) {
             </div>
             <StaySignedIn />
           </section>
+      </>)}
         </aside>
       </div>
 
+      {tab === "backup-audit" && (<>
       <div className="page-head" style={{ marginTop: 26 }}>
         <div>
           <h1 style={{ fontSize: 20 }}>{t("settings_compliance")}</h1>
@@ -980,6 +1023,7 @@ export function Settings({ session }: { session: SessionView }) {
       <div id="settings-compliance">
         <ComplianceSection onError={setComplianceError} session={session} />
       </div>
+      </>)}
       {companyOpen ? (
         <Modal
           title={t("settings_company_title")}

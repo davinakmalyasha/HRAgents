@@ -574,7 +574,7 @@ export function App() {
             {surface === "reports" ? <Reports onNavigate={navigate} /> : null}
             {surface === "documents" ? <DocumentsVault onNavigate={navigate} /> : null}
             {surface === "ask" ? <Ask onNavigate={navigate} session={session.data} /> : null}
-            {surface === "settings" ? <Settings session={session.data} /> : null}
+            {surface === "settings" ? <Settings session={session.data} focusId={focus?.surface === "settings" ? focus.id : undefined} /> : null}
           </Suspense>
           </ErrorBoundary>
         </div>

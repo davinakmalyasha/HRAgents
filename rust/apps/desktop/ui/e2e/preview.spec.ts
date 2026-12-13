@@ -89,6 +89,7 @@ test("pay review packet and accountant attestation are reachable", async ({ page
 test("employee retention preview explains residual evidence", async ({ page }) => {
   await page.goto("/");
   await page.locator(".nav-item", { hasText: "Settings" }).click();
+  await page.getByRole("tab", { name: "Backup, audit & compliance" }).click();
   await page.getByRole("button", { name: "Review", exact: true }).first().click();
   await expect(page.getByRole("heading", { name: /Retention review/ })).toBeVisible();
   await expect(page.getByText(/Signed payroll snapshots retain/)).toBeVisible();
@@ -110,6 +111,7 @@ test("theme and language controls update the shell", async ({ page }) => {
 test("provider setup then assistant bubble answers from any surface", async ({ page }) => {
   await page.goto("/");
   await page.locator(".nav-item", { hasText: "Settings" }).click();
+  await page.getByRole("tab", { name: "Provider", exact: true }).click();
   // Step 1: pick OpenCode Go.
   await page.getByRole("button", { name: /OpenCode Go/ }).first().click();
   // Step 2: paste key, consent — the model list loads itself, then save.
