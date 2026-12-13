@@ -1290,6 +1290,30 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         rejection_reason: null,
         rejected_by: null,
       };
+      const documentInput = input.document as
+        | { filename?: string; mime_type?: string }
+        | null
+        | undefined;
+      if (documentInput) {
+        const document: Document = {
+          id: uuid(),
+          owner_type: "candidate",
+          owner_id: candidate.id,
+          filename: String(documentInput.filename ?? "document"),
+          mime_type: String(documentInput.mime_type ?? "application/octet-stream"),
+          sha256: "0".repeat(64),
+          size_bytes: 0,
+          status: "pending",
+          expires_on: null,
+          uploaded_at: now(),
+          verified_at: null,
+          verified_by: null,
+          rejection_reason: null,
+          tags: ["cv"],
+        };
+        state.documents.push(document);
+        candidate.document_ids.push(document.id);
+      }
       state.candidates.push(candidate);
       state.applications.push(application);
       state.audit.push(makeAudit(state.audit.length, "candidate.imported", "candidate", candidate.full_name));

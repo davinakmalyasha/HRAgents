@@ -2027,6 +2027,11 @@ const STRINGS = {
     en: "Processing and messaging are blocked until consent is granted.",
     id: "Pemrosesan dan pengiriman pesan diblokir sampai persetujuan diberikan.",
   },
+  hire_import_cv_label: { en: "CV / document (optional)", id: "CV / dokumen (opsional)" },
+  hire_import_cv_hint: {
+    en: "Attached now so extraction works immediately after import — no second upload.",
+    id: "Dilampirkan sekarang agar ekstraksi langsung berjalan setelah impor — tanpa unggah kedua.",
+  },
   hire_consent_pending: { en: "Pending", id: "Menunggu" },
   hire_consent_granted: { en: "Granted", id: "Diberikan" },
   hire_consent_withdrawn: { en: "Withdrawn", id: "Ditarik" },

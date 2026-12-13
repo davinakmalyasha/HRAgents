@@ -311,9 +311,49 @@ pub struct ImportBatchView {
 pub struct DocumentInput {
     pub filename: String,
     pub mime_type: String,
+    /// Accepts a base64 string (the desktop file-picker path) or a JSON
+    /// number array (legacy/tests): a 25 MB CV as a number array is a
+    /// ~100 MB JSON payload, so the renderer sends base64.
+    #[serde(deserialize_with = "deserialize_bytes_flexible")]
     pub bytes: Vec<u8>,
     pub expires_on: Option<BusinessDate>,
     pub tags: Vec<String>,
+}
+
+fn deserialize_bytes_flexible<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct FlexibleBytes;
+    impl<'de> serde::de::Visitor<'de> for FlexibleBytes {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a base64 string or an array of byte values")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Vec<u8>, E>
+        where
+            E: serde::de::Error,
+        {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD
+                .decode(value)
+                .map_err(|error| serde::de::Error::custom(error.to_string()))
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Vec<u8>, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut bytes = Vec::new();
+            while let Some(byte) = seq.next_element::<u8>()? {
+                bytes.push(byte);
+            }
+            Ok(bytes)
+        }
+    }
+    deserializer.deserialize_any(FlexibleBytes)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10548,6 +10588,22 @@ mod tests {
         assert_eq!(outcome.imported, 0);
         assert!(outcome.errors.iter().any(|e| e.contains("base_salary_sen")));
         assert_eq!(service.list_employees().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn document_input_bytes_accept_base64_or_array() {
+        let base64_form: DocumentInput = serde_json::from_value(serde_json::json!({
+            "filename": "cv.pdf", "mime_type": "application/pdf",
+            "bytes": "aGVsbG8=", "expires_on": null, "tags": ["cv"]
+        }))
+        .unwrap();
+        assert_eq!(base64_form.bytes, b"hello");
+        let array_form: DocumentInput = serde_json::from_value(serde_json::json!({
+            "filename": "cv.pdf", "mime_type": "application/pdf",
+            "bytes": [104, 105], "expires_on": null, "tags": []
+        }))
+        .unwrap();
+        assert_eq!(array_form.bytes, b"hi");
     }
 
     #[test]

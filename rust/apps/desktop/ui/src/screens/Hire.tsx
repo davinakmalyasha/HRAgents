@@ -1099,6 +1099,7 @@ function ImportDialog({
   const [source, setSource] = useState("LinkedIn");
   const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
   const [consent, setConsent] = useState<Candidate["consent"]>("pending");
+  const [cvFile, setCvFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1107,6 +1108,25 @@ function ImportDialog({
     setBusy(true);
     setError(null);
     try {
+      // Attach the CV in the same step: re-uploading it later in the
+      // Extract dialog was a dead-end import (candidate sat in the
+      // pipeline document-less).
+      let document: Record<string, unknown> | null = null;
+      if (cvFile) {
+        const buffer = new Uint8Array(await cvFile.arrayBuffer());
+        let binary = "";
+        const chunk = 8192;
+        for (let i = 0; i < buffer.length; i += chunk) {
+          binary += String.fromCharCode(...buffer.slice(i, i + chunk));
+        }
+        document = {
+          filename: cvFile.name,
+          mime_type: cvFile.type || "application/octet-stream",
+          bytes: btoa(binary),
+          expires_on: null,
+          tags: ["cv"],
+        };
+      }
       const result = await command<[Candidate, Application]>("import_candidate", {
         input: {
           full_name: name,
@@ -1116,7 +1136,7 @@ function ImportDialog({
           headline: headline || null,
           job_id: jobId,
           consent,
-          document: null,
+          document,
         },
       });
       await onImported(result[1]);
@@ -1164,6 +1184,19 @@ function ImportDialog({
           <select value={jobId} onChange={(event) => setJobId(event.target.value)} required>
             {jobs.map((job) => <option key={job.id} value={job.id}>{job.title}</option>)}
           </select>
+        </Field>
+        <Field label={t("hire_import_cv_label")} hint={t("hire_import_cv_hint")}>
+          <input
+            type="file"
+            accept=".pdf,.txt,.docx,.doc,.rtf"
+            onChange={(event) => {
+              const file = event.target.files?.[0] ?? null;
+              setCvFile(file);
+              if (file && !name) {
+                setName(file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim());
+              }
+            }}
+          />
         </Field>
         <Field label={t("hire_consent")} hint={t("hire_consent_hint")}>
           <select value={consent} onChange={(event) => setConsent(event.target.value as Candidate["consent"])}>

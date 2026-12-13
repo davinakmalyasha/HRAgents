@@ -665,6 +665,19 @@ impl AppService {
         };
         let mut candidate = Candidate::new(name, "batch", now);
         candidate.consent = ConsentStatus::Pending;
+        // Real name/email from the document itself when the offline
+        // text layer can read it: compiled pipelines used to show
+        // filename stems ("john doe cv") until scoring ran. Local
+        // deterministic extraction heuristics are not model
+        // processing, so recruitment consent does not gate this.
+        if let Ok(text) = documents_text::extract_text(&safe_name, bytes) {
+            if candidate.email.is_none() {
+                candidate.email = extract_email(&text);
+            }
+            if let Some(extracted_name) = extract_name(&text) {
+                candidate.full_name = extracted_name;
+            }
+        }
         let document_id = DocumentId::new();
         let extension = Path::new(&safe_name)
             .extension()
