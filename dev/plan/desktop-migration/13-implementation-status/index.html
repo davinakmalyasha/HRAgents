@@ -1527,6 +1527,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6o-big-company-throughput-batch-2-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6o. Big-company throughput batch 2 (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2111,6 +2122,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6o-big-company-throughput-batch-2-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6o. Big-company throughput batch 2 (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2173,7 +2195,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>259 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
+<td>260 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2728,7 +2750,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,298 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,304 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3736,12 +3758,33 @@ duration (F10 remainder).</p>
   day-first dates (<code>DD/MM/YYYY</code>, <code>DD-MM-YYYY</code>) alongside ISO.
   Gate: 259 commands (259/259/259), 392 error codes, 2,298 i18n keys.</li>
 </ul>
+<h2 id="6o-big-company-throughput-batch-2-2026-12-13">6o. Big-company throughput batch 2 (2026-12-13)<a class="headerlink" href="#6o-big-company-throughput-batch-2-2026-12-13" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Streaming attendance import:</strong> dialog-approved file-path import
+  (<code>import_attendance_file</code>) ingests month-end volumes (512 MB /
+  1M-row bounds) that the 50k-row string cap could not: pass 1
+  validates every row and fingerprints the file, pass 2 commits in
+  2,000-row transactions with one audit receipt per chunk plus a
+  completion receipt (no more one audit entry per check-in). Existing
+  check-ins keep the audited semantics — identical rows skip,
+  conflicting rows refuse the whole file before any write.</li>
+<li><strong>Truncation honesty:</strong> company-report leave recap is one grouped
+  SQL aggregation over the whole roster (was: first 200 employees,
+  every request rescanned per employee); payroll-cost shows the
+  newest 12 runs with a <code>payroll_cost_truncated</code> disclosure flag;
+  global search returns a <code>truncated</code> flag (sentinel fetches per
+  kind) rendered as a refine-your-search note; the Settings audit
+  viewer is server-side filtered + paged (<code>audit_recent_filtered</code>,
+  substring match in SQL, filtered total + pager) instead of a
+  200-row client-side window. Gate: 260 commands (260/260/260),
+  2,304 i18n keys.</li>
+</ul>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,298-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,304-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -3754,14 +3797,13 @@ duration (F10 remainder).</p>
    the lock end-to-end on the read connection's behalf).</li>
 <li>Journey residual: server-persisted preview decision drafts keyed by
    preview hash (P5 tail, with item 7).</li>
-<li>Big-company throughput residuals: chunked server-side attendance
-   import beyond the 50k-row string cap (file-path streaming, chunked
-   transactions, one receipt per chunk), persisted payroll previews
-   (compute validates instead of recomputing) and bulk
-   confirmations/anomaly policies over filtered sets, disclosed
-   truncations (leave-recap aggregation, search totals, server-paged
-   audit viewer). Landed in §6n: bulk payslips, seat recycling +
-   checker binding, older-schema restore, preview preloads, CSV locale.</li>
+<li>Big-company throughput residuals: persisted payroll previews
+   (compute validates a stored preview hash instead of recomputing)
+   and bulk confirmations/anomaly policies over filtered sets.
+   Landed: §6n (bulk payslips, seat recycling + checker binding,
+   older-schema restore, preview preloads, CSV locale) and §6o
+   (streaming attendance import, leave-recap aggregation, search
+   truncation flag, server-paged audit viewer).</li>
 <li>UI follow-ups: document delete/replace (needs a backend command and
    an audit design), Settings split into tabs with lazy queries (the
    jump-nav is a stopgap), and a report date-range parameter on
