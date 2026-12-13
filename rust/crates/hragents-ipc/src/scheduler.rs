@@ -150,7 +150,13 @@ fn interval_duration(secs: u64) -> Duration {
 }
 
 fn backup_path(dir: &Path) -> PathBuf {
-    dir.join(format!("hragents-auto-{}.hrbackup", BusinessDate::today()))
+    // Unique per attempt (see desktop auto_backup_path): a date-only
+    // name collides with the orphan of a crashed earlier attempt.
+    dir.join(format!(
+        "hragents-auto-{}-{}.hrbackup",
+        BusinessDate::today(),
+        &uuid::Uuid::new_v4().simple().to_string()[..6]
+    ))
 }
 
 /// Build the shutdown channel. The scheduler stops once `true` is sent (or

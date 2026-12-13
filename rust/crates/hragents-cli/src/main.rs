@@ -124,6 +124,37 @@ fn parse_key(args: &[String]) -> Result<Option<String>, Box<dyn std::error::Erro
     Ok(None)
 }
 
+/// Copy a file and fsync the copy before returning: restore snapshots
+/// and staging copies are the only way back from a torn swap, so they
+/// must survive power loss, not just process exit.
+fn copy_synced(source: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    std::fs::copy(source, dest)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dest)?
+        .sync_all()
+}
+
+fn write_synced_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Remove `-wal`/`-shm` sidecars of `db`. Call BEFORE an atomic rename
+/// swaps a new database in: a stale WAL left beside the swapped file
+/// would be replayed over it on next open.
+fn remove_db_sidecars(db: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", db.display()));
+        if sidecar.exists() {
+            std::fs::remove_file(sidecar)?;
+        }
+    }
+    Ok(())
+}
+
 fn open_store(
     path: &std::path::Path,
     key: Option<&str>,
@@ -593,16 +624,82 @@ fn backup_set(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Journal for an in-flight `restore-set`: written (synced) before the
+/// live tree is renamed aside, removed only after the restore or its
+/// rollback completes. A crash in between otherwise leaves `dest`
+/// missing and the snapshot discoverable only by scanning the parent
+/// directory for epoch-stamped names.
+fn restore_set_journal_path(dest: &std::path::Path) -> PathBuf {
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "data".to_owned());
+    match dest.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            parent.join(format!("{name}.restore-journal.json"))
+        }
+        _ => PathBuf::from(format!("{name}.restore-journal.json")),
+    }
+}
+
 fn restore_set(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let archive = positional(args, 0)?;
     let dest = positional(args, 1)?;
     let key = parse_key(args)?;
+    let journal = restore_set_journal_path(&dest);
+    if journal.is_file() {
+        let recorded = std::fs::read_to_string(&journal).ok();
+        let snapshot = recorded.as_deref().and_then(|raw| {
+            serde_json::from_str::<serde_json::Value>(raw)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("snapshot")
+                        .and_then(serde_json::Value::as_str)
+                        .map(PathBuf::from)
+                })
+        });
+        if let Some(snapshot) = &snapshot
+            && !dest.exists()
+            && snapshot.exists()
+        {
+            // Crashed after renaming the live tree aside, before the
+            // restore landed: put it back and let the operator retry.
+            std::fs::rename(snapshot, &dest)?;
+            let _ = std::fs::remove_file(&journal);
+            return Err(format!(
+                "recovered an interrupted restore-set: the previous data was restored from {}; re-run the restore",
+                snapshot.display()
+            )
+            .into());
+        }
+        return Err(format!(
+            "an interrupted restore-set journal exists at {}; the snapshot is kept at {}; verify the destination, then delete the journal and re-run",
+            journal.display(),
+            snapshot
+                .as_ref()
+                .map(|s| s.display().to_string())
+                .unwrap_or_else(|| "(unknown)".to_owned())
+        )
+        .into());
+    }
     let snapshot = if dest.exists() {
         let epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
         let snapshot = dest.with_extension(format!("pre-restore-{epoch}"));
+        // Journal FIRST (synced), then move the live tree: any crash
+        // from here on is recoverable from the journal alone.
+        write_synced_file(
+            &journal,
+            serde_json::json!({
+                "dest": dest.display().to_string(),
+                "snapshot": snapshot.display().to_string(),
+            })
+            .to_string()
+            .as_bytes(),
+        )?;
         std::fs::rename(&dest, &snapshot)?;
         println!("existing data snapshotted at {}", snapshot.display());
         Some(snapshot)
@@ -623,6 +720,7 @@ fn restore_set(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             {
                 let _ = store.rebase_document_paths(&dest.join("documents"));
             }
+            let _ = std::fs::remove_file(&journal);
             Ok(())
         }
         Err(error) => {
@@ -630,11 +728,13 @@ fn restore_set(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 && let Err(rollback_error) = std::fs::rename(snapshot, &dest)
             {
                 return Err(format!(
-                    "restore failed: {error}; rollback of the existing data also failed ({rollback_error}); the previous install is kept at {}",
-                    snapshot.display()
+                    "restore failed: {error}; rollback of the existing data also failed ({rollback_error}); the previous install is kept at {} (journal kept at {})",
+                    snapshot.display(),
+                    journal.display()
                 )
                 .into());
             }
+            let _ = std::fs::remove_file(&journal);
             Err(error.into())
         }
     }
@@ -708,7 +808,7 @@ fn restore(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
         let snapshot = target.with_extension(format!("pre-restore-{epoch}"));
-        std::fs::copy(&target, &snapshot)?;
+        copy_synced(&target, &snapshot)?;
         println!("live DB snapshotted at {}", snapshot.display());
         live_snapshot = Some(snapshot);
     }
@@ -718,14 +818,11 @@ fn restore(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(parent)?;
     }
     let staging = target.with_extension("restore-staging");
-    std::fs::copy(&backup_path, &staging)?;
+    copy_synced(&backup_path, &staging)?;
+    // Stale sidecars go BEFORE the swap: after it, a crash would leave
+    // the old WAL beside the restored DB to be replayed over it.
+    remove_db_sidecars(&target)?;
     std::fs::rename(&staging, &target)?;
-    for suffix in ["-wal", "-shm"] {
-        let sidecar = PathBuf::from(format!("{}{suffix}", target.display()));
-        if sidecar.exists() {
-            std::fs::remove_file(sidecar)?;
-        }
-    }
     // 4. Re-verify the swapped-in file; on failure roll the live snapshot
     // back instead of stranding the unverifiable copy at the target path.
     let verification = (|| -> Result<usize, Box<dyn std::error::Error>> {
@@ -750,16 +847,11 @@ fn restore(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(error) => {
             if let Some(snapshot) = &live_snapshot {
-                let rollback = (|| -> std::io::Result<()> {
+                let rollback = (|| -> Result<(), Box<dyn std::error::Error>> {
                     let staging = target.with_extension("rollback-staging");
-                    std::fs::copy(snapshot, &staging)?;
+                    copy_synced(snapshot, &staging)?;
+                    remove_db_sidecars(&target)?;
                     std::fs::rename(&staging, &target)?;
-                    for suffix in ["-wal", "-shm"] {
-                        let sidecar = PathBuf::from(format!("{}{suffix}", target.display()));
-                        if sidecar.exists() {
-                            std::fs::remove_file(sidecar)?;
-                        }
-                    }
                     Ok(())
                 })();
                 return match rollback {
@@ -833,7 +925,7 @@ fn restore_snapshot(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
         let aside = target.with_extension(format!("pre-restore-{epoch}"));
-        std::fs::copy(&target, &aside)?;
+        copy_synced(&target, &aside)?;
         println!("existing database copied aside at {}", aside.display());
     }
     let millis = std::time::SystemTime::now()
@@ -841,14 +933,11 @@ fn restore_snapshot(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .map(|duration| duration.as_millis())
         .unwrap_or(0);
     let staging = data_dir.join(format!("hragents.db.restore-tmp-{millis}"));
-    std::fs::copy(&snapshot, &staging)?;
+    copy_synced(&snapshot, &staging)?;
+    // Sidecars before the swap (see restore()): never let the replaced
+    // database's WAL sit beside the installed snapshot.
+    remove_db_sidecars(&target)?;
     std::fs::rename(&staging, &target)?;
-    for suffix in ["-wal", "-shm"] {
-        let sidecar = PathBuf::from(format!("{}{suffix}", target.display()));
-        if sidecar.exists() {
-            std::fs::remove_file(sidecar)?;
-        }
-    }
     let installed_version = {
         let store = open_probe_store(&target, key.as_deref())?;
         if store.integrity_check()? != "ok" {

@@ -411,17 +411,53 @@ impl AppService {
             std::fs::create_dir_all(parent).map_err(|error| AppError::Export(error.to_string()))?;
         }
         let temporary = path.with_extension("tmp");
-        let mut file = std::fs::File::create(&temporary)
-            .map_err(|error| AppError::Export(error.to_string()))?;
-        file.write_all(bytes)
-            .map_err(|error| AppError::Export(error.to_string()))?;
-        file.sync_all()
-            .map_err(|error| AppError::Export(error.to_string()))?;
-        drop(file);
-        let _ = hragents_store::security::protect_path(&temporary);
-        std::fs::rename(&temporary, path).map_err(|error| AppError::Export(error.to_string()))?;
-        let _ = hragents_store::security::protect_path(path);
-        Ok(())
+        // Every failure branch removes the .tmp sibling: a leaked temp
+        // is a second sealed copy of the same archive.
+        let attempt = (|| -> AppResult<()> {
+            let mut file = std::fs::File::create(&temporary)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            file.write_all(bytes)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            file.sync_all()
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            drop(file);
+            let _ = hragents_store::security::protect_path(&temporary);
+            std::fs::rename(&temporary, path)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                hragents_store::security::sync_dir(parent).map_err(AppError::Export)?;
+            }
+            let _ = hragents_store::security::protect_path(path);
+            Ok(())
+        })();
+        if attempt.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        attempt
+    }
+
+    /// Settings key holding the pending-archive intent for one employee
+    /// (path + sealed hash), persisted before the archive file is
+    /// written so a crash between the file landing and the anonymizing
+    /// transaction is resumable instead of stranding a sealed PII
+    /// archive with no database record.
+    fn archive_intent_key(employee_id: EmployeeId) -> String {
+        format!("archive_pending:{employee_id}")
+    }
+
+    fn load_archive_intent(&self, employee_id: EmployeeId) -> Option<(PathBuf, Option<String>)> {
+        let value = self
+            .store()
+            .setting(&Self::archive_intent_key(employee_id))
+            .ok()??;
+        let path = value.get("path")?.as_str()?.to_owned();
+        let sha256 = value
+            .get("archive_sha256")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        Some((PathBuf::from(path), sha256))
     }
 
     fn apply_employee_anonymization(
@@ -462,6 +498,9 @@ impl AppService {
                 )?;
             }
             tx.anonymize_employee(employee_id, now)?;
+            // The archive (if any) is now recorded durably in this same
+            // transaction: the pending intent has been consumed.
+            tx.delete_setting(&Self::archive_intent_key(employee_id))?;
             // Sweep persisted Ask proposal payloads naming this employee,
             // in the same transaction as the anonymization itself.
             tx.delete_ask_proposals_containing(&subject_id)?;
@@ -557,12 +596,43 @@ impl AppService {
         if path.extension().is_none() {
             path.set_extension("hrarchive");
         }
-        let payload = self.build_employee_archive(&employee)?;
-        let plaintext = serde_json::to_vec_pretty(&payload)
-            .map_err(|error| AppError::Export(error.to_string()))?;
-        let sealed = archive_crypto::seal(&input.passphrase, &plaintext)?;
-        let archive_hash = hex_sha256(&sealed);
-        Self::write_archive_atomically(&path, &sealed)?;
+        // Resume check: a prior attempt crashed after the sealed file
+        // landed but before anonymization committed. If the intent's
+        // file is still there with the recorded hash, reuse it —
+        // rewriting would collide with the existing destination, and
+        // the file (not a fresh seal) is what the intent recorded.
+        let intent_key = Self::archive_intent_key(input.employee_id);
+        let reusable_hash = match self.load_archive_intent(input.employee_id) {
+            Some((intent_path, Some(intent_hash))) if intent_path == path && path.exists() => {
+                let on_disk =
+                    std::fs::read(&path).map_err(|error| AppError::Export(error.to_string()))?;
+                (hex_sha256(&on_disk) == intent_hash).then_some(intent_hash)
+            }
+            _ => None,
+        };
+        let archive_hash = match reusable_hash {
+            Some(hash) => hash,
+            None => {
+                let payload = self.build_employee_archive(&employee)?;
+                let plaintext = serde_json::to_vec_pretty(&payload)
+                    .map_err(|error| AppError::Export(error.to_string()))?;
+                let sealed = archive_crypto::seal(&input.passphrase, &plaintext)?;
+                let hash = hex_sha256(&sealed);
+                // Persist the intent BEFORE the file lands: from here
+                // on, any crash is resumable via the check above.
+                self.store_mut().set_setting(
+                    &intent_key,
+                    &serde_json::json!({
+                        "path": path.display().to_string(),
+                        "archive_sha256": hash,
+                        "updated_at_ms": now.millis(),
+                    }),
+                    now,
+                )?;
+                Self::write_archive_atomically(&path, &sealed)?;
+                hash
+            }
+        };
         let archive_name = path
             .file_name()
             .and_then(|name| name.to_str())

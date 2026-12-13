@@ -5,6 +5,7 @@
 //! protected DACL: the current user and SYSTEM, no inheritance. Unix uses the
 //! existing 0600/0700 mode.
 
+use std::io::Write;
 use std::path::Path;
 
 /// Apply the platform's strongest practical local-only protection.
@@ -24,6 +25,56 @@ pub fn protect_path(path: &Path) -> Result<(), String> {
         }
         Ok(())
     }
+}
+
+/// Sync a directory so a rename/create inside it survives power loss.
+/// Where the platform cannot open directories as files (Windows), this
+/// is a no-op: NTFS metadata journaling covers the rename itself there.
+pub fn sync_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::File::open(dir) {
+        Ok(handle) => handle
+            .sync_all()
+            .map_err(|error| format!("sync dir {}: {error}", dir.display())),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Write `bytes` to `path` durably: staging file in the same directory,
+/// fsync, atomic rename over the destination, then sync the directory.
+/// On any failure the staging file is removed and a pre-existing
+/// destination is left untouched — the rename is the single commit
+/// point, so a crash can never leave a torn blob at `path`.
+pub fn write_blob_durably(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("no parent directory for {}", path.display()))?;
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "blob".to_owned());
+    let staging = dir.join(format!("{file_name}.uploading-{}", uuid::Uuid::new_v4()));
+    let attempt = (|| {
+        {
+            let mut file = std::fs::File::create(&staging)
+                .map_err(|error| format!("create {}: {error}", staging.display()))?;
+            file.write_all(bytes)
+                .map_err(|error| format!("write {}: {error}", staging.display()))?;
+            file.sync_all()
+                .map_err(|error| format!("sync {}: {error}", staging.display()))?;
+        }
+        std::fs::rename(&staging, path).map_err(|error| {
+            format!(
+                "replace {} with {}: {error}",
+                path.display(),
+                staging.display()
+            )
+        })?;
+        sync_dir(dir)
+    })();
+    if attempt.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    attempt
 }
 
 /// Create a directory if needed and protect it.
@@ -228,6 +279,23 @@ mod tests {
         assert!(dacl_is_protected(&path).unwrap());
         // Idempotent: a second application must not fail.
         protect_path(&path).unwrap();
+    }
+
+    #[test]
+    fn write_blob_durably_lands_bytes_and_replaces_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blob.bin");
+        write_blob_durably(&path, b"first").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        write_blob_durably(&path, b"second-longer").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second-longer");
+        // No staging leftovers after success.
+        let leftovers: usize = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".uploading-"))
+            .count();
+        assert_eq!(leftovers, 0);
     }
 
     #[test]

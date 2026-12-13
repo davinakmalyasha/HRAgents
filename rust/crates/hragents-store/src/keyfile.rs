@@ -81,10 +81,10 @@ pub fn seal_file(path: &Path, bytes: &[u8]) -> StoreResult<()> {
     })?;
     // Flush the directory entry too: the journal must survive power loss,
     // not just process exit, or a crash could lose the rename entirely.
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = fs::File::open(parent)
-    {
-        let _ = dir.sync_all();
+    // A sync failure here is fatal to the caller (rotation must not
+    // rekey against a journal that may not exist after a crash).
+    if let Some(parent) = path.parent() {
+        crate::security::sync_dir(parent).map_err(StoreError::Key)?;
     }
     crate::security::protect_path(path).map_err(StoreError::Key)
 }
@@ -110,6 +110,9 @@ pub fn write_key(data_dir: &Path, key: &str) -> StoreResult<()> {
         let _ = std::fs::remove_file(&staging);
         StoreError::Key(format!("replace key {}: {error}", path.display()))
     })?;
+    // The key rename must be durable before any caller relies on it
+    // (custody transfer after rotation rekey depends on it surviving).
+    crate::security::sync_dir(data_dir).map_err(StoreError::Key)?;
     crate::security::protect_path(&path).map_err(StoreError::Key)
 }
 

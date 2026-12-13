@@ -755,9 +755,32 @@ pub fn unlock_encrypted_database(data_dir: &Path, db_path: &Path) -> AppResult<S
         Some(key) => key.clone(),
         None => {
             let key = hragents_store::keyfile::unlock_key_for(data_dir, db_path)?;
+            let plaintext_old = db_path.with_extension("plaintext-old");
             if db_path.exists() && hragents_store::keyfile::is_plaintext_sqlite(db_path)? {
                 Store::encrypt_plaintext_in_place(db_path, &key)?;
                 establish_anchor = true;
+            } else if !db_path.exists() && plaintext_old.exists() {
+                // Conversion crashed between staging the plaintext aside
+                // and installing the encrypted copy: resume it (the
+                // store-level resume installs the verified staging
+                // copy or restores the plaintext and re-converts).
+                Store::encrypt_plaintext_in_place(db_path, &key)?;
+                establish_anchor = true;
+            } else if db_path.exists() && plaintext_old.exists() {
+                // Conversion already installed; a crash before cleanup
+                // left the plaintext copy beside the encrypted DB.
+                // Remove it (and stale plaintext sidecars) so the
+                // pre-encryption database cannot linger unprotected.
+                let _ = std::fs::remove_file(&plaintext_old);
+                for suffix in ["-wal", "-shm"] {
+                    let _ = std::fs::remove_file(std::path::PathBuf::from(format!(
+                        "{}{suffix}",
+                        db_path.display()
+                    )));
+                }
+                if let Some(parent) = db_path.parent() {
+                    let _ = hragents_store::security::sync_dir(parent);
+                }
             }
             key
         }
@@ -801,6 +824,126 @@ fn document_file_is_encrypted(path: &Path) -> AppResult<bool> {
     Ok(document_crypto::is_encrypted(&header[..read]))
 }
 
+/// Startup reconciliation for document blobs no database row references
+/// (crash between the durable rename and the committing transaction, or
+/// stale staging files): staging leftovers are deleted, other orphans
+/// are quarantined under `.orphans/` for operator inspection instead of
+/// being silently destroyed — an orphan may be the only copy of a
+/// document whose row never committed. Referenced blobs are never
+/// touched. Runs before the legacy-encryption sweep so a plaintext
+/// orphan is quarantined rather than encrypted into the vault. Sweep
+/// failures are logged, never fatal: a sign-in must not brick on GC.
+fn sweep_orphan_documents(store: &Store, dir: &Path) {
+    let referenced = match store.document_storage_names() {
+        Ok(names) => names,
+        Err(error) => {
+            hragents_core::logging::warn(
+                "documents",
+                &format!("orphan sweep skipped, cannot list stored documents: {error}"),
+            );
+            return;
+        }
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    let mut orphans: Vec<std::path::PathBuf> = Vec::new();
+    let mut staging_removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_staging = name.contains(".uploading-")
+            || name.ends_with(".rotate-tmp")
+            || name.ends_with(".enc-tmp");
+        if is_staging {
+            if std::fs::remove_file(&path).is_ok() {
+                staging_removed += 1;
+            }
+            continue;
+        }
+        if !referenced.contains(&name) {
+            orphans.push(path);
+        }
+    }
+    let mut quarantined: Vec<String> = Vec::new();
+    if !orphans.is_empty() {
+        let quarantine = dir.join(".orphans");
+        if hragents_store::security::protect_dir(&quarantine).is_ok() {
+            for path in orphans {
+                let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                    continue;
+                };
+                if std::fs::rename(&path, quarantine.join(&name)).is_ok() {
+                    quarantined.push(name);
+                }
+            }
+        }
+    }
+    if staging_removed > 0 || !quarantined.is_empty() {
+        hragents_core::logging::warn(
+            "documents",
+            &format!(
+                "orphan sweep: removed {staging_removed} staging file(s), quarantined {} unreferenced blob(s) under documents/.orphans/: {}",
+                quarantined.len(),
+                quarantined.join(", ")
+            ),
+        );
+    }
+}
+
+/// Reap import-staging trees of batches that already reached a terminal
+/// state (completed/cancelled) or whose batch row no longer exists.
+/// Commit/cancel remove their trees inline, but a crash or a failed
+/// remove leaves encrypted chunks behind forever without this sweep;
+/// staging/committing batches are resumable and never touched.
+/// Best-effort: failures are logged, never fatal at sign-in.
+fn sweep_terminal_import_staging(store: &Store, documents_dir: &Path) {
+    let Some(parent) = documents_dir.parent() else {
+        return;
+    };
+    let root = parent.join("import-staging");
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    let mut reaped = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(batch_id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        // Mirror import_staging_dir's id validation: never act on a
+        // directory name that could not have come from a real batch.
+        let well_formed = batch_id
+            .strip_prefix("IB-")
+            .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !well_formed {
+            continue;
+        }
+        let terminal = match store.import_batch_status(&batch_id) {
+            Ok(status) => status == "completed" || status == "cancelled",
+            // Row purged after completion: the tree is pure orphan.
+            Err(_) => true,
+        };
+        if terminal && std::fs::remove_dir_all(&path).is_ok() {
+            reaped += 1;
+        }
+    }
+    if reaped > 0 {
+        hragents_core::logging::warn(
+            "batch-import",
+            &format!("startup GC reaped {reaped} terminal-batch staging tree(s)"),
+        );
+    }
+}
+
 fn encrypt_legacy_documents(dir: &Path, key: &[u8; 32]) -> AppResult<()> {
     let entries = std::fs::read_dir(dir)
         .map_err(|error| AppError::Export(format!("read documents directory: {error}")))?;
@@ -811,6 +954,16 @@ fn encrypt_legacy_documents(dir: &Path, key: &[u8; 32]) -> AppResult<()> {
         if !path.is_file() {
             continue;
         }
+        // Stale staging from an interrupted sweep: delete, never encrypt
+        // (it passes the magic check and would enter backups as a blob).
+        if path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext == "enc-tmp")
+        {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
         // Header-only magic check: at sign-in this sweep must not read
         // every vault file fully just to learn it is already encrypted.
         if document_file_is_encrypted(&path)? {
@@ -819,11 +972,10 @@ fn encrypt_legacy_documents(dir: &Path, key: &[u8; 32]) -> AppResult<()> {
         let stored = std::fs::read(&path)
             .map_err(|error| AppError::Export(format!("read document: {error}")))?;
         let encrypted = document_crypto::encrypt(key, &stored)?;
-        let staging = path.with_extension("enc-tmp");
-        std::fs::write(&staging, &encrypted)
-            .map_err(|error| AppError::Export(format!("write document: {error}")))?;
-        std::fs::rename(&staging, &path)
-            .map_err(|error| AppError::Export(format!("replace document: {error}")))?;
+        // Durable replace: staging + fsync + rename + dir sync, so a
+        // power loss cannot leave torn ciphertext over the only copy.
+        hragents_store::security::write_blob_durably(&path, &encrypted)
+            .map_err(AppError::Export)?;
     }
     Ok(())
 }
@@ -858,6 +1010,25 @@ impl AppService {
         std::fs::create_dir_all(&documents_dir)
             .map_err(|error| AppError::Export(error.to_string()))?;
         hragents_store::security::protect_dir(&documents_dir).map_err(AppError::Export)?;
+        sweep_orphan_documents(&store, &documents_dir);
+        sweep_terminal_import_staging(&store, &documents_dir);
+        // Interrupted employee archives (sealed file landed, anonymize
+        // never committed) are resumable by re-running the archive
+        // flow; surface them loudly instead of letting the sealed PII
+        // file sit unrecorded beside the data.
+        match store.settings_with_prefix("archive_pending:") {
+            Ok(keys) if !keys.is_empty() => {
+                hragents_core::logging::warn(
+                    "retention",
+                    &format!(
+                        "{} interrupted employee archive(s) await finalization ({}); re-run archive-and-anonymize for the employee to resume",
+                        keys.len(),
+                        keys.join(", ")
+                    ),
+                );
+            }
+            _ => {}
+        }
         let document_key = passphrase.map(document_crypto::derive_key);
         if let Some(key) = &document_key {
             encrypt_legacy_documents(&documents_dir, key)?;
@@ -3063,8 +3234,10 @@ impl AppService {
             Some(key) => document_crypto::encrypt(key, &bytes)?,
             None => bytes.clone(),
         };
-        std::fs::write(&path, &on_disk)
-            .map_err(|error| AppError::Export(format!("write document: {error}")))?;
+        // Durable staging write: the blob is fsynced and atomically
+        // renamed into place before the row commits, so a crash can
+        // never leave a torn blob behind a committed document row.
+        hragents_store::security::write_blob_durably(&path, &on_disk).map_err(AppError::Export)?;
         let document = Document {
             id,
             owner_type,
@@ -3422,8 +3595,8 @@ impl AppService {
                 Some(key) => document_crypto::encrypt(key, &document.bytes)?,
                 None => document.bytes.clone(),
             };
-            std::fs::write(&path, &on_disk)
-                .map_err(|error| AppError::Export(format!("write document: {error}")))?;
+            hragents_store::security::write_blob_durably(&path, &on_disk)
+                .map_err(AppError::Export)?;
             let stored = Document {
                 id: document_id,
                 owner_type: DocumentOwnerType::Candidate,
@@ -3696,9 +3869,13 @@ impl AppService {
             Some(key) => document_crypto::encrypt(key, document_text.as_bytes())?,
             None => document_text.as_bytes().to_vec(),
         };
-        std::fs::write(&path, on_disk)
-            .map_err(|error| AppError::Export(format!("write pasted CV: {error}")))?;
-        hragents_store::security::protect_path(&path).map_err(AppError::Export)?;
+        hragents_store::security::write_blob_durably(&path, &on_disk).map_err(AppError::Export)?;
+        // A protection failure must not orphan the blob: no row will
+        // ever reference it (the startup sweep only quarantines).
+        if let Err(error) = hragents_store::security::protect_path(&path) {
+            let _ = std::fs::remove_file(&path);
+            return Err(AppError::Export(error));
+        }
         Ok((document, path))
     }
 

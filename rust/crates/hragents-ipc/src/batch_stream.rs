@@ -250,9 +250,16 @@ impl AppService {
             Some(key) => document_crypto::encrypt(key, bytes)?,
             None => bytes.to_vec(),
         };
-        std::fs::write(&chunk_path, &stored)
-            .map_err(|error| AppError::Export(format!("write batch chunk: {error}")))?;
-        hragents_store::security::protect_path(&chunk_path).map_err(AppError::Export)?;
+        // Sync BEFORE the staged-byte count advances: the database must
+        // never claim bytes whose chunk file is not yet durable, or a
+        // power loss turns a recoverable retry into permanent decrypt
+        // failures at commit time.
+        hragents_store::security::write_blob_durably(&chunk_path, &stored)
+            .map_err(AppError::Export)?;
+        if let Err(error) = hragents_store::security::protect_path(&chunk_path) {
+            let _ = std::fs::remove_file(&chunk_path);
+            return Err(AppError::Export(error));
+        }
         if let Err(error) = self
             .store
             .update_import_batch_item_staged(batch_id, position, next_bytes, now)
@@ -309,8 +316,18 @@ impl AppService {
             match result {
                 Ok((candidate, application, document_id, _sha256)) => {
                     if let Ok(staging) = self.import_staging_dir(batch_id) {
-                        let _ =
-                            std::fs::remove_dir_all(staging.join(format!("{:04}", item.position)));
+                        let item_dir = staging.join(format!("{:04}", item.position));
+                        if let Err(error) = std::fs::remove_dir_all(&item_dir) {
+                            // The startup GC reaps terminal-batch staging,
+                            // but log now so the leak is visible today.
+                            hragents_core::logging::warn(
+                                "batch-import",
+                                &format!(
+                                    "staging cleanup failed for {} (batch {batch_id}): {error}",
+                                    item_dir.display()
+                                ),
+                            );
+                        }
                     }
                     outcomes.push(BatchItemOutcome {
                         filename: item.filename,
@@ -324,7 +341,7 @@ impl AppService {
                 }
                 Err(error) => {
                     let (status, code, detail) = classify_batch_error(&error);
-                    let _ = self.store.update_import_batch_item_outcome(
+                    if let Err(record_error) = self.store.update_import_batch_item_outcome(
                         batch_id,
                         item.position,
                         None,
@@ -335,7 +352,18 @@ impl AppService {
                         None,
                         None,
                         now,
-                    );
+                    ) {
+                        // The outcome row is the operator's only record
+                        // of why this file failed; losing it silently
+                        // would misreport the batch on re-list.
+                        hragents_core::logging::warn(
+                            "batch-import",
+                            &format!(
+                                "failed to record outcome for batch {batch_id} item {}: {record_error:?}",
+                                item.position
+                            ),
+                        );
+                    }
                     outcomes.push(BatchItemOutcome {
                         filename: item.filename,
                         status,
@@ -376,7 +404,15 @@ impl AppService {
             )?;
             Ok(())
         })?;
-        let _ = self.remove_staging_tree(batch_id);
+        if let Err(error) = self.remove_staging_tree(batch_id) {
+            // Encrypted staging trees must not linger invisibly: the
+            // startup GC reaps terminal batches, and this log connects
+            // a lingering tree to the batch that should have removed it.
+            hragents_core::logging::warn(
+                "batch-import",
+                &format!("staging cleanup failed for batch {batch_id}: {error}"),
+            );
+        }
         Ok(BatchOutcome {
             batch_id: batch_id.to_owned(),
             imported,
@@ -420,7 +456,15 @@ impl AppService {
         let _ = self.store.import_batch_status(batch_id)?;
         self.store
             .set_import_batch_status(batch_id, "cancelled", now)?;
-        let _ = self.remove_staging_tree(batch_id);
+        if let Err(error) = self.remove_staging_tree(batch_id) {
+            // Encrypted staging trees must not linger invisibly: the
+            // startup GC reaps terminal batches, and this log connects
+            // a lingering tree to the batch that should have removed it.
+            hragents_core::logging::warn(
+                "batch-import",
+                &format!("staging cleanup failed for batch {batch_id}: {error}"),
+            );
+        }
         let actor = self.actor()?;
         self.store.transact(|tx| {
             tx.append_audit(
@@ -632,9 +676,11 @@ impl AppService {
             Some(key) => document_crypto::encrypt(key, bytes)?,
             None => bytes.to_vec(),
         };
-        std::fs::write(&path, &on_disk)
-            .map_err(|error| AppError::Export(format!("write document: {error}")))?;
-        hragents_store::security::protect_path(&path).map_err(AppError::Export)?;
+        hragents_store::security::write_blob_durably(&path, &on_disk).map_err(AppError::Export)?;
+        if let Err(error) = hragents_store::security::protect_path(&path) {
+            let _ = std::fs::remove_file(&path);
+            return Err(AppError::Export(error));
+        }
         let stored = Document {
             id: document_id,
             owner_type: DocumentOwnerType::Candidate,

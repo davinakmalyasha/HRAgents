@@ -51,6 +51,7 @@ enum AppMode {
     Unlocked,
 }
 
+#[derive(Clone)]
 struct LockedSession {
     session: SessionView,
     username: String,
@@ -631,14 +632,41 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
     }
 }
 
+/// True when the encrypted database opens with the keyfile key but
+/// holds no operators — the fingerprint of a first-run setup that
+/// crashed after writing the keyfile/opening the DB but before
+/// enrolling the first operator. Any doubt (plaintext legacy DB,
+/// unreadable key) answers false so genuine Legacy installs keep
+/// their login path.
+fn database_has_no_operators(data_dir: &std::path::Path, db_path: &std::path::Path) -> bool {
+    let Ok(key) = hragents_store::keyfile::unlock_key_for(data_dir, db_path) else {
+        return false;
+    };
+    let Ok(store) = hragents_store::Store::open_encrypted(db_path, &key) else {
+        return false;
+    };
+    store
+        .list_operators()
+        .is_ok_and(|operators| operators.is_empty())
+}
+
 fn auto_backup_path(data_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let dir = data_dir.join("backups");
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("create backup dir {}: {error}", dir.display()))?;
     hragents_store::security::protect_dir(&dir)?;
+    // Unique per attempt: a crashed attempt leaves a complete-but-
+    // unaudited archive behind, and a date-only name would make every
+    // retry that day collide with the orphan (create refuses existing
+    // paths) — silently disabling the safety net.
+    let stamp = hragents_core::ids::DocumentId::new()
+        .as_uuid()
+        .simple()
+        .to_string();
     Ok(dir.join(format!(
-        "hragents-auto-{}.hrbackup",
-        hragents_core::time::BusinessDate::today()
+        "hragents-auto-{}-{}.hrbackup",
+        hragents_core::time::BusinessDate::today(),
+        &stamp[..6]
     )))
 }
 
@@ -1103,6 +1131,34 @@ fn probe_store(path: &std::path::Path, key: &str) -> CmdResult<hragents_store::S
 /// its audit chain verifies against the live anchor under the supplied
 /// key. A crash after install+anchor but before journal cleanup then
 /// repairs as "completed" instead of rolling a good restore back.
+/// Chunked byte comparison (database files exceed memory-comfortable
+/// sizes at scale; metadata equality is checked first as a fast path).
+fn files_byte_identical(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::io::Read;
+    let (Ok(meta_a), Ok(meta_b)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if meta_a.len() != meta_b.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let mut buf_a = [0u8; 65_536];
+    let mut buf_b = [0u8; 65_536];
+    loop {
+        let (Ok(read_a), Ok(read_b)) = (fa.read(&mut buf_a), fb.read(&mut buf_b)) else {
+            return false;
+        };
+        if read_a != read_b || buf_a[..read_a] != buf_b[..read_b] {
+            return false;
+        }
+        if read_a == 0 {
+            return true;
+        }
+    }
+}
+
 fn restore_already_completed(
     data_dir: &std::path::Path,
     db_path: &std::path::Path,
@@ -1503,6 +1559,22 @@ fn repair_interrupted_restore(
             ),
         });
     }
+    // Byte-identical live/snapshot databases prove the install never
+    // moved anything (crash before/at the snapshot, or a same-install
+    // restore): no key knowledge is needed to converge — drop the
+    // staging area and journal and keep the live tree. Without this, a
+    // cross-key restore (backup from another install) wedges repair
+    // forever: the supplied backup key opens neither the live DB nor
+    // the snapshot, yet there is nothing to roll back.
+    if state.db_path.is_file()
+        && files_byte_identical(&snapshot.join("hragents.db"), &state.db_path)
+    {
+        cleanup_journals(&state.data_dir);
+        if let Ok(mut flag) = state.restore_interrupted.lock() {
+            *flag = None;
+        }
+        return Ok(Vec::new());
+    }
     // A crash after the install and anchor write but before journal cleanup
     // means the restore actually completed: keep it (and keep the snapshot
     // as the previous install's recovery copy) instead of rolling back.
@@ -1552,20 +1624,37 @@ fn repair_interrupted_restore(
         }
         return Ok(Vec::new());
     }
-    // The snapshot must open with the supplied recovery key before rollback
-    // touches the live tree — a wrong key must never trigger a rollback
-    // onto a database the operator cannot open.
+    // The snapshot must open before rollback touches the live tree — a
+    // wrong key must never trigger a rollback onto a database the
+    // operator cannot open. Cross-key restores carry two generations:
+    // the supplied key may belong to the BACKUP (live tree) while the
+    // snapshot belongs to this install. Probe the snapshot with the
+    // supplied key first, then with the snapshot's own legacy keyfile
+    // (copied into the snapshot; unwraps with the current OS user).
+    // Whichever opens the snapshot is also the re-anchor key below.
     let snapshot_db = snapshot.join("hragents.db");
-    match probe_store(&snapshot_db, &key) {
-        Ok(store) if store.integrity_check().is_ok_and(|check| check == "ok") => {}
-        _ => {
-            return Err(CommandError {
-                code: "E_RECOVERY_KEY".into(),
-                message: "the pre-restore snapshot does not open with the supplied recovery key; the live data was left untouched"
-                    .into(),
-            });
+    let snapshot_key = {
+        let supplied_opens = probe_store(&snapshot_db, &key)
+            .is_ok_and(|store| store.integrity_check().is_ok_and(|check| check == "ok"));
+        if supplied_opens {
+            Some(key.clone())
+        } else {
+            let snap_keyfile = snapshot.join("hragents.key");
+            hragents_store::keyfile::read_key(&snap_keyfile)
+                .ok()
+                .filter(|candidate| {
+                    probe_store(&snapshot_db, candidate)
+                        .is_ok_and(|store| store.integrity_check().is_ok_and(|check| check == "ok"))
+                })
         }
-    }
+    };
+    let Some(snapshot_key) = snapshot_key else {
+        return Err(CommandError {
+            code: "E_RECOVERY_KEY".into(),
+            message: "the pre-restore snapshot does not open with the supplied recovery key or its legacy key file; supply this installation's recovery key to roll back (or the backup's key if the restore already installed); the live data was left untouched"
+                .into(),
+        });
+    };
     let restored = hragents_ipc::backup_set::rollback_snapshot(&state.data_dir, &snapshot)?;
     // The failed restore deleted both anchor slots before crashing, and
     // the snapshot set never carried them: re-anchor the rolled-back
@@ -1573,16 +1662,16 @@ fn repair_interrupted_restore(
     // blocked on a healthy database. Before journal/snapshot cleanup so
     // a failure here leaves the repair retryable.
     {
-        let live = probe_store(&state.db_path, &key).map_err(|_| CommandError {
+        let live = probe_store(&state.db_path, &snapshot_key).map_err(|_| CommandError {
             code: "E_AUDIT_ANCHOR".into(),
             message:
-                "rollback installed the snapshot but it does not reopen with the recovery key; retry the repair"
+                "rollback installed the snapshot but it does not reopen with the snapshot key; retry the repair"
                     .into(),
         })?;
         if let Ok((seq, Some(head))) = live.audit_tail() {
             hragents_store::audit_anchor::write(
                 &state.data_dir,
-                &key,
+                &snapshot_key,
                 seq,
                 &head,
                 hragents_core::time::UtcInstant::now().millis(),
@@ -1833,11 +1922,18 @@ fn recover_with_key(
     if let Ok(mut locked) = state.locked.lock() {
         *locked = None;
     }
-    state.set_mode(AppMode::Unlocked);
-    *state.service.lock().map_err(|_| CommandError {
-        code: "E_STATE".into(),
-        message: "state is poisoned".into(),
-    })? = Some(service);
+    {
+        // Install the service and publish Unlocked mode in one critical
+        // section: lock_now takes the service lock first, so it can
+        // never interleave between the two and leave a live service
+        // running under the Login gate (idle guard requires Unlocked).
+        let mut guard = state.service.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?;
+        *guard = Some(service);
+        state.set_mode(AppMode::Unlocked);
+    }
     spawn_auto_backup(&state);
     Ok(session)
 }
@@ -1889,11 +1985,18 @@ fn recover_enroll_operator(
     if let Ok(mut locked) = state.locked.lock() {
         *locked = None;
     }
-    state.set_mode(AppMode::Unlocked);
-    *state.service.lock().map_err(|_| CommandError {
-        code: "E_STATE".into(),
-        message: "state is poisoned".into(),
-    })? = Some(service);
+    {
+        // Install the service and publish Unlocked mode in one critical
+        // section: lock_now takes the service lock first, so it can
+        // never interleave between the two and leave a live service
+        // running under the Login gate (idle guard requires Unlocked).
+        let mut guard = state.service.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?;
+        *guard = Some(service);
+        state.set_mode(AppMode::Unlocked);
+    }
     spawn_auto_backup(&state);
     Ok(session)
 }
@@ -1935,10 +2038,27 @@ fn setup_first_run(state: State<'_, AppState>, input: SetupInput) -> CmdResult<S
     let username = input.username.trim().to_lowercase();
     let password = input.password.clone();
     let company = input.company_name.trim().to_owned();
-    let db_key = hragents_store::keyvault::generate_key()?;
-    // Keep a legacy fallback until the vault is committed. It is removed before
-    // the command returns, so the steady state has no auto-unlock file.
-    hragents_store::keyfile::write_key(&state.data_dir, &db_key)?;
+    // Interrupted-setup recovery: when startup detected an existing
+    // operator-less database encrypted under the keyfile key, reuse
+    // that key — generating a fresh one would orphan the database.
+    // (service.setup_first_run re-checks that no operator exists.)
+    let reused_key = if state.db_path.exists() {
+        hragents_store::keyfile::unlock_key_for(&state.data_dir, &state.db_path)
+            .ok()
+            .filter(|key| hragents_store::keyfile::is_valid_key(key))
+    } else {
+        None
+    };
+    let db_key = match reused_key {
+        Some(key) => key,
+        None => {
+            let key = hragents_store::keyvault::generate_key()?;
+            // Keep a legacy fallback until the vault is committed. It is removed before
+            // the command returns, so the steady state has no auto-unlock file.
+            hragents_store::keyfile::write_key(&state.data_dir, &key)?;
+            key
+        }
+    };
     let mut service = AppService::open_encrypted(&state.db_path, &db_key)?;
     state.remember_database_key(&db_key);
     let session = service.setup_first_run(input)?;
@@ -1951,11 +2071,18 @@ fn setup_first_run(state: State<'_, AppState>, input: SetupInput) -> CmdResult<S
         Some(&company),
     )?;
     state.set_company(Some(company));
-    state.set_mode(AppMode::Unlocked);
-    *state.service.lock().map_err(|_| CommandError {
-        code: "E_STATE".into(),
-        message: "state is poisoned".into(),
-    })? = Some(service);
+    {
+        // Install the service and publish Unlocked mode in one critical
+        // section: lock_now takes the service lock first, so it can
+        // never interleave between the two and leave a live service
+        // running under the Login gate (idle guard requires Unlocked).
+        let mut guard = state.service.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?;
+        *guard = Some(service);
+        state.set_mode(AppMode::Unlocked);
+    }
     spawn_auto_backup(&state);
     Ok(session)
 }
@@ -2080,11 +2207,18 @@ fn login(state: State<'_, AppState>, username: String, password: String) -> CmdR
     {
         *locked = None;
     }
-    state.set_mode(AppMode::Unlocked);
-    *state.service.lock().map_err(|_| CommandError {
-        code: "E_STATE".into(),
-        message: "state is poisoned".into(),
-    })? = Some(service);
+    {
+        // Install the service and publish Unlocked mode in one critical
+        // section: lock_now takes the service lock first, so it can
+        // never interleave between the two and leave a live service
+        // running under the Login gate (idle guard requires Unlocked).
+        let mut guard = state.service.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?;
+        *guard = Some(service);
+        state.set_mode(AppMode::Unlocked);
+    }
     spawn_auto_backup(&state);
     Ok(session)
 }
@@ -2290,6 +2424,11 @@ fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<SessionView
             message: "the app is not locked".into(),
         });
     }
+    // Peek, do not take: the slot is cleared only after a fully
+    // successful unlock below. Taking it up front meant any later
+    // failure (rotation resume, open, anchor refresh) stranded the
+    // app in Locked mode with no session to resume — a typo-shaped
+    // failure mode for infrastructure errors.
     let locked = state
         .locked
         .lock()
@@ -2297,7 +2436,7 @@ fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<SessionView
             code: "E_STATE".into(),
             message: "state is poisoned".into(),
         })?
-        .take()
+        .clone()
         .ok_or(CommandError {
             code: "E_LOCKED".into(),
             message: "no locked session to resume".into(),
@@ -2307,17 +2446,9 @@ fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<SessionView
             code: "E_VAULT".into(),
             message: "the key vault is missing; recover with the 64-hex key".into(),
         })?;
-    let unlocked = match vault.unlock(&locked.username, &password) {
-        Ok(unlocked) => unlocked,
-        Err(error) => {
-            // Put the locked session back so a typo does not sign the operator
-            // out of the lock screen.
-            if let Ok(mut guard) = state.locked.lock() {
-                *guard = Some(locked);
-            }
-            return Err(error.into());
-        }
-    };
+    // The locked session stays in its slot until success (peek above),
+    // so a typo — or any failure below — leaves the lock screen intact.
+    let unlocked = vault.unlock(&locked.username, &password)?;
     let resumed = hragents_store::rotation::resume(&state.data_dir, &state.db_path)?;
     let active_key = resumed.clone().unwrap_or_else(|| unlocked.db_key.clone());
     if active_key != unlocked.db_key {
@@ -2334,11 +2465,22 @@ fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<SessionView
     }
     state.remember_database_key(&active_key);
     let session = service.restore_session(&unlocked.username, locked.session.started_at)?;
-    state.set_mode(AppMode::Unlocked);
-    *state.service.lock().map_err(|_| CommandError {
-        code: "E_STATE".into(),
-        message: "state is poisoned".into(),
-    })? = Some(service);
+    {
+        // Install the service and publish Unlocked mode in one critical
+        // section: lock_now takes the service lock first, so it can
+        // never interleave between the two and leave a live service
+        // running under the Login gate (idle guard requires Unlocked).
+        let mut guard = state.service.lock().map_err(|_| CommandError {
+            code: "E_STATE".into(),
+            message: "state is poisoned".into(),
+        })?;
+        *guard = Some(service);
+        state.set_mode(AppMode::Unlocked);
+    }
+    // Success: the peeked locked session is consumed now.
+    if let Ok(mut guard) = state.locked.lock() {
+        *guard = None;
+    }
     spawn_auto_backup(&state);
     Ok(session)
 }
@@ -2396,14 +2538,28 @@ fn change_password(
     let username = with_service(&state, |service| {
         Ok(service.session_username().unwrap_or_default().to_owned())
     })?;
-    // Update the database credential first, then rewrap the vault. Each
-    // step is idempotent under a retry with the SAME (current, new)
-    // pair, so a failure or crash between the steps converges instead
-    // of split-braining: if the DB step already migrated, reauth with
-    // the *new* password proves knowledge and repeating the update is a
-    // no-op; the vault step still unwraps with the old password. (The
-    // previous order deadlocked symmetrically when the second step
-    // failed, with each side expecting a different password.)
+    // Dual-wrap convergence (crash-safe at every step): first add the
+    // new password's vault wrap NEXT TO the old one, then change the
+    // database credential, then drop the old wrap. A crash after any
+    // step leaves a state a retry with the same (current, new) pair
+    // converges from — both passwords unlock the vault during the
+    // transition, and the DB-side reauth branch below accepts whichever
+    // password the database currently holds. (The previous DB-first
+    // order split-brained permanently on a mid-change kill: DB=new,
+    // vault=old, and neither login path could recover.)
+    let mut vault =
+        hragents_store::keyvault::KeyVault::load(&state.data_dir)?.ok_or(CommandError {
+            code: "E_VAULT".into(),
+            message: "the key vault is missing".into(),
+        })?;
+    vault
+        .begin_password_change(&username, &current_password, &new_password)
+        .map_err(|error| CommandError {
+            code: "E_VAULT".into(),
+            message: format!(
+                "the vault could not prepare the password change ({error}); no credentials were changed"
+            ),
+        })?;
     with_service(&state, |service| {
         if service.reauth(&current_password).is_ok() {
             service.update_operator_password(&new_password)?;
@@ -2418,28 +2574,14 @@ fn change_password(
             code: "E_VAULT".into(),
             message: "the key vault is missing".into(),
         })?;
-    match vault.change_password(&username, &current_password, &new_password) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            // Already migrated by a prior attempt whose response was
-            // lost? Reload from disk (not the mutated in-memory copy)
-            // and accept if the new password unlocks the vault.
-            let already = hragents_store::keyvault::KeyVault::load(&state.data_dir)
-                .ok()
-                .flatten()
-                .is_some_and(|mut fresh| fresh.unlock(&username, &new_password).is_ok());
-            if already {
-                Ok(())
-            } else {
-                Err(CommandError {
-                    code: "E_VAULT".into(),
-                    message: format!(
-                        "database password changed but the vault rewrap failed ({error}); retry Change password with the same current and new passwords to converge, or use the recovery key"
-                    ),
-                })
-            }
-        }
-    }
+    vault
+        .finish_password_change(&username, &new_password)
+        .map_err(|error| CommandError {
+            code: "E_VAULT".into(),
+            message: format!(
+                "database password changed but the vault cleanup failed ({error}); retry Change password with the same current and new passwords to converge, or use the recovery key"
+            ),
+        })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -3956,7 +4098,17 @@ async fn export_payroll(
         }
         operations.insert(operation_id.clone(), Arc::clone(&cancel));
     }
-    let approved = state.take_approved_path(&path)?;
+    // Any early exit after registration must unregister, or the id is
+    // burned (with its cancel flag) until the next lock clears the map.
+    let approved = match state.take_approved_path(&path) {
+        Ok(approved) => approved,
+        Err(error) => {
+            if let Ok(mut operations) = state.operations.lock() {
+                operations.remove(&operation_id);
+            }
+            return Err(error);
+        }
+    };
     let path = approved.to_string_lossy().into_owned();
     let handle = state.handle();
     let app = state.app_handle.get().cloned();
@@ -4358,13 +4510,17 @@ async fn agent_act(
     .map_err(|error| CommandError {
         code: "E_JOIN".into(),
         message: format!("background task failed: {error}"),
-    })?;
+    });
+    // Unregister even on join failure: `?` here would strand the id.
     if let Some(id) = &operation_id
         && let Ok(mut operations) = state.operations.lock()
     {
         operations.remove(id);
     }
-    result
+    match result {
+        Ok(inner) => inner,
+        Err(error) => Err(error),
+    }
 }
 
 /// Confirm-time execution of an agent proposal. Execution is bound to the
@@ -4860,20 +5016,39 @@ pub fn run() {
                         (AppMode::Recovery, vault.company().map(str::to_owned))
                     }
                 }
-                Ok(None) if db_path.exists() => {
-                    if hragents_store::keyfile::key_path(&data_dir).exists() {
+                Ok(None) => {
+                    let plaintext_old = db_path.with_extension("plaintext-old");
+                    if !db_path.exists() && plaintext_old.exists() {
+                        // Legacy conversion crashed mid-swap: the real
+                        // database is the .plaintext-old copy. Legacy
+                        // login resumes the conversion — never offer a
+                        // fresh setup over hidden data.
                         (AppMode::Legacy, None)
-                    } else {
+                    } else if db_path.exists()
+                        && hragents_store::keyfile::key_path(&data_dir).exists()
+                    {
+                        // Interrupted first-run setup (keyfile + empty
+                        // encrypted DB, no operator, no vault) would
+                        // brick Legacy login forever. Detect the
+                        // operator-less DB and offer setup again so it
+                        // can enroll the first operator into it.
+                        if database_has_no_operators(&data_dir, &db_path) {
+                            (AppMode::Setup, None)
+                        } else {
+                            (AppMode::Legacy, None)
+                        }
+                    } else if db_path.exists() {
                         (AppMode::Recovery, None)
+                    } else {
+                        (AppMode::Setup, None)
                     }
                 }
-                Ok(None) => (AppMode::Setup, None),
                 Err(error) => {
                     hragents_core::logging::error(
                         "keyvault",
                         &format!("HRAgents key vault is unreadable: {error}"),
                     );
-                    if db_path.exists() {
+                    if db_path.exists() || db_path.with_extension("plaintext-old").exists() {
                         (AppMode::Recovery, None)
                     } else {
                         (AppMode::Setup, None)

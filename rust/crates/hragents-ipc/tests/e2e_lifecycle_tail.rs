@@ -372,3 +372,91 @@ fn lifecycle_tail_payroll_leave_review_offboarding_retention_erasure() {
     let verification = service.audit_verify().unwrap();
     assert!(verification.entries > 20);
 }
+
+#[test]
+fn interrupted_archive_resumes_from_intent_without_rewriting() {
+    let mut service = service();
+    let employee = service
+        .create_employee(CreateEmployeeInput {
+            employee_no: "E-RESUME-1".into(),
+            full_name: "Resume Candidate".into(),
+            job_title: "Engineer".into(),
+            org_unit: "Product".into(),
+            hire_date: date("2026-01-05"),
+            email: None,
+            phone: None,
+            ptkp_status: Some("TK/0".into()),
+            dependents: 0,
+            jkk_risk_class: None,
+            bank_name: None,
+            bank_account: None,
+        })
+        .unwrap();
+    // Retention eligibility fixtures: exited with a past end date and a
+    // zero-month employee_contact policy (same forcing as the lifecycle
+    // journey above).
+    service.seed_retention_policies().unwrap();
+    let mut policy = service
+        .list_retention_policies()
+        .unwrap()
+        .into_iter()
+        .find(|policy| policy.record_type == "employee_contact")
+        .unwrap();
+    policy.retention_months = 0;
+    service.store_mut().save_retention_policy(&policy).unwrap();
+    let mut exited = service.employee(employee.id).unwrap();
+    exited.status = hragents_core::people::EmploymentStatus::Exited;
+    exited.end_date = Some(date("2026-06-01"));
+    exited.version += 1;
+    service.store_mut().save_employee(&exited).unwrap();
+
+    // Simulate a crash after the sealed file landed and the intent was
+    // persisted, but before the anonymizing transaction committed.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resume.hrarchive");
+    let sealed = hragents_store::archive_crypto::seal(
+        "archive passphrase resume test",
+        b"{\"prior\":\"seal\"}",
+    )
+    .unwrap();
+    std::fs::write(&path, &sealed).unwrap();
+    let hash = hragents_core::audit::hex_sha256(&sealed);
+    let intent_key = format!("archive_pending:{}", employee.id);
+    service
+        .store_mut()
+        .set_setting(
+            &intent_key,
+            &serde_json::json!({
+                "path": path.display().to_string(),
+                "archive_sha256": hash,
+            }),
+            hragents_core::time::UtcInstant::now(),
+        )
+        .unwrap();
+
+    service.reauth(PASSWORD).unwrap();
+    let result = service
+        .archive_and_anonymize_employee(ArchiveEmployeeInput {
+            employee_id: employee.id,
+            path: path.display().to_string(),
+            passphrase: "archive passphrase resume test".into(),
+            passphrase_confirmation: "archive passphrase resume test".into(),
+            confirmation: employee.employee_no.clone(),
+            reason: "Retention period elapsed after offboarding".into(),
+        })
+        .unwrap();
+    // The pre-existing sealed file was reused byte-for-byte, recorded
+    // as the archive, and the intent consumed.
+    assert_eq!(
+        hragents_core::audit::hex_sha256(&std::fs::read(&path).unwrap()),
+        hash
+    );
+    assert_eq!(result.archive.unwrap().archive_sha256, hash);
+    assert!(service.store().setting(&intent_key).unwrap().is_none());
+    assert!(
+        result
+            .employee
+            .full_name
+            .starts_with("Anonymized employee ")
+    );
+}

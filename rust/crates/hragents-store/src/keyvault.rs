@@ -219,95 +219,88 @@ impl KeyVault {
 
     /// Verify a username/password and return the database key. Failed attempts
     /// are persisted so a process restart does not reset the backoff.
+    ///
+    /// An operator may transiently have TWO wraps (old + new password)
+    /// during a password change — see [`KeyVault::begin_password_change`].
+    /// Every wrap for the username is tried; strikes accrue on each
+    /// tried wrap, and a locked wrap is skipped while others remain.
     pub fn unlock(&mut self, username: &str, password: &str) -> StoreResult<UnlockedKeys> {
         let username = username.trim().to_lowercase();
         let now = now_ms();
-        let (index, locked_until, failures) = match self
+        let indices: Vec<usize> = self
             .file
             .operators
             .iter()
-            .position(|operator| operator.username == username)
-        {
-            Some(index) => (
-                index,
-                self.file.operators[index].locked_until_ms,
-                self.file.operators[index].failed_attempts,
-            ),
-            None => {
-                // Run the KDF anyway so an unknown username is not a fast path.
-                let mut discard = Zeroizing::new([0_u8; KEY_LEN]);
-                self.file
-                    .kdf
-                    .argon2()?
-                    .hash_password_into(
-                        password.as_bytes(),
-                        &decode_hex_fixed::<SALT_LEN>(&self.file.dummy_salt)?,
-                        discard.as_mut(),
-                    )
-                    .map_err(|_| StoreError::Key("key derivation failed".into()))?;
-                return Err(StoreError::Key("invalid username or password".into()));
+            .enumerate()
+            .filter(|(_, entry)| entry.username == username)
+            .map(|(index, _)| index)
+            .collect();
+        if indices.is_empty() {
+            // Run the KDF anyway so an unknown username is not a fast path.
+            let mut discard = Zeroizing::new([0_u8; KEY_LEN]);
+            self.file
+                .kdf
+                .argon2()?
+                .hash_password_into(
+                    password.as_bytes(),
+                    &decode_hex_fixed::<SALT_LEN>(&self.file.dummy_salt)?,
+                    discard.as_mut(),
+                )
+                .map_err(|_| StoreError::Key("key derivation failed".into()))?;
+            return Err(StoreError::Key("invalid username or password".into()));
+        }
+        let mut tried: Vec<usize> = Vec::new();
+        let mut last_error: Option<StoreError> = None;
+        let mut retry_after_ms: i64 = 0;
+        for index in &indices {
+            let operator = self.file.operators[*index].clone();
+            if let Some(until) = operator.locked_until_ms
+                && until > now
+            {
+                retry_after_ms = retry_after_ms.max(until - now);
+                continue;
             }
-        };
-        if locked_until.is_some_and(|until| until > now) {
+            tried.push(*index);
+            match try_unlock_entry(&operator, password, self.file.kdf, &self.file.db_key) {
+                Ok(unlocked) => {
+                    self.file.operators[*index].failed_attempts = 0;
+                    self.file.operators[*index].locked_until_ms = None;
+                    // Counter reset is bookkeeping, not authentication: a
+                    // failed write (disk full, AV lock) must not fail a login
+                    // whose password just verified.
+                    if let Err(error) = self.write() {
+                        hragents_core::logging::warn(
+                            "keyvault",
+                            &format!("persist counter reset after unlock failed: {error}"),
+                        );
+                    }
+                    return Ok(unlocked);
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if tried.is_empty() {
             return Err(StoreError::Key(format!(
                 "too many failed attempts; try again in {} seconds",
-                ((locked_until.unwrap_or(now) - now) / 1000).max(1)
+                (retry_after_ms / 1000).max(1)
             )));
         }
-        let operator = self.file.operators[index].clone();
-        let result = (|| -> StoreResult<UnlockedKeys> {
-            let kek = derive_kek(
-                password,
-                &decode_hex_fixed::<SALT_LEN>(&operator.salt)?,
-                self.file.kdf,
-            )?;
-            let vault_key = unwrap_with_key(
-                &kek,
-                &decode_hex(&operator.nonce)?,
-                &decode_hex(&operator.wrapped_vk)?,
-                &operator_aad(&operator.operator_id, &operator.username),
-            )?;
-            let db_key = unwrap_with_key(
-                &vault_key,
-                &decode_hex(&self.file.db_key.nonce)?,
-                &decode_hex(&self.file.db_key.ciphertext)?,
-                b"hragents-keys/2|db-key",
-            )?;
-            Ok(UnlockedKeys {
-                db_key: encode_hex(&db_key),
-                operator_id: operator.operator_id.clone(),
-                username: operator.username.clone(),
-                display_name: operator.display_name.clone(),
-            })
-        })();
-        match result {
-            Ok(unlocked) => {
-                self.file.operators[index].failed_attempts = 0;
-                self.file.operators[index].locked_until_ms = None;
-                // Counter reset is bookkeeping, not authentication: a
-                // failed write (disk full, AV lock) must not fail a login
-                // whose password just verified.
-                if let Err(error) = self.write() {
-                    hragents_core::logging::warn(
-                        "keyvault",
-                        &format!("persist counter reset after unlock failed: {error}"),
-                    );
-                }
-                Ok(unlocked)
-            }
-            Err(error) => {
-                let next = failures.saturating_add(1);
-                self.file.operators[index].failed_attempts = next;
-                self.file.operators[index].locked_until_ms = lockout_until(next, now);
-                self.write()?;
-                if next >= 5 {
-                    return Err(StoreError::Key(
-                        "too many failed attempts; wait before trying again".into(),
-                    ));
-                }
-                Err(error)
-            }
+        let mut max_next = 0u32;
+        for index in &tried {
+            let next = self.file.operators[*index]
+                .failed_attempts
+                .saturating_add(1);
+            self.file.operators[*index].failed_attempts = next;
+            self.file.operators[*index].locked_until_ms = lockout_until(next, now);
+            max_next = max_next.max(next);
         }
+        self.write()?;
+        if max_next >= 5 {
+            return Err(StoreError::Key(
+                "too many failed attempts; wait before trying again".into(),
+            ));
+        }
+        Err(last_error.unwrap_or_else(|| StoreError::Key("invalid username or password".into())))
     }
 
     pub fn add_operator(
@@ -345,8 +338,13 @@ impl KeyVault {
         self.write()
     }
 
-    /// Re-wrap the existing vault key for one operator after a password change.
-    pub fn change_password(
+    /// Phase 1 of a password change: add a NEW wrap for the operator
+    /// alongside the existing one (both passwords now unlock), without
+    /// removing anything. Idempotent: stale same-username wraps from an
+    /// earlier interrupted attempt are dropped first, keeping the first
+    /// wrap the old password opens. The caller changes the database
+    /// credential next, then calls `finish_password_change`.
+    pub fn begin_password_change(
         &mut self,
         username: &str,
         old_password: &str,
@@ -357,27 +355,96 @@ impl KeyVault {
                 "password must be at least 12 characters".into(),
             ));
         }
-        let vault_key = self.unlock_vk(username, old_password)?;
-        let index = self
-            .file
-            .operators
-            .iter()
-            .position(|entry| entry.username == username.trim().to_lowercase())
-            .ok_or_else(|| StoreError::Key("operator not found".into()))?;
-        let operator = self.file.operators[index].clone();
-        self.file.operators[index] = operator_wrap(
-            &VaultOperator {
-                operator_id: operator.operator_id,
-                username: operator.username,
-                display_name: operator.display_name,
-            },
+        let username = username.trim().to_lowercase();
+        let vault_key = self.unlock_vk_any(&username, old_password)?;
+        // Keep the first old-password wrap; drop other same-username
+        // wraps (stale duals from an interrupted earlier attempt).
+        let mut kept_old = false;
+        let mut operators: Vec<OperatorWrap> = Vec::with_capacity(self.file.operators.len() + 1);
+        let mut identity: Option<VaultOperator> = None;
+        for entry in self.file.operators.drain(..) {
+            if entry.username != username {
+                operators.push(entry);
+                continue;
+            }
+            if kept_old {
+                continue;
+            }
+            if unlock_vk_entry(&entry, old_password, self.file.kdf).is_ok() {
+                identity = Some(VaultOperator {
+                    operator_id: entry.operator_id.clone(),
+                    username: entry.username.clone(),
+                    display_name: entry.display_name.clone(),
+                });
+                operators.push(entry);
+                kept_old = true;
+            }
+        }
+        let identity =
+            identity.ok_or_else(|| StoreError::Key("invalid username or password".into()))?;
+        operators.push(operator_wrap(
+            &identity,
             new_password,
             &vault_key,
             self.file.kdf,
-        )?;
-        self.file.operators[index].failed_attempts = 0;
-        self.file.operators[index].locked_until_ms = None;
+        )?);
+        self.file.operators = operators;
         self.write()
+    }
+
+    /// Phase 2 of a password change: drop every same-username wrap
+    /// except the first the new password opens. Refuses (keeping all
+    /// wraps) when the new password opens none — the change has not
+    /// happened yet, so removing the old wrap would lock the operator out.
+    pub fn finish_password_change(
+        &mut self,
+        username: &str,
+        new_password: &str,
+    ) -> StoreResult<()> {
+        let username = username.trim().to_lowercase();
+        self.unlock_vk_any(&username, new_password)?;
+        let mut kept_new = false;
+        let mut operators: Vec<OperatorWrap> = Vec::with_capacity(self.file.operators.len());
+        for entry in self.file.operators.drain(..) {
+            if entry.username != username {
+                operators.push(entry);
+                continue;
+            }
+            if kept_new {
+                continue;
+            }
+            if unlock_vk_entry(&entry, new_password, self.file.kdf).is_ok() {
+                kept_new = true;
+                operators.push(entry);
+            }
+        }
+        if !kept_new {
+            return Err(StoreError::Key("invalid username or password".into()));
+        }
+        self.file.operators = operators;
+        // Reset strikes on the surviving wrap, as a completed
+        // password change should.
+        for entry in &mut self.file.operators {
+            if entry.username == username {
+                entry.failed_attempts = 0;
+                entry.locked_until_ms = None;
+            }
+        }
+        self.write()
+    }
+
+    /// Re-wrap the existing vault key for one operator after a password
+    /// change, crash-convergently: begin (dual-wrap) + finish (drop old).
+    /// A crash between the phases leaves both passwords working, and
+    /// re-running the whole change converges.
+    pub fn change_password(
+        &mut self,
+        username: &str,
+        old_password: &str,
+        new_password: &str,
+    ) -> StoreResult<()> {
+        self.begin_password_change(username, old_password, new_password)?;
+        self.finish_password_change(username, new_password)
     }
 
     /// Remove an operator's wrap. Refuses to remove the last operator.
@@ -432,18 +499,28 @@ impl KeyVault {
             .iter()
             .find(|entry| entry.username == username)
             .ok_or_else(|| StoreError::Key("invalid username or password".into()))?;
-        let kek = derive_kek(
-            password,
-            &decode_hex_fixed::<SALT_LEN>(&operator.salt)?,
-            self.file.kdf,
-        )?;
-        unwrap_with_key(
-            &kek,
-            &decode_hex(&operator.nonce)?,
-            &decode_hex(&operator.wrapped_vk)?,
-            &operator_aad(&operator.operator_id, &operator.username),
-        )
-        .map(Zeroizing::new)
+        unlock_vk_entry(operator, password, self.file.kdf)
+    }
+
+    /// Try every wrap for the username (password-change transitions
+    /// carry two); succeeds when any wrap opens with the password.
+    fn unlock_vk_any(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> StoreResult<Zeroizing<[u8; KEY_LEN]>> {
+        let username = username.trim().to_lowercase();
+        let mut last_error = None;
+        for entry in &self.file.operators {
+            if entry.username != username {
+                continue;
+            }
+            match unlock_vk_entry(entry, password, self.file.kdf) {
+                Ok(vault_key) => return Ok(vault_key),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| StoreError::Key("invalid username or password".into())))
     }
 
     fn write(&self) -> StoreResult<()> {
@@ -463,8 +540,52 @@ impl KeyVault {
             let _ = fs::remove_file(&staging);
             StoreError::Key(format!("replace {}: {error}", path.display()))
         })?;
+        // Vault wraps are the only path back into the database key;
+        // the rename must be durable before the caller proceeds
+        // (e.g. rotation custody transfer deletes the journal next).
+        crate::security::sync_dir(&self.data_dir).map_err(StoreError::Key)?;
         crate::security::protect_path(&path).map_err(StoreError::Key)
     }
+}
+
+fn unlock_vk_entry(
+    operator: &OperatorWrap,
+    password: &str,
+    kdf: KdfParams,
+) -> StoreResult<Zeroizing<[u8; KEY_LEN]>> {
+    let kek = derive_kek(
+        password,
+        &decode_hex_fixed::<SALT_LEN>(&operator.salt)?,
+        kdf,
+    )?;
+    unwrap_with_key(
+        &kek,
+        &decode_hex(&operator.nonce)?,
+        &decode_hex(&operator.wrapped_vk)?,
+        &operator_aad(&operator.operator_id, &operator.username),
+    )
+    .map(Zeroizing::new)
+}
+
+fn try_unlock_entry(
+    operator: &OperatorWrap,
+    password: &str,
+    kdf: KdfParams,
+    db_key: &Wrapped,
+) -> StoreResult<UnlockedKeys> {
+    let vault_key = unlock_vk_entry(operator, password, kdf)?;
+    let db_key_bytes = unwrap_with_key(
+        &vault_key,
+        &decode_hex(&db_key.nonce)?,
+        &decode_hex(&db_key.ciphertext)?,
+        b"hragents-keys/2|db-key",
+    )?;
+    Ok(UnlockedKeys {
+        db_key: encode_hex(&db_key_bytes),
+        operator_id: operator.operator_id.clone(),
+        username: operator.username.clone(),
+        display_name: operator.display_name.clone(),
+    })
 }
 
 fn operator_wrap(
@@ -745,6 +866,56 @@ mod tests {
                 .unlock("rina", "correct horse battery staple")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn dual_wrap_transition_unlocks_with_both_passwords_until_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut vault, recovery) = vault(dir.path());
+        // Phase 1 (begin): both passwords unlock — the state a crash
+        // here leaves behind must never lock the operator out.
+        vault
+            .begin_password_change(
+                "rina",
+                "correct horse battery staple",
+                "a new correct horse battery",
+            )
+            .unwrap();
+        drop(vault);
+        // Reload from disk, as a restarted process would.
+        let mut vault = KeyVault::load(dir.path()).unwrap().unwrap();
+        let unlocked_old = vault
+            .unlock("rina", "correct horse battery staple")
+            .unwrap();
+        let unlocked_new = vault.unlock("rina", "a new correct horse battery").unwrap();
+        assert_eq!(unlocked_old.db_key, recovery);
+        assert_eq!(unlocked_new.db_key, recovery);
+        // Re-running begin is idempotent (no wrap pile-up).
+        vault
+            .begin_password_change(
+                "rina",
+                "correct horse battery staple",
+                "a new correct horse battery",
+            )
+            .unwrap();
+        // Phase 2 (finish): only the new password unlocks afterwards.
+        vault
+            .finish_password_change("rina", "a new correct horse battery")
+            .unwrap();
+        assert!(vault.unlock("rina", "a new correct horse battery").is_ok());
+        assert!(
+            vault
+                .unlock("rina", "correct horse battery staple")
+                .is_err()
+        );
+        // finish refuses when the new password opens nothing.
+        let mut vault = KeyVault::load(dir.path()).unwrap().unwrap();
+        assert!(
+            vault
+                .finish_password_change("rina", "correct horse battery staple")
+                .is_err()
+        );
+        assert!(vault.unlock("rina", "a new correct horse battery").is_ok());
     }
 
     #[test]

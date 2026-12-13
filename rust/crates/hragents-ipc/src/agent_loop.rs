@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_TOOL_TURNS: usize = 4;
 pub const CALL_TIMEOUT_SECS: u64 = 60;
+/// How long an `executing` proposal claim may live before a later
+/// confirm reaps it (the process that claimed it is gone; synchronous
+/// execution under the service lock cannot legitimately run this long).
+pub const CLAIM_LEASE_SECS: i64 = 600;
 
 /// Every read tool the model may call. Keep in sync with [`execute_read_tool`]
 /// and [`AGENT_SYSTEM`] — a test asserts all three agree.
@@ -4290,6 +4294,20 @@ impl AppService {
                 id: proposal_id.to_owned(),
             }))?;
         self.require_ask_proposal_ownership(&record)?;
+        // Reap claims stranded by a crashed execution: the claim lease
+        // (10 minutes, far longer than any synchronous execution) lets a
+        // later confirm recover a proposal whose process died between
+        // claim and resolution instead of bricking it forever.
+        let lease_before = hragents_core::time::UtcInstant::now().plus_seconds(-CLAIM_LEASE_SECS);
+        if let Err(error) = self
+            .store_mut()
+            .release_stale_ask_proposal_claims(lease_before)
+        {
+            hragents_core::logging::warn(
+                "agent",
+                &format!("stale proposal claim reap failed: {error:?}"),
+            );
+        }
         let view: AgentProposalView =
             serde_json::from_str(&record.proposal_json).map_err(|error| {
                 AppError::Domain(DomainError::validation(
@@ -4344,10 +4362,20 @@ impl AppService {
                 Ok(done)
             }
             Err(error) => {
-                let _ = self.store_mut().release_ask_proposal_claim(
-                    proposal_id,
-                    hragents_core::time::UtcInstant::now(),
-                );
+                // Release failures must not be silent: if this claim
+                // stays executing, the lease reap above is the recovery
+                // path, and the log is how an operator connects the two.
+                if let Err(release_error) = self
+                    .store_mut()
+                    .release_ask_proposal_claim(proposal_id, hragents_core::time::UtcInstant::now())
+                {
+                    hragents_core::logging::warn(
+                        "agent",
+                        &format!(
+                            "failed execution claim release failed for {proposal_id} (lease reap will recover it): {release_error:?}"
+                        ),
+                    );
+                }
                 Err(error)
             }
         }

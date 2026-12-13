@@ -1316,9 +1316,11 @@ impl AppService {
             Some(key) => hragents_store::document_crypto::encrypt(key, text.as_bytes())?,
             None => text.as_bytes().to_vec(),
         };
-        std::fs::write(&path, on_disk)
-            .map_err(|error| AppError::Export(format!("write transcript: {error}")))?;
-        hragents_store::security::protect_path(&path).map_err(AppError::Export)?;
+        hragents_store::security::write_blob_durably(&path, &on_disk).map_err(AppError::Export)?;
+        if let Err(error) = hragents_store::security::protect_path(&path) {
+            let _ = std::fs::remove_file(&path);
+            return Err(AppError::Export(error));
+        }
         Ok((document, path))
     }
 }

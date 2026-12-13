@@ -6,7 +6,7 @@
 //! launch resumes from the journal (restoring the encrypted pre-rotation copy
 //! if the database itself was interrupted mid-rekey).
 
-use crate::{Store, StoreError, StoreResult, document_crypto, keyfile};
+use crate::{Store, StoreError, StoreResult, document_crypto, keyfile, security};
 use hragents_core::audit::AuditActor;
 use hragents_core::time::UtcInstant;
 use serde::{Deserialize, Serialize};
@@ -91,8 +91,11 @@ pub fn rotate_documents(
         if !path.is_file() {
             continue;
         }
-        // Stale staging files from an interrupted rotation are not documents.
+        // Stale staging files from an interrupted rotation are not
+        // documents: remove them instead of leaving them to accumulate
+        // (and to be swept into backups).
         if path.extension().and_then(std::ffi::OsStr::to_str) == Some("rotate-tmp") {
+            let _ = fs::remove_file(&path);
             continue;
         }
         let stored = fs::read(&path)
@@ -120,12 +123,10 @@ pub fn rotate_documents(
             stored
         };
         let encrypted = document_crypto::encrypt(new_key, &plaintext)?;
-        let staging = path.with_extension("rotate-tmp");
-        fs::write(&staging, &encrypted)
-            .map_err(|error| StoreError::Key(format!("write {}: {error}", staging.display())))?;
-        let _ = sync_file(&staging);
-        fs::rename(&staging, &path)
-            .map_err(|error| StoreError::Key(format!("replace {}: {error}", path.display())))?;
+        // Durable replace: staging + fsync (errors propagate — a torn
+        // rename over the only copy bricks the document) + rename +
+        // directory sync.
+        security::write_blob_durably(&path, &encrypted).map_err(StoreError::Key)?;
         rotated += 1;
     }
     Ok(rotated)
@@ -135,7 +136,11 @@ pub fn finish(data_dir: &Path) -> StoreResult<()> {
     // Remove the old-key backup first. If that fails, keep the journal so the
     // next launch retries instead of leaving a decryptable pre-rotation copy.
     remove_file_if_exists(&backup_path(data_dir))?;
-    remove_file_if_exists(&journal_path(data_dir))
+    remove_file_if_exists(&journal_path(data_dir))?;
+    // Make the deletions durable before reporting rotation complete:
+    // a resurrected journal or backup after power loss would restart a
+    // finished rotation against already-rotated keys.
+    security::sync_dir(data_dir).map_err(StoreError::Key)
 }
 
 fn load_journal(data_dir: &Path) -> StoreResult<Option<Journal>> {

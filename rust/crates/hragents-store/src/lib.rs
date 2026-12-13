@@ -728,6 +728,10 @@ impl StoreTx<'_> {
         set_setting_on(self.conn, key, value, now)
     }
 
+    pub fn delete_setting(&mut self, key: &str) -> StoreResult<()> {
+        delete_setting_on(self.conn, key)
+    }
+
     pub fn save_application(&mut self, application: &Application) -> StoreResult<()> {
         save_application_on(self.conn, application)
     }
@@ -931,6 +935,14 @@ impl StoreTx<'_> {
     /// cancelled, or claimed) — the atomic guard against replay.
     pub fn claim_ask_proposal(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
         claim_ask_proposal_on(self.conn, id, now)
+    }
+
+    /// Release executing claims older than the lease (`executing ->
+    /// pending`): a process that died between claim and resolution
+    /// would otherwise strand the proposal forever. Fresh claims are
+    /// untouched. Returns how many claims were released.
+    pub fn release_stale_ask_proposal_claims(&mut self, before: UtcInstant) -> StoreResult<usize> {
+        release_stale_ask_proposal_claims_on(self.conn, before)
     }
 
     pub fn set_ask_proposal_status_from(
@@ -3090,6 +3102,24 @@ impl Store {
         set_setting_on(&self.conn, key, value, now)
     }
 
+    pub fn delete_setting(&mut self, key: &str) -> StoreResult<()> {
+        delete_setting_on(&self.conn, key)
+    }
+
+    /// Keys of settings whose key starts with `prefix` (exact prefix,
+    /// no LIKE wildcards), for startup reconciliation scans.
+    pub fn settings_with_prefix(&self, prefix: &str) -> StoreResult<Vec<String>> {
+        let mut statement = self.conn.prepare(
+            "SELECT key FROM settings WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+        )?;
+        let rows = statement.query_map(params![prefix], |row| row.get::<_, String>(0))?;
+        let mut keys = Vec::new();
+        for row in rows {
+            keys.push(row?);
+        }
+        Ok(keys)
+    }
+
     pub fn setting(&self, key: &str) -> StoreResult<Option<serde_json::Value>> {
         let raw: Option<String> = self
             .conn
@@ -3921,6 +3951,25 @@ impl Store {
         save_document_on(&self.conn, document, storage_path)
     }
 
+    /// Basenames of every stored document blob, for the startup orphan
+    /// sweep. Paths are rebased on restore, so basenames are the stable
+    /// identity; the stored names are `{document_id}{extension}`.
+    pub fn document_storage_names(&self) -> StoreResult<std::collections::BTreeSet<String>> {
+        let mut statement = self.conn.prepare("SELECT storage_path FROM documents")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut names = std::collections::BTreeSet::new();
+        for row in rows {
+            let stored = row?;
+            if let Some(name) = std::path::Path::new(&stored)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+            {
+                names.insert(name);
+            }
+        }
+        Ok(names)
+    }
+
     pub fn document(&self, id: DocumentId) -> StoreResult<Document> {
         let mut document = self
             .conn
@@ -4428,6 +4477,12 @@ impl Store {
     /// claimed execution did not commit, so the card stays confirmable.
     pub fn release_ask_proposal_claim(&mut self, id: &str, now: UtcInstant) -> StoreResult<bool> {
         set_ask_proposal_status_from_on(&self.conn, id, "executing", "pending", None, now)
+    }
+
+    /// Release executing claims older than the lease back to pending
+    /// (see the StoreTx twin). Returns how many were released.
+    pub fn release_stale_ask_proposal_claims(&mut self, before: UtcInstant) -> StoreResult<usize> {
+        release_stale_ask_proposal_claims_on(&self.conn, before)
     }
 
     pub fn clear_conversations(&mut self, operator_id: &str) -> StoreResult<u64> {
@@ -7244,6 +7299,38 @@ impl Store {
     /// WAL/SHM sidecars are removed after the swap.
     #[cfg(feature = "sqlcipher")]
     pub fn encrypt_plaintext_in_place(path: &Path, key: &str) -> StoreResult<()> {
+        let tmp = path.with_extension("encrypting");
+        let old = path.with_extension("plaintext-old");
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        // Crash resume: staging the plaintext aside happened, the
+        // encrypted install did not. Without this the database file is
+        // missing and mode detection invites a fresh install over the
+        // hidden real data.
+        if !path.exists() && old.exists() {
+            let staging_verifies = tmp.exists()
+                && Store::open_encrypted(&tmp, key)
+                    .is_ok_and(|check| check.integrity_check().is_ok_and(|v| v == "ok"));
+            if staging_verifies {
+                std::fs::rename(&tmp, path).map_err(|error| {
+                    StoreError::Backup(format!("install encrypted db: {error}"))
+                })?;
+                for suffix in ["-wal", "-shm"] {
+                    remove_if_exists(
+                        PathBuf::from(format!("{}{suffix}", path.display())).as_path(),
+                    )?;
+                }
+                std::fs::remove_file(&old).map_err(|error| {
+                    StoreError::Backup(format!("remove plaintext copy: {error}"))
+                })?;
+                security::sync_dir(parent).map_err(StoreError::Key)?;
+                return Ok(());
+            }
+            // Staging copy unusable: put the plaintext back and redo
+            // the conversion below from the known-good original.
+            std::fs::rename(&old, path)
+                .map_err(|error| StoreError::Backup(format!("restore plaintext: {error}")))?;
+            remove_if_exists(&tmp)?;
+        }
         if !keyfile::is_plaintext_sqlite(path)? {
             return Err(StoreError::Key(format!(
                 "{} is not a plaintext SQLite database",
@@ -7252,7 +7339,6 @@ impl Store {
         }
         let source = Store::open(path)?;
         source.checkpoint()?;
-        let tmp = path.with_extension("encrypting");
         remove_if_exists(&tmp)?;
         source.backup_with_key(&tmp, Some(key))?;
         drop(source);
@@ -7267,7 +7353,6 @@ impl Store {
         check.checkpoint()?;
         drop(check);
 
-        let old = path.with_extension("plaintext-old");
         remove_if_exists(&old)?;
         std::fs::rename(path, &old)
             .map_err(|error| StoreError::Backup(format!("stage plaintext: {error}")))?;
@@ -7275,11 +7360,17 @@ impl Store {
             let _ = std::fs::rename(&old, path);
             return Err(StoreError::Backup(format!("install encrypted db: {error}")));
         }
-        std::fs::remove_file(&old)
-            .map_err(|error| StoreError::Backup(format!("remove plaintext copy: {error}")))?;
+        security::sync_dir(parent).map_err(StoreError::Key)?;
+        // Sidecars first, plaintext copy last: a crash in between
+        // leaves the rollback copy behind for the resume branch above
+        // (or the stale-copy cleanup in unlock_encrypted_database),
+        // never a half-cleaned install.
         for suffix in ["-wal", "-shm"] {
             remove_if_exists(PathBuf::from(format!("{}{suffix}", path.display())).as_path())?;
         }
+        std::fs::remove_file(&old)
+            .map_err(|error| StoreError::Backup(format!("remove plaintext copy: {error}")))?;
+        security::sync_dir(parent).map_err(StoreError::Key)?;
         Ok(())
     }
 
@@ -7932,6 +8023,11 @@ fn set_setting_on(
          ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
         params![key, serde_json::to_string(value)?, now.millis()],
     )?;
+    Ok(())
+}
+
+fn delete_setting_on(conn: &Connection, key: &str) -> StoreResult<()> {
+    conn.execute("DELETE FROM settings WHERE key = ?1", params![key])?;
     Ok(())
 }
 
@@ -9471,6 +9567,18 @@ fn claim_ask_proposal_on(conn: &Connection, id: &str, now: UtcInstant) -> StoreR
     Ok(changed > 0)
 }
 
+fn release_stale_ask_proposal_claims_on(
+    conn: &Connection,
+    before: UtcInstant,
+) -> StoreResult<usize> {
+    let changed = conn.execute(
+        "UPDATE ask_proposals SET status = 'pending', updated_at = ?1
+         WHERE status = 'executing' AND updated_at < ?1",
+        params![before.millis()],
+    )?;
+    Ok(changed)
+}
+
 fn set_ask_proposal_status_from_on(
     conn: &Connection,
     id: &str,
@@ -9946,6 +10054,57 @@ mod tests {
             .unwrap();
         assert_eq!(store.clear_conversations("op-1").unwrap(), 1);
         assert!(store.ask_proposal(&proposal_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn stale_executing_claims_are_released_fresh_ones_kept() {
+        let mut store = store();
+        let conversation_id = store
+            .create_conversation("Ask", "hr", "op-1", now())
+            .unwrap();
+        let message_id = store
+            .save_chat_message(
+                &conversation_id,
+                "assistant",
+                "proposal",
+                &serde_json::json!([]),
+                None,
+                None,
+                now(),
+            )
+            .unwrap();
+        let mk = |store: &mut Store| {
+            store
+                .transact(|tx| {
+                    tx.save_ask_proposal(
+                        &conversation_id,
+                        &message_id,
+                        r#"{"kind":"create_job","payload":{"title":"X"}}"#,
+                        now(),
+                    )
+                })
+                .unwrap()
+        };
+        let stale_id = mk(&mut store);
+        let fresh_id = mk(&mut store);
+        let long_ago = now().plus_seconds(-3_600);
+        assert!(store.claim_ask_proposal(&stale_id, long_ago).unwrap());
+        assert!(store.claim_ask_proposal(&fresh_id, now()).unwrap());
+        // Lease reap with a 10-minute horizon releases only the stale claim.
+        let released = store
+            .release_stale_ask_proposal_claims(now().plus_seconds(-600))
+            .unwrap();
+        assert_eq!(released, 1);
+        assert_eq!(
+            store.ask_proposal(&stale_id).unwrap().unwrap().status,
+            "pending"
+        );
+        assert_eq!(
+            store.ask_proposal(&fresh_id).unwrap().unwrap().status,
+            "executing"
+        );
+        // The released proposal can be claimed again (crash recovery).
+        assert!(store.claim_ask_proposal(&stale_id, now()).unwrap());
     }
 
     #[test]
@@ -11137,6 +11296,68 @@ mod tests {
         );
         assert!(Store::open_encrypted(&path, "wrong key").is_err());
         assert!(Store::open(&path).is_err());
+    }
+
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn interrupted_conversion_resume_installs_verified_staging_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hragents.db");
+        {
+            let mut plain = Store::open(&path).unwrap();
+            plain
+                .set_company("Nusantara Labs", None, None, now())
+                .unwrap();
+            plain.checkpoint().unwrap();
+            // Build the encrypted staging copy exactly as the first
+            // conversion attempt would, then simulate the crash between
+            // staging the plaintext aside and installing the copy.
+            let tmp = path.with_extension("encrypting");
+            plain
+                .backup_with_key(&tmp, Some("installation key"))
+                .unwrap();
+        }
+        let old = path.with_extension("plaintext-old");
+        std::fs::rename(&path, &old).unwrap();
+        assert!(!path.exists());
+        // Resume: the verified staging copy is installed, plaintext gone.
+        Store::encrypt_plaintext_in_place(&path, "installation key").unwrap();
+        assert!(path.exists());
+        assert!(!old.exists());
+        assert!(!path.with_extension("encrypting").exists());
+        let encrypted = Store::open_encrypted(&path, "installation key").unwrap();
+        assert_eq!(
+            encrypted.company_name().unwrap().as_deref(),
+            Some("Nusantara Labs")
+        );
+    }
+
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn interrupted_conversion_with_bad_staging_restores_plaintext_and_converts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hragents.db");
+        {
+            let mut plain = Store::open(&path).unwrap();
+            plain
+                .set_company("Nusantara Labs", None, None, now())
+                .unwrap();
+        }
+        let old = path.with_extension("plaintext-old");
+        let tmp = path.with_extension("encrypting");
+        std::fs::write(&tmp, b"torn staging copy").unwrap();
+        std::fs::rename(&path, &old).unwrap();
+        assert!(!path.exists());
+        // Resume with an unusable staging copy: plaintext is restored
+        // and a fresh conversion completes.
+        Store::encrypt_plaintext_in_place(&path, "installation key").unwrap();
+        assert!(!old.exists());
+        assert!(!tmp.exists());
+        let encrypted = Store::open_encrypted(&path, "installation key").unwrap();
+        assert_eq!(
+            encrypted.company_name().unwrap().as_deref(),
+            Some("Nusantara Labs")
+        );
     }
 
     #[cfg(feature = "sqlcipher")]
