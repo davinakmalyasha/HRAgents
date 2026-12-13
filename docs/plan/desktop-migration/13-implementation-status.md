@@ -16,7 +16,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Item | Value |
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
-| Database schema | **v25** — v25 message templates, v24 offer `created_by` (approval SoD) + scale indexes, v23 rolling Ask summary columns (`summary_text`, `summary_through_id`), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
+| Database schema | **v26** — v26 payroll `baseline_run_id` (adjustment deltas), v25 message templates, v24 offer `created_by` (approval SoD) + scale indexes, v23 rolling Ask summary columns (`summary_text`, `summary_through_id`), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
 | Tauri commands | 264 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
 | UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
@@ -133,7 +133,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Big-company UI pass (2026-12-06) | **Yes** — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; `window.prompt` eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (`E_EXIT_VIA_OFFBOARDING`), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (`E_SELF_APPROVAL`), single-operator self-sign-off is flagged in the audit payload | `components/ui.tsx`, `EmployeePicker.tsx`, `DocumentsVault.tsx`, screens above, `crates/hragents-ipc/src/lib.rs` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — 2,340 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
+| i18n / dark theme | **Yes** — 2,343 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + fresh-password reauth gate + audit (confirm-password field may stay blank within minutes of sign-in) | `Settings.tsx`, `provider.rs`, `agent_helpers.rs` |
@@ -1253,16 +1253,50 @@ breach subjects) land on the Backup/audit/compliance tab via the
 existing focus plumbing. The two-column grid collapses to one column
 on Provider/Data-tools tabs whose sections are all left-column.
 
+## 6u. Adjustment delta runs + preview cache (2026-12-13)
+
+- **Adjustment runs are modelled as deltas** (schema v26):
+  corrected-minus-approved-baseline, component-wise (recompute the
+  corrected monthly line in full, subtract the approved Monthly line;
+  BPJS/TER deltas are differences of recomputed totals, never rates
+  on a delta). Loans are excluded (zeroed both sides — a delta
+  repayment would need negative ledger postings); severance/leave stay
+  Final-only. One Adjustment per employee per month; it coexists with
+  its Monthly baseline (duplicate guard rewritten employee-scoped);
+  a missing baseline refuses at compute (`E_ADJUSTMENT_NO_BASELINE`)
+  and lists in preview as `missing_baseline`. Negative-net clawback
+  lines reconcile via delta invariants; payslips label the delta and
+  name the baseline run + combined net; XLSX packets carry the
+  baseline id and “delta only” scope; annual PPh 21 includes
+  adjustment lines (Monthly + delta = corrected year); superseding a
+  referenced baseline is refused (`E_BASELINE_IN_USE`). Semantics
+  chosen here (recompute-subtract, TER delta withheld in-month,
+  clawbacks allowed, baseline must be Approved Monthly) are documented
+  for accountant ratification at pilot — they are the conservative
+  reading of the statutory correction treatment, flagged in §7 item 3.
+- **Preview cache:** display-path previews are cached by a strict
+  content fingerprint (projection rows for employees/compensations/
+  check-ins/leave/loans, raw settings tuples, rate-table hashes with
+  position-ordered severance entries, serialized review issues;
+  `audit_log` excluded so the per-view receipt cannot
+  self-invalidate). Compute always re-derives fresh — the cache can
+  only save display recomputation, never stale money.
+  Gate: 398 error codes, 2,343 i18n keys.
+
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.
-2. Native-speaker review of the 2,340-key Bahasa catalog using the exported
+2. Native-speaker review of the 2,343-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.
 3. Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
-   Adjustment runs remain blocked by design until modelled.
+   Adjustment delta runs landed in §6u — the delta semantics listed
+   there (recompute-subtract, in-month TER delta, clawbacks allowed,
+   approved-Monthly baseline only, loans excluded) need accountant
+   ratification at pilot; chained adjustments (Adj₂ on Adj₁) remain
+   unmodelled by design.
 4. Offer-terms dialog: DONE (§6r addendum — note field end-to-end,
    salary echo/guidance, date validation, candidate/job context).
 5. Long-job mutex yielding: DONE (§6s backups/audit export phased;
@@ -1272,14 +1306,15 @@ on Provider/Data-tools tabs whose sections are all left-column.
 6. Journey residuals: document delete/replace needs a backend command
    and audit design (also item 8); preview salary changes mid-period
    remain advisory-only (single-rate preview by design).
-7. Big-company throughput residuals: persisted payroll previews
-   (compute validates a stored preview hash instead of recomputing —
-   drafts landed in §6p; the preview cache itself remains) and bulk
-   preview confirmations (item 6). Landed: §6n (bulk payslips, seat
-   recycling + checker binding, older-schema restore, preview
-   preloads, CSV locale), §6o (streaming attendance import,
-   leave-recap aggregation, search truncation flag, server-paged
-   audit viewer), §6p (bulk anomaly resolution, persisted drafts).
+7. Big-company throughput residuals: none outstanding in code —
+   bulk preview confirmations landed with §6p follow-up; preview
+   caching landed in §6u (display-path only; compute re-derives).
+   Landed: §6n (bulk payslips, seat recycling + checker binding,
+   older-schema restore, preview preloads, CSV locale), §6o
+   (streaming attendance import, leave-recap aggregation, search
+   truncation flag, server-paged audit viewer), §6p (bulk anomaly
+   resolution, persisted drafts), §6u (adjustment deltas, preview
+   cache).
 8. UI follow-ups: a report date-range parameter on `company_report`
    (Settings tabs landed in §6t; delete+re-upload covers document
    replace, §6r). (Archived-employee list/verify and import-batch

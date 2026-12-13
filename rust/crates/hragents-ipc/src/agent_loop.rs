@@ -4146,6 +4146,9 @@ pub fn validate_proposal(
                     // refuses warning/info rows); promising otherwise
                     // bricks the card after the password step.
                     a.code == code
+                        // Legacy pre-delta runs carry the now-unresolvable
+                        // code; the service hard-refuses it — never card it.
+                        && code != "adjustment_unmodelled"
                         && a.severity == hragents_core::payroll::Severity::Error
                         && (employee_id.is_empty()
                             || a.employee_id.map(|e| e.to_string()).as_deref()

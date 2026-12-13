@@ -850,6 +850,7 @@ fn map_payroll_run(
         approved_at: parse_optional_datetime(value.get("signed_off_at"), "signed_off_at")?,
         approved_by: None,
         computed_by: None,
+        baseline_run_id: None,
         supersede_reason: value
             .get("cancel_reason")
             .and_then(|item| item.as_str())

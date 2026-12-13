@@ -220,6 +220,7 @@ export function Pay({ session, focusId }: { session: SessionView; focusId?: stri
                     <option value="monthly">{t("pay_kind_monthly")}</option>
                     <option value="thr">{t("pay_kind_thr")}</option>
                     <option value="final">{t("pay_kind_final")}</option>
+                    <option value="adjustment">{t("pay_kind_adjustment")}</option>
                   </select>
                 </Field>
                 <Field label={t("pay_period")} hint={periodInfo.data ? t("pay_period_info", { days: periodInfo.data.working_days }) : undefined}>
@@ -1529,7 +1530,9 @@ function PreviewDialog({
                               ? t("pay_incomplete_missing_compensation")
                               : reason === "missing_shift"
                                 ? t("pay_incomplete_missing_shift")
-                                : reason,
+                                : reason === "missing_baseline"
+                                  ? t("pay_incomplete_missing_baseline")
+                                  : reason,
                           )
                           .join(", ")}
                       </li>

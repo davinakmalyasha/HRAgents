@@ -2453,7 +2453,10 @@ const STRINGS = {
   pay_kind_monthly: { en: "Monthly", id: "Bulanan" },
   pay_kind_thr: { en: "THR / termination", id: "THR / pemutusan" },
   pay_kind_final: { en: "Final settlement", id: "Penyelesaian akhir" },
-  pay_kind_adjustment: { en: "Adjustment (needs an exception)", id: "Penyesuaian (perlu pengecualian)" },
+  pay_kind_adjustment: {
+    en: "Adjustment (corrects approved monthly)",
+    id: "Penyesuaian (mengoreksi bulanan yang disetujui)",
+  },
   pay_period: { en: "Period", id: "Periode" },
   pay_manual_notice: {
     en: "Advanced manual run: this bypasses compensation, attendance, hire/exit, and THR previews. Use Review & run for a real company payroll.",
@@ -2610,6 +2613,18 @@ const STRINGS = {
   },
   pay_incomplete_missing_compensation: { en: "no compensation set", id: "kompensasi belum diatur" },
   pay_incomplete_missing_shift: { en: "assigned shift no longer exists", id: "shift yang ditugaskan tidak ada lagi" },
+  pay_incomplete_missing_baseline: {
+    en: "no approved monthly baseline to adjust",
+    id: "tidak ada baseline bulanan yang disetujui untuk disesuaikan",
+  },
+  error_E_ADJUSTMENT_NO_BASELINE: {
+    en: "No approved monthly run exists for this period to adjust; approve the monthly run first.",
+    id: "No approved monthly run exists for this period to adjust; approve the monthly run first.",
+  },
+  error_E_BASELINE_IN_USE: {
+    en: "An approved adjustment run corrects this run; supersede the adjustment first.",
+    id: "An approved adjustment run corrects this run; supersede the adjustment first.",
+  },
   error_E_PREVIEW_DRAFTS: {
     en: "Preview drafts must be a JSON object keyed by employee id (max 1 MB).",
     id: "Preview drafts must be a JSON object keyed by employee id (max 1 MB).",

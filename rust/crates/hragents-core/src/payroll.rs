@@ -623,6 +623,60 @@ impl PayrollLine {
         }
         Ok(())
     }
+
+    /// Delta-line invariants for Adjustment runs: identical sum
+    /// identities to `check_invariants`, except a negative net is the
+    /// legitimate clawback case (corrected pay is LOWER than what was
+    /// already paid) and must not fail reconciliation.
+    pub fn check_delta_invariants(&self) -> DomainResult<()> {
+        let earnings = Money::sum([
+            self.base_salary,
+            self.allowances,
+            self.overtime_pay,
+            self.bonus,
+            self.additional_allowance,
+            self.severance_pay,
+            self.leave_payout,
+        ])?;
+        if earnings != self.gross {
+            return Err(DomainError::invariant(format!(
+                "delta gross {} does not equal the sum of earnings {}",
+                self.gross, earnings
+            )));
+        }
+        let deductions = Money::sum([
+            self.bpjs_kesehatan_employee,
+            self.bpjs_jht_employee,
+            self.bpjs_jp_employee,
+            self.pph21,
+            self.other_deductions,
+            self.loan_deduction,
+        ])?;
+        if deductions != self.total_deductions {
+            return Err(DomainError::invariant(format!(
+                "delta total deductions {} do not equal the sum of components {}",
+                self.total_deductions, deductions
+            )));
+        }
+        if self.gross.checked_sub(self.total_deductions)? != self.net {
+            return Err(DomainError::invariant(
+                "delta net pay does not equal gross minus deductions",
+            ));
+        }
+        let employer = Money::sum([
+            self.bpjs_kesehatan_employer,
+            self.bpjs_jht_employer,
+            self.bpjs_jp_employer,
+            self.bpjs_jkk_employer,
+            self.bpjs_jkm_employer,
+        ])?;
+        if employer != self.employer_cost {
+            return Err(DomainError::invariant(
+                "delta employer cost does not equal the sum of employer shares",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -670,6 +724,11 @@ pub struct PayrollRun {
     /// readable; the store column is nullable for the same reason.
     #[serde(default)]
     pub computed_by: Option<OperatorId>,
+    /// Adjustment runs only: the approved Monthly run this delta
+    /// corrects. `#[serde(default)]` keeps older serialized runs
+    /// readable; the store column is nullable for the same reason.
+    #[serde(default)]
+    pub baseline_run_id: Option<PayrollRunId>,
     pub supersede_reason: Option<String>,
 }
 
@@ -690,6 +749,7 @@ impl PayrollRun {
             approved_at: None,
             approved_by: None,
             computed_by: None,
+            baseline_run_id: None,
             supersede_reason: None,
         }
     }
@@ -707,6 +767,7 @@ impl PayrollRun {
             totals: PayrollTotals,
             rate_table_ids: Vec<RateTableId>,
             operator_inputs: Vec<PayrollOperatorInput>,
+            baseline_run_id: Option<PayrollRunId>,
         }
 
         let mut lines = self.lines.clone();
@@ -734,6 +795,7 @@ impl PayrollRun {
             totals: self.totals.clone(),
             rate_table_ids: table_ids,
             operator_inputs: inputs,
+            baseline_run_id: self.baseline_run_id,
         })
     }
 
@@ -1893,12 +1955,108 @@ pub fn compute_final_line(
 
 /// Compute a whole run. The caller supplies the effective rate tables and the
 /// period's working days; the function is pure and deterministic.
+/// Adjustment (delta) line: price the CORRECTED monthly line in full,
+/// then subtract the approved baseline line component-wise. Statutory
+/// deltas are differences of recomputed totals — never rates applied
+/// to a delta — so BPJS wage caps and TER brackets stay exact.
+/// Loans are excluded from adjustments (a delta repayment would need
+/// negative postings through the approval ledger): the corrected
+/// input's loan deduction is zeroed and the baseline's ignored.
+/// Without a baseline line the corrected line is returned flagged
+/// with a blocking `adjustment_baseline_missing` anomaly.
+pub fn compute_adjustment_line(
+    input: &PayrollInput,
+    employee: Option<&Employee>,
+    tables: &RateTableSet,
+    period: BusinessDate,
+    baseline: Option<&PayrollLine>,
+) -> DomainResult<(PayrollLine, Vec<PayrollAnomaly>)> {
+    let mut corrected_input = input.clone();
+    corrected_input.loan_deduction = Money::ZERO;
+    let (corrected, mut anomalies) =
+        compute_monthly_line(&corrected_input, employee, tables, period)?;
+    let Some(baseline) = baseline else {
+        anomalies.push(PayrollAnomaly::error(
+            "adjustment_baseline_missing",
+            Some(input.employee_id),
+            "no approved monthly baseline line exists for this employee in this period; an adjustment run corrects an approved monthly run",
+        ));
+        return Ok((corrected, anomalies));
+    };
+    let sub = |a: Money, b: Money| a.checked_sub(b);
+    let delta = PayrollLine {
+        employee_id: corrected.employee_id,
+        employee_name: corrected.employee_name.clone(),
+        base_salary: sub(corrected.base_salary, baseline.base_salary)?,
+        allowances: sub(corrected.allowances, baseline.allowances)?,
+        overtime_pay: sub(corrected.overtime_pay, baseline.overtime_pay)?,
+        bonus: sub(corrected.bonus, baseline.bonus)?,
+        additional_allowance: sub(
+            corrected.additional_allowance,
+            baseline.additional_allowance,
+        )?,
+        gross: sub(corrected.gross, baseline.gross)?,
+        bpjs_kesehatan_employee: sub(
+            corrected.bpjs_kesehatan_employee,
+            baseline.bpjs_kesehatan_employee,
+        )?,
+        bpjs_jht_employee: sub(corrected.bpjs_jht_employee, baseline.bpjs_jht_employee)?,
+        bpjs_jp_employee: sub(corrected.bpjs_jp_employee, baseline.bpjs_jp_employee)?,
+        pph21: sub(corrected.pph21, baseline.pph21)?,
+        other_deductions: sub(corrected.other_deductions, baseline.other_deductions)?,
+        loan_deduction: Money::ZERO,
+        total_deductions: sub(corrected.total_deductions, baseline.total_deductions)?,
+        net: sub(corrected.net, baseline.net)?,
+        bpjs_kesehatan_employer: sub(
+            corrected.bpjs_kesehatan_employer,
+            baseline.bpjs_kesehatan_employer,
+        )?,
+        bpjs_jht_employer: sub(corrected.bpjs_jht_employer, baseline.bpjs_jht_employer)?,
+        bpjs_jp_employer: sub(corrected.bpjs_jp_employer, baseline.bpjs_jp_employer)?,
+        bpjs_jkk_employer: sub(corrected.bpjs_jkk_employer, baseline.bpjs_jkk_employer)?,
+        bpjs_jkm_employer: sub(corrected.bpjs_jkm_employer, baseline.bpjs_jkm_employer)?,
+        employer_cost: sub(corrected.employer_cost, baseline.employer_cost)?,
+        thr_months_bp: None,
+        severance_pay: Money::ZERO,
+        leave_payout: Money::ZERO,
+        notes: corrected.notes.clone(),
+    };
+    delta.check_delta_invariants()?;
+    Ok((delta, anomalies))
+}
+
 pub fn compute_run(
     kind: PayrollKind,
     period: BusinessDate,
     inputs: &[PayrollInput],
     employees: &BTreeMap<EmployeeId, Employee>,
     tables: &RateTableSet,
+    now: UtcInstant,
+) -> DomainResult<PayrollRun> {
+    compute_run_with_baseline(
+        kind,
+        period,
+        inputs,
+        employees,
+        tables,
+        &BTreeMap::new(),
+        None,
+        now,
+    )
+}
+
+/// Baseline-aware compute: Adjustment lines are corrected-minus-baseline
+/// deltas (see `compute_adjustment_line`); `baseline_run_id` stamps the
+/// approved Monthly run being corrected for provenance/review binding.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_run_with_baseline(
+    kind: PayrollKind,
+    period: BusinessDate,
+    inputs: &[PayrollInput],
+    employees: &BTreeMap<EmployeeId, Employee>,
+    tables: &RateTableSet,
+    baseline: &BTreeMap<EmployeeId, &PayrollLine>,
+    baseline_run_id: Option<PayrollRunId>,
     now: UtcInstant,
 ) -> DomainResult<PayrollRun> {
     let mut run = PayrollRun::new(kind, period, now);
@@ -1921,23 +2079,21 @@ pub fn compute_run(
         }
         let employee = employees.get(&input.employee_id);
         let (line, mut anomalies) = match kind {
-            PayrollKind::Monthly | PayrollKind::Adjustment => {
-                compute_monthly_line(input, employee, tables, period)?
-            }
+            PayrollKind::Monthly => compute_monthly_line(input, employee, tables, period)?,
+            PayrollKind::Adjustment => compute_adjustment_line(
+                input,
+                employee,
+                tables,
+                period,
+                baseline.get(&input.employee_id).copied(),
+            )?,
             PayrollKind::Thr => compute_thr_line(input, employee, tables, period)?,
             PayrollKind::Final => compute_final_line(input, employee, tables, period)?,
         };
-        if kind == PayrollKind::Adjustment {
-            anomalies.push(PayrollAnomaly::error(
-                "adjustment_unmodelled",
-                Some(input.employee_id),
-                "adjustment runs are not modelled as a delta; a full monthly line would double-pay. \
-                 Use a monthly run or record a named exception after an accountant review",
-            ));
-        }
         run.lines.push(line);
         run.anomalies.append(&mut anomalies);
     }
+    run.baseline_run_id = baseline_run_id;
     run.totals = PayrollTotals::from_lines(&run.lines)?;
     // Provenance: record every table this run kind actually consulted
     // (present in the set, usable or not — an unusable consulted table is
@@ -2809,10 +2965,11 @@ mod tests {
     }
 
     #[test]
-    fn adjustment_runs_are_blocked_until_modelled_as_a_delta() {
+    fn adjustment_runs_price_corrected_minus_approved_baseline() {
         let input = input();
         let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
-        let run = compute_run(
+        // Without a baseline the run is blocked, never silently full-price.
+        let unbased = compute_run(
             PayrollKind::Adjustment,
             day(),
             std::slice::from_ref(&input),
@@ -2822,11 +2979,52 @@ mod tests {
         )
         .unwrap();
         assert!(
+            unbased
+                .anomalies
+                .iter()
+                .any(|anomaly| anomaly.code == "adjustment_baseline_missing")
+        );
+        assert!(unbased.has_blocking_anomalies());
+
+        // Approved monthly baseline, then a corrected input with a bonus.
+        let monthly = compute_run(
+            PayrollKind::Monthly,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
+        let baseline_line = &monthly.lines[0];
+        let mut corrected = input.clone();
+        corrected.bonus = Money::from_rupiah(1_500_000).unwrap();
+        let baseline = BTreeMap::from([(input.employee_id, baseline_line)]);
+        let run = compute_run_with_baseline(
+            PayrollKind::Adjustment,
+            day(),
+            std::slice::from_ref(&corrected),
+            &employees,
+            &tables(),
+            &baseline,
+            Some(monthly.id),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(run.baseline_run_id, Some(monthly.id));
+        let delta = &run.lines[0];
+        assert_eq!(delta.bonus, corrected.bonus);
+        assert_eq!(delta.base_salary, Money::ZERO);
+        assert_eq!(delta.gross, corrected.bonus);
+        assert_eq!(
+            delta.net,
+            delta.gross.checked_sub(delta.total_deductions).unwrap()
+        );
+        assert!(
             run.anomalies
                 .iter()
-                .any(|anomaly| anomaly.code == "adjustment_unmodelled")
+                .all(|anomaly| anomaly.code != "adjustment_baseline_missing")
         );
-        assert!(run.has_blocking_anomalies());
     }
 
     #[test]

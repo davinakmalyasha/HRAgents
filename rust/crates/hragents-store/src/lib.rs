@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -1149,6 +1149,33 @@ impl StoreTx<'_> {
         execute_erasure_on(self.conn, request, executed_by, hold)
     }
 }
+
+/// (id, employee_no, full_name, job_title, hire_date, end_date, shift_id, version)
+pub type PreviewEmployeeRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+/// (employee_id, effective_from, base, fixed, variable)
+pub type PreviewCompensationRow = (String, String, i64, i64, i64);
+/// (id, employee_id, start_date, created_at, updated_at, outstanding_sen)
+pub type PreviewLoanRow = (String, String, String, i64, i64, i64);
+/// (id, employee_id, start, end, half_start, half_end, days_x2, leave_type_id)
+pub type PreviewLeaveRequestRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    i64,
+    String,
+);
 
 impl Store {
     /// Run `f` inside one immediate transaction. The transaction commits only
@@ -2376,6 +2403,38 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 25)?;
+            tx.commit()?;
+        }
+        if version < 26 && target >= 26 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Adjustment (delta) runs record the approved Monthly run
+            // they correct; superseding a referenced baseline is refused.
+            if !column_exists(&tx, "payroll_runs", "baseline_run_id")? {
+                tx.execute_batch("ALTER TABLE payroll_runs ADD COLUMN baseline_run_id TEXT;")?;
+            }
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "26",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 26,
+                        "payroll_baseline_run_id": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (26, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 26)?;
             tx.commit()?;
         }
         Ok(())
@@ -3832,6 +3891,189 @@ impl Store {
 
     pub fn save_contract(&mut self, contract: &Contract) -> StoreResult<()> {
         save_contract_on(&self.conn, contract)
+    }
+
+    // ------------------------------------------------------------------
+    // Payroll preview fingerprint projections (cache soundness: every
+    // field that can influence PayrollPreview output, nothing else —
+    // see the inventory in the ipc preview cache).
+    // ------------------------------------------------------------------
+
+    /// Eligible-employee projection for the preview fingerprint:
+    /// (id, employee_no, full_name, job_title, hire_date, end_date,
+    /// shift_id, version) in preview loop order (full_name, id).
+    pub fn preview_employee_rows(
+        &self,
+        month_start: hragents_core::time::BusinessDate,
+        month_end: hragents_core::time::BusinessDate,
+    ) -> StoreResult<Vec<PreviewEmployeeRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_no, full_name, job_title, hire_date, end_date, shift_id, version
+             FROM employees
+             WHERE hire_date <= ?1 AND (end_date IS NULL OR end_date >= ?2)
+             ORDER BY full_name, id",
+        )?;
+        let rows = statement.query_map(
+            params![month_end.to_string(), month_start.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// (employee_id, effective_from, base, fixed, variable) for rows
+    /// effective on/before `month_end`, preview order per employee.
+    pub fn preview_compensation_rows(
+        &self,
+        month_end: hragents_core::time::BusinessDate,
+    ) -> StoreResult<Vec<PreviewCompensationRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT employee_id, effective_from, base_salary_sen,
+                    fixed_allowances_sen, variable_allowances_sen
+             FROM compensation WHERE effective_from <= ?1
+             ORDER BY employee_id, effective_from DESC",
+        )?;
+        let rows = statement.query_map(params![month_end.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// (employee_id, date, out_minute) check-ins in the period window.
+    /// `in_minute` is deliberately excluded: preview never reads it.
+    pub fn preview_checkin_rows(
+        &self,
+        month_start: hragents_core::time::BusinessDate,
+        month_end: hragents_core::time::BusinessDate,
+    ) -> StoreResult<Vec<(String, String, i64)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT employee_id, date, out_minute FROM attendance_checkins
+             WHERE date >= ?1 AND date <= ?2 ORDER BY employee_id, date, id",
+        )?;
+        let rows = statement.query_map(
+            params![month_start.to_string(), month_end.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Approved leave requests overlapping the window: (id, employee,
+    /// start, end, half_start, half_end, days_x2, leave_type_id).
+    pub fn preview_leave_request_rows(
+        &self,
+        month_start: hragents_core::time::BusinessDate,
+        month_end: hragents_core::time::BusinessDate,
+    ) -> StoreResult<Vec<PreviewLeaveRequestRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, start_date, end_date, half_day_start, half_day_end,
+                    days_x2, leave_type_id
+             FROM leave_requests
+             WHERE status = 'approved' AND start_date <= ?1 AND end_date >= ?2
+             ORDER BY employee_id, start_date, id",
+        )?;
+        let rows = statement.query_map(
+            params![month_end.to_string(), month_start.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Per-employee available paid-leave sum for `year` (paid+active
+    /// types only, mirroring the preview aggregation exactly).
+    pub fn preview_leave_balance_rows(&self, year: i32) -> StoreResult<Vec<(String, i64)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT b.employee_id,
+                    SUM(b.entitled_x2 + b.adjustment_x2 - b.used_x2 - b.pending_x2)
+             FROM leave_balances b
+             JOIN leave_types t ON t.id = b.leave_type_id AND t.active = 1 AND t.paid = 1
+             WHERE b.year = ?1 GROUP BY b.employee_id ORDER BY b.employee_id",
+        )?;
+        let rows = statement.query_map(params![year], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Active loans started on/before `month_end` in preview order:
+    /// (id, employee_id, start_date, created_at, updated_at, outstanding).
+    pub fn preview_loan_rows(
+        &self,
+        month_end: hragents_core::time::BusinessDate,
+    ) -> StoreResult<Vec<PreviewLoanRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, start_date, created_at, updated_at, outstanding_sen
+             FROM employee_loans
+             WHERE status = 'active' AND start_date <= ?1
+             ORDER BY employee_id, start_date DESC, created_at DESC, id",
+        )?;
+        let rows = statement.query_map(params![month_end.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     // ------------------------------------------------------------------
@@ -5675,7 +5917,7 @@ impl Store {
             .query_row(
                 "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
                         created_at, computed_at, approved_at, approved_by, supersede_reason,
-                        operator_inputs_json, computed_by
+                        operator_inputs_json, computed_by, baseline_run_id
                  FROM payroll_runs WHERE id = ?1",
                 params![id.to_string()],
                 payroll_run_row,
@@ -5692,7 +5934,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
                     created_at, computed_at, approved_at, approved_by, supersede_reason,
-                    operator_inputs_json, computed_by
+                    operator_inputs_json, computed_by, baseline_run_id
              FROM payroll_runs ORDER BY period DESC, created_at DESC",
         )?;
         let rows = statement.query_map([], payroll_run_row)?;
@@ -5714,7 +5956,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
                     created_at, computed_at, approved_at, approved_by, supersede_reason,
-                    operator_inputs_json, computed_by
+                    operator_inputs_json, computed_by, baseline_run_id
              FROM payroll_runs WHERE status = 'approved' AND period >= ?1 AND period <= ?2
              ORDER BY period DESC, created_at DESC",
         )?;
@@ -5736,7 +5978,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT r.id, r.kind, r.period, r.status, r.anomalies_json, r.totals_json, r.rate_table_ids_json,
                     r.created_at, r.computed_at, r.approved_at, r.approved_by, r.supersede_reason,
-                    r.operator_inputs_json, r.computed_by
+                    r.operator_inputs_json, r.computed_by, r.baseline_run_id
              FROM payroll_runs r
              JOIN payroll_lines l ON l.run_id = r.id
              WHERE l.employee_id = ?1
@@ -5799,7 +6041,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
                     created_at, computed_at, approved_at, approved_by, supersede_reason,
-                    operator_inputs_json, computed_by
+                    operator_inputs_json, computed_by, baseline_run_id
              FROM payroll_runs ORDER BY period DESC, created_at DESC LIMIT ?1 OFFSET ?2",
         )?;
         let rows = statement.query_map(
@@ -5857,6 +6099,7 @@ impl Store {
             approved_at: header.approved_at,
             approved_by: header.approved_by,
             computed_by: header.computed_by,
+            baseline_run_id: header.baseline_run_id,
             supersede_reason: header.supersede_reason,
         })
     }
@@ -7772,6 +8015,7 @@ struct PayrollRunHeader {
     approved_at: Option<UtcInstant>,
     approved_by: Option<OperatorId>,
     computed_by: Option<OperatorId>,
+    baseline_run_id: Option<PayrollRunId>,
     supersede_reason: Option<String>,
     operator_inputs: Vec<hragents_core::payroll::PayrollOperatorInput>,
 }
@@ -7826,6 +8070,10 @@ fn payroll_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunHeader> {
         computed_by: optional_id::<OperatorId>(
             row.get::<_, Option<String>>(13)?.as_deref(),
             "operator",
+        )?,
+        baseline_run_id: optional_id::<PayrollRunId>(
+            row.get::<_, Option<String>>(14)?.as_deref(),
+            "payroll_run",
         )?,
     })
 }
@@ -8459,14 +8707,15 @@ fn save_payroll_run_on(conn: &Connection, run: &PayrollRun) -> StoreResult<()> {
         "INSERT INTO payroll_runs
          (id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
           created_at, computed_at, approved_at, approved_by, supersede_reason,
-          operator_inputs_json, computed_by)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+          operator_inputs_json, computed_by, baseline_run_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status, anomalies_json=excluded.anomalies_json,
             totals_json=excluded.totals_json, rate_table_ids_json=excluded.rate_table_ids_json,
             computed_at=excluded.computed_at, approved_at=excluded.approved_at,
             approved_by=excluded.approved_by, supersede_reason=excluded.supersede_reason,
             operator_inputs_json=excluded.operator_inputs_json,
-            computed_by=COALESCE(excluded.computed_by, payroll_runs.computed_by)",
+            computed_by=COALESCE(excluded.computed_by, payroll_runs.computed_by),
+            baseline_run_id=excluded.baseline_run_id",
         params![
             run.id.to_string(),
             payroll_kind(run.kind),
@@ -8482,6 +8731,7 @@ fn save_payroll_run_on(conn: &Connection, run: &PayrollRun) -> StoreResult<()> {
             run.supersede_reason,
             serde_json::to_string(&run.operator_inputs)?,
             run.computed_by.map(|id| id.to_string()),
+            run.baseline_run_id.map(|id| id.to_string()),
         ],
     )?;
     conn.execute(
@@ -10356,9 +10606,9 @@ mod tests {
                 .unwrap();
             assert_eq!(found, 1, "index {index} must exist after v24");
         }
-        // v25 adds the message_templates table.
+        // v25 adds the message_templates table; v26 the payroll baseline column.
         store.migrate_to(SCHEMA_VERSION).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 25);
+        assert_eq!(store.schema_version().unwrap(), 26);
         let tables: i64 = store
             .conn
             .query_row(
@@ -10673,7 +10923,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 14);
+        assert_eq!(store.verify_audit().unwrap().entries, 15);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -10903,7 +11153,7 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26);
                  PRAGMA user_version = 1;",
             )
             .unwrap();

@@ -483,7 +483,8 @@ pub struct PayrollPreviewIncomplete {
     pub employee_id: EmployeeId,
     pub employee_no: String,
     pub full_name: String,
-    /// Stable reason codes: `missing_compensation` | `missing_shift`.
+    /// Stable reason codes: `missing_compensation` | `missing_shift` |
+    /// `missing_baseline` (Adjustment previews only).
     pub reasons: Vec<String>,
 }
 
@@ -825,6 +826,10 @@ pub struct AppService {
     /// (seq, millis) of the last successful audit-anchor refresh; drives
     /// the 100-entry / 60-second throttle in `refresh_audit_anchor`.
     last_anchor_refresh: Option<(i64, i64)>,
+    /// Single-entry payroll preview cache keyed by a content
+    /// fingerprint (see `payroll_preview_fingerprint`). Display path
+    /// only: compute always re-derives fresh.
+    preview_cache: Option<(String, PayrollPreview)>,
 }
 
 /// Open the desktop database with SQLCipher, migrating a legacy plaintext
@@ -1145,6 +1150,7 @@ impl AppService {
             operator: None,
             provider_key_memory: None,
             last_anchor_refresh: None,
+            preview_cache: None,
         })
     }
 
@@ -1166,6 +1172,7 @@ impl AppService {
             operator: None,
             provider_key_memory: None,
             last_anchor_refresh: None,
+            preview_cache: None,
         })
     }
 
@@ -2633,7 +2640,7 @@ impl AppService {
         // seat separation depended on a second operator existing.
         self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollPreparer])?;
         self.require_active()?;
-        let preview = self.payroll_preview_for_kind(period, kind)?;
+        let preview = self.payroll_preview_for_kind_fresh(period, kind)?;
         // The preview lists unpriceable employees instead of failing;
         // compute is where the roster must be complete — a run that
         // silently excludes people who expected pay is the failure
@@ -5735,7 +5742,148 @@ impl AppService {
     /// (Final additionally requires the severance-formula review).
     /// Employees who cannot be priced land in `incomplete` instead of
     /// failing the whole preview; compute refuses while any remain.
+    /// Content fingerprint over every input that can influence a
+    /// payroll preview (strict projections for the large tables,
+    /// hashed review output, raw setting values). `audit_log` is
+    /// deliberately excluded — preview appends its own receipt per
+    /// call, which must not self-invalidate the cache.
+    fn payroll_preview_fingerprint(
+        &self,
+        kind: PayrollKind,
+        period: BusinessDate,
+    ) -> AppResult<String> {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        let mut add = |text: &str| {
+            hasher.update(text.as_bytes());
+            hasher.update(b"\n");
+        };
+        for key in [
+            "payroll.thr_policy",
+            "payroll.thr_policy_confirmed",
+            "payroll.thr_pph21_withhold",
+            "payroll.thr_pph21_confirmed",
+            "payroll.leave_payout_divisor_days",
+            "payroll.workweek_mask",
+        ] {
+            let value = self
+                .store
+                .setting(key)?
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            add(&format!("setting:{key}={value}"));
+        }
+        let month_start = period.start_of_month();
+        let month_end = period.end_of_month();
+        for row in self.store.preview_employee_rows(month_start, month_end)? {
+            add(&format!("emp:{row:?}"));
+        }
+        for row in self.store.preview_compensation_rows(month_end)? {
+            add(&format!("comp:{row:?}"));
+        }
+        for row in self.store.preview_checkin_rows(month_start, month_end)? {
+            add(&format!("chk:{row:?}"));
+        }
+        for row in self
+            .store
+            .preview_leave_request_rows(month_start, month_end)?
+        {
+            add(&format!("lreq:{row:?}"));
+        }
+        for row in self.store.preview_leave_balance_rows(period.year())? {
+            add(&format!("lbal:{row:?}"));
+        }
+        for row in self.store.preview_loan_rows(month_end)? {
+            add(&format!("loan:{row:?}"));
+        }
+        for row in self.store.list_shifts()? {
+            add(&format!(
+                "shift:{}|{}|{}|{}|{}",
+                row.id, row.name, row.workdays_mask, row.end_minute, row.grace_minutes
+            ));
+        }
+        for holiday in self.store.list_public_holidays()? {
+            add(&format!("hol:{}", holiday.date));
+        }
+        for leave_type in self.store.list_leave_types()? {
+            add(&format!("ltype:{}:{}", leave_type.id, leave_type.paid));
+        }
+        let rate_tables = self.store.rate_tables(period)?;
+        for table_kind in [
+            hragents_core::payroll::RateTableKind::BpjsKesehatan,
+            hragents_core::payroll::RateTableKind::BpjsKetenagakerjaanJht,
+            hragents_core::payroll::RateTableKind::BpjsKetenagakerjaanJp,
+            hragents_core::payroll::RateTableKind::BpjsJkk,
+            hragents_core::payroll::RateTableKind::BpjsJkm,
+            hragents_core::payroll::RateTableKind::Pph21Ter,
+            hragents_core::payroll::RateTableKind::Pph21Ptkp,
+            hragents_core::payroll::RateTableKind::Pph21Annual,
+            hragents_core::payroll::RateTableKind::OvertimePremium,
+            hragents_core::payroll::RateTableKind::ThrFormula,
+            hragents_core::payroll::RateTableKind::SeveranceFormula,
+            hragents_core::payroll::RateTableKind::MinimumWage,
+        ] {
+            let Some(table) = rate_tables.get(table_kind) else {
+                continue;
+            };
+            add(&format!(
+                "rate:{}:{}:{}:{}",
+                table_kind.as_str(),
+                table.id,
+                table.verified,
+                table.content_hash()
+            ));
+            if table_kind == hragents_core::payroll::RateTableKind::SeveranceFormula {
+                // content_hash sorts entries; severance lookup is
+                // position-ordered first-match — include the order.
+                for (position, entry) in table.entries.iter().enumerate() {
+                    add(&format!(
+                        "sev:{}:{:?}:{:?}",
+                        position, entry.key, entry.multiplier_bp
+                    ));
+                }
+            }
+        }
+        add(
+            &serde_json::to_string(&self.review_issues_for_kind(kind, period)?)
+                .map_err(|error| AppError::Export(error.to_string()))?,
+        );
+        Ok(hragents_core::audit::hex_sha256(&hasher.finalize()))
+    }
+
+    /// Cached preview for display paths (dialog reopen). The cache is
+    /// keyed by (kind, period, content fingerprint); a hit still
+    /// appends the preview_viewed receipt (audit semantics unchanged).
+    /// Compute never uses this — it re-derives fresh.
     pub fn payroll_preview_for_kind(
+        &mut self,
+        period: BusinessDate,
+        kind: PayrollKind,
+    ) -> AppResult<PayrollPreview> {
+        self.require_read()?;
+        let fingerprint = self.payroll_preview_fingerprint(kind, period)?;
+        let cache_key = format!("{kind:?}:{period}:{fingerprint}");
+        let hit = self
+            .preview_cache
+            .as_ref()
+            .filter(|(key, _)| *key == cache_key)
+            .map(|(_, preview)| preview.clone());
+        if let Some(preview) = hit {
+            self.append_audit(
+                "payroll.preview_viewed",
+                "payroll_period",
+                &period.to_string(),
+                serde_json::json!({}),
+                UtcInstant::now(),
+            )?;
+            return Ok(preview);
+        }
+        let preview = self.payroll_preview_for_kind_fresh(period, kind)?;
+        self.preview_cache = Some((cache_key, preview.clone()));
+        Ok(preview)
+    }
+
+    fn payroll_preview_for_kind_fresh(
         &mut self,
         period: BusinessDate,
         kind: PayrollKind,
@@ -5844,6 +5992,23 @@ impl AppService {
                 .or_default()
                 .push(row);
         }
+        // Adjustment previews price corrected values against the
+        // approved Monthly baseline: employees without a baseline line
+        // are incomplete (compute refuses them with a blocking
+        // anomaly instead of silently pricing a full monthly line).
+        let adjustment_baseline_employees: std::collections::HashSet<EmployeeId> =
+            if kind == PayrollKind::Adjustment {
+                match self.adjustment_baseline_run(period)? {
+                    Some(baseline_run) => baseline_run
+                        .lines
+                        .iter()
+                        .map(|line| line.employee_id)
+                        .collect(),
+                    None => std::collections::HashSet::new(),
+                }
+            } else {
+                std::collections::HashSet::new()
+            };
         let mut lines = Vec::new();
         let mut incomplete: Vec<PayrollPreviewIncomplete> = Vec::new();
         for employee in self.store.list_employees()? {
@@ -5879,6 +6044,17 @@ impl AppService {
                 });
                 continue;
             };
+            if kind == PayrollKind::Adjustment
+                && !adjustment_baseline_employees.contains(&employee.id)
+            {
+                incomplete.push(PayrollPreviewIncomplete {
+                    employee_id: employee.id,
+                    employee_no: employee.employee_no.clone(),
+                    full_name: employee.full_name.clone(),
+                    reasons: vec!["missing_baseline".to_owned()],
+                });
+                continue;
+            }
             // Per-employee calendar: the assigned shift's workweek (plus
             // company holidays) drives proration for this employee; an
             // unassigned employee keeps the company workweek. A dangling
@@ -6144,8 +6320,10 @@ impl AppService {
 
     fn preview_drafts_key(kind: PayrollKind, period: BusinessDate) -> String {
         let period = match kind {
-            PayrollKind::Monthly | PayrollKind::Thr => period.start_of_month(),
-            PayrollKind::Final | PayrollKind::Adjustment => period,
+            PayrollKind::Monthly | PayrollKind::Thr | PayrollKind::Adjustment => {
+                period.start_of_month()
+            }
+            PayrollKind::Final => period,
         };
         format!(
             "payroll_preview_drafts:{}:{period}",
@@ -6344,15 +6522,22 @@ impl AppService {
                 return false;
             }
             match kind {
+                // An approved Adjustment COEXISTS with its Monthly
+                // baseline by design (it corrects it); only a second
+                // Monthly for the exact period conflicts.
                 PayrollKind::Monthly => {
-                    (other.kind == PayrollKind::Monthly && other.period == period)
-                        || (other.kind == PayrollKind::Adjustment
-                            && other.period.start_of_month() == period.start_of_month())
+                    other.kind == PayrollKind::Monthly && other.period == period
                 }
                 PayrollKind::Thr => other.kind == PayrollKind::Thr && other.period == period,
+                // One Adjustment per employee per month: a second delta
+                // for the same employee would silently re-baseline.
                 PayrollKind::Adjustment => {
-                    matches!(other.kind, PayrollKind::Monthly | PayrollKind::Adjustment)
+                    other.kind == PayrollKind::Adjustment
                         && other.period.start_of_month() == period.start_of_month()
+                        && other
+                            .lines
+                            .iter()
+                            .any(|line| employee_ids.contains(&line.employee_id))
                 }
                 PayrollKind::Final => {
                     other.kind == PayrollKind::Final
@@ -6364,6 +6549,20 @@ impl AppService {
                 }
             }
         }))
+    }
+
+    /// The approved Monthly run an Adjustment for `period` corrects
+    /// (month-scoped), if one exists.
+    fn adjustment_baseline_run(
+        &self,
+        period: BusinessDate,
+    ) -> AppResult<Option<hragents_core::payroll::PayrollRun>> {
+        let runs = self
+            .store
+            .approved_payroll_runs_in_range(period.start_of_month(), period.end_of_month())?;
+        Ok(runs
+            .into_iter()
+            .find(|run| run.kind == PayrollKind::Monthly))
     }
 
     fn compute_payroll_with_confirmations(
@@ -6387,8 +6586,10 @@ impl AppService {
         // approved: the duplicate guard and the partial unique index compare
         // exact days, and a mid-month period would bypass both and pay twice.
         let period = match kind {
-            PayrollKind::Monthly | PayrollKind::Thr => period.start_of_month(),
-            PayrollKind::Final | PayrollKind::Adjustment => period,
+            PayrollKind::Monthly | PayrollKind::Thr | PayrollKind::Adjustment => {
+                period.start_of_month()
+            }
+            PayrollKind::Final => period,
         };
         let candidate_ids: Vec<EmployeeId> = inputs.iter().map(|input| input.employee_id).collect();
         if let Some(existing) =
@@ -6409,8 +6610,42 @@ impl AppService {
         for employee in self.store.list_employees()? {
             employees.insert(employee.id, employee);
         }
-        let mut run =
-            hragents_core::payroll::compute_run(kind, period, &inputs, &employees, &tables, now)?;
+        // Adjustment runs price corrected-minus-baseline deltas against
+        // the approved Monthly run for the month (loans excluded —
+        // a delta repayment would need negative ledger postings).
+        let baseline_holder: Option<hragents_core::payroll::PayrollRun> =
+            if kind == PayrollKind::Adjustment {
+                self.adjustment_baseline_run(period)?
+            } else {
+                None
+            };
+        let (baseline_lines, baseline_run_id) = match &baseline_holder {
+            Some(baseline_run) => {
+                let map: BTreeMap<_, _> = baseline_run
+                    .lines
+                    .iter()
+                    .map(|line| (line.employee_id, line))
+                    .collect();
+                (map, Some(baseline_run.id))
+            }
+            None if kind == PayrollKind::Adjustment => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_ADJUSTMENT_NO_BASELINE",
+                    "no approved monthly run exists for this period to adjust; approve the monthly run first",
+                )));
+            }
+            None => (BTreeMap::new(), None),
+        };
+        let mut run = hragents_core::payroll::compute_run_with_baseline(
+            kind,
+            period,
+            &inputs,
+            &employees,
+            &tables,
+            &baseline_lines,
+            baseline_run_id,
+            now,
+        )?;
         run.operator_inputs = operator_inputs;
         // Maker–checker provenance: who computed this run. Approval refuses
         // the same operator when a second active operator exists.
@@ -6801,6 +7036,24 @@ impl AppService {
         let operator_id = self.require_reauth()?.operator_id;
         let actor = self.actor()?;
         let mut run = self.store.payroll_run(run_id)?;
+        // An approved Adjustment that corrects this run references it as
+        // its baseline: superseding the baseline would orphan the delta
+        // (its corrected totals would silently re-base onto nothing).
+        if run.status == hragents_core::payroll::RunStatus::Approved {
+            let dependents = self.store.approved_payroll_runs_in_range(
+                run.period.start_of_month(),
+                run.period.end_of_month(),
+            )?;
+            if dependents
+                .iter()
+                .any(|other| other.baseline_run_id == Some(run_id))
+            {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_BASELINE_IN_USE",
+                    "an approved adjustment run corrects this run; supersede the adjustment first",
+                )));
+            }
+        }
         if run.status == hragents_core::payroll::RunStatus::Superseded {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_ALREADY_SUPERSEDED",
@@ -6986,7 +7239,12 @@ impl AppService {
             })?,
         )?;
         for run in year_runs {
-            if !matches!(run.kind, PayrollKind::Monthly | PayrollKind::Thr) {
+            // Adjustment deltas are corrected-minus-baseline components:
+            // Monthly + Adjustment sums to the corrected tax year.
+            if !matches!(
+                run.kind,
+                PayrollKind::Monthly | PayrollKind::Thr | PayrollKind::Adjustment
+            ) {
                 continue;
             }
             lines.extend(run.lines);
@@ -7074,7 +7332,7 @@ impl AppService {
             ),
             (
                 "Scope",
-                "regular monthly + THR income; final-settlement treatment excluded".into(),
+                "regular monthly + THR + adjustment-delta income; final-settlement treatment excluded".into(),
             ),
         ];
         for (index, (label, value)) in rows.iter().enumerate() {
@@ -7883,7 +8141,13 @@ impl AppService {
         company: &Option<String>,
     ) -> AppResult<PayslipView> {
         let employee_id = line.employee_id;
-        line.check_invariants()?;
+        // Adjustment delta lines may legitimately net negative
+        // (clawback of an overpayment already made).
+        if run.kind == hragents_core::payroll::PayrollKind::Adjustment {
+            line.check_delta_invariants()?;
+        } else {
+            line.check_invariants()?;
+        }
         let employee = match self.store.employee(employee_id) {
             Ok(employee) => Some(employee),
             Err(StoreError::NotFound { .. }) => None,
@@ -7938,7 +8202,40 @@ impl AppService {
             total_deductions: line.total_deductions,
             net: line.net,
             employer_cost: line.employer_cost,
-            notes: line.notes.clone(),
+            notes: {
+                let mut notes = line.notes.clone();
+                if run.kind == hragents_core::payroll::PayrollKind::Adjustment
+                    && let Some(baseline_id) = run.baseline_run_id
+                {
+                    // Label the delta so a standalone adjustment slip is
+                    // never mistaken for a full month's pay.
+                    match self.store.payroll_run(baseline_id) {
+                        Ok(baseline) => {
+                            let baseline_net = baseline
+                                .lines
+                                .iter()
+                                .find(|base| base.employee_id == employee_id)
+                                .map(|base| base.net);
+                            match baseline_net {
+                                Some(base_net) => notes.push(format!(
+                                    "Adjustment (delta only) correcting approved Monthly run {baseline_id}: combined net {}",
+                                    base_net
+                                        .checked_add(line.net)
+                                        .map(|combined| combined.to_string())
+                                        .unwrap_or_default()
+                                )),
+                                None => notes.push(format!(
+                                    "Adjustment (delta only) correcting approved Monthly run {baseline_id}"
+                                )),
+                            }
+                        }
+                        Err(_) => notes.push(format!(
+                            "Adjustment (delta only) correcting approved Monthly run {baseline_id}"
+                        )),
+                    }
+                }
+                notes
+            },
         })
     }
 
@@ -8023,6 +8320,23 @@ impl AppService {
                 ("PPh 21 (IDR)", run.totals.pph21.to_decimal_string()),
                 ("Payment execution", "none — export only".to_owned()),
             ];
+            // Adjustment packets are deltas: name the baseline so a
+            // finance reader never double-counts monthly + delta.
+            // (Appended after the numeric rows so their indexes hold.)
+            let mut rows: Vec<(&str, String)> = rows.into_iter().collect();
+            if run.kind == PayrollKind::Adjustment {
+                rows.push((
+                    "Baseline run",
+                    run.baseline_run_id
+                        .map(|id| id.to_string())
+                        .unwrap_or_default(),
+                ));
+                rows.push((
+                    "Scope",
+                    "delta only — add to the baseline monthly packet, do not double-count"
+                        .to_owned(),
+                ));
+            }
             for (index, (label, value)) in rows.iter().enumerate() {
                 let row = (index + 2) as u32;
                 sheet
@@ -12304,6 +12618,57 @@ mod tests {
     }
 
     #[test]
+    fn payroll_preview_cache_invalidates_on_data_change() {
+        let mut service = service();
+        let employee = service.create_employee(employee_input()).unwrap();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-11-01").unwrap(),
+                base_salary: Money::from_rupiah(10_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        let first = service.payroll_preview(period).unwrap();
+        let second = service.payroll_preview(period).unwrap();
+        assert_eq!(
+            first.lines[0].input.base_salary,
+            second.lines[0].input.base_salary
+        );
+        // Compensation change must invalidate (no stale display).
+        service
+            .set_compensation(SetCompensationInput {
+                employee_id: employee.id,
+                effective_from: BusinessDate::parse("2026-11-01").unwrap(),
+                base_salary: Money::from_rupiah(20_000_000).unwrap().sen(),
+                fixed_allowances: 0,
+                variable_allowances: 0,
+            })
+            .unwrap();
+        let third = service.payroll_preview(period).unwrap();
+        assert_eq!(
+            third.lines[0].input.base_salary,
+            Money::from_rupiah(20_000_000).unwrap()
+        );
+        // Attendance change must also invalidate.
+        let present_before = third.lines[0].present_days;
+        service
+            .record_checkin(
+                employee.id,
+                BusinessDate::parse("2026-11-03").unwrap(),
+                480,
+                1020,
+                hragents_core::attendance::CheckinSource::Manual,
+                None,
+            )
+            .unwrap();
+        let fourth = service.payroll_preview(period).unwrap();
+        assert!(fourth.lines[0].present_days > present_before);
+    }
+
+    #[test]
     fn preview_uses_assigned_shift_workweek_and_rejects_dangling_shift() {
         let mut service = service();
         let employee = service.create_employee(employee_input()).unwrap();
@@ -12522,36 +12887,46 @@ mod tests {
         service.reauth("correct horse battery staple").unwrap();
         service.approve_payroll(monthly.run.id).unwrap();
 
-        // Cross-kind guard: an Adjustment in the approved Monthly's month
-        // is refused at compute time.
-        let error = service
-            .compute_payroll(
-                PayrollKind::Adjustment,
-                BusinessDate::parse("2026-11-15").unwrap(),
-                vec![input()],
-            )
-            .unwrap_err();
-        assert_eq!(error.code(), "E_PAYROLL_ALREADY_APPROVED");
-
-        // In a free month the Adjustment computes but its blocking anomaly
-        // can never be resolved away.
+        // Delta model: an Adjustment in the baseline's month COEXISTS
+        // with the approved Monthly and prices corrected-minus-baseline.
+        let mut corrected = input();
+        corrected.bonus = Money::from_rupiah(1_500_000).unwrap();
         let adjustment = service
             .compute_payroll(
                 PayrollKind::Adjustment,
-                BusinessDate::parse("2026-12-01").unwrap(),
-                vec![input()],
+                BusinessDate::parse("2026-11-15").unwrap(),
+                vec![corrected],
             )
             .unwrap();
+        assert_eq!(adjustment.run.baseline_run_id, Some(monthly.run.id));
+        let delta = &adjustment.run.lines[0];
+        assert_eq!(delta.bonus, Money::from_rupiah(1_500_000).unwrap());
+        assert_eq!(delta.base_salary, Money::ZERO);
+        assert_eq!(delta.gross, Money::from_rupiah(1_500_000).unwrap());
+        assert!(!adjustment.run.has_blocking_anomalies());
         service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(adjustment.run.id).unwrap();
+
+        // A second Adjustment for the same employee/month is refused.
+        let second = service.compute_payroll(
+            PayrollKind::Adjustment,
+            BusinessDate::parse("2026-11-01").unwrap(),
+            vec![input()],
+        );
+        assert_eq!(
+            second.map_err(|error| error.code()).unwrap_err(),
+            "E_PAYROLL_ALREADY_APPROVED"
+        );
+
+        // No approved Monthly baseline in a free month: refused at compute.
         let error = service
-            .resolve_payroll_anomaly(
-                adjustment.run.id,
-                "adjustment_unmodelled",
-                Some(employee.id),
-                "we reviewed this and accept the risk",
+            .compute_payroll(
+                PayrollKind::Adjustment,
+                BusinessDate::parse("2027-01-01").unwrap(),
+                vec![input()],
             )
             .unwrap_err();
-        assert_eq!(error.code(), "E_ANOMALY_NOT_RESOLVABLE");
+        assert_eq!(error.code(), "E_ADJUSTMENT_NO_BASELINE");
     }
 
     #[test]
