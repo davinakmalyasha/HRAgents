@@ -1593,6 +1593,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6u-adjustment-delta-runs-preview-cache-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6u. Adjustment delta runs + preview cache (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2243,6 +2254,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6u-adjustment-delta-runs-preview-cache-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6u. Adjustment delta runs + preview cache (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2301,7 +2323,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Database schema</td>
-<td><strong>v25</strong> — v25 message templates, v24 offer <code>created_by</code> (approval SoD) + scale indexes, v23 rolling Ask summary columns (<code>summary_text</code>, <code>summary_through_id</code>), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure <code>requested_by</code>, v19 operator RBAC roles, v18 payroll <code>computed_by</code> (maker–checker), v17 AI-interview sessions/scorecards</td>
+<td><strong>v26</strong> — v26 payroll <code>baseline_run_id</code> (adjustment deltas), v25 message templates, v24 offer <code>created_by</code> (approval SoD) + scale indexes, v23 rolling Ask summary columns (<code>summary_text</code>, <code>summary_through_id</code>), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure <code>requested_by</code>, v19 operator RBAC roles, v18 payroll <code>computed_by</code> (maker–checker), v17 AI-interview sessions/scorecards</td>
 </tr>
 <tr>
 <td>Tauri commands</td>
@@ -2860,7 +2882,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,340 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,343 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3983,16 +4005,50 @@ only consumers live on one tab. Deep links from Today (erasure /
 breach subjects) land on the Backup/audit/compliance tab via the
 existing focus plumbing. The two-column grid collapses to one column
 on Provider/Data-tools tabs whose sections are all left-column.</p>
+<h2 id="6u-adjustment-delta-runs-preview-cache-2026-12-13">6u. Adjustment delta runs + preview cache (2026-12-13)<a class="headerlink" href="#6u-adjustment-delta-runs-preview-cache-2026-12-13" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Adjustment runs are modelled as deltas</strong> (schema v26):
+  corrected-minus-approved-baseline, component-wise (recompute the
+  corrected monthly line in full, subtract the approved Monthly line;
+  BPJS/TER deltas are differences of recomputed totals, never rates
+  on a delta). Loans are excluded (zeroed both sides — a delta
+  repayment would need negative ledger postings); severance/leave stay
+  Final-only. One Adjustment per employee per month; it coexists with
+  its Monthly baseline (duplicate guard rewritten employee-scoped);
+  a missing baseline refuses at compute (<code>E_ADJUSTMENT_NO_BASELINE</code>)
+  and lists in preview as <code>missing_baseline</code>. Negative-net clawback
+  lines reconcile via delta invariants; payslips label the delta and
+  name the baseline run + combined net; XLSX packets carry the
+  baseline id and “delta only” scope; annual PPh 21 includes
+  adjustment lines (Monthly + delta = corrected year); superseding a
+  referenced baseline is refused (<code>E_BASELINE_IN_USE</code>). Semantics
+  chosen here (recompute-subtract, TER delta withheld in-month,
+  clawbacks allowed, baseline must be Approved Monthly) are documented
+  for accountant ratification at pilot — they are the conservative
+  reading of the statutory correction treatment, flagged in §7 item 3.</li>
+<li><strong>Preview cache:</strong> display-path previews are cached by a strict
+  content fingerprint (projection rows for employees/compensations/
+  check-ins/leave/loans, raw settings tuples, rate-table hashes with
+  position-ordered severance entries, serialized review issues;
+  <code>audit_log</code> excluded so the per-view receipt cannot
+  self-invalidate). Compute always re-derives fresh — the cache can
+  only save display recomputation, never stale money.
+  Gate: 398 error codes, 2,343 i18n keys.</li>
+</ul>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,340-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,343-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
-   Adjustment runs remain blocked by design until modelled.</li>
+   Adjustment delta runs landed in §6u — the delta semantics listed
+   there (recompute-subtract, in-month TER delta, clawbacks allowed,
+   approved-Monthly baseline only, loans excluded) need accountant
+   ratification at pilot; chained adjustments (Adj₂ on Adj₁) remain
+   unmodelled by design.</li>
 <li>Offer-terms dialog: DONE (§6r addendum — note field end-to-end,
    salary echo/guidance, date validation, candidate/job context).</li>
 <li>Long-job mutex yielding: DONE (§6s backups/audit export phased;
@@ -4002,14 +4058,15 @@ on Provider/Data-tools tabs whose sections are all left-column.</p>
 <li>Journey residuals: document delete/replace needs a backend command
    and audit design (also item 8); preview salary changes mid-period
    remain advisory-only (single-rate preview by design).</li>
-<li>Big-company throughput residuals: persisted payroll previews
-   (compute validates a stored preview hash instead of recomputing —
-   drafts landed in §6p; the preview cache itself remains) and bulk
-   preview confirmations (item 6). Landed: §6n (bulk payslips, seat
-   recycling + checker binding, older-schema restore, preview
-   preloads, CSV locale), §6o (streaming attendance import,
-   leave-recap aggregation, search truncation flag, server-paged
-   audit viewer), §6p (bulk anomaly resolution, persisted drafts).</li>
+<li>Big-company throughput residuals: none outstanding in code —
+   bulk preview confirmations landed with §6p follow-up; preview
+   caching landed in §6u (display-path only; compute re-derives).
+   Landed: §6n (bulk payslips, seat recycling + checker binding,
+   older-schema restore, preview preloads, CSV locale), §6o
+   (streaming attendance import, leave-recap aggregation, search
+   truncation flag, server-paged audit viewer), §6p (bulk anomaly
+   resolution, persisted drafts), §6u (adjustment deltas, preview
+   cache).</li>
 <li>UI follow-ups: a report date-range parameter on <code>company_report</code>
    (Settings tabs landed in §6t; delete+re-upload covers document
    replace, §6r). (Archived-employee list/verify and import-batch
