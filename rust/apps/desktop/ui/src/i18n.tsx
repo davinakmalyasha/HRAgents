@@ -1458,6 +1458,19 @@ const STRINGS = {
     id: "Belum ada dokumen. Berkas yang diunggah di-hash (SHA-256), disimpan di samping basis data, dan setiap unggahan, tampilan, serta verifikasi tercatat di rantai audit.",
   },
   documents_uploaded: { en: "uploaded {date}", id: "diunggah {date}" },
+  documents_delete: { en: "Delete document", id: "Hapus dokumen" },
+  documents_delete_reason: {
+    en: "Why is this document being deleted?",
+    id: "Mengapa dokumen ini dihapus?",
+  },
+  error_E_DOCUMENT_DELETE_REASON: {
+    en: "Deleting a document needs a reason of at least 5 characters.",
+    id: "Deleting a document needs a reason of at least 5 characters.",
+  },
+  error_E_DOCUMENT_IN_USE: {
+    en: "This document is part of a signed record and cannot be deleted.",
+    id: "This document is part of a signed record and cannot be deleted.",
+  },
   documents_expires: { en: "expires {date}", id: "kedaluwarsa {date}" },
   vault_subtitle: {
     en: "Every encrypted document in this company, searchable by name and extracted text. Preview, verify, and jump to the owning employee or candidate.",

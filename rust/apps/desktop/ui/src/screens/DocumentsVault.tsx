@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Eye, FileText, FolderOpen } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Eye, FileText, FolderOpen, Trash2 } from "lucide-react";
 import { businessToday, command } from "../api";
-import type { Document } from "../types";
+import type { Document, SessionView } from "../types";
 import type { Surface } from "../nav";
-import { ErrorBox, Modal, QueryState, StatusPill, errorMessage } from "../components/ui";
+import { canAdmin } from "../roles";
+import { ErrorBox, Modal, QueryState, ReasonDialog, StatusPill, errorMessage } from "../components/ui";
 import { VirtualList } from "../components/VirtualList";
 import { loadDocumentBytes, PreviewBody, PreviewDownload, type PreviewBytes } from "./Documents";
 import { formatDateTime } from "../api";
@@ -29,6 +30,14 @@ export function DocumentsVault({ onNavigate }: { onNavigate: (surface: Surface, 
   const [ownerFilter, setOwnerFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [expiringOnly, setExpiringOnly] = useState(false);
+  const [deleteFor, setDeleteFor] = useState<Document | null>(null);
+  const queryClient = useQueryClient();
+  const session = useQuery({
+    queryKey: ["session"],
+    queryFn: () => command<SessionView>("current_session"),
+    retry: false,
+  });
+  const canDelete = canAdmin(session.data?.role);
   const [preview, setPreview] = useState<PreviewBytes | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -171,6 +180,17 @@ export function DocumentsVault({ onNavigate }: { onNavigate: (surface: Surface, 
                   <button className="btn sm" disabled={busy} onClick={() => openOwner(doc)}>
                     <FolderOpen size={13} /> {t("vault_open_owner")}
                   </button>
+                  {canDelete ? (
+                    <button
+                      className="btn ghost sm"
+                      disabled={busy}
+                      aria-label={t("documents_delete")}
+                      title={t("documents_delete")}
+                      onClick={() => setDeleteFor(doc)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  ) : null}
                 </span>
               </div>
             )}
@@ -178,6 +198,22 @@ export function DocumentsVault({ onNavigate }: { onNavigate: (surface: Surface, 
         </QueryState>
       </section>
 
+      {deleteFor ? (
+        <ReasonDialog
+          title={t("documents_delete")}
+          confirmLabel={t("documents_delete")}
+          danger
+          minLength={5}
+          reasonLabel={t("documents_delete_reason")}
+          onClose={() => setDeleteFor(null)}
+          onSubmit={async (reason) => {
+            await command("delete_document", { document_id: deleteFor.id, reason });
+            if (preview?.document.id === deleteFor.id) setPreview(null);
+            setDeleteFor(null);
+            await queryClient.invalidateQueries({ queryKey: ["document-search"] });
+          }}
+        />
+      ) : null}
       {preview ? (
         <Modal
           title={preview.document.filename}

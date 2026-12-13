@@ -1949,6 +1949,20 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       request.status = "verified";
       return request as T;
     }
+    case "delete_document": {
+      requireSession();
+      if (String(args.reason ?? "").trim().length < 5) {
+        throw { code: "E_DOCUMENT_DELETE_REASON", message: "A reason of at least 5 characters is required" };
+      }
+      const id = String(args.document_id);
+      const existing = state.documents.find((item) => item.id === id);
+      if (!existing) throw { code: "E_NOT_FOUND", message: "Document not found" };
+      state.documents = state.documents.filter((item) => item.id !== id);
+      const owner = state.candidates.find((item) => item.id === existing.owner_id);
+      if (owner) owner.document_ids = owner.document_ids.filter((docId) => docId !== id);
+      state.audit.push(makeAudit(state.audit.length, "document.deleted", "document", existing.filename));
+      return undefined as T;
+    }
     case "upload_document": {
       requireSession();
       const document: Document = {

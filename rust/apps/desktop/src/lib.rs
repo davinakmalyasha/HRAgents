@@ -5079,6 +5079,18 @@ async fn upload_document(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn delete_document(
+    state: State<'_, AppState>,
+    document_id: String,
+    reason: String,
+) -> CmdResult<()> {
+    let document_id: DocumentId = parse_id(&document_id)?;
+    with_service(&state, |service| {
+        service.delete_document(document_id, &reason)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn list_documents(
     state: State<'_, AppState>,
     owner_type: String,
@@ -5688,6 +5700,7 @@ pub fn run() {
             audit_recent_filtered,
             export_audit,
             upload_document,
+            delete_document,
             list_documents,
             search_documents,
             read_document,

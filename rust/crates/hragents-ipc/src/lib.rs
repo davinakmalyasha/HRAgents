@@ -3566,6 +3566,114 @@ impl AppService {
         Ok(document)
     }
 
+    /// Delete one document: row + blob (post-commit effect) + audit in
+    /// one transaction, with a mandatory reason. Reference guards keep
+    /// the vault consistent: interview transcripts are evidence and
+    /// can never be deleted here; an offer letter may only be deleted
+    /// before the offer is sent (later states keep it as the signed
+    /// record). Candidate denormalized document lists are cleaned in
+    /// the same transaction.
+    pub fn delete_document(&mut self, document_id: DocumentId, reason: &str) -> AppResult<()> {
+        let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        self.require_active_pub()?;
+        if reason.trim().chars().count() < 5 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_DOCUMENT_DELETE_REASON",
+                "deleting a document needs a reason of at least 5 characters",
+            )));
+        }
+        let document = self.store().document(document_id)?;
+        let path = self.store().document_path(document_id)?;
+        let mut candidate_update: Option<hragents_core::hiring::Candidate> = None;
+        let mut offer_updates: Vec<hragents_core::hiring_comms::Offer> = Vec::new();
+        if document.owner_type == DocumentOwnerType::Candidate {
+            let candidate_id: CandidateId = document.owner_id.parse().map_err(|_| {
+                AppError::Domain(DomainError::validation(
+                    "E_OWNER",
+                    "invalid candidate owner",
+                ))
+            })?;
+            let mut candidate = self.store().candidate(candidate_id)?;
+            for application in self.store().applications_for_candidate(candidate_id)? {
+                for view in self.list_interview_sessions(application.id)? {
+                    if view.session.transcript_document_id == Some(document_id) {
+                        return Err(AppError::Domain(DomainError::conflict(
+                            "E_DOCUMENT_IN_USE",
+                            "this document is an interview transcript; transcripts are evidence and cannot be deleted",
+                        )));
+                    }
+                }
+                for mut offer in self.store().list_offers(Some(application.id))? {
+                    if offer.letter_document_id == Some(document_id) {
+                        if matches!(
+                            offer.status,
+                            hragents_core::hiring_comms::OfferStatus::Sent
+                                | hragents_core::hiring_comms::OfferStatus::Accepted
+                                | hragents_core::hiring_comms::OfferStatus::Declined
+                                | hragents_core::hiring_comms::OfferStatus::Expired
+                        ) {
+                            return Err(AppError::Domain(DomainError::conflict(
+                                "E_DOCUMENT_IN_USE",
+                                "this document is the letter of an offer that has already been sent; it is part of the signed record",
+                            )));
+                        }
+                        offer.letter_document_id = None;
+                        offer_updates.push(offer);
+                    }
+                }
+            }
+            if candidate.document_ids.contains(&document_id) {
+                candidate.document_ids.retain(|id| *id != document_id);
+                candidate_update = Some(candidate);
+            }
+        }
+        let actor = self.actor()?;
+        let subject_id = document_id.to_string();
+        let filename = document.filename.clone();
+        let owner_type_label = format!("{:?}", document.owner_type);
+        let owner_id = document.owner_id.clone();
+        let reason = reason.trim().to_owned();
+        self.store_mut().transact(|tx| {
+            if let Some(candidate) = &candidate_update {
+                tx.save_candidate(candidate)?;
+            }
+            for offer in &offer_updates {
+                tx.save_offer(offer)?;
+            }
+            tx.delete_document(document_id)?;
+            tx.enqueue_effect(
+                hragents_store::EFFECT_DELETE_DOCUMENTS,
+                &serde_json::json!({
+                    "paths": [path],
+                    "document_id": subject_id,
+                }),
+                now,
+            )?;
+            tx.append_audit(
+                &actor,
+                "document.deleted",
+                "document",
+                &subject_id,
+                serde_json::json!({
+                    "filename": filename,
+                    "reason": reason,
+                    "owner_type": owner_type_label,
+                    "owner_id": owner_id,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        if let Err(error) = self.drain_pending_effects(now) {
+            hragents_core::logging::warn(
+                "documents",
+                &format!("post-delete blob removal deferred (will retry): {error:?}"),
+            );
+        }
+        Ok(())
+    }
+
     pub fn list_documents(
         &self,
         owner_type: DocumentOwnerType,
@@ -11022,6 +11130,52 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(array_form.bytes, b"hi");
+    }
+
+    #[test]
+    fn delete_document_requires_reason_and_removes_row() {
+        let mut service = service();
+        let job = service.create_job("Backend Engineer", "Product").unwrap();
+        let (candidate, _application) = service
+            .import_candidate(ImportCandidateInput {
+                full_name: "Delete Me".into(),
+                email: None,
+                phone: None,
+                source: "Manual".into(),
+                headline: None,
+                job_id: job.id,
+                consent: ConsentStatus::Granted,
+                document: None,
+            })
+            .unwrap();
+        let document = service
+            .upload_document_with_expiry(
+                DocumentOwnerType::Candidate,
+                &candidate.id.to_string(),
+                "cv-old.pdf",
+                "application/pdf",
+                b"cv-bytes".to_vec(),
+                None,
+            )
+            .unwrap();
+        // Short reason refused; document survives.
+        let refused = service.delete_document(document.id, "bad");
+        assert_eq!(
+            refused.map_err(|error| error.code()).unwrap_err(),
+            "E_DOCUMENT_DELETE_REASON"
+        );
+        assert!(service.store().document(document.id).is_ok());
+        // Proper delete removes the row (blob via post-commit effect).
+        service
+            .delete_document(document.id, "wrong file uploaded")
+            .unwrap();
+        assert!(service.store().document(document.id).is_err());
+        // Second delete is a clean NotFound, not a panic.
+        assert!(
+            service
+                .delete_document(document.id, "wrong file uploaded")
+                .is_err()
+        );
     }
 
     #[test]
