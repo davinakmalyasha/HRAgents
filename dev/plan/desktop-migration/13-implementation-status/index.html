@@ -2882,7 +2882,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,343 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,346 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -4040,7 +4040,7 @@ on Provider/Data-tools tabs whose sections are all left-column.</p>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,343-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,346-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -4067,10 +4067,13 @@ on Provider/Data-tools tabs whose sections are all left-column.</p>
    truncation flag, server-paged audit viewer), §6p (bulk anomaly
    resolution, persisted drafts), §6u (adjustment deltas, preview
    cache).</li>
-<li>UI follow-ups: a report date-range parameter on <code>company_report</code>
-   (Settings tabs landed in §6t; delete+re-upload covers document
-   replace, §6r). (Archived-employee list/verify and import-batch
-   history were wired in the 2026-12-10 pass.)</li>
+<li>UI follow-ups: none outstanding in code — Settings tabs landed in
+   §6t, document delete/replace in §6r, and <code>company_report</code> gained an
+   optional calendar-year filter (payroll-cost rows + leave-recap
+   overlap counts; headcount/funnel stay current-state) across
+   service, desktop command, agent tool, and the Reports year picker.
+   (Archived-employee list/verify and import-batch history were wired
+   in the 2026-12-10 pass.)</li>
 </ol>
 
 
