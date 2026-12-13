@@ -17,7 +17,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
 | Database schema | **v25** — v25 message templates, v24 offer `created_by` (approval SoD) + scale indexes, v23 rolling Ask summary columns (`summary_text`, `summary_through_id`), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
-| Tauri commands | 255 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
+| Tauri commands | 257 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
 | UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
 
@@ -133,7 +133,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Big-company UI pass (2026-12-06) | **Yes** — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; `window.prompt` eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (`E_EXIT_VIA_OFFBOARDING`), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (`E_SELF_APPROVAL`), single-operator self-sign-off is flagged in the audit payload | `components/ui.tsx`, `EmployeePicker.tsx`, `DocumentsVault.tsx`, screens above, `crates/hragents-ipc/src/lib.rs` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — 2,280 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
+| i18n / dark theme | **Yes** — 2,292 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + fresh-password reauth gate + audit (confirm-password field may stay blank within minutes of sign-in) | `Settings.tsx`, `provider.rs`, `agent_helpers.rs` |
@@ -1067,12 +1067,44 @@ archive (unique names make the orphan harmless; a pending-record
 design remains). Long jobs still hold the service mutex for their
 duration (F10 remainder).
 
+## 6m. Journey batch: payroll readiness, kind-aware preview, retention CRUD (2026-12-13)
+
+- **P1 payroll-ready records:** payroll preview no longer fails for the
+  whole company when one employee lacks compensation or carries a
+  dangling shift: unpriceable employees return in `incomplete`
+  (employee_no, name, stable reason codes) and compute refuses with
+  `E_PAYROLL_INCOMPLETE` while any remain — nobody is silently dropped
+  from a run, and the preview is usable (and diagnostic) before
+  payroll day. The employee CSV import gained optional
+  `base_salary_sen` / `allowance_sen`, `contract_kind` /
+  `contract_end_date`, and `leave_type` / `entitlement_days` columns
+  (all validated per-line, all-or-nothing), so a migrated workforce
+  lands payroll-ready in one import.
+- **P5 kind-aware preview gate:** `payroll_preview` takes the run kind
+  (`payroll_preview_for_kind`); the preview's statutory reviews are
+  the reviews compute will enforce for that kind (Final now shows the
+  severance-formula review in the dialog instead of failing at
+  submit). Monthly/Final review issues get inline Record buttons
+  (same `RecordReviewModal` as THR) instead of forcing the operator
+  to abandon preview decisions. The agent's preview summary gained
+  the incomplete roster. Remaining P5 tail: preview decision drafts
+  still live in dialog-local state (server-persisted drafts keyed by
+  preview hash are part of the throughput batch in §7 item 7).
+- **P11 retention policies:** the sweep emits one due item per
+  candidate (earliest governing policy wins) instead of triple-counting
+  across candidate/application/communication; seeded `payroll_run` /
+  `audit_log` policies are inactive until an executable action exists
+  for them; full create/update/deactivate CRUD landed (service +
+  commands + Compliance dialog with active toggle; one active governor
+  per record type enforced; record type immutable after creation).
+  Gate: 257 commands (257/257/257), 391 error codes, 2,292 i18n keys.
+
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.
-2. Native-speaker review of the 2,280-key Bahasa catalog using the exported
+2. Native-speaker review of the 2,292-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.
 3. Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -1083,12 +1115,9 @@ duration (F10 remainder).
    audit ordering, and long-job mutex yielding (progress/cancel already
    exists for payroll export; imports/backups/audit export still hold
    the lock end-to-end on the read connection's behalf).
-6. Journey batch: payroll-ready completeness for manual/CSV employees
-   with per-employee preview blockers instead of a company-wide error
-   (P1), kind-aware preview review gate with inline Record buttons (P5),
-   CV attached at single-candidate import and extracted names at batch
-   commit (P8), and retention-policy CRUD with deduplicated due counts
-   (P11).
+6. Journey residuals: CV attached at single-candidate import and
+   extracted names at batch commit (P8); server-persisted preview
+   decision drafts keyed by preview hash (P5 tail, with item 7).
 7. Big-company throughput batch: chunked server-side attendance import,
    persisted payroll previews without N+1/full rewrites, bulk
    confirmations and anomaly policies, server-side bulk payslip export,
