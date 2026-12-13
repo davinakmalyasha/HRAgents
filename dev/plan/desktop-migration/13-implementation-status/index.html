@@ -1505,6 +1505,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6m-journey-batch-payroll-readiness-kind-aware-preview-retention-crud-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6m. Journey batch: payroll readiness, kind-aware preview, retention CRUD (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2067,6 +2078,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6m-journey-batch-payroll-readiness-kind-aware-preview-retention-crud-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6m. Journey batch: payroll readiness, kind-aware preview, retention CRUD (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2129,7 +2151,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>255 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
+<td>257 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2684,7 +2706,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,280 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,292 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3627,12 +3649,44 @@ flow covers it). Backup-set creation still audits after installing the
 archive (unique names make the orphan harmless; a pending-record
 design remains). Long jobs still hold the service mutex for their
 duration (F10 remainder).</p>
+<h2 id="6m-journey-batch-payroll-readiness-kind-aware-preview-retention-crud-2026-12-13">6m. Journey batch: payroll readiness, kind-aware preview, retention CRUD (2026-12-13)<a class="headerlink" href="#6m-journey-batch-payroll-readiness-kind-aware-preview-retention-crud-2026-12-13" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>P1 payroll-ready records:</strong> payroll preview no longer fails for the
+  whole company when one employee lacks compensation or carries a
+  dangling shift: unpriceable employees return in <code>incomplete</code>
+  (employee_no, name, stable reason codes) and compute refuses with
+  <code>E_PAYROLL_INCOMPLETE</code> while any remain — nobody is silently dropped
+  from a run, and the preview is usable (and diagnostic) before
+  payroll day. The employee CSV import gained optional
+  <code>base_salary_sen</code> / <code>allowance_sen</code>, <code>contract_kind</code> /
+  <code>contract_end_date</code>, and <code>leave_type</code> / <code>entitlement_days</code> columns
+  (all validated per-line, all-or-nothing), so a migrated workforce
+  lands payroll-ready in one import.</li>
+<li><strong>P5 kind-aware preview gate:</strong> <code>payroll_preview</code> takes the run kind
+  (<code>payroll_preview_for_kind</code>); the preview's statutory reviews are
+  the reviews compute will enforce for that kind (Final now shows the
+  severance-formula review in the dialog instead of failing at
+  submit). Monthly/Final review issues get inline Record buttons
+  (same <code>RecordReviewModal</code> as THR) instead of forcing the operator
+  to abandon preview decisions. The agent's preview summary gained
+  the incomplete roster. Remaining P5 tail: preview decision drafts
+  still live in dialog-local state (server-persisted drafts keyed by
+  preview hash are part of the throughput batch in §7 item 7).</li>
+<li><strong>P11 retention policies:</strong> the sweep emits one due item per
+  candidate (earliest governing policy wins) instead of triple-counting
+  across candidate/application/communication; seeded <code>payroll_run</code> /
+  <code>audit_log</code> policies are inactive until an executable action exists
+  for them; full create/update/deactivate CRUD landed (service +
+  commands + Compliance dialog with active toggle; one active governor
+  per record type enforced; record type immutable after creation).
+  Gate: 257 commands (257/257/257), 391 error codes, 2,292 i18n keys.</li>
+</ul>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,280-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,292-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -3643,12 +3697,9 @@ duration (F10 remainder).</p>
    audit ordering, and long-job mutex yielding (progress/cancel already
    exists for payroll export; imports/backups/audit export still hold
    the lock end-to-end on the read connection's behalf).</li>
-<li>Journey batch: payroll-ready completeness for manual/CSV employees
-   with per-employee preview blockers instead of a company-wide error
-   (P1), kind-aware preview review gate with inline Record buttons (P5),
-   CV attached at single-candidate import and extracted names at batch
-   commit (P8), and retention-policy CRUD with deduplicated due counts
-   (P11).</li>
+<li>Journey residuals: CV attached at single-candidate import and
+   extracted names at batch commit (P8); server-persisted preview
+   decision drafts keyed by preview hash (P5 tail, with item 7).</li>
 <li>Big-company throughput batch: chunked server-side attendance import,
    persisted payroll previews without N+1/full rewrites, bulk
    confirmations and anomaly policies, server-side bulk payslip export,
