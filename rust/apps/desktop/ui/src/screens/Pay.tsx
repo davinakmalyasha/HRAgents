@@ -1192,7 +1192,8 @@ function PreviewDialog({
   const [recordIssue, setRecordIssue] = useState<StatutoryReviewStatus | null>(null);
   const [rowSearch, setRowSearch] = useState("");
   const [rowPage, setRowPage] = useState(0);
-  const [bulkField, setBulkField] = useState<"bonus" | "additional" | "other">("bonus");
+  const [bulkField, setBulkField] = useState<"bonus" | "additional" | "other" | "deduct_all" | "overtime_all">("bonus");
+  const [bulkReason, setBulkReason] = useState("");
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [bulkAmount, setBulkAmount] = useState("");
   const [draftsBusy, setDraftsBusy] = useState(false);
@@ -1289,17 +1290,39 @@ function PreviewDialog({
 
   function applyBulk() {
     if (!data) return;
+    // Every bulk policy writes a shared reason onto touched rows:
+    // manually-adjusted rows need a ≥10-char note at compute time,
+    // and the old amount-only bulk apply left every row failing it.
+    const reason = bulkReason.trim();
+    if (reason.length < 10) {
+      setError(t("pay_bulk_reason_required"));
+      return;
+    }
+    const isAmountPolicy = bulkField === "bonus" || bulkField === "additional" || bulkField === "other";
     const amount = Number(bulkAmount);
-    if (!Number.isFinite(amount) || amount < 0) {
+    if (isAmountPolicy && (!Number.isFinite(amount) || amount < 0)) {
       setError(t("pay_bulk_invalid"));
       return;
     }
     const sen = Math.round(amount * 100);
     setDrafts((current) => {
       const next = { ...current };
-      for (const line of data.lines) {
+      // Scope = the currently filtered rows (search text applied),
+      // NOT the whole preview: bulk policies must not silently touch
+      // employees the operator is not looking at.
+      for (const line of filteredLines) {
         const base = next[line.input.employee_id] ?? draftFor(line, kind);
-        next[line.input.employee_id] = { ...base, [bulkField]: sen };
+        if (bulkField === "deduct_all") {
+          if (line.missing_checkin_x2 > 0) {
+            next[line.input.employee_id] = { ...base, deduct: line.missing_checkin_x2, note: reason };
+          }
+        } else if (bulkField === "overtime_all") {
+          if (line.proposed_overtime_minutes > 0) {
+            next[line.input.employee_id] = { ...base, overtime: line.proposed_overtime_minutes, note: reason };
+          }
+        } else {
+          next[line.input.employee_id] = { ...base, [bulkField]: sen, note: reason };
+        }
       }
       return next;
     });
@@ -1626,19 +1649,44 @@ function PreviewDialog({
                   <option value="bonus">{t("pay_col_bonus")}</option>
                   <option value="additional">{t("pay_col_additional")}</option>
                   <option value="other">{t("pay_col_other")}</option>
+                  <option value="deduct_all">{t("pay_bulk_deduct_all")}</option>
+                  <option value="overtime_all">{t("pay_bulk_overtime_all")}</option>
                 </select>
               </label>
               <label className="small">
                 {t("pay_bulk_amount")}
-                <input type="number" min="0" value={bulkAmount} onChange={(event) => setBulkAmount(event.target.value)} placeholder="500000" style={{ width: 120 }} />
+                <input
+                  type="number"
+                  min="0"
+                  value={bulkAmount}
+                  onChange={(event) => setBulkAmount(event.target.value)}
+                  placeholder="500000"
+                  style={{ width: 120 }}
+                  disabled={bulkField === "deduct_all" || bulkField === "overtime_all"}
+                />
               </label>
-              <button className="btn sm" type="button" onClick={() => setBulkConfirmOpen(true)} disabled={!bulkAmount}>
-                {t("pay_bulk_apply", { count: data.lines.length })}
+              <label className="small" style={{ flex: "1 1 180px" }}>
+                {t("pay_bulk_reason")}
+                <input
+                  type="text"
+                  value={bulkReason}
+                  onChange={(event) => setBulkReason(event.target.value)}
+                  placeholder={t("pay_bulk_reason_placeholder")}
+                  style={{ width: "100%" }}
+                />
+              </label>
+              <button
+                className="btn sm"
+                type="button"
+                onClick={() => setBulkConfirmOpen(true)}
+                disabled={bulkReason.trim().length < 10 || ((bulkField === "bonus" || bulkField === "additional" || bulkField === "other") && !bulkAmount)}
+              >
+                {t("pay_bulk_apply", { count: filteredLines.length })}
               </button>
               {bulkConfirmOpen ? (
                 <ConfirmDialog
                   title={t("pay_bulk_confirm_title")}
-                  body={t("pay_bulk_confirm_body", { count: data.lines.length })}
+                  body={t("pay_bulk_confirm_body", { count: filteredLines.length })}
                   confirmLabel={t("pay_bulk_confirm_button")}
                   onClose={() => setBulkConfirmOpen(false)}
                   onConfirm={() => {

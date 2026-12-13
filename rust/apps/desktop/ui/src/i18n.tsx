@@ -2668,6 +2668,14 @@ const STRINGS = {
   },
   pay_bulk_confirm_button: { en: "Apply to all rows", id: "Terapkan ke semua baris" },
   pay_bulk_invalid: { en: "Bulk amount must be a number ≥ 0.", id: "Jumlah massal harus angka ≥ 0." },
+  pay_bulk_deduct_all: { en: "Deduct all missing check-ins", id: "Potong semua check-in kosong" },
+  pay_bulk_overtime_all: { en: "Approve all overtime", id: "Setujui semua lembur" },
+  pay_bulk_reason: { en: "Shared reason (min. 10 chars)", id: "Alasan bersama (min. 10 karakter)" },
+  pay_bulk_reason_placeholder: { en: "e.g. timeclock outage Jan 5–7, verified with vendor", id: "mis. gangguan timeclock 5–7 Jan, terverifikasi vendor" },
+  pay_bulk_reason_required: {
+    en: "Bulk policies need a shared reason of at least 10 characters — it lands on every touched row's note.",
+    id: "Kebijakan massal memerlukan alasan bersama minimal 10 karakter — akan tertulis pada catatan setiap baris yang diubah.",
+  },
   pay_preview_showing: {
     en: "Showing {from}–{to} of {total} employees",
     id: "Menampilkan {from}–{to} dari {total} karyawan",
