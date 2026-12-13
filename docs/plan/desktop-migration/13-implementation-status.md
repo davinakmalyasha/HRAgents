@@ -969,7 +969,8 @@ Closed this round:
   and dead-lettered effects can be retried from Settings
   (`retry_dead_letter_effect`: requeue + audit + immediate drain).
 
-Honest residuals from the same audits, not yet closed (see §7): document
+Honest residuals from the same audits, not yet closed at §6k writing (the
+F-items closed in §6l; journey/scale items remain in §7): document
 blobs are still written before their DB row without staging/sync (F1) and
 rotation/legacy-sweep re-encryption renames without dir-sync (F2);
 cross-key interrupted-restore repair still needs a two-key probe (F3);
@@ -992,6 +993,80 @@ operator vault-seat recycling and approver-capable maker–checker binding,
 older-schema backup restore audit-count handling, disclosed truncations
 in reports/search/audit viewer, and CSV BOM/formula/delimiter handling.
 
+## 6l. Durability batch (2026-12-13)
+
+Closes most of the §6k failure-mode residuals (F1–F12):
+
+- **F1 document blobs:** one durable write path
+  (`security::write_blob_durably`: staging file → fsync → atomic rename →
+  dir sync, staging removed on every error) now backs all five document
+  write sites (upload, candidate import, pasted CV, interview transcript,
+  batch import) plus import-batch chunks (F8: synced BEFORE the staged
+  byte count advances in the DB; cleanup failures now warn instead of
+  being ignored). `protect_path` failures remove the blob instead of
+  orphaning it. Startup sweeps quarantine unreferenced blobs under
+  `documents/.orphans/` (never silently destroyed) and reap staging
+  trees of terminal import batches.
+- **F2 synced renames:** legacy-sweep encryption and key-rotation
+  document re-encryption use the same durable replace (sync errors
+  propagate — previously rotation discarded them); stale `.enc-tmp` /
+  `.rotate-tmp` files are deleted by their sweeps instead of being
+  backed up as documents.
+- **F3 restore repair:** byte-identical live/snapshot databases repair
+  with no key at all (nothing was installed); the snapshot probe also
+  accepts the snapshot's own legacy keyfile key, and re-anchoring uses
+  whichever key actually opened the snapshot. CLI `restore-set` now
+  journals (synced) before renaming the live tree aside and recovers
+  the unambiguous crash window on re-run; CLI restore paths use synced
+  copies and remove WAL sidecars BEFORE the swap, never after.
+- **F4 conversion/setup recovery:** interrupted plaintext→SQLCipher
+  conversion resumes (verified staging copy installs, torn staging
+  restores the plaintext and re-converts; sidecars removed before the
+  plaintext copy, dir-synced throughout; stale plaintext copies beside
+  an installed encrypted DB are removed at unlock). Mode detection
+  never offers Setup over a stranded conversion, and an interrupted
+  first-run setup (operator-less DB + keyfile) is detected and routed
+  back to Setup, which now reuses the existing keyfile key instead of
+  orphaning the database under a fresh one.
+- **F5 archive intent:** the pending-archive intent (path + sealed hash)
+  is persisted in settings BEFORE the sealed file lands; a retry after
+  a crash reuses the byte-identical file and finalizes, and the intent
+  is deleted in the same transaction that anonymizes. Startup warns
+  about intents awaiting finalization. Archive temp files are removed
+  on every error branch and the rename is dir-synced.
+- **F7 custody sync:** keyfile seal/write and vault writes propagate
+  directory-sync failures (previously swallowed or missing), and
+  rotation `finish()` syncs deletions before reporting completion.
+- **F9 password change:** dual-wrap vault transition
+  (`begin_password_change` adds the new wrap beside the old,
+  `finish_password_change` drops the old; `unlock` tries every wrap
+  for the username). Every crash window converges on retry with the
+  same password pair — no more DB=new/vault=old split-brain.
+- **F10 registry/session:** operations-registry entries are removed on
+  the export/agent early-exit paths that stranded them; sign-in
+  installs the service and publishes Unlocked mode in one critical
+  section at all five sites (no live service under the Login gate);
+  unlock peeks instead of taking the locked session, so any failure
+  leaves the lock screen intact.
+- **F11 backup names:** auto-backup destinations are unique per attempt
+  (date + random suffix) at both naming sites, so a crashed attempt's
+  orphan archive can no longer block the day's safety net.
+- **F12 claim lease:** executing Ask-proposal claims older than ten
+  minutes are reaped to pending at execute entry; claim-release
+  failures are logged (the reap is the recovery path).
+
+Honest residuals: a vault-generation cross-key restore that crashed
+MID-install (documents already swapped, no receipt) still needs this
+install's recovery key to roll back — the backup key alone cannot
+re-anchor a rolled-back vault-generation snapshot, and a receipt-less
+"keep" path (manifest-verified) is not implemented. CLI
+`restore-snapshot` still writes the anchor after the swap (either
+order has a one-write crash window; the desktop Recovery anchor-repair
+flow covers it). Backup-set creation still audits after installing the
+archive (unique names make the orphan harmless; a pending-record
+design remains). Long jobs still hold the service mutex for their
+duration (F10 remainder).
+
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
@@ -1003,12 +1078,11 @@ in reports/search/audit viewer, and CSV BOM/formula/delimiter handling.
    reason, loan repayments reversed, sign-off queue item closed):
    Adjustment runs remain blocked by design until modelled.
 4. The richer offer-terms dialog. (Message templates landed in §6k.)
-5. Durability batch from the §6k residuals: staged+synced document blobs
-   (F1), synced custody renames (F2/F7), two-key interrupted-restore
-   repair (F3), journaled legacy conversion/setup (F4), pending-archive
-   intent (F5), staging-chunk sync/hash (F8), journaled password change
-   (F9), job mutex yielding + unique auto-backup names (F10/F11), and a
-   proposal-claim expiry reaper (F12).
+5. Durability residuals from §6l: receipt-less keep for mid-install
+   cross-key restores (manifest-verified), backup-set pending-record
+   audit ordering, and long-job mutex yielding (progress/cancel already
+   exists for payroll export; imports/backups/audit export still hold
+   the lock end-to-end on the read connection's behalf).
 6. Journey batch: payroll-ready completeness for manual/CSV employees
    with per-employee preview blockers instead of a company-wide error
    (P1), kind-aware preview review gate with inline Record buttons (P5),
