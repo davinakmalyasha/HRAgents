@@ -2772,7 +2772,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,309 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,314 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3815,15 +3815,20 @@ duration (F10 remainder).</p>
   audited, size-bounded) and restore when the preview reopens;
   a successful compute clears them in the run transaction so stale
   drafts never resurrect. Compute still re-derives from a fresh
-  preview (drafts are advisory state, never authority).
-  Gate: 263 commands (263/263/263), 393 error codes, 2,309 i18n keys.</li>
+  preview (drafts are advisory state, never authority).</li>
+<li><strong>Bulk preview confirmations:</strong> the preview bulk bar gained
+  deduct-all-missing and approve-all-overtime policies, applies to
+  the FILTERED row set (search text), and writes a shared ≥10-char
+  reason onto every touched row — fixing the trap where bulk amounts
+  left every row failing the per-row note rule at compute.
+  Gate: 263 commands (263/263/263), 393 error codes, 2,314 i18n keys.</li>
 </ul>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,309-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,314-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -3834,11 +3839,9 @@ duration (F10 remainder).</p>
    audit ordering, and long-job mutex yielding (progress/cancel already
    exists for payroll export; imports/backups/audit export still hold
    the lock end-to-end on the read connection's behalf).</li>
-<li>Journey residuals from §6p: bulk preview confirmations over the
-   FILTERED row set (the dialog's bulk-apply covers amounts only, and
-   bulk-applied rows still fail the per-row note rule — a bulk
-   "deduct all missing, reason X" policy with server-generated
-   per-employee notes is the remaining piece).</li>
+<li>Journey residuals: document delete/replace needs a backend command
+   and audit design (also item 8); preview salary changes mid-period
+   remain advisory-only (single-rate preview by design).</li>
 <li>Big-company throughput residuals: persisted payroll previews
    (compute validates a stored preview hash instead of recomputing —
    drafts landed in §6p; the preview cache itself remains) and bulk
