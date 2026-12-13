@@ -5378,8 +5378,7 @@ async fn export_audit(
             file.flush()
                 .map_err(|error| export_error(format!("write audit export: {error}")))?;
             drop(file);
-            hragents_store::security::protect_path(&path_buf)
-                .map_err(|error| export_error(error))?;
+            hragents_store::security::protect_path(&path_buf).map_err(export_error)?;
             Ok(written.get())
         })?;
         let size = std::fs::metadata(&path_buf)
