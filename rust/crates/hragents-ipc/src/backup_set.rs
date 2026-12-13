@@ -116,8 +116,15 @@ pub fn create(
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| AppError::Export("document name is not UTF-8".into()))?;
-            // Torn rotation staging files are not documents.
-            if name.ends_with(".rotate-tmp") {
+            // Torn staging files are not documents: rotation temps,
+            // legacy-encryption temps, and in-flight durable uploads
+            // (a concurrent upload's staging name must never enter a
+            // backup set — the atomic rename makes the final name the
+            // only publishable one).
+            if name.ends_with(".rotate-tmp")
+                || name.ends_with(".enc-tmp")
+                || name.contains(".uploading-")
+            {
                 continue;
             }
             sources.push((format!("{DOCS_PREFIX}{name}"), path));

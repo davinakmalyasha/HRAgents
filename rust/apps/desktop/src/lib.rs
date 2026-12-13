@@ -557,17 +557,55 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
     fn run_backup_to(&mut self, dest: &std::path::Path) -> Result<u64, String> {
         // Auto backups are full sets: encrypted DB, encrypted documents and
         // the password-bound key vault. A DB-only copy is not restorable on a
-        // clean machine.
-        let result = self.with(|service| {
-            let outcome = service
-                .backup_set_system(dest)
-                .map_err(|error| error.to_string());
-            match &outcome {
-                Ok(_) => service.record_backup_outcome(true, ""),
-                Err(error) => service.record_backup_outcome(false, error),
-            }
-            outcome
+        // clean machine. Phased (see AppService::backup_prepare): brief
+        // locked snapshot, unlocked hashing/zipping, brief locked receipt —
+        // the service mutex is never held across the expensive create.
+        let prepared = self.with(|service| {
+            service
+                .backup_prepare(dest)
+                .map_err(|error| error.to_string())
         });
+        let (staging_dir, db_key) = match prepared {
+            Ok(pair) => pair,
+            Err(error) => {
+                let _ = self.with(|service| {
+                    service.record_backup_outcome(false, &error);
+                    Ok::<(), String>(())
+                });
+                return Err(error);
+            }
+        };
+        let documents = self.data_dir.join("documents");
+        let created = hragents_ipc::backup_set::create(
+            dest,
+            &staging_dir.join("hragents.db"),
+            &documents,
+            Some(&staging_dir.join(hragents_store::keyfile::KEY_FILE_NAME)),
+            Some(&staging_dir.join("hragents.keys.json")),
+            db_key.as_deref(),
+        )
+        .map_err(|error| error.to_string());
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        let result = match created {
+            Ok(size) => self.with(|service| {
+                let outcome = service
+                    .backup_finalize(dest, size)
+                    .map_err(|error| error.to_string());
+                match &outcome {
+                    Ok(_) => service.record_backup_outcome(true, ""),
+                    Err(error) => service.record_backup_outcome(false, error),
+                }
+                outcome.map(|_| size)
+            }),
+            Err(error) => {
+                let _ = self.with(|service| {
+                    let _ = service.backup_abort(dest);
+                    service.record_backup_outcome(false, &error);
+                    Ok::<(), String>(())
+                });
+                Err(error)
+            }
+        };
         if result.is_ok() {
             prune_auto_backups(&self.data_dir.join("backups"), 7);
         }
@@ -5215,8 +5253,94 @@ async fn export_audit(
         .to_string_lossy()
         .into_owned();
     let handle = state.handle();
-    tauri::async_runtime::spawn_blocking(move || {
-        handle.with_service_sync(|service| service.export_audit(path, limit))
+    // Phased: verify + stream-write on the read-only connection with
+    // NO service lock held (a multi-year chain verify is minutes of
+    // CPU), then a brief locked receipt. Entries are bounded by the
+    // verified total so concurrent appends cannot extend the export.
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<u64> {
+        use std::io::Write;
+        let path_buf = std::path::PathBuf::from(&path);
+        let written = handle.with_read_store(|store| {
+            let export_error = |message: String| hragents_ipc::AppError::Export(message);
+            if let Some(parent) = path_buf.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(|error| export_error(error.to_string()))?;
+            }
+            let verification = store.verify_audit()?;
+            let total = verification.entries;
+            let mut file = std::io::BufWriter::new(
+                std::fs::File::create(&path_buf)
+                    .map_err(|error| export_error(format!("write audit export: {error}")))?,
+            );
+            let header = format!(
+                "{{\"exported_at\": {}, \"verification\": {}, \"chain\": [",
+                serde_json::to_string(&hragents_core::time::UtcInstant::now().to_string())
+                    .map_err(|error| export_error(error.to_string()))?,
+                serde_json::to_string(&verification)
+                    .map_err(|error| export_error(error.to_string()))?,
+            );
+            file.write_all(header.as_bytes())
+                .map_err(|error| export_error(format!("write audit export: {error}")))?;
+            let written = std::cell::Cell::new(0usize);
+            let mut write_entry =
+                |entry: &hragents_core::audit::AuditEntry| -> Result<(), hragents_ipc::AppError> {
+                    if written.get() > 0 {
+                        file.write_all(b",").map_err(|error| {
+                            export_error(format!("write audit export: {error}"))
+                        })?;
+                    }
+                    file.write_all(
+                        serde_json::to_string(entry)
+                            .map_err(|error| export_error(error.to_string()))?
+                            .as_bytes(),
+                    )
+                    .map_err(|error| export_error(format!("write audit export: {error}")))?;
+                    written.set(written.get() + 1);
+                    Ok(())
+                };
+            match limit {
+                Some(limit) => {
+                    let keep = limit.clamp(1, 1_000_000);
+                    for entry in &store.audit_recent(keep)? {
+                        write_entry(entry)?;
+                    }
+                }
+                None => {
+                    let mut offset = 0usize;
+                    while offset < total {
+                        let page = store.audit_entries_page(offset, 500)?;
+                        if page.is_empty() {
+                            break;
+                        }
+                        offset += page.len();
+                        for entry in &page {
+                            if written.get() >= total {
+                                break;
+                            }
+                            write_entry(entry)?;
+                        }
+                    }
+                }
+            }
+            file.write_all(format!("], \"entries\": {}}}", written.get()).as_bytes())
+                .map_err(|error| export_error(format!("write audit export: {error}")))?;
+            file.flush()
+                .map_err(|error| export_error(format!("write audit export: {error}")))?;
+            drop(file);
+            hragents_store::security::protect_path(&path_buf)
+                .map_err(|error| export_error(error))?;
+            Ok(written.get())
+        })?;
+        let size = std::fs::metadata(&path_buf)
+            .map_err(|error| CommandError {
+                code: "E_EXPORT".into(),
+                message: format!("stat audit export: {error}"),
+            })?
+            .len();
+        handle
+            .with_service_sync(|service| service.finalize_audit_export(&path_buf, written, size))?;
+        Ok(size)
     })
     .await
     .map_err(|error| CommandError {
@@ -5264,9 +5388,34 @@ async fn backup_set(state: State<'_, AppState>, path: String) -> CmdResult<u64> 
         .take_approved_path(&path)?
         .to_string_lossy()
         .into_owned();
+    let documents = state.data_dir.join("documents");
     let handle = state.handle();
+    // Phased: brief locked snapshot, unlocked hashing/zipping, brief
+    // locked receipt — the service mutex is not held across create().
     tauri::async_runtime::spawn_blocking(move || {
-        handle.with_service_sync(|service| service.backup_set(path))
+        let path_buf = std::path::PathBuf::from(&path);
+        let (staging_dir, db_key) =
+            handle.with_service_sync(|service| service.backup_prepare(&path_buf))?;
+        let created = hragents_ipc::backup_set::create(
+            &path_buf,
+            &staging_dir.join("hragents.db"),
+            &documents,
+            Some(&staging_dir.join(hragents_store::keyfile::KEY_FILE_NAME)),
+            Some(&staging_dir.join("hragents.keys.json")),
+            db_key.as_deref(),
+        )
+        .map_err(CommandError::from);
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        match created {
+            Ok(size) => {
+                handle.with_service_sync(|service| service.backup_finalize(&path_buf, size))?;
+                Ok(size)
+            }
+            Err(error) => {
+                let _ = handle.with_service_sync(|service| service.backup_abort(&path_buf));
+                Err(error)
+            }
+        }
     })
     .await
     .map_err(|error| CommandError {

@@ -1205,6 +1205,25 @@ deletion; an offer letter refuses once the offer has been sent (it is
 part of the signed record) and is cleared while still Draft/Approved.
 Gate: 264 commands (264/264/264), 395 error codes, 2,318 i18n keys.
 
+## 6s. Phased long jobs (mutex yielding) (2026-12-13)
+
+Backup creation and audit export no longer hold the service mutex
+across their expensive phases. Backups run in three phases:
+`backup_prepare` (locked: checkpoint + consistent SQLite snapshot +
+custody copies + pending intent), `backup_set::create` (UNLOCKED:
+hashing/zipping over the snapshot; live documents read atomically by
+name), and `backup_finalize` (locked: audit receipt + intent clear).
+The scheduler and manual backup commands orchestrate the phases;
+`backup_set_system` remains for CLI/single-call contexts. Audit
+export verifies and streams on the read-only connection with no
+service lock (bounded by the verified entry total), then takes a
+brief locked receipt via `finalize_audit_export`. Backup walks now
+also skip in-flight `.uploading-` staging names. Residual: the
+streaming attendance import still holds the lock across its chunk
+commits (transactions are bounded; cooperative phase-splitting is
+the remaining step), and the locked snapshot copy in phase A is
+disk-bound but brief relative to hashing.
+
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
@@ -1216,12 +1235,10 @@ Gate: 264 commands (264/264/264), 395 error codes, 2,318 i18n keys.
    reason, loan repayments reversed, sign-off queue item closed):
    Adjustment runs remain blocked by design until modelled.
 4. The richer offer-terms dialog. (Message templates landed in §6k.)
-5. Durability residual from §6l: long-job mutex yielding. Imports,
-   backups, and audit export run on blocking threads but hold the
-   service mutex end-to-end (payroll XLSX export is the exception
-   with progress/cancel); chunked phase-based lock acquisition (the
-   agent `TurnLock` pattern) is the remaining design work. Receipt-less
-   restore keep and backup pending-records landed in §6q.
+5. Durability residual from §6l: phase-split the streaming attendance
+   import (chunk commits under brief locks via an import session).
+   Backups and audit export yielded in §6s; receipt-less restore keep
+   and backup pending-records landed in §6q.
 6. Journey residuals: document delete/replace needs a backend command
    and audit design (also item 8); preview salary changes mid-period
    remain advisory-only (single-rate preview by design).

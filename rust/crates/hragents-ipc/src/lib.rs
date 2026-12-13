@@ -9221,6 +9221,31 @@ impl AppService {
         Ok(size)
     }
 
+    /// Receipt leg of a phased audit export (the verify + streaming
+    /// write runs unlocked on the read-only connection in the desktop
+    /// shell): an export without its receipt is removed, never left
+    /// behind unaudited — same rule as `export_audit`.
+    pub fn finalize_audit_export(
+        &mut self,
+        path: impl AsRef<Path>,
+        entries: usize,
+        size: u64,
+    ) -> AppResult<()> {
+        self.require_read()?;
+        let path = path.as_ref();
+        if let Err(error) = self.append_audit(
+            "audit.exported",
+            "system",
+            &path.display().to_string(),
+            serde_json::json!({"entries": entries, "size_bytes": size}),
+            UtcInstant::now(),
+        ) {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn search(&self, query: &str) -> AppResult<SearchView> {
         self.require_read()?;
         search_store(self.store(), query)
@@ -9268,55 +9293,92 @@ impl AppService {
     /// under whatever session happens to be open, and must not silently
     /// stop working because a preparer is signed in. Manual exports go
     /// through `backup_set` above.
-    pub fn backup_set_system(&mut self, path: impl AsRef<Path>) -> AppResult<u64> {
+    fn backup_intent_key(path: &Path) -> String {
+        format!(
+            "backup_pending:{}",
+            hragents_core::audit::hex_sha256(path.display().to_string().as_bytes())
+        )
+    }
+
+    fn backup_data_dir(&self) -> &Path {
+        self.documents_dir
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    }
+
+    /// Phase A of a phased backup (briefly locked): checkpoint, take a
+    /// consistent database snapshot beside the destination, copy the
+    /// custody files, and persist the pending intent. The expensive
+    /// part — hashing + zipping every document — then runs UNLOCKED in
+    /// `backup_set::create` over the snapshot (documents are read from
+    /// the live dir; their writes are atomic renames, so a concurrent
+    /// upload yields the old or the new complete file, never a torn
+    /// one). Returns (staging_dir, database_key) for phase B.
+    pub fn backup_prepare(
+        &mut self,
+        path: impl AsRef<Path>,
+    ) -> AppResult<(std::path::PathBuf, Option<String>)> {
         let now = UtcInstant::now();
         self.require_active()?;
         self.store.checkpoint()?;
-        let data_dir = self
-            .documents_dir
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let key_file = data_dir.join(hragents_store::keyfile::KEY_FILE_NAME);
-        let keys_file = hragents_store::keyvault::KeyVault::path(data_dir);
+        let path = path.as_ref();
+        let data_dir = self.backup_data_dir().to_path_buf();
+        let staging_dir = path.with_extension("snapshot-tmp");
+        if staging_dir.exists() {
+            std::fs::remove_dir_all(&staging_dir)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+        }
+        std::fs::create_dir_all(&staging_dir)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        hragents_store::security::protect_dir(&staging_dir).map_err(AppError::Export)?;
+        // Consistent snapshot via the SQLite backup API (live DB stays
+        // the source for later phases; this copy is the archive input).
+        self.store.backup_to(staging_dir.join("hragents.db"))?;
+        for name in [hragents_store::keyfile::KEY_FILE_NAME, "hragents.keys.json"] {
+            let source = data_dir.join(name);
+            if source.is_file() {
+                let bytes =
+                    std::fs::read(&source).map_err(|error| AppError::Export(error.to_string()))?;
+                hragents_store::security::write_blob_durably(&staging_dir.join(name), &bytes)
+                    .map_err(AppError::Export)?;
+            }
+        }
         // Pending-record BEFORE create() installs the archive (its
         // internal rename is the commit point): a crash between the
-        // rename and the audit append below would otherwise leave a
-        // complete archive with no audit row, silently. The intent
-        // lives in settings (durable with the DB), is reported at
-        // startup while un-cleared, and clears only after the audit.
-        let intent_key = format!(
-            "backup_pending:{}",
-            hragents_core::audit::hex_sha256(path.as_ref().display().to_string().as_bytes())
-        );
+        // rename and the audit append would otherwise leave a complete
+        // archive with no audit row, silently. Startup reports
+        // un-cleared intents; finalize clears after the audit appends.
+        let intent_key = Self::backup_intent_key(path);
         self.store.set_setting(
             &intent_key,
             &serde_json::json!({
-                "path": path.as_ref().display().to_string(),
+                "path": path.display().to_string(),
                 "started_at_ms": now.millis(),
             }),
             now,
         )?;
-        let size = backup_set::create(
-            path.as_ref(),
-            self.store.path(),
-            &self.documents_dir,
-            Some(&key_file),
-            Some(&keys_file),
-            self.database_key.as_deref(),
-        )?;
+        Ok((staging_dir, self.database_key.clone()))
+    }
+
+    /// Phase C of a phased backup (briefly locked): the audit receipt.
+    /// On audit failure the archive file is removed (no unaudited
+    /// backup may stay behind) and the intent cleared.
+    pub fn backup_finalize(&mut self, path: impl AsRef<Path>, size: u64) -> AppResult<()> {
+        let path = path.as_ref();
+        let intent_key = Self::backup_intent_key(path);
         if let Err(error) = self.append_audit(
             "backup.set_created",
             "system",
-            &path.as_ref().display().to_string(),
+            &path.display().to_string(),
             serde_json::json!({
                 "size_bytes": size,
                 "includes": ["database", "documents", "key_vault"],
                 "key_included": false,
             }),
-            now,
+            UtcInstant::now(),
         ) {
-            let _ = std::fs::remove_file(path.as_ref());
+            let _ = std::fs::remove_file(path);
             let _ = self.store.delete_setting(&intent_key);
             return Err(error);
         }
@@ -9326,6 +9388,38 @@ impl AppService {
                 &format!("clearing backup intent failed (startup will re-report it): {error}"),
             );
         }
+        Ok(())
+    }
+
+    /// Abort a phased backup whose create phase failed cleanly: clear
+    /// the pending intent (no archive was installed).
+    pub fn backup_abort(&mut self, path: impl AsRef<Path>) -> AppResult<()> {
+        self.require_active()?;
+        self.store
+            .delete_setting(&Self::backup_intent_key(path.as_ref()))?;
+        Ok(())
+    }
+
+    pub fn backup_set_system(&mut self, path: impl AsRef<Path>) -> AppResult<u64> {
+        let path = path.as_ref();
+        let (staging_dir, db_key) = self.backup_prepare(path)?;
+        let result = backup_set::create(
+            path,
+            &staging_dir.join("hragents.db"),
+            &self.documents_dir,
+            Some(&staging_dir.join(hragents_store::keyfile::KEY_FILE_NAME)),
+            Some(&staging_dir.join("hragents.keys.json")),
+            db_key.as_deref(),
+        );
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        let size = match result {
+            Ok(size) => size,
+            Err(error) => {
+                let _ = self.backup_abort(path);
+                return Err(error);
+            }
+        };
+        self.backup_finalize(path, size)?;
         Ok(size)
     }
 
