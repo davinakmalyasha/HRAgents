@@ -1582,6 +1582,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6t-settings-tabs-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6t. Settings tabs (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2221,6 +2232,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#6t-settings-tabs-2026-12-13" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6t. Settings tabs (2026-12-13)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#7-next-in-order" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2838,7 +2860,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,336 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,340 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3950,12 +3972,23 @@ streaming attendance import still holds the lock across its chunk
 commits (transactions are bounded; cooperative phase-splitting is
 the remaining step), and the locked snapshot copy in phase A is
 disk-bound but brief relative to hashing.</p>
+<h2 id="6t-settings-tabs-2026-12-13">6t. Settings tabs (2026-12-13)<a class="headerlink" href="#6t-settings-tabs-2026-12-13" title="Permanent link">&para;</a></h2>
+<p>The Settings single-page scroll (with its jump-nav stopgap) is now
+five tabs — General, Access &amp; security, Provider, Backup/audit/
+compliance, Data tools — rendered by in-place conditional mounting
+(no JSX relocation): switching tabs unmounts the inactive sections,
+so their queries and cards lazy-load, and parent-level state/dialogs
+stay mounted. Parent queries are tab-gated (<code>enabled</code>) where their
+only consumers live on one tab. Deep links from Today (erasure /
+breach subjects) land on the Backup/audit/compliance tab via the
+existing focus plumbing. The two-column grid collapses to one column
+on Provider/Data-tools tabs whose sections are all left-column.</p>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,336-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,340-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -3977,10 +4010,9 @@ disk-bound but brief relative to hashing.</p>
    preloads, CSV locale), §6o (streaming attendance import,
    leave-recap aggregation, search truncation flag, server-paged
    audit viewer), §6p (bulk anomaly resolution, persisted drafts).</li>
-<li>UI follow-ups: Settings split into tabs with lazy queries (the
-   jump-nav is a stopgap) and a report date-range parameter on
-   <code>company_report</code> (delete+re-upload covers document replace;
-   landed in §6r). (Archived-employee list/verify and import-batch
+<li>UI follow-ups: a report date-range parameter on <code>company_report</code>
+   (Settings tabs landed in §6t; delete+re-upload covers document
+   replace, §6r). (Archived-employee list/verify and import-batch
    history were wired in the 2026-12-10 pass.)</li>
 </ol>
 
