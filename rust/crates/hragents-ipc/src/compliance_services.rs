@@ -734,6 +734,24 @@ impl AppService {
         Ok(EffectStatusView { pending, dead })
     }
 
+    /// Requeue one dead-lettered effect and drain immediately. Without
+    /// this action a transient failure (disk full at month-end) would
+    /// leak the blocked blobs forever behind a Settings view.
+    pub fn retry_dead_letter_effect(&mut self, id: &str) -> AppResult<usize> {
+        let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        self.require_active_pub()?;
+        self.store_mut().retry_effect(id)?;
+        self.append_audit(
+            "effect.dead_letter_retried",
+            "pending_effect",
+            id,
+            serde_json::json!({}),
+            now,
+        )?;
+        self.drain_pending_effects(now)
+    }
+
     pub fn list_erasure_requests(&self) -> AppResult<Vec<ErasureRequest>> {
         self.require_session_pub()?;
         Ok(self.store().list_erasure_requests()?)

@@ -92,6 +92,7 @@ id_type!(DocumentRequestId, "DR");
 id_type!(ScheduleId, "SCH");
 id_type!(OfferId, "O");
 id_type!(MessageId, "M");
+id_type!(MessageTemplateId, "T");
 id_type!(FeedbackId, "F");
 id_type!(ShiftId, "SH");
 id_type!(CheckinId, "CI");

@@ -532,9 +532,33 @@ export function Settings({ session }: { session: SessionView }) {
                   <div>
                     <div>{t("settings_effects_dead", { count: effects.data.dead.length })}</div>
                     {effects.data.dead.slice(0, 5).map((effect) => (
-                      <div className="small mono" key={effect.id} style={{ marginTop: 4 }}>
-                        {effect.kind} · {t("settings_effects_attempts", { count: effect.attempts })}
-                        {effect.last_error ? ` — ${effect.last_error}` : ""}
+                      <div className="row small mono" key={effect.id} style={{ marginTop: 4, gap: 8 }}>
+                        <span>
+                          {effect.kind} · {t("settings_effects_attempts", { count: effect.attempts })}
+                          {effect.last_error ? ` — ${effect.last_error}` : ""}
+                        </span>
+                        <button
+                          className="btn sm"
+                          disabled={busy}
+                          onClick={() =>
+                            void (async () => {
+                              setBusy(true);
+                              try {
+                                const done = await command<number>("retry_dead_letter_effect", {
+                                  effect_id: effect.id,
+                                });
+                                toast.ok(t("settings_effects_retried", { count: done }));
+                                await queryClient.invalidateQueries({ queryKey: ["effect-status"] });
+                              } catch (caught) {
+                                toast.error(errorMessage(caught));
+                              } finally {
+                                setBusy(false);
+                              }
+                            })()
+                          }
+                        >
+                          {t("settings_effects_retry")}
+                        </button>
                       </div>
                     ))}
                   </div>

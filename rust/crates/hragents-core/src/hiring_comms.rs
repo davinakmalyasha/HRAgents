@@ -1,7 +1,8 @@
 use crate::error::{DomainError, DomainResult};
 use crate::hiring::Evaluation;
 use crate::ids::{
-    ApplicationId, CandidateId, DocumentId, FeedbackId, MessageId, OfferId, ScheduleId,
+    ApplicationId, CandidateId, DocumentId, FeedbackId, MessageId, MessageTemplateId, OfferId,
+    ScheduleId,
 };
 use crate::money::Money;
 use crate::time::{BusinessDate, UtcInstant};
@@ -473,6 +474,72 @@ impl CandidateMessage {
             created_at: now,
             sent_at: Some(now),
         })
+    }
+}
+
+/// A reusable operator-authored message skeleton. Placeholders such as
+/// `{name}` are substituted deterministically by the caller at draft
+/// time; templates carry no candidate data themselves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MessageTemplate {
+    pub id: MessageTemplateId,
+    pub name: String,
+    pub kind: MessageKind,
+    pub channel: MessageChannel,
+    pub subject: Option<String>,
+    pub body: String,
+    pub created_at: UtcInstant,
+    pub updated_at: UtcInstant,
+}
+
+impl MessageTemplate {
+    pub fn create(
+        name: impl Into<String>,
+        kind: MessageKind,
+        channel: MessageChannel,
+        subject: Option<String>,
+        body: impl Into<String>,
+        now: UtcInstant,
+    ) -> DomainResult<Self> {
+        let template = Self {
+            id: MessageTemplateId::new(),
+            name: name.into(),
+            kind,
+            channel,
+            subject,
+            body: body.into(),
+            created_at: now,
+            updated_at: now,
+        };
+        template.validate()?;
+        Ok(template)
+    }
+
+    pub fn validate(&self) -> DomainResult<()> {
+        if self.name.trim().len() < 2 {
+            return Err(DomainError::validation(
+                "E_TEMPLATE_NAME",
+                "a message template needs a name of at least 2 characters",
+            ));
+        }
+        if self.body.trim().len() < 10 {
+            return Err(DomainError::validation(
+                "E_TEMPLATE_BODY",
+                "a message template body needs at least 10 characters",
+            ));
+        }
+        if self.channel == MessageChannel::Email
+            && self
+                .subject
+                .as_deref()
+                .is_none_or(|subject| subject.trim().is_empty())
+        {
+            return Err(DomainError::validation(
+                "E_TEMPLATE_SUBJECT",
+                "an email template needs a subject",
+            ));
+        }
+        Ok(())
     }
 }
 

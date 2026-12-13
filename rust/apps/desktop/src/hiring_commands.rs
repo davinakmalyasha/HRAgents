@@ -2,11 +2,14 @@
 
 use super::{AppState, CmdResult, parse_id, with_service};
 use hragents_core::hiring_comms::{
-    CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, Offer,
-    ScheduleProposal,
+    CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, MessageTemplate,
+    Offer, ScheduleProposal,
 };
-use hragents_core::ids::{ApplicationId, CandidateId, MessageId, OfferId, ScheduleId};
+use hragents_core::ids::{
+    ApplicationId, CandidateId, MessageId, MessageTemplateId, OfferId, ScheduleId,
+};
 use hragents_core::time::BusinessDate;
+use hragents_ipc::SaveMessageTemplateInput;
 use tauri::State;
 
 #[tauri::command(rename_all = "snake_case")]
@@ -162,6 +165,27 @@ pub fn draft_message(
         .transpose()?;
     with_service(&state, |service| {
         service.draft_message(candidate_id, application_id, kind, channel, subject, &body)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn list_message_templates(state: State<'_, AppState>) -> CmdResult<Vec<MessageTemplate>> {
+    with_service(&state, |service| service.list_message_templates())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_message_template(
+    state: State<'_, AppState>,
+    input: SaveMessageTemplateInput,
+) -> CmdResult<MessageTemplate> {
+    with_service(&state, |service| service.save_message_template(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_message_template(state: State<'_, AppState>, template_id: String) -> CmdResult<()> {
+    let template_id: MessageTemplateId = parse_id(&template_id)?;
+    with_service(&state, |service| {
+        service.delete_message_template(template_id)
     })
 }
 

@@ -433,6 +433,11 @@ export function Attendance({ session }: { session?: SessionView }) {
           </div>
         ) : null}
         {csvBusy ? <div className="small faint" style={{ marginTop: 8 }}>{t("attendance_importing")}</div> : null}
+        {csvResult && csvResult.skipped > 0 ? (
+          <div className="small muted" style={{ marginTop: 8 }}>
+            {t("attendance_import_skipped", { count: csvResult.skipped })}
+          </div>
+        ) : null}
         {csvResult && csvResult.errors.length > 0 ? (
           <div style={{ marginTop: 10 }}>
             <div className="small" style={{ fontWeight: 600 }}>{t("attendance_rejected_title", { count: csvResult.errors.length })}</div>

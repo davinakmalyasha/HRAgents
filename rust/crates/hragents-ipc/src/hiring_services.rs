@@ -10,11 +10,12 @@ use hragents_core::compensation::Compensation;
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{Evaluation, Rubric, evaluate_policy};
 use hragents_core::hiring_comms::{
-    CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, Offer,
-    ScheduleProposal,
+    CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, MessageTemplate,
+    Offer, ScheduleProposal,
 };
 use hragents_core::ids::{
-    ApplicationId, CandidateId, ContractId, DocumentId, MessageId, OfferId, ScheduleId,
+    ApplicationId, CandidateId, ContractId, DocumentId, MessageId, MessageTemplateId, OfferId,
+    ScheduleId,
 };
 use hragents_core::money::Money;
 use hragents_core::people::{
@@ -22,6 +23,18 @@ use hragents_core::people::{
 };
 use hragents_core::time::{BusinessDate, UtcInstant};
 use sha2::{Digest, Sha256};
+
+/// Write shape for `save_message_template` (desktop command + agent).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SaveMessageTemplateInput {
+    #[serde(default)]
+    pub id: Option<MessageTemplateId>,
+    pub name: String,
+    pub kind: String,
+    pub channel: String,
+    pub subject: Option<String>,
+    pub body: String,
+}
 
 impl AppService {
     // ------------------------------------------------------------------
@@ -520,6 +533,13 @@ impl AppService {
                 .collect::<String>()
                 .to_uppercase()
         );
+        // The offer's position title wins over the job requisition title
+        // (they differ when HR negotiated a variant role at offer time).
+        let job_title = if offer.position_title.trim().is_empty() {
+            job.title.clone()
+        } else {
+            offer.position_title.clone()
+        };
         if let Some(existing) = self.store().employee_by_no(&employee_no)? {
             // Idempotent re-run returns the same person — proven by
             // identity, not by number alone. A stranger holding the
@@ -533,7 +553,7 @@ impl AppService {
                     (Some(a), Some(b)) => a.trim().eq_ignore_ascii_case(b.trim()),
                     (None, None) => {
                         existing.hire_date == offer.start_date.unwrap_or_else(BusinessDate::today)
-                            && existing.job_title == job.title
+                            && existing.job_title == job_title
                     }
                     _ => false,
                 };
@@ -551,7 +571,7 @@ impl AppService {
         let mut employee = hragents_core::people::Employee::new(
             employee_no.clone(),
             candidate.full_name.clone(),
-            job.title.clone(),
+            job_title.clone(),
             job.org_unit.clone(),
             hire_date,
             now,
@@ -580,10 +600,18 @@ impl AppService {
                 )
             })
             .transpose()?;
+        // The job's employment type carries into the contract: an intern
+        // or fixed-term hire must not silently become a permanent,
+        // open-ended employee. HR sets the fixed-term end date in People.
+        let contract_kind = match job.employment_type.trim().to_lowercase().as_str() {
+            "internship" | "intern" => ContractKind::Intern,
+            "contract" | "fixed_term" | "fixed-term" => ContractKind::FixedTerm,
+            _ => ContractKind::Permanent,
+        };
         let contract = Contract {
             id: ContractId::new(),
             employee_id: employee.id,
-            kind: ContractKind::Permanent,
+            kind: contract_kind,
             start_date: hire_date,
             end_date: None,
             status: ContractStatus::Active,
@@ -616,6 +644,8 @@ impl AppService {
                     "onboarding_plan_id": plan_id,
                     "compensation_id": compensation_id,
                     "contract_id": contract_id,
+                    "contract_kind": format!("{:?}", contract.kind).to_lowercase(),
+                    "job_title": job_title,
                 }),
                 now,
             )?;
@@ -706,6 +736,112 @@ impl AppService {
             }
         }
         Ok(())
+    }
+
+    pub fn list_message_templates(&self) -> AppResult<Vec<MessageTemplate>> {
+        self.require_read()?;
+        Ok(self.store().list_message_templates()?)
+    }
+
+    /// Create or update a message template. `id: None` creates; an
+    /// existing id updates in place (created_at preserved).
+    pub fn save_message_template(
+        &mut self,
+        input: SaveMessageTemplateInput,
+    ) -> AppResult<MessageTemplate> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let kind = match input.kind.trim().to_lowercase().as_str() {
+            "rejection" => MessageKind::Rejection,
+            "offer" => MessageKind::Offer,
+            "interview" => MessageKind::Interview,
+            "update" => MessageKind::Update,
+            _ => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_TEMPLATE_KIND",
+                    "template kind must be rejection, offer, interview, or update",
+                )));
+            }
+        };
+        let channel = match input.channel.trim().to_lowercase().as_str() {
+            "email" => MessageChannel::Email,
+            "whatsapp" => MessageChannel::Whatsapp,
+            "phone" => MessageChannel::Phone,
+            "note" => MessageChannel::Note,
+            _ => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_TEMPLATE_CHANNEL",
+                    "template channel must be email, whatsapp, phone, or note",
+                )));
+            }
+        };
+        let subject = input
+            .subject
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let template = match input.id {
+            Some(id) => {
+                let existing = self
+                    .store()
+                    .list_message_templates()?
+                    .into_iter()
+                    .find(|item| item.id == id)
+                    .ok_or_else(|| {
+                        AppError::Domain(DomainError::NotFound {
+                            entity: "message_template",
+                            id: id.to_string(),
+                        })
+                    })?;
+                MessageTemplate {
+                    id: existing.id,
+                    name: input.name,
+                    kind,
+                    channel,
+                    subject,
+                    body: input.body,
+                    created_at: existing.created_at,
+                    updated_at: now,
+                }
+            }
+            None => MessageTemplate::create(input.name, kind, channel, subject, input.body, now)?,
+        };
+        template.validate().map_err(AppError::Domain)?;
+        let subject_id = template.id.to_string();
+        let template_name = template.name.clone();
+        let template_for_tx = template.clone();
+        self.transact_audit(
+            "message_template.saved",
+            "message_template",
+            &subject_id,
+            serde_json::json!({"name": template_name}),
+            now,
+            |tx| {
+                tx.save_message_template(&template_for_tx)?;
+                Ok(template_for_tx)
+            },
+        )
+    }
+
+    pub fn delete_message_template(&mut self, id: MessageTemplateId) -> AppResult<()> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let subject_id = id.to_string();
+        self.transact_audit(
+            "message_template.deleted",
+            "message_template",
+            &subject_id,
+            serde_json::json!({}),
+            now,
+            |tx| {
+                if !tx.delete_message_template(id)? {
+                    return Err(hragents_store::StoreError::NotFound {
+                        entity: "message_template",
+                        id: subject_id.clone(),
+                    });
+                }
+                Ok(())
+            },
+        )
     }
 
     pub fn draft_message(

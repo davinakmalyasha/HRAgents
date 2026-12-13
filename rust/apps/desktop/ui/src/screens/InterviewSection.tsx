@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardList, FileText, Mic, Send, Sparkles } from "lucide-react";
 import { command } from "../api";
@@ -7,6 +7,7 @@ import type {
   InterviewQuestion,
   InterviewView,
   Rubric,
+  ScheduleProposal,
   ScorecardRating,
   TranscriptEvidence,
 } from "../types";
@@ -70,6 +71,34 @@ export function InterviewSection({
   const list = sessions.data ?? [];
   const active = list.find((view) => view.session.id === activeId) ?? list[0] ?? null;
 
+  const schedules = useQuery({
+    queryKey: ["schedules", application.id],
+    queryFn: () =>
+      command<ScheduleProposal[]>("list_schedule_proposals", { application_id: application.id }),
+  });
+  const confirmedSchedules = (schedules.data ?? []).filter((item) => item.status === "confirmed");
+  const [scheduleId, setScheduleId] = useState("");
+
+  useEffect(() => {
+    if (!scheduleId && confirmedSchedules[0]) setScheduleId(confirmedSchedules[0].id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmedSchedules.length]);
+
+  function slotLabel(proposal: ScheduleProposal): string {
+    const slot = proposal.slots[proposal.confirmed_index ?? 0] ?? proposal.slots[0];
+    if (!slot) return proposal.id;
+    const when = new Date(slot.starts_at).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    return `${when} · ${slot.mode}${slot.location ? ` · ${slot.location}` : ""}`;
+  }
+
+  const activeSlot =
+    active?.session.schedule_proposal_id != null
+      ? (schedules.data ?? []).find((item) => item.id === active.session.schedule_proposal_id)
+      : undefined;
+
   useEffect(() => {
     if (!activeId && list[0]) setActiveId(list[0].session.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -99,22 +128,47 @@ export function InterviewSection({
     <div>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
         <div style={{ fontWeight: 620 }}>{t("interview_title")}</div>
-        <button
-          className="btn sm"
-          disabled={busy || !eligible}
-          onClick={() =>
-            void act(async () => {
-              const session = await command<{ id: string }>("create_interview_session", {
-                application_id: application.id,
-                schedule_proposal_id: null,
-              });
-              setActiveId(session.id);
-            })
-          }
-        >
-          <Mic size={13} /> {t("interview_start")}
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          {confirmedSchedules.length > 0 ? (
+            <select
+              value={scheduleId}
+              onChange={(event) => setScheduleId(event.target.value)}
+              aria-label={t("interview_schedule_label")}
+            >
+              <option value="">{t("interview_schedule_none")}</option>
+              {confirmedSchedules.map((proposal) => (
+                <option key={proposal.id} value={proposal.id}>
+                  {slotLabel(proposal)}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <button
+            className="btn sm"
+            disabled={busy || !eligible}
+            onClick={() =>
+              void act(async () => {
+                const session = await command<{ id: string }>("create_interview_session", {
+                  application_id: application.id,
+                  schedule_proposal_id: scheduleId || null,
+                });
+                setActiveId(session.id);
+              })
+            }
+          >
+            <Mic size={13} /> {t("interview_start")}
+          </button>
+        </div>
       </div>
+      {activeSlot ? (
+        <div className="small muted" style={{ marginBottom: 8 }}>
+          {t("interview_confirmed_slot", {
+            when: slotLabel(activeSlot),
+            mode: activeSlot.slots[activeSlot.confirmed_index ?? 0]?.mode ?? "",
+            duration: activeSlot.slots[activeSlot.confirmed_index ?? 0]?.duration_minutes ?? "",
+          })}
+        </div>
+      ) : null}
       <div className="small muted" style={{ marginBottom: 8 }}>
         {t("interview_subtitle")}
       </div>
@@ -194,6 +248,46 @@ function InterviewSessionCard({
     setLocalError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
+
+  const currentSession = useQuery({
+    queryKey: ["session"],
+    queryFn: () => command<SessionView>("current_session"),
+    retry: false,
+  });
+  const seededFor = useRef<string | null>(null);
+
+  // Restore this operator's latest draft scorecard (ratings, rationales,
+  // picked evidence) so an interrupted rating session resumes where it
+  // left off instead of starting from zero.
+  useEffect(() => {
+    const operatorId = currentSession.data?.operator_id;
+    if (!operatorId) return;
+    const seedKey = `${session.id}:${operatorId}`;
+    if (seededFor.current === seedKey) return;
+    seededFor.current = seedKey;
+    const drafts = view.scorecards
+      .filter((card) => card.operator_id === operatorId && card.status === "draft")
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const latest = drafts[0];
+    if (!latest) return;
+    const nextRatings: Record<string, number> = {};
+    const nextRationales: Record<string, string> = {};
+    const nextPicked: Record<string, boolean> = {};
+    for (const rating of latest.ratings) {
+      nextRatings[rating.dimension_key] = rating.rating;
+      nextRationales[rating.dimension_key] = rating.rationale;
+      for (const item of rating.evidence) {
+        const index = aiEvidence.findIndex(
+          (candidate) =>
+            candidate.dimension_key === rating.dimension_key && candidate.quote === item.quote,
+        );
+        if (index >= 0) nextPicked[String(index)] = true;
+      }
+    }
+    setRatings(nextRatings);
+    setRationales(nextRationales);
+    setPicked(nextPicked);
+  }, [session.id, currentSession.data?.operator_id, view.scorecards, aiEvidence]);
 
   const confirmed = session.status === "debrief_confirmed";
   const submitted = session.status === "submitted" || confirmed;

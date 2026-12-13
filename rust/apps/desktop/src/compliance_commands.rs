@@ -239,6 +239,13 @@ pub fn effect_status(state: State<'_, AppState>) -> CmdResult<hragents_ipc::Effe
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn retry_dead_letter_effect(state: State<'_, AppState>, effect_id: String) -> CmdResult<usize> {
+    with_service(&state, |service| {
+        service.retry_dead_letter_effect(&effect_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_erasure_requests(state: State<'_, AppState>) -> CmdResult<Vec<ErasureRequest>> {
     with_service(&state, |service| service.list_erasure_requests())
 }

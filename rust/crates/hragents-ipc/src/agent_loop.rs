@@ -51,6 +51,7 @@ pub const READ_TOOLS: &[&str] = &[
     "schedule_proposals",
     "offers",
     "messages",
+    "message_templates",
     "document_search",
     "document_requests",
     "goals",
@@ -92,6 +93,8 @@ pub const PROPOSAL_KINDS: &[&str] = &[
     "queue_message",
     "cancel_message",
     "record_inbound_reply",
+    "save_message_template",
+    "delete_message_template",
     "create_offer",
     "approve_offer",
     "send_offer",
@@ -182,6 +185,7 @@ today_queue {}, company_report {}, org_tree {}, candidate_detail {application_id
 employee_detail {employee_id}, onboarding_status {employee_id}, contracts {employee_id}, \
 list_shifts {}, list_checkins {employee_id, year?, month?}, leave_calendar {year?, month?}, \
 schedule_proposals {application_id?}, offers {application_id?}, messages {application_id?}, \
+message_templates {}, \
 document_search {query?}, document_requests {employee_id?}, goals {employee_id?}, \
 review_cycles {}, review_assignments {cycle_id?}, offboarding_status {employee_id}, \
 compliance_summary {}, consent_status {subject_type, subject_id}, rate_table_status {}, \
@@ -195,9 +199,11 @@ record_checkin {employee_id, date, in_minute, out_minute, note?}; update_checkin
 advance_application {application_id, stage} (exactly one step forward); create_job {title, org_unit}; \
 set_job_status {job_id, status}; save_job_rubric {job_id, rubric:{id, name, dimensions:[{key, label, weight_bp}], merit_floor_bp, sigma_limit_bp}}; decide_leave {request_id, approve, note}; cancel_leave {request_id, reason}; \
 reject_candidate {application_id, reason} (below merit floor only; above the floor say it needs the override flow on the Hire surface); \
-create_employee {employee_no, full_name, job_title, org_unit, hire_date, email?, phone?}; \
+create_employee {employee_no, full_name, job_title, org_unit, hire_date, ptkp_status, dependents?, jkk_risk_class?, email?, phone?} (ptkp_status like TK/0, K/1 — required so the record is payroll-ready; dependents 0-3; jkk_risk_class 1-5); \
 draft_message {candidate_id, application_id?, kind, channel, subject?, body} (kind rejection/offer/interview/update, channel email/whatsapp/phone/note); \
 queue_message {message_id}; cancel_message {message_id, reason}; record_inbound_reply {candidate_id, application_id?, body}; \
+save_message_template {id?, name, kind, channel, subject?, body} (kind rejection/offer/interview/update, channel email/whatsapp/phone/note; omit id to create, pass the template id from message_templates to update; {name} in the body is filled with the candidate name at draft time); \
+delete_message_template {template_id}; \
 create_offer {application_id, position_title, salary_sen?, start_date?, expires_on?} (draft only); \
 approve_offer {offer_id}; send_offer {offer_id}; generate_offer_letter {offer_id}; onboard_accepted_offer {offer_id}; \
 generate_feedback {application_id}; \
@@ -1211,6 +1217,25 @@ pub fn execute_read_tool(
                         "direction": format!("{:?}", m.direction).to_lowercase(),
                         "subject": m.subject,
                         "body": truncate_chars(&m.body, 300),
+                    })
+                })
+                .collect();
+            Ok(serde_json::Value::Array(out))
+        }
+        "message_templates" => {
+            // Templates carry no candidate data (authored skeletons with
+            // {name}-style placeholders), so no consent scrub applies.
+            let out: Vec<serde_json::Value> = service
+                .list_message_templates()?
+                .into_iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.id.to_string(),
+                        "name": t.name,
+                        "kind": format!("{:?}", t.kind).to_lowercase(),
+                        "channel": format!("{:?}", t.channel).to_lowercase(),
+                        "subject": t.subject,
+                        "body": t.body,
                     })
                 })
                 .collect();
@@ -2541,6 +2566,15 @@ pub fn validate_proposal(
             if !p("hire_date").is_empty() && parse_date(&p("hire_date")).is_none() {
                 missing.push(miss("hire_date"));
             }
+            // Payroll-ready profile: the manual create path captures the
+            // PTKP status (defaulting TK/0 in the dialog); the agent must
+            // supply it explicitly or the card stays incomplete.
+            let ptkp_status = p("ptkp_status");
+            if ptkp_status.is_empty() {
+                missing.push(miss("ptkp_status"));
+            }
+            let dependents = p_i64("dependents").unwrap_or(0).clamp(0, 3);
+            let jkk_risk_class = p_i64("jkk_risk_class").filter(|v| (1..=5).contains(v));
             let employee_no = p("employee_no");
             if !employee_no.is_empty()
                 && service
@@ -2560,6 +2594,9 @@ pub fn validate_proposal(
                     "job_title": p("job_title"),
                     "org_unit": p("org_unit"),
                     "hire_date": canonical_date(&p("hire_date")),
+                    "ptkp_status": ptkp_status,
+                    "dependents": dependents,
+                    "jkk_risk_class": jkk_risk_class,
                     "email": p("email"),
                     "phone": p("phone"),
                 }),
@@ -2607,6 +2644,82 @@ pub fn validate_proposal(
                     "channel": channel,
                     "subject": subject,
                     "body": body,
+                }),
+                missing,
+            ))
+        }
+        "save_message_template" => {
+            let mut missing = Vec::new();
+            let id = p("id");
+            if !id.is_empty()
+                && !service
+                    .store()
+                    .list_message_templates()
+                    .map(|templates| templates.iter().any(|t| t.id.to_string() == id))
+                    .unwrap_or(false)
+            {
+                missing.push(miss("template"));
+            }
+            let name = p("name");
+            if name.chars().count() < 2 {
+                missing.push(miss("name"));
+            }
+            let kind = p("kind").to_lowercase();
+            if !["rejection", "offer", "interview", "update"].contains(&kind.as_str()) {
+                missing.push(miss("kind"));
+            }
+            let channel = p("channel").to_lowercase();
+            if !["email", "whatsapp", "phone", "note"].contains(&channel.as_str()) {
+                missing.push(miss("channel"));
+            }
+            let subject = p("subject");
+            let body = p("body");
+            if body.chars().count() < 10 {
+                missing.push(miss("body"));
+            }
+            if channel == "email" && subject.chars().count() < 3 {
+                missing.push(miss("subject"));
+            }
+            Ok(view(
+                if id.is_empty() {
+                    "Create message template"
+                } else {
+                    "Update message template"
+                },
+                "Reusable candidate-message skeleton; placeholder text such as {name} is filled with the candidate name when a message is drafted from it.",
+                serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "kind": kind,
+                    "channel": channel,
+                    "subject": subject,
+                    "body": body,
+                }),
+                missing,
+            ))
+        }
+        "delete_message_template" => {
+            let mut missing = Vec::new();
+            let template_id = p("template_id");
+            let template = template_id
+                .parse::<hragents_core::ids::MessageTemplateId>()
+                .ok()
+                .and_then(|id| {
+                    service
+                        .store()
+                        .list_message_templates()
+                        .ok()
+                        .and_then(|templates| templates.into_iter().find(|t| t.id == id))
+                });
+            if template.is_none() {
+                missing.push(miss("template"));
+            }
+            Ok(view(
+                "Delete message template",
+                "Removes the reusable skeleton only; messages already drafted from it are untouched.",
+                serde_json::json!({
+                    "template_id": template_id,
+                    "template_name": template.map(|t| t.name).unwrap_or_default(),
                 }),
                 missing,
             ))
@@ -4017,7 +4130,11 @@ pub fn validate_proposal(
             let employee_id = p("employee_id");
             let anomaly_ok = run.as_ref().is_some_and(|run| {
                 run.anomalies.iter().any(|a| {
+                    // Only error-severity rows are resolvable (the service
+                    // refuses warning/info rows); promising otherwise
+                    // bricks the card after the password step.
                     a.code == code
+                        && a.severity == hragents_core::payroll::Severity::Error
                         && (employee_id.is_empty()
                             || a.employee_id.map(|e| e.to_string()).as_deref()
                                 == Some(employee_id.as_str()))
@@ -4457,9 +4574,13 @@ impl AppService {
                     hire_date,
                     email: opt_string(&s("email")),
                     phone: opt_string(&s("phone")),
-                    ptkp_status: None,
-                    dependents: 0,
-                    jkk_risk_class: None,
+                    ptkp_status: opt_string(&s("ptkp_status")),
+                    dependents: i("dependents").clamp(0, 3) as u8,
+                    jkk_risk_class: p
+                        .get("jkk_risk_class")
+                        .and_then(|v| v.as_i64())
+                        .filter(|v| (1..=5).contains(v))
+                        .map(|v| v as u8),
                     bank_name: None,
                     bank_account: None,
                 })?;
@@ -4491,6 +4612,27 @@ impl AppService {
                     "Message drafted for {} (not sent).",
                     s("candidate_name")
                 ))
+            }
+            "save_message_template" => {
+                let raw_id = s("id");
+                let id = if raw_id.trim().is_empty() {
+                    None
+                } else {
+                    Some(parse_id(&raw_id, "message template")?)
+                };
+                let saved = self.save_message_template(super::SaveMessageTemplateInput {
+                    id,
+                    name: s("name"),
+                    kind: s("kind"),
+                    channel: s("channel"),
+                    subject: opt_string(&s("subject")),
+                    body: s("body"),
+                })?;
+                Ok(format!("Message template saved: {}.", saved.name))
+            }
+            "delete_message_template" => {
+                self.delete_message_template(parse_id(&s("template_id"), "message template")?)?;
+                Ok(format!("Message template deleted: {}.", s("template_name")))
             }
             "queue_message" => {
                 self.queue_message(parse_id(&s("message_id"), "message")?)?;
@@ -4697,7 +4839,7 @@ impl AppService {
                     "Entitlement set: {} · {} · {} days.",
                     s("employee_name"),
                     s("leave_type_name"),
-                    s("days")
+                    i("days")
                 ))
             }
             "create_document_request" => {

@@ -593,6 +593,16 @@ impl hragents_ipc::scheduler::JobBackend for SharedBackend {
         })
     }
 
+    fn run_effect_drain(&mut self) -> Result<usize, String> {
+        // Post-commit blob deletions (erasure/anonymize effects) must not
+        // wait for the next sign-in: the hourly scheduler drains them.
+        self.with(|service| {
+            service
+                .drain_pending_effects(hragents_core::time::UtcInstant::now())
+                .map_err(|error| error.to_string())
+        })
+    }
+
     fn verify_audit(&self) -> Result<usize, String> {
         let mut guard = self
             .service
@@ -5079,6 +5089,9 @@ pub fn run() {
             decline_offer,
             list_offers,
             draft_message,
+            list_message_templates,
+            save_message_template,
+            delete_message_template,
             queue_message,
             mark_message_sent,
             cancel_message,
@@ -5107,6 +5120,7 @@ pub fn run() {
             execute_erasure,
             list_erasure_requests,
             effect_status,
+            retry_dead_letter_effect,
             erasure_blockers,
             report_breach,
             contain_breach,

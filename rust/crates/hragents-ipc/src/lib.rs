@@ -55,6 +55,7 @@ pub use employee_retention::{
     AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
     EmployeeRetentionPreview, EmployeeRetentionResult,
 };
+pub use hiring_services::SaveMessageTemplateInput;
 pub use hragents_store::PayrollRunSummary;
 pub use interview_services::InterviewView;
 use rust_xlsxwriter::{Format, Workbook};
@@ -256,6 +257,8 @@ pub struct EmployeeCsvOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttendanceCsvOutcome {
     pub imported: usize,
+    /// Rows already present with identical times (idempotent re-import).
+    pub skipped: usize,
     pub errors: Vec<String>,
 }
 
@@ -7064,6 +7067,14 @@ impl AppService {
     ) -> AppResult<PayslipView> {
         self.require_read()?;
         let run = self.store.payroll_run(run_id)?;
+        // A cancelled run has no payslips: circulating them would put
+        // void amounts in employees' hands.
+        if run.status == hragents_core::payroll::RunStatus::Cancelled {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_RUN_CANCELLED",
+                "a cancelled payroll run has no payslips",
+            )));
+        }
         let line = run
             .lines
             .iter()
@@ -7233,6 +7244,42 @@ impl AppService {
                     .write_string(row, 1, value)
                     .map_err(|error| AppError::Export(error.to_string()))?;
             }
+            // Money totals as real numbers (not text) so the accountant
+            // can sum/check them in Excel without retyping.
+            let numeric_rows: [(u32, f64, Option<&rust_xlsxwriter::Format>); 6] = [
+                (
+                    6,
+                    run.totals.employees as f64,
+                    Some(&rust_xlsxwriter::Format::new().set_num_format("0")),
+                ),
+                (7, run.totals.gross.sen() as f64 / 100.0, Some(&money)),
+                (
+                    8,
+                    run.totals.employee_deductions.sen() as f64 / 100.0,
+                    Some(&money),
+                ),
+                (9, run.totals.net.sen() as f64 / 100.0, Some(&money)),
+                (
+                    10,
+                    run.totals.employer_cost.sen() as f64 / 100.0,
+                    Some(&money),
+                ),
+                (11, run.totals.pph21.sen() as f64 / 100.0, Some(&money)),
+            ];
+            for (row, value, format) in numeric_rows {
+                match format {
+                    Some(format) => {
+                        sheet
+                            .write_number_with_format(row, 1, value, format)
+                            .map_err(|error| AppError::Export(error.to_string()))?;
+                    }
+                    None => {
+                        sheet
+                            .write_number(row, 1, value)
+                            .map_err(|error| AppError::Export(error.to_string()))?;
+                    }
+                }
+            }
             let mut row = rows.len() as u32 + 3;
             sheet
                 .write_string_with_format(row, 0, "Anomalies", &bold)
@@ -7259,13 +7306,20 @@ impl AppService {
             sheet
                 .set_name("Lines")
                 .map_err(|error| AppError::Export(error.to_string()))?;
+            // Keyed by employee number (names collide at scale) and with
+            // every component the gross is built from — severance and
+            // leave payout included — so a reviewer can re-sum each line
+            // and tie employer BPJS to billing without other systems.
             let headers = [
+                "Employee No",
                 "Employee",
                 "Base",
                 "Allowances",
                 "Overtime",
                 "Bonus",
                 "Additional allowance",
+                "Severance",
+                "Leave payout",
                 "Gross",
                 "BPJS Kesehatan",
                 "BPJS JHT",
@@ -7273,7 +7327,13 @@ impl AppService {
                 "PPh 21",
                 "Other deductions",
                 "Loan deduction",
+                "Total deductions",
                 "Net",
+                "BPJS Kesehatan (employer)",
+                "BPJS JHT (employer)",
+                "BPJS JP (employer)",
+                "BPJS JKK (employer)",
+                "BPJS JKM (employer)",
                 "Employer cost",
             ];
             for (column, header) in headers.iter().enumerate() {
@@ -7281,7 +7341,27 @@ impl AppService {
                     .write_string_with_format(0, column as u16, *header, &bold)
                     .map_err(|error| AppError::Export(error.to_string()))?;
             }
-            sheet.set_column_width(0, 28).ok();
+            sheet.set_column_width(0, 14).ok();
+            sheet.set_column_width(1, 28).ok();
+            for column in 2..headers.len() as u16 {
+                sheet.set_column_width(column, 16).ok();
+            }
+            sheet.set_freeze_panes(1, 0).ok();
+            if !run.lines.is_empty() {
+                sheet
+                    .autofilter(0, 0, run.lines.len() as u32, (headers.len() - 1) as u16)
+                    .ok();
+            }
+            let employee_nos: std::collections::HashMap<_, String> = run
+                .lines
+                .iter()
+                .filter_map(|line| {
+                    self.store
+                        .employee(line.employee_id)
+                        .ok()
+                        .map(|employee| (line.employee_id, employee.employee_no))
+                })
+                .collect();
             progress(0, run.lines.len());
             for (index, line) in run.lines.iter().enumerate() {
                 if cancelled() {
@@ -7289,7 +7369,17 @@ impl AppService {
                 }
                 let row = (index + 1) as u32;
                 sheet
-                    .write_string(row, 0, &line.employee_name)
+                    .write_string(
+                        row,
+                        0,
+                        employee_nos
+                            .get(&line.employee_id)
+                            .map(String::as_str)
+                            .unwrap_or_default(),
+                    )
+                    .map_err(|error| AppError::Export(error.to_string()))?;
+                sheet
+                    .write_string(row, 1, &line.employee_name)
                     .map_err(|error| AppError::Export(error.to_string()))?;
                 let amounts = [
                     line.base_salary,
@@ -7297,6 +7387,8 @@ impl AppService {
                     line.overtime_pay,
                     line.bonus,
                     line.additional_allowance,
+                    line.severance_pay,
+                    line.leave_payout,
                     line.gross,
                     line.bpjs_kesehatan_employee,
                     line.bpjs_jht_employee,
@@ -7304,14 +7396,20 @@ impl AppService {
                     line.pph21,
                     line.other_deductions,
                     line.loan_deduction,
+                    line.total_deductions,
                     line.net,
+                    line.bpjs_kesehatan_employer,
+                    line.bpjs_jht_employer,
+                    line.bpjs_jp_employer,
+                    line.bpjs_jkk_employer,
+                    line.bpjs_jkm_employer,
                     line.employer_cost,
                 ];
                 for (offset, amount) in amounts.iter().enumerate() {
                     sheet
                         .write_number_with_format(
                             row,
-                            (offset + 1) as u16,
+                            (offset + 2) as u16,
                             amount.sen() as f64 / 100.0,
                             &money,
                         )

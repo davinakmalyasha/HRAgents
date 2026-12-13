@@ -798,6 +798,7 @@ fn every_read_tool_runs_on_a_seeded_service() {
         ("schedule_proposals", serde_json::json!({})),
         ("offers", serde_json::json!({})),
         ("messages", serde_json::json!({})),
+        ("message_templates", serde_json::json!({})),
         ("document_search", serde_json::json!({"query": ""})),
         ("document_requests", serde_json::json!({})),
         ("goals", serde_json::json!({})),
@@ -1248,29 +1249,58 @@ fn full_agent_journey_executes_and_audits() {
         "create_employee",
         serde_json::json!({
             "employee_no": "E-003", "full_name": "Citra Dewi", "job_title": "Designer",
-            "org_unit": "Product", "hire_date": "2026-01-05"
+            "org_unit": "Product", "hire_date": "2026-01-05",
+            "ptkp_status": "TK/1", "dependents": 1, "jkk_risk_class": 2
         }),
     )
     .unwrap();
-    assert!(
-        service
-            .list_employees()
-            .unwrap()
-            .iter()
-            .any(|e| e.employee_no == "E-003")
-    );
+    let created = service
+        .list_employees()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.employee_no == "E-003")
+        .unwrap();
+    assert_eq!(created.ptkp_status.as_deref(), Some("TK/1"));
+    assert_eq!(created.dependents, 1);
+    assert_eq!(created.jkk_risk_class, Some(2));
     // Replay is refused by the canonical re-validation (duplicate number).
     let replay = service
         .execute_agent_proposal(
             "create_employee",
             &serde_json::json!({
                 "employee_no": "E-003", "full_name": "Citra Dewi", "job_title": "Designer",
-                "org_unit": "Product", "hire_date": "2026-01-05"
+                "org_unit": "Product", "hire_date": "2026-01-05", "ptkp_status": "TK/1"
             }),
             Some(PW),
         )
         .unwrap_err();
     assert_eq!(replay.code(), "E_AGENT_PROPOSAL");
+
+    // Message templates: save through a proposal, read back through the
+    // read tool, delete through a proposal.
+    let saved_template = run_with_pw(
+        &mut service,
+        "save_message_template",
+        serde_json::json!({
+            "name": "Interview invite", "kind": "interview", "channel": "email",
+            "subject": "Your interview",
+            "body": "Hi {name}, please join us for an interview."
+        }),
+    )
+    .unwrap();
+    assert!(saved_template.contains("Interview invite"));
+    let templates =
+        execute_read_tool(&mut service, "message_templates", &serde_json::json!({})).unwrap();
+    let template_id = templates[0]["id"].as_str().unwrap().to_owned();
+    run_with_pw(
+        &mut service,
+        "delete_message_template",
+        serde_json::json!({"template_id": template_id}),
+    )
+    .unwrap();
+    let remaining =
+        execute_read_tool(&mut service, "message_templates", &serde_json::json!({})).unwrap();
+    assert!(remaining.as_array().unwrap().is_empty());
 
     let sick = run_with_pw(
         &mut service,

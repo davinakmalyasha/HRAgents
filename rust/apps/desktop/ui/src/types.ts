@@ -796,6 +796,7 @@ export type OfferStatus = "draft" | "approved" | "sent" | "accepted" | "declined
 
 export interface AttendanceCsvOutcome {
   imported: number;
+  skipped: number;
   errors: string[];
 }
 
@@ -844,6 +845,17 @@ export interface CandidateMessage {
   direction: MessageDirection;
   created_at: string;
   sent_at: string | null;
+}
+
+export interface MessageTemplate {
+  id: string;
+  name: string;
+  kind: MessageKind;
+  channel: MessageChannel;
+  subject: string | null;
+  body: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface FeedbackReport {

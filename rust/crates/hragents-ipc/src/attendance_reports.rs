@@ -294,6 +294,7 @@ impl AppService {
             if index(required).is_none() {
                 return Ok(AttendanceCsvOutcome {
                     imported: 0,
+                    skipped: 0,
                     errors: vec![format!("missing required column: {required}")],
                 });
             }
@@ -304,6 +305,7 @@ impl AppService {
             .map(|employee| (employee.employee_no, employee.id))
             .collect();
         let mut checkins = Vec::new();
+        let mut skipped = 0usize;
         let mut errors = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (raw_index, line) in lines {
@@ -360,19 +362,43 @@ impl AppService {
                 None,
                 now,
             ) {
-                Ok(checkin) => checkins.push(checkin),
+                Ok(checkin) => {
+                    // Never silently overwrite an existing check-in (the
+                    // manual path refuses this too): identical rows are
+                    // idempotent skips on re-import, different times
+                    // refuse the whole import.
+                    let existing = self
+                        .store()
+                        .list_checkins(&employee_id, date, date)
+                        .ok()
+                        .and_then(|rows| rows.into_iter().find(|row| row.date == date));
+                    match existing {
+                        Some(row)
+                            if row.in_minute == in_minute && row.out_minute == out_minute =>
+                        {
+                            skipped += 1;
+                        }
+                        Some(_) => errors.push(format!(
+                            "line {}: a check-in already exists for {employee_no} {date} with different times; correct it in Attendance instead of re-importing",
+                            line_number + 2
+                        )),
+                        None => checkins.push(checkin),
+                    }
+                }
                 Err(error) => errors.push(format!("line {}: {error}", line_number + 2)),
             }
         }
         if !errors.is_empty() {
             return Ok(AttendanceCsvOutcome {
                 imported: 0,
+                skipped,
                 errors,
             });
         }
-        if checkins.is_empty() {
+        if checkins.is_empty() && skipped == 0 {
             return Ok(AttendanceCsvOutcome {
                 imported: 0,
+                skipped,
                 errors: vec!["no data rows found".into()],
             });
         }
@@ -399,6 +425,7 @@ impl AppService {
         })?;
         Ok(AttendanceCsvOutcome {
             imported,
+            skipped,
             errors: Vec::new(),
         })
     }

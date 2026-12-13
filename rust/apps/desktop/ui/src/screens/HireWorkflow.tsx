@@ -3,19 +3,23 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDays,
   CheckCircle2,
+  Download,
   FileText,
   Mail,
   Send,
   Wallet as WalletIcon,
 } from "lucide-react";
+import { loadDocumentBytes } from "./Documents";
 import { businessToday, command, downloadText, formatDate, formatDateTime, formatIdr } from "../api";
 import type {
   Application,
   Candidate,
   CandidateMessage,
+  Document,
   Employee,
   FeedbackReport,
   InterviewSlot,
+  MessageTemplate,
   Offer,
   ScheduleProposal,
 } from "../types";
@@ -368,6 +372,30 @@ export function OfferSection({
     queryFn: () => command<Offer[]>("list_offers", { application_id: application.id }),
   });
 
+  const candidateQuery = useQuery({
+    queryKey: ["candidate", application.candidate_id],
+    queryFn: () => command<Candidate>("candidate", { candidate_id: application.candidate_id }),
+  });
+  const candidateName = candidateQuery.data?.full_name ?? "";
+
+  async function downloadLetterFor(offer: Offer) {
+    if (!offer.letter_document_id) return;
+    const docs = await command<Document[]>("list_documents", {
+      owner_type: "candidate",
+      owner_id: application.candidate_id,
+    });
+    const doc = docs.find((item) => item.id === offer.letter_document_id);
+    if (!doc) throw new Error(t("offer_letter_not_found"));
+    const bytes = await loadDocumentBytes(doc);
+    const blob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: doc.mime_type });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = doc.filename;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
   async function refresh() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["offers", application.id] }),
@@ -455,7 +483,14 @@ export function OfferSection({
                     {offer.letter_document_id ? t("offer_regenerate_letter") : t("offer_generate_letter")}
                   </button>
                 ) : null}
-                {offer.letter_document_id ? <span className="pill">{t("offer_letter_ready")}</span> : null}
+                {offer.letter_document_id ? (
+                  <>
+                    <span className="pill">{t("offer_letter_ready")}</span>
+                    <button className="btn sm" disabled={busy} onClick={() => act(() => downloadLetterFor(offer))}>
+                      <Download size={13} /> {t("offer_download_letter")}
+                    </button>
+                  </>
+                ) : null}
                 {offer.status === "sent" ? (
                   <>
                     <button
@@ -488,6 +523,7 @@ export function OfferSection({
       {signFor ? (
         <SignOfferDialog
           offer={signFor}
+          candidateName={candidateName}
           onClose={() => setSignFor(null)}
           onSigned={async () => {
             setSignFor(null);
@@ -711,11 +747,13 @@ function ApproveOfferDialog({
 
 function SignOfferDialog({
   offer,
+  candidateName = "",
   onClose,
   onSigned,
   onError,
 }: {
   offer: Offer;
+  candidateName?: string;
   onClose: () => void;
   onSigned: () => Promise<void>;
   onError: (error: string | null) => void;
@@ -770,6 +808,9 @@ function SignOfferDialog({
         <Field label={t("offer_legal_name")}>
           <input value={name} onChange={(event) => setName(event.target.value)} autoFocus required />
         </Field>
+        {candidateName ? (
+          <div className="small muted">{t("offer_sign_exact_name", { name: candidateName })}</div>
+        ) : null}
         <label className="row small" style={{ gap: 8 }}>
           <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
           {t("offer_consent")}
@@ -935,6 +976,7 @@ export function MessageSection({
         <MessageDialog
           application={application}
           candidate={candidate}
+          readOnly={readOnly}
           onClose={() => setOpen(false)}
           onDrafted={async () => {
             setOpen(false);
@@ -1109,20 +1151,87 @@ function MessageDialog({
   onClose,
   onDrafted,
   onError,
+  readOnly = false,
 }: {
   application: Application;
   candidate: Candidate;
   onClose: () => void;
   onDrafted: () => Promise<void>;
   onError: (error: string | null) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
+  const queryClient = useQueryClient();
   const [channel, setChannel] = useState<CandidateMessage["channel"]>("email");
   const [kind, setKind] = useState<CandidateMessage["kind"]>("interview");
   const [subject, setSubject] = useState(() => t("message_template_subject"));
   const [body, setBody] = useState(() => t("message_template_body", { name: candidate.full_name }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pickedTemplate, setPickedTemplate] = useState("");
+  const [templateName, setTemplateName] = useState("");
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [templateNote, setTemplateNote] = useState<string | null>(null);
+
+  const templates = useQuery({
+    queryKey: ["message-templates"],
+    queryFn: () => command<MessageTemplate[]>("list_message_templates"),
+  });
+
+  function fill(text: string): string {
+    return text.replaceAll("{candidate_name}", candidate.full_name).replaceAll("{name}", candidate.full_name);
+  }
+
+  function applyTemplate(id: string) {
+    setPickedTemplate(id);
+    setTemplateNote(null);
+    const template = (templates.data ?? []).find((item) => item.id === id);
+    if (!template) return;
+    setKind(template.kind);
+    setChannel(template.channel);
+    setSubject(fill(template.subject ?? ""));
+    setBody(fill(template.body));
+  }
+
+  async function saveAsTemplate() {
+    setSavingTemplate(true);
+    setTemplateNote(null);
+    try {
+      const saved = await command<MessageTemplate>("save_message_template", {
+        input: {
+          name: templateName.trim(),
+          kind,
+          channel,
+          subject: channel === "email" ? subject : null,
+          body,
+        },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["message-templates"] });
+      setPickedTemplate(saved.id);
+      setTemplateName("");
+      setTemplateNote(t("message_template_saved"));
+    } catch (caught) {
+      const text = message(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setSavingTemplate(false);
+    }
+  }
+
+  async function deleteTemplate() {
+    setConfirmDelete(false);
+    try {
+      await command("delete_message_template", { template_id: pickedTemplate });
+      await queryClient.invalidateQueries({ queryKey: ["message-templates"] });
+      setPickedTemplate("");
+    } catch (caught) {
+      const text = message(caught);
+      setError(text);
+      onError(text);
+    }
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -1162,6 +1271,21 @@ function MessageDialog({
       }
     >
       <form id="message-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <Field label={t("message_template_pick")} hint={t("message_template_hint")}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <select value={pickedTemplate} onChange={(event) => applyTemplate(event.target.value)} style={{ flex: 1 }}>
+              <option value="">{t("message_template_none")}</option>
+              {(templates.data ?? []).map((template) => (
+                <option key={template.id} value={template.id}>{template.name}</option>
+              ))}
+            </select>
+            {!readOnly && pickedTemplate ? (
+              <button className="btn ghost sm" type="button" onClick={() => setConfirmDelete(true)}>
+                {t("message_template_delete")}
+              </button>
+            ) : null}
+          </div>
+        </Field>
         <Field label={t("message_kind")}>
           <select value={kind} onChange={(event) => setKind(event.target.value as CandidateMessage["kind"])}>
             <option value="interview">{t("message_kind_interview")}</option>
@@ -1186,8 +1310,36 @@ function MessageDialog({
         <Field label={t("message_body")} hint={t("message_body_hint")}>
           <textarea value={body} onChange={(event) => setBody(event.target.value)} style={{ minHeight: 140 }} />
         </Field>
+        {!readOnly ? (
+          <div style={{ display: "flex", gap: 8, alignItems: "end" }}>
+            <div style={{ flex: 1 }}>
+              <Field label={t("message_template_name")}>
+                <input value={templateName} onChange={(event) => setTemplateName(event.target.value)} />
+              </Field>
+            </div>
+            <button
+              className="btn sm"
+              type="button"
+              disabled={savingTemplate || templateName.trim().length < 2 || body.trim().length < 10}
+              onClick={saveAsTemplate}
+            >
+              {savingTemplate ? t("common_saving") : t("message_template_save_as")}
+            </button>
+          </div>
+        ) : null}
+        {templateNote ? <p className="small muted">{templateNote}</p> : null}
         {error ? <ErrorBox>{error}</ErrorBox> : null}
       </form>
+      {confirmDelete ? (
+        <ConfirmDialog
+          title={t("message_template_delete")}
+          body={t("message_template_delete_confirm")}
+          confirmLabel={t("message_template_delete")}
+          danger
+          onClose={() => setConfirmDelete(false)}
+          onConfirm={deleteTemplate}
+        />
+      ) : null}
     </Modal>
   );
 }

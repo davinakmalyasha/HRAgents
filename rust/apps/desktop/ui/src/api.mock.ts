@@ -30,6 +30,7 @@ import type {
   ScorecardRating,
   MessageChannel,
   MessageKind,
+  MessageTemplate,
   OffboardingPlan,
   Offer,
   OnboardingPlan,
@@ -111,6 +112,7 @@ interface MockState {
   interviewTranscripts: Record<string, string>;
   offers: Offer[];
   messages: CandidateMessage[];
+  messageTemplates: MessageTemplate[];
   feedback: FeedbackReport[];
   retentionPolicies: RetentionPolicy[];
   retentionHolds: RetentionHold[];
@@ -485,6 +487,28 @@ const state: MockState = {
       direction: "outbound",
       created_at: now(),
       sent_at: null,
+    },
+  ],
+  messageTemplates: [
+    {
+      id: "template-interview-invite",
+      name: "Interview invitation",
+      kind: "interview",
+      channel: "email",
+      subject: "Interview invitation",
+      body: "Hi {name}, thank you for applying. We would like to invite you to an interview.",
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "template-offer-next-steps",
+      name: "Offer next steps",
+      kind: "offer",
+      channel: "whatsapp",
+      subject: null,
+      body: "Hi {name}, we are pleased to share the next steps for your offer.",
+      created_at: now(),
+      updated_at: now(),
     },
   ],
   feedback: [],
@@ -2098,6 +2122,62 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       state.messages.unshift(message);
       return message as T;
     }
+    case "list_message_templates":
+      requireSession();
+      return [...state.messageTemplates] as T;
+    case "save_message_template": {
+      requireSession();
+      const input = args.input as {
+        id?: string | null;
+        name: string;
+        kind: MessageKind;
+        channel: MessageChannel;
+        subject?: string | null;
+        body: string;
+      };
+      const existing = input.id
+        ? state.messageTemplates.find((item) => item.id === input.id)
+        : undefined;
+      const template: MessageTemplate = existing
+        ? {
+            ...existing,
+            name: input.name,
+            kind: input.kind,
+            channel: input.channel,
+            subject: input.subject ?? null,
+            body: input.body,
+            updated_at: now(),
+          }
+        : {
+            id: uuid(),
+            name: input.name,
+            kind: input.kind,
+            channel: input.channel,
+            subject: input.subject ?? null,
+            body: input.body,
+            created_at: now(),
+            updated_at: now(),
+          };
+      if (existing) {
+        state.messageTemplates = state.messageTemplates.map((item) =>
+          item.id === template.id ? template : item,
+        );
+      } else {
+        state.messageTemplates.unshift(template);
+      }
+      return template as T;
+    }
+    case "delete_message_template": {
+      requireSession();
+      const before = state.messageTemplates.length;
+      state.messageTemplates = state.messageTemplates.filter(
+        (item) => item.id !== String(args.template_id),
+      );
+      if (state.messageTemplates.length === before) {
+        throw { code: "E_NOT_FOUND", message: "Message template not found." };
+      }
+      return undefined as T;
+    }
     case "queue_message": {
       requireSession();
       const message = state.messages.find((item) => item.id === String(args.message_id));
@@ -3031,7 +3111,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     }
     case "import_attendance_csv":
       requireSession();
-      return { imported: 0, errors: ["Browser preview does not import CSV files"] } as T;
+      return { imported: 0, skipped: 0, errors: ["Browser preview does not import CSV files"] } as T;
     case "record_checkin": {
       requireSession();
       const checkin: Checkin = {
@@ -3339,6 +3419,9 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "effect_status":
       requireSession();
       return { pending: 0, dead: [] } as T;
+    case "retry_dead_letter_effect":
+      requireSession();
+      return 0 as T;
     case "ask_proposal_cancel": {
       requireSession();
       const record = state.askProposals.find((item) => item.id === String(args.proposal_id));

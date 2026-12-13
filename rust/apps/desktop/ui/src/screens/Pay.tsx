@@ -501,7 +501,7 @@ function RunDetail({
       }
       const doc = [
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Payslips</title>",
-        "<style>body{font-family:Arial,sans-serif;color:black;margin:32px}h1{font-size:20px}h3{font-size:13px;text-transform:uppercase;color:dimgray;margin:18px 0 6px}table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}.total{border-top:1px solid gray;font-weight:bold}hr{border:none;border-top:1px solid silver}</style></head><body>",
+        "<style>@page{margin:12mm}body{font-family:Arial,sans-serif;color:black;margin:32px}h1{font-size:20px}h3{font-size:13px;text-transform:uppercase;color:dimgray;margin:18px 0 6px}table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}.total{border-top:1px solid gray;font-weight:bold}hr{border:none;border-top:1px solid silver}</style></head><body>",
         parts.map((part) => `<div style="page-break-after:always">${part}</div>`).join(""),
         "</body></html>",
       ].join("");
@@ -555,10 +555,10 @@ function RunDetail({
               {t("pay_supersede")}
             </button>
           ) : null}
-          <button className="btn" onClick={onExport} disabled={busy || !canMutate} title={!canMutate ? t("role_readonly_note") : undefined}>
+          <button className="btn" onClick={onExport} disabled={busy || !canMutate || run.status !== "approved"} title={run.status !== "approved" ? t("pay_export_approved_only") : !canMutate ? t("role_readonly_note") : undefined}>
             {t("pay_export_packet")}
           </button>
-          <button className="btn" onClick={() => void exportAllPayslips()} disabled={bulkBusy || run.lines.length === 0}>
+          <button className="btn" onClick={() => void exportAllPayslips()} disabled={bulkBusy || run.lines.length === 0 || run.status !== "approved"} title={run.status !== "approved" ? t("pay_export_approved_only") : undefined}>
             <Download size={13} /> {bulkBusy ? t("pay_payslips_working", { done: bulkDone, total: run.lines.length }) : t("pay_payslips_all")}
           </button>
           <span className="small faint" style={{ marginLeft: "auto" }}>
@@ -796,6 +796,9 @@ function payslipHtml(data: PayslipView, t: ReturnType<typeof useT>): string {
   return [
     `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(t("payslip_title"))}</title>`,
     "<style>body{font-family:Arial,sans-serif;color:black;margin:32px}h1{font-size:20px}h3{font-size:13px;text-transform:uppercase;color:dimgray;margin:18px 0 6px}table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}.total{border-top:1px solid gray;font-weight:bold}hr{border:none;border-top:1px solid silver}</style></head><body>",
+    data.status !== "approved"
+      ? `<div style="border:2px solid var(--danger);color:var(--danger);font-weight:bold;text-align:center;padding:8px;margin-bottom:12px">${escapeHtml(t("pay_draft_watermark"))}</div>`
+      : "",
     `<div>${escapeHtml(data.company ?? "")}</div><h1>${escapeHtml(data.employee_name)}</h1>`,
     `<div>${escapeHtml([data.employee_no, data.job_title].filter(Boolean).join(" · "))} · ${escapeHtml(data.kind)} · ${escapeHtml(data.period.slice(0, 7))} · ${escapeHtml(data.status)}</div>`,
     payslipSectionHtml(t("payslip_earnings"), data.earnings),
@@ -824,12 +827,20 @@ function printHtmlDocument(html: string) {
     frame.remove();
     return;
   }
+  let printed = false;
+  const doPrint = () => {
+    if (printed) return;
+    printed = true;
+    win.focus();
+    win.print();
+    window.setTimeout(() => frame.remove(), 1000);
+  };
+  win.addEventListener("load", doPrint, { once: true });
   win.document.open();
   win.document.write(html);
   win.document.close();
-  win.focus();
-  win.print();
-  window.setTimeout(() => frame.remove(), 1000);
+  // Fallback for engines that don't fire load after document.write.
+  window.setTimeout(doPrint, 800);
 }
 
 function PayslipModal({

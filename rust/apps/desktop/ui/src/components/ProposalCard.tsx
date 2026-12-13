@@ -239,10 +239,30 @@ function rowsFor(item: AgentChatItem, t: (key: StringKey) => string): [string, s
         [t("agent_f_title"), s(p.job_title)],
         [t("agent_f_unit"), s(p.org_unit)],
         [t("agent_f_hire"), s(p.hire_date)],
+        [t("agent_f_ptkp"), s(p.ptkp_status) || "—"],
+        [t("agent_f_dependents"), s(p.dependents)],
       ];
+      if (s(p.jkk_risk_class)) rows.push([t("agent_f_jkk"), s(p.jkk_risk_class)]);
       if (s(p.email)) rows.push([t("agent_f_email"), s(p.email)]);
       if (s(p.phone)) rows.push([t("agent_f_phone"), s(p.phone)]);
       return rows;
+    }
+    case "save_job_rubric": {
+      const rubric = (p.rubric ?? {}) as Record<string, unknown>;
+      const dims = Array.isArray(rubric.dimensions)
+        ? (rubric.dimensions as Record<string, unknown>[])
+        : [];
+      const dimText = dims
+        .map((d) => `${s(d.label) || s(d.key)} (${s(d.weight_bp)})`)
+        .join(" · ");
+      const pct = (v: unknown) => (s(v) ? `${(Number(v) / 100).toFixed(1)}%` : "—");
+      return [
+        [t("agent_f_title"), s(p.title) || s(p.job_id)],
+        [t("agent_f_name"), s(rubric.name)],
+        [t("agent_f_dimensions"), dimText || "—"],
+        [t("agent_f_merit_floor"), pct(rubric.merit_floor_bp)],
+        [t("agent_f_sigma"), pct(rubric.sigma_limit_bp)],
+      ];
     }
     case "draft_message":
       return [
@@ -252,6 +272,16 @@ function rowsFor(item: AgentChatItem, t: (key: StringKey) => string): [string, s
         [t("agent_f_subject"), s(p.subject)],
         [t("agent_f_body"), body],
       ];
+    case "save_message_template":
+      return [
+        [t("agent_f_name"), s(p.name)],
+        [t("agent_f_kind"), s(p.kind)],
+        [t("agent_f_channel"), s(p.channel)],
+        [t("agent_f_subject"), s(p.subject)],
+        [t("agent_f_body"), body],
+      ];
+    case "delete_message_template":
+      return [[t("agent_f_name"), s(p.template_name) || s(p.template_id)]];
     case "queue_message":
       return [
         [t("agent_f_candidate"), s(p.candidate_name)],
@@ -488,6 +518,7 @@ function rowsFor(item: AgentChatItem, t: (key: StringKey) => string): [string, s
           if (key.endsWith("_sen")) display = fmtMoneySen(value);
           else if (typeof value === "boolean") display = value ? t("agent_yes") : t("agent_no");
           else if (key === "body" || key === "description") display = s(value);
+          else if (value !== null && typeof value === "object") display = JSON.stringify(value);
           else display = s(value);
           return [labelKey ? t(labelKey) : key, display] as [string, string];
         });

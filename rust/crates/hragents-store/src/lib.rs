@@ -67,7 +67,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -428,6 +428,26 @@ impl StoreTx<'_> {
             params![id.to_string()],
         )?;
         Ok(())
+    }
+
+    pub fn save_message_template(
+        &mut self,
+        template: &hragents_core::hiring_comms::MessageTemplate,
+    ) -> StoreResult<()> {
+        save_message_template_on(self.conn, template)
+    }
+
+    pub fn list_message_templates(
+        &self,
+    ) -> StoreResult<Vec<hragents_core::hiring_comms::MessageTemplate>> {
+        list_message_templates_on(self.conn)
+    }
+
+    pub fn delete_message_template(
+        &mut self,
+        id: hragents_core::ids::MessageTemplateId,
+    ) -> StoreResult<bool> {
+        delete_message_template_on(self.conn, id)
     }
 
     pub fn save_message(
@@ -2291,6 +2311,49 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 24)?;
+            tx.commit()?;
+        }
+        if version < 25 && target >= 25 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Reusable candidate-message templates (operator-authored
+            // skeletons with {name}-style placeholders).
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS message_templates (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    subject TEXT,
+                    body TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 CREATE UNIQUE INDEX IF NOT EXISTS message_templates_name_idx
+                     ON message_templates(lower(name));",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "25",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 25,
+                        "message_templates": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (25, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 25)?;
             tx.commit()?;
         }
         Ok(())
@@ -6190,6 +6253,26 @@ impl Store {
         Ok(offers)
     }
 
+    pub fn save_message_template(
+        &mut self,
+        template: &hragents_core::hiring_comms::MessageTemplate,
+    ) -> StoreResult<()> {
+        save_message_template_on(&self.conn, template)
+    }
+
+    pub fn list_message_templates(
+        &self,
+    ) -> StoreResult<Vec<hragents_core::hiring_comms::MessageTemplate>> {
+        list_message_templates_on(&self.conn)
+    }
+
+    pub fn delete_message_template(
+        &mut self,
+        id: hragents_core::ids::MessageTemplateId,
+    ) -> StoreResult<bool> {
+        delete_message_template_on(&self.conn, id)
+    }
+
     pub fn save_message(
         &mut self,
         message: &hragents_core::hiring_comms::CandidateMessage,
@@ -7280,6 +7363,25 @@ impl Store {
              SET attempts = attempts + 1, completed_at = ?2
              WHERE id = ?1 AND completed_at IS NULL",
             params![id, now.millis()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound {
+                entity: "pending_effect",
+                id: id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Requeue a dead-lettered effect for another drain cycle (operator
+    /// action after fixing the underlying cause, e.g. freeing disk).
+    /// The last error is kept until the next attempt replaces it.
+    pub fn retry_effect(&mut self, id: &str) -> StoreResult<()> {
+        let changed = self.conn.execute(
+            "UPDATE pending_effects
+             SET completed_at = NULL, attempts = 0
+             WHERE id = ?1 AND completed_at IS NOT NULL AND last_error IS NOT NULL",
+            params![id],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound {
@@ -9114,6 +9216,95 @@ fn save_document_request_on(conn: &Connection, request: &DocumentRequest) -> Sto
     Ok(())
 }
 
+fn save_message_template_on(
+    conn: &Connection,
+    template: &hragents_core::hiring_comms::MessageTemplate,
+) -> StoreResult<()> {
+    use hragents_core::hiring_comms::{MessageChannel, MessageKind};
+    let kind = match template.kind {
+        MessageKind::Rejection => "rejection",
+        MessageKind::Offer => "offer",
+        MessageKind::Interview => "interview",
+        MessageKind::Update => "update",
+    };
+    let channel = match template.channel {
+        MessageChannel::Email => "email",
+        MessageChannel::Whatsapp => "whatsapp",
+        MessageChannel::Phone => "phone",
+        MessageChannel::Note => "note",
+    };
+    conn.execute(
+        "INSERT INTO message_templates (id, name, kind, channel, subject, body, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
+            channel=excluded.channel, subject=excluded.subject, body=excluded.body,
+            updated_at=excluded.updated_at",
+        params![
+            template.id.to_string(),
+            template.name,
+            kind,
+            channel,
+            template.subject,
+            template.body,
+            template.created_at.millis(),
+            template.updated_at.millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn message_template_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<hragents_core::hiring_comms::MessageTemplate> {
+    use hragents_core::hiring_comms::{MessageChannel, MessageKind};
+    Ok(hragents_core::hiring_comms::MessageTemplate {
+        id: parse_id(&row.get::<_, String>(0)?, "message_template")?,
+        name: row.get(1)?,
+        kind: match row.get::<_, String>(2)?.as_str() {
+            "rejection" => MessageKind::Rejection,
+            "offer" => MessageKind::Offer,
+            "interview" => MessageKind::Interview,
+            _ => MessageKind::Update,
+        },
+        channel: match row.get::<_, String>(3)?.as_str() {
+            "whatsapp" => MessageChannel::Whatsapp,
+            "phone" => MessageChannel::Phone,
+            "note" => MessageChannel::Note,
+            _ => MessageChannel::Email,
+        },
+        subject: row.get(4)?,
+        body: row.get(5)?,
+        created_at: instant(row.get(6)?)?,
+        updated_at: instant(row.get(7)?)?,
+    })
+}
+
+fn list_message_templates_on(
+    conn: &Connection,
+) -> StoreResult<Vec<hragents_core::hiring_comms::MessageTemplate>> {
+    let mut statement = conn.prepare(
+        "SELECT id, name, kind, channel, subject, body, created_at, updated_at
+         FROM message_templates ORDER BY lower(name)",
+    )?;
+    let rows = statement.query_map([], message_template_from_row)?;
+    let mut templates = Vec::new();
+    for row in rows {
+        templates.push(row?);
+    }
+    Ok(templates)
+}
+
+fn delete_message_template_on(
+    conn: &Connection,
+    id: hragents_core::ids::MessageTemplateId,
+) -> StoreResult<bool> {
+    let changed = conn.execute(
+        "DELETE FROM message_templates WHERE id = ?1",
+        params![id.to_string()],
+    )?;
+    Ok(changed > 0)
+}
+
 fn save_offer_on(conn: &Connection, offer: &hragents_core::hiring_comms::Offer) -> StoreResult<()> {
     use hragents_core::hiring_comms::OfferStatus;
     let status = match offer.status {
@@ -9815,7 +10006,7 @@ mod tests {
     #[test]
     fn v23_to_v24_migration_adds_offer_creator_and_scale_indexes() {
         let mut store = store_at_version(23);
-        store.migrate_to(SCHEMA_VERSION).unwrap();
+        store.migrate_to(24).unwrap();
         assert_eq!(store.schema_version().unwrap(), 24);
         let columns: Vec<String> = {
             let mut statement = store.conn.prepare("PRAGMA table_info(offers)").unwrap();
@@ -9845,6 +10036,18 @@ mod tests {
                 .unwrap();
             assert_eq!(found, 1, "index {index} must exist after v24");
         }
+        // v25 adds the message_templates table.
+        store.migrate_to(SCHEMA_VERSION).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 25);
+        let tables: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'message_templates'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 1);
     }
 
     #[test]
@@ -10150,7 +10353,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 13);
+        assert_eq!(store.verify_audit().unwrap().entries, 14);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -10380,7 +10583,7 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
