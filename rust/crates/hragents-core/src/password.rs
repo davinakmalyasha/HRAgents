@@ -1,6 +1,6 @@
 use argon2::password_hash::phc::PasswordHash;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
-use rand::RngCore;
+use rand_core::Rng;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PasswordError {

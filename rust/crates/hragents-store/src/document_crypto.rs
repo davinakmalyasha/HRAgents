@@ -22,12 +22,15 @@ pub fn is_encrypted(stored: &[u8]) -> bool {
 }
 
 pub fn encrypt(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, StoreError> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let cipher = ChaCha20Poly1305::new(&Key::try_from(&key[..]).expect("key is 32 bytes"));
     let mut nonce = [0u8; NONCE_LEN];
     getrandom::fill(&mut nonce)
         .map_err(|error| StoreError::Key(format!("document nonce: {error}")))?;
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce), bytes)
+        .encrypt(
+            &Nonce::try_from(nonce.as_ref()).expect("nonce is 12 bytes"),
+            bytes,
+        )
         .map_err(|_| StoreError::Key("encrypt document failed".into()))?;
     let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + ciphertext.len());
     out.extend_from_slice(MAGIC);
@@ -47,9 +50,12 @@ pub fn decrypt(key: &[u8; 32], stored: &[u8]) -> Result<Vec<u8>, StoreError> {
     }
     let nonce = &stored[MAGIC.len()..MAGIC.len() + NONCE_LEN];
     let ciphertext = &stored[MAGIC.len() + NONCE_LEN..];
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let cipher = ChaCha20Poly1305::new(&Key::try_from(&key[..]).expect("key is 32 bytes"));
     cipher
-        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .decrypt(
+            &Nonce::try_from(nonce).expect("nonce is 12 bytes"),
+            ciphertext,
+        )
         .map_err(|_| {
             StoreError::Key("document decryption failed: wrong key or tampered file".into())
         })

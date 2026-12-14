@@ -84,9 +84,13 @@ pub fn seal(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>, StoreError> {
         nonce: hex(&nonce),
     };
     let key = derive(passphrase, &header)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key.as_ref()));
+    let cipher =
+        ChaCha20Poly1305::new(&Key::try_from(key.as_ref()).expect("derived key is 32 bytes"));
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext)
+        .encrypt(
+            &Nonce::try_from(nonce.as_ref()).expect("nonce is 12 bytes"),
+            plaintext,
+        )
         .map_err(|_| StoreError::Key("archive encryption failed".into()))?;
     let header_bytes = serde_json::to_vec(&header)
         .map_err(|error| StoreError::Key(format!("archive header: {error}")))?;
@@ -116,9 +120,13 @@ pub fn open(passphrase: &str, stored: &[u8]) -> Result<Vec<u8>, StoreError> {
     }
     let key = derive(passphrase, &header)?;
     let nonce = unhex::<NONCE_LEN>(&header.nonce)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key.as_ref()));
+    let cipher =
+        ChaCha20Poly1305::new(&Key::try_from(key.as_ref()).expect("derived key is 32 bytes"));
     cipher
-        .decrypt(Nonce::from_slice(&nonce), &stored[8 + header_len..])
+        .decrypt(
+            &Nonce::try_from(nonce.as_ref()).expect("nonce is 12 bytes"),
+            &stored[8 + header_len..],
+        )
         .map_err(|_| {
             StoreError::Key("archive decryption failed: wrong passphrase or tampered file".into())
         })
