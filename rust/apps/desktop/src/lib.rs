@@ -4533,6 +4533,21 @@ fn payslip(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn export_payslips_html(
+    state: State<'_, AppState>,
+    run_id: String,
+    path: String,
+    labels: hragents_ipc::PayslipLabelsInput,
+) -> CmdResult<u64> {
+    let run_id: PayrollRunId = parse_id(&run_id)?;
+    let approved = state.take_approved_path(&path)?;
+    with_service_blocking(&state, move |service| {
+        service.export_payslips_html(run_id, &approved, &labels)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn payslips_bulk(state: State<'_, AppState>, run_id: String) -> CmdResult<Vec<PayslipView>> {
     let run_id: PayrollRunId = parse_id(&run_id)?;
     with_service(&state, |service| service.payslips_bulk(run_id))
@@ -5862,6 +5877,7 @@ pub fn run() {
             payroll_run,
             payslip,
             payslips_bulk,
+            export_payslips_html,
             create_shift,
             import_attendance_csv,
             import_attendance_file,

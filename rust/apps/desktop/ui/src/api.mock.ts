@@ -3135,6 +3135,9 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       ];
       return { hits, truncated: hits.length >= 30 } as T;
     }
+    case "export_payslips_html":
+      requireSession();
+      return 4096 as T;
     case "payslip":
     case "payslips_bulk": {
       requireSession();

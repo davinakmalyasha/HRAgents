@@ -577,6 +577,76 @@ pub struct PayslipItem {
     pub amount: Money,
 }
 
+/// Display labels for the server-rendered payslip HTML export,
+/// supplied by the UI locale (amounts are always server-computed;
+/// every interpolated string is HTML-escaped before writing).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayslipLabelsInput {
+    pub title: String,
+    pub earnings: String,
+    pub deductions: String,
+    pub employer_contributions: String,
+    pub gross: String,
+    pub total_deductions: String,
+    pub employer_cost: String,
+    pub take_home: String,
+}
+
+impl PayslipLabelsInput {
+    fn validate(&self) -> AppResult<()> {
+        for (name, value) in [
+            ("title", &self.title),
+            ("earnings", &self.earnings),
+            ("deductions", &self.deductions),
+            ("employer_contributions", &self.employer_contributions),
+            ("gross", &self.gross),
+            ("total_deductions", &self.total_deductions),
+            ("employer_cost", &self.employer_cost),
+            ("take_home", &self.take_home),
+        ] {
+            if value.trim().is_empty() || value.chars().count() > 100 {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYSLIP_LABELS",
+                    format!("payslip label {name} must be 1-100 characters"),
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// IDR formatting mirroring the UI's `formatIdr`: grouped thousands
+/// with `.`, decimal comma with two digits, `Rp` prefix, `-` sign.
+pub(crate) fn format_idr_sen(sen: i64) -> String {
+    let negative = sen < 0;
+    let absolute = sen.unsigned_abs();
+    let whole = (absolute / 100).to_string();
+    let cents = absolute % 100;
+    let mut grouped = String::new();
+    for (index, ch) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index).is_multiple_of(3) {
+            grouped.push('.');
+        }
+        grouped.push(ch);
+    }
+    format!("{}Rp{grouped},{cents:02}", if negative { "-" } else { "" })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PayslipView {
     pub run_id: PayrollRunId,
@@ -8132,6 +8202,175 @@ impl AppService {
             UtcInstant::now(),
         )?;
         Ok(views)
+    }
+
+    /// Streamed bulk payslip HTML export to a dialog-approved path:
+    /// the file is written incrementally (never assembled as one
+    /// giant renderer string) and the run hydrates once. Approved
+    /// runs only — a file that circulates to employees must be the
+    /// signed-off packet. Labels come from the UI locale (display
+    /// strings only; amounts are server-computed). The audit receipt
+    /// gates the file's survival, mirroring `export_audit`.
+    pub fn export_payslips_html(
+        &mut self,
+        run_id: PayrollRunId,
+        path: impl AsRef<Path>,
+        labels: &PayslipLabelsInput,
+    ) -> AppResult<u64> {
+        use std::io::Write;
+        self.require_read()?;
+        labels.validate()?;
+        let path = path.as_ref();
+        let run = self.store.payroll_run(run_id)?;
+        if run.status != hragents_core::payroll::RunStatus::Approved {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_RUN_NOT_APPROVED",
+                "only an approved payroll run can be exported as payslips; sign off the run first",
+            )));
+        }
+        let company = self.store.company_name()?;
+        let mut views = Vec::with_capacity(run.lines.len());
+        for line in &run.lines {
+            views.push(self.payslip_view_for(&run, line, &company)?);
+        }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| AppError::Export(error.to_string()))?;
+        }
+        let write_error =
+            |error: std::io::Error| AppError::Export(format!("write payslips: {error}"));
+        let mut file = std::io::BufWriter::new(
+            std::fs::File::create(path)
+                .map_err(|error| AppError::Export(format!("write payslips: {error}")))?,
+        );
+        file.write_all(
+            format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title>",
+                escape_html(&labels.title)
+            )
+            .as_bytes(),
+        )
+        .map_err(write_error)?;
+        file.write_all(b"<style>@page{margin:12mm}body{font-family:Arial,sans-serif;color:black;margin:32px}h1{font-size:20px}h3{font-size:13px;text-transform:uppercase;color:dimgray;margin:18px 0 6px}table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}.total{border-top:1px solid gray;font-weight:bold}hr{border:none;border-top:1px solid silver}</style></head><body>")
+            .map_err(write_error)?;
+        let section = |file: &mut std::io::BufWriter<std::fs::File>,
+                       title: &str,
+                       items: &[PayslipItem]|
+         -> AppResult<()> {
+            file.write_all(format!("<h3>{}</h3><table>", escape_html(title)).as_bytes())
+                .map_err(write_error)?;
+            for item in items {
+                file.write_all(
+                    format!(
+                        "<tr><td>{}</td><td class=\"num\">{}</td></tr>",
+                        escape_html(&item.label),
+                        format_idr_sen(item.amount.sen())
+                    )
+                    .as_bytes(),
+                )
+                .map_err(write_error)?;
+            }
+            file.write_all(b"</table>").map_err(write_error)?;
+            Ok(())
+        };
+        let total_row = |file: &mut std::io::BufWriter<std::fs::File>,
+                         label: &str,
+                         amount: Money|
+         -> AppResult<()> {
+            file.write_all(
+                format!(
+                    "<table><tr class=\"total\"><td>{}</td><td class=\"num\">{}</td></tr></table>",
+                    escape_html(label),
+                    format_idr_sen(amount.sen())
+                )
+                .as_bytes(),
+            )
+            .map_err(write_error)
+        };
+        for view in &views {
+            file.write_all(b"<div style=\"page-break-after:always\">")
+                .map_err(write_error)?;
+            file.write_all(
+                format!(
+                    "<div>{}</div>",
+                    escape_html(view.company.as_deref().unwrap_or_default())
+                )
+                .as_bytes(),
+            )
+            .map_err(write_error)?;
+            file.write_all(format!("<h1>{}</h1>", escape_html(&view.employee_name)).as_bytes())
+                .map_err(write_error)?;
+            let period_text = view.period.to_string();
+            let kind_text = match view.kind {
+                hragents_core::payroll::PayrollKind::Monthly => "monthly",
+                hragents_core::payroll::PayrollKind::Thr => "thr",
+                hragents_core::payroll::PayrollKind::Final => "final",
+                hragents_core::payroll::PayrollKind::Adjustment => "adjustment",
+            };
+            let status_text = match view.status {
+                hragents_core::payroll::RunStatus::Draft => "draft",
+                hragents_core::payroll::RunStatus::Computed => "computed",
+                hragents_core::payroll::RunStatus::Approved => "approved",
+                hragents_core::payroll::RunStatus::Superseded => "superseded",
+                hragents_core::payroll::RunStatus::Cancelled => "cancelled",
+            };
+            let meta = [
+                view.employee_no.as_deref(),
+                view.job_title.as_deref(),
+                Some(kind_text),
+                Some(period_text.as_str()),
+                Some(status_text),
+            ];
+            let meta_line = meta
+                .iter()
+                .filter_map(|part| *part)
+                .collect::<Vec<_>>()
+                .join(" · ");
+            file.write_all(format!("<div>{}</div>", escape_html(&meta_line)).as_bytes())
+                .map_err(write_error)?;
+            section(&mut file, &labels.earnings, &view.earnings)?;
+            total_row(&mut file, &labels.gross, view.gross)?;
+            section(&mut file, &labels.deductions, &view.deductions)?;
+            total_row(&mut file, &labels.total_deductions, view.total_deductions)?;
+            section(
+                &mut file,
+                &labels.employer_contributions,
+                &view.employer_contributions,
+            )?;
+            total_row(&mut file, &labels.employer_cost, view.employer_cost)?;
+            file.write_all(b"<hr>").map_err(write_error)?;
+            total_row(&mut file, &labels.take_home, view.net)?;
+            if !view.notes.is_empty() {
+                let notes = view
+                    .notes
+                    .iter()
+                    .map(|note| format!("<div>· {}</div>", escape_html(note)))
+                    .collect::<String>();
+                file.write_all(format!("<div>{notes}</div>").as_bytes())
+                    .map_err(write_error)?;
+            }
+            file.write_all(b"</div>").map_err(write_error)?;
+        }
+        file.write_all(b"</body></html>").map_err(write_error)?;
+        file.flush().map_err(write_error)?;
+        drop(file);
+        hragents_store::security::protect_path(path).map_err(AppError::Export)?;
+        let size = std::fs::metadata(path)
+            .map_err(|error| AppError::Export(error.to_string()))?
+            .len();
+        let subject_id = run.id.to_string();
+        if let Err(error) = self.append_audit(
+            "payslip.bulk_exported",
+            "payroll_run",
+            &subject_id,
+            serde_json::json!({"count": views.len(), "size_bytes": size}),
+            UtcInstant::now(),
+        ) {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+        Ok(size)
     }
 
     fn payslip_view_for(

@@ -493,14 +493,41 @@ function RunDetail({
   const [bulkDone, setBulkDone] = useState(0);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const queryClient = useQueryClient();
+  const toast = useToast();
 
   async function exportAllPayslips() {
     setBulkBusy(true);
     setBulkDone(0);
     setBulkError(null);
     try {
-      // One server call hydrates the run once (the per-employee command
-      // re-parsed every line and committed an audit row per slip).
+      if (isDesktop) {
+        // Server-side streamed file: the renderer never assembles a
+        // 10k-slip HTML document in memory.
+        const picked = await command<string | null>("pick_save_file", {
+          default_name: `payslips-${run.kind}-${run.period.slice(0, 7)}.html`,
+          filter_name: "HTML payslips",
+          extension: "html",
+        });
+        if (!picked) return;
+        await command<number>("export_payslips_html", {
+          run_id: run.id,
+          path: picked,
+          labels: {
+            title: t("payslip_title"),
+            earnings: t("payslip_earnings"),
+            deductions: t("payslip_deductions"),
+            employer_contributions: t("payslip_employer_contributions"),
+            gross: t("payslip_gross"),
+            total_deductions: t("payslip_total_deductions"),
+            employer_cost: t("payslip_employer_cost"),
+            take_home: t("payslip_take_home"),
+          },
+        });
+        toast.ok(t("pay_payslips_exported", { count: run.lines.length }));
+        return;
+      }
+      // Browser preview fallback: one server call hydrates the run once
+      // (the per-employee command re-parsed every line per slip).
       const slips = await command<PayslipView[]>("payslips_bulk", { run_id: run.id });
       const parts: string[] = [];
       for (const slip of slips) {

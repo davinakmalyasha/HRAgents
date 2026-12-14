@@ -2761,6 +2761,14 @@ const STRINGS = {
   pay_payslip_download: { en: "Download HTML", id: "Unduh HTML" },
   pay_payslip_print: { en: "Print", id: "Cetak" },
   pay_payslips_all: { en: "Export all payslips", id: "Ekspor semua slip gaji" },
+  pay_payslips_exported: {
+    en: "Exported {count} payslip(s) to the chosen file.",
+    id: "Mengekspor {count} slip gaji ke berkas pilihan.",
+  },
+  error_E_PAYSLIP_LABELS: {
+    en: "Payslip labels must be 1-100 characters.",
+    id: "Payslip labels must be 1-100 characters.",
+  },
   pay_payslips_working: { en: "Building {done}/{total}…", id: "Menyusun {done}/{total}…" },
   pay_run_search_placeholder: { en: "Search period, kind, status…", id: "Cari periode, jenis, status…" },
   pay_run_all_kinds: { en: "All kinds", id: "Semua jenis" },
