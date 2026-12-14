@@ -2327,7 +2327,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>264 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
+<td>265 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2882,7 +2882,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,346 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,348 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -4033,14 +4033,20 @@ on Provider/Data-tools tabs whose sections are all left-column.</p>
   <code>audit_log</code> excluded so the per-view receipt cannot
   self-invalidate). Compute always re-derives fresh — the cache can
   only save display recomputation, never stale money.
-  Gate: 398 error codes, 2,343 i18n keys.</li>
+  Gate: 398 error codes, 2,343 i18n keys.
+  Bulk payslip export is now server-side streamed to the approved
+  path (<code>export_payslips_html</code>: one hydration, incremental writes,
+  approved-runs-only, receipt-gated file survival; UI supplies only
+  locale labels) instead of assembling a whole-company HTML document
+  in the renderer. Gate now: 265 commands, 400 error codes,
+  2,348 i18n keys.</li>
 </ul>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,346-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,348-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
