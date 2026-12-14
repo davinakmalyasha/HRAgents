@@ -28,6 +28,7 @@ hmac = "0.13"
 argon2 = { version = "0.6", features = ["rand_core"] }
 password-hash = { version = "0.6", features = ["phc", "rand_core"] }
 rand = "0.10"
+rand_core = "0.10"
 rusqlite = { version = "0.44", features = ["bundled", "backup", "functions", "serde_json"] }
 tempfile = "3"
 schemars = { version = "1", features = ["chrono04", "uuid1"] }

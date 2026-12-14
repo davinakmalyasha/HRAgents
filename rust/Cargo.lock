@@ -3649,6 +3649,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "rand 0.10.3",
+ "rand_core 0.10.1",
  "schemars 1.2.3",
  "serde",
  "serde_json",

@@ -632,11 +632,11 @@ fn derive_kek(
 }
 
 fn wrap_with_key(key: &[u8; KEY_LEN], plaintext: &[u8], aad: &[u8]) -> StoreResult<Wrapped> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let cipher = ChaCha20Poly1305::new(&Key::try_from(&key[..]).expect("key is 32 bytes"));
     let nonce = random_bytes::<NONCE_LEN>()?;
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            &Nonce::try_from(nonce.as_ref()).expect("nonce is 12 bytes"),
             Payload {
                 msg: plaintext,
                 aad,
@@ -655,10 +655,10 @@ fn unwrap_with_key(
     ciphertext: &[u8],
     aad: &[u8],
 ) -> StoreResult<[u8; KEY_LEN]> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let cipher = ChaCha20Poly1305::new(&Key::try_from(&key[..]).expect("key is 32 bytes"));
     let plaintext = cipher
         .decrypt(
-            Nonce::from_slice(nonce),
+            &Nonce::try_from(nonce).expect("nonce is 12 bytes"),
             Payload {
                 msg: ciphertext,
                 aad,
