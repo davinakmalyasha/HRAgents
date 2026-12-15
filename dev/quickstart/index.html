@@ -1886,7 +1886,10 @@ launch and every six hours, downloads in the background, and installs at the
 sign-in or lock screen. It never updates during an open HR session. The first
 updater-enabled build must be installed manually once. The archive contains the encrypted database, encrypted documents,
 the wrapped key vault, and a SHA-256 manifest. Create a manual set from
-<strong>Settings → backup</strong> and store it off the machine. Then run verify:</p>
+<strong>Settings → backup</strong> and store it off the machine; a backup set is verified
+against its manifest at creation. To verify a database file — the live
+<code>hragents.db</code>, or a DB-only backup made with the CLI <code>backup</code> command (the
+<code>verify</code> subcommand does not open a <code>.hrbackup</code> set) — run:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">cd</span><span class="w"> </span>rust
 cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>hragents-cli<span class="w"> </span>--features<span class="w"> </span>sqlcipher<span class="w"> </span>--<span class="w"> </span>verify<span class="w"> </span>&lt;db-path&gt;<span class="w"> </span>--key<span class="w"> </span>&lt;recovery-key&gt;
 </code></pre></div>
@@ -1914,14 +1917,14 @@ still import.</p>
 <div class="highlight"><pre><span></span><code>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>hragents-cli<span class="w"> </span>--features<span class="w"> </span>sqlcipher<span class="w"> </span>--<span class="w"> </span>verify<span class="w"> </span>&lt;db&gt;<span class="w"> </span>--key-file<span class="w"> </span>&lt;key&gt;
 </code></pre></div>
 <h2 id="6-live-provider-key-optional">6. Live provider key (optional)<a class="headerlink" href="#6-live-provider-key-optional" title="Permanent link">&para;</a></h2>
-<p>Extraction works offline out of the box. To use DeepSeek V4.1 Flash through
-OpenCode Go, put the key in the <strong>shell’s</strong> environment — <code>.env</code> files are not
-read automatically:</p>
-<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">OPENCODE_API_KEY</span><span class="o">=</span><span class="s1">'paste-key-here'</span>
-</code></pre></div>
-<p>Get the key from the OpenCode console (Go page); enable the Global region for
-DeepSeek models. The desktop app and <code>cargo</code> never read <code>.env</code>, and the key is
-read at call time, never stored.</p>
+<p>Extraction works offline out of the box. To use a live provider (for example
+DeepSeek V4.1 Flash through OpenCode Go), paste the key in
+<strong>Settings → Provider</strong> in the desktop app. The pasted key is sealed on this
+PC (DPAPI-sealed on Windows) and never shown again — do not put it in a shell
+environment variable or a <code>.env</code> file; the desktop app does not read either
+for provider configuration.</p>
+<p>Get the key from the provider console (for OpenCode Go, the Go page); enable
+the Global region for DeepSeek models.</p>
 <h2 id="7-agent-helpers">7. Agent helpers<a class="headerlink" href="#7-agent-helpers" title="Permanent link">&para;</a></h2>
 <p>Every screen has a helper that reads and explains — never decides:</p>
 <ul>

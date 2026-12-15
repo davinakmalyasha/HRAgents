@@ -1896,10 +1896,12 @@
 
 <h1 id="15-six-week-pilot-plan">15 — Six-week pilot plan<a class="headerlink" href="#15-six-week-pilot-plan" title="Permanent link">&para;</a></h1>
 <p><strong>Status:</strong> draft · <strong>Gates:</strong> 5/6 candidate · <strong>Date:</strong> 2026-11-02 · <strong>Related:</strong> <a href="../../../archive/desktop-plan/12-impact/"><code>12-impact.md</code></a> (§8–9), <a href="../13-implementation-status/"><code>13-implementation-status.md</code></a> (gate table), <a href="../14-release-drill/"><code>14-release-drill.md</code></a></p>
-<p>Gates G0–G4 pass on the dev slice only. G5 (no-Python cutover) and G6
-(installer + pilot) are open: the build is unsigned by design;
-certificates and has not happened. Nothing here claims G5 or G6 is passed.
-No pilot starts until the entry criteria in §1 are all green.</p>
+<p>G0 and G1 pass on the dev slice only; per <code>13-implementation-status.md</code> §4,
+G2 is Partial and G3/G4 are Closer. G5 (no-Python cutover) was executed on
+2026-11-04 (<code>parity/</code> is frozen). G6 (installer + pilot) remains open: the
+free-edition build is unsigned by design and no pilot has started. Nothing
+here claims G6 is passed. No pilot starts until the entry criteria in §1 are
+all green.</p>
 <h2 id="1-entry-criteria-all-must-be-true-before-recruiting-pilots">1. Entry criteria (all must be true before recruiting pilots)<a class="headerlink" href="#1-entry-criteria-all-must-be-true-before-recruiting-pilots" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2157,8 +2159,8 @@ output, payroll timestamps). A target with no recorded evidence counts as missed
   DB and the latest backup; (3) do not touch the live DB until both results
   are recorded.</li>
 <li><strong>Rollback = reinstall + restore verified backup.</strong> There is no in-place
-  downgrade. Steps: reinstall the previous build (cached installer in
-  <code>updates/cache/</code>, kept 7 days, or fresh download), restore the latest
+  downgrade. Steps: reinstall the previous release build (download it from
+  GitHub Releases — no installer cache is kept), restore the latest
   verified pre-update backup per <code>16-restore-drill.md</code>, re-run <code>verify</code>, resume.
   Rehearsed before the pilot counts as entry evidence (E2).</li>
 </ul>

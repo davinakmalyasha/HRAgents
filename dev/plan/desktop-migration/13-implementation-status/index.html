@@ -2327,7 +2327,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>265 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
+<td>280 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2672,7 +2672,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Scheduling, offers, messages, feedback</td>
-<td><strong>Mostly built</strong> — offer→employee, mailto, ICS, encrypted offer-letter PDF with in-panel download, typed acceptance attestation, and reusable message templates exist; a richer offer-terms dialog remains</td>
+<td><strong>Mostly built</strong> — offer→employee, mailto, ICS, encrypted offer-letter PDF with in-panel download, typed acceptance attestation, reusable message templates, and the richer offer-terms dialog exist (dialog landed, §6r addendum)</td>
 <td><code>hiring_services.rs</code>, <code>offer_letter.rs</code>, <code>HireWorkflow.tsx</code></td>
 </tr>
 <tr>
@@ -2882,7 +2882,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,349 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,440 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -3014,7 +3014,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td><strong>G2</strong> hiring case file</td>
-<td><strong>Partial.</strong> Job create/filter, encrypted extraction, batch consent + scoring, scheduling, offers, feedback, encrypted offer-letter PDF, typed acceptance attestation, offer→employee with compensation/contract, and override sign-off, confirmed-slot-linked AI interviews with resumable scorecard drafts, and reusable message templates exist; a richer offer terms dialog remains.</td>
+<td><strong>Partial.</strong> Job create/filter, encrypted extraction, batch consent + scoring, scheduling, offers, feedback, encrypted offer-letter PDF, typed acceptance attestation, offer→employee with compensation/contract, and override sign-off, confirmed-slot-linked AI interviews with resumable scorecard drafts, reusable message templates, and the richer offer-terms dialog (§6r addendum) exist.</td>
 </tr>
 <tr>
 <td><strong>G3</strong> payroll</td>
@@ -4081,12 +4081,56 @@ procurement (not pilot-blocking), real-company pilot + signed restore
 drill (E2–E5 still red). Big-company deployment remains out of the
 locked product boundary (one install, ≤3 operators, no sync/logins) —
 a design limit, not a defect list.</p>
+<p><strong>§6w picture-workflow hiring expansion (2026-12-15).</strong> The hiring
+module now implements the reference SPIL-style workflow (FPPK → HRMS
+intake → FAD screening + DCK auto-fill → psikotes w/ HR override →
+Interview AI assistance → user interview/DAA → final review/D4E →
+offer → onboarding) adapted to the product's hard rules: FAD failure
+never auto-rejects (named-human <code>confirm_fad_reject</code>), the 3-point
+recommendation is computed deterministically from human facts
+(<code>recommendation_band</code>: CV score + human interview aggregate, hard
+flags for FAD/psikotes), and candidate messaging stays manual-send.
+Schema <strong>v27</strong>: job requisition/FPPK + FAD criteria columns, candidate
+profile (major/university/accreditation/GPA/experience/address),
+<code>applications.talent_pool</code>, <code>assessments</code> table (psikotes results +
+D4E reviews, overrides as flags — originals never rewritten). New
+services: <code>create_job_requisition</code>/<code>decide_job_requisition</code> (SoD),
+<code>fad_report</code>/<code>dck_report</code>, <code>confirm_fad_reject</code>, <code>record_assessment</code>/
+<code>override_assessment</code>, <code>set_talent_pool</code>, <code>request_user_interview</code>
+(DAA via generic decide path), <code>pending_approvals_for_application</code>
+(surfaces rejection-override/offer/user-interview decisions in Hire —
+closing swarm UX C2's missing decide surface), <code>record_final_review</code>,
+<code>recommendation</code>, <code>export_career_jobs</code>, <code>import_web_applications</code>
+(test-web import with dedup). <strong>Test career web</strong> (<code>tools/career-web/</code>,
+zero-dep Node, localhost only): public job list + application form +
+CV upload + DISC/aptitude simulation, exports
+<code>hragents-web-applications/1</code> for desktop import. <strong>Seed</strong>: 20
+synthetic candidates/CVs (deterministic generator; 13 FAD-eligible,
+isolated single-cause failures, boundary GPA=300 cases, 3 incomplete
+DCK, 12 psikotes results incl. 4 fails) with machine-checked
+expectations. <strong>Eval loop</strong>: <code>e2e_career_workflow</code> drives the whole
+chain in Rust (FPPK SoD → import ×20 + dedup re-import → FAD/DCK vs
+expected for all 20 → extraction evidence verbatim → psikotes block +
+override → interview aggregate → recommendation → DAA SoD → D4E →
+offer letter → typed acceptance → onboarding → FAD-reject + talent
+pool → career export) and <code>tools/career-web/eval.mjs</code> proves the web
+half. CLI demo harness repaired (override flow + labelled demo
+statutory reviews; new <code>cli_demo</code> test) and the docs-truthfulness
+batch landed (16 rollback rewrite, quickstart/README provider-key +
+verify-tool fixes, §7 item 6/8 + §2 offer-row corrections, 15 header).
+Gate now: <strong>280 commands</strong> (parity 280/280/280), schema <strong>v27</strong>, 405
+error codes, 2,440 i18n keys. Real external integrations in the
+picture (job boards, WhatsApp/SMS gateway, psych-test provider,
+candidate-facing AI interviewer, hiring-manager accounts) remain
+server-edition scope — the career web is explicitly a local test
+harness. Human gates unchanged: accountant attestation, native
+Bahasa review, optional Authenticode, real-company pilot.</p>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,349-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,440-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
@@ -4101,8 +4145,10 @@ a design limit, not a defect list.</p>
    streaming attendance import phased in §6o's follow-up — begin /
    chunk / finish under brief locks). Receipt-less restore keep and
    backup pending-records landed in §6q.</li>
-<li>Journey residuals: document delete/replace needs a backend command
-   and audit design (also item 8); preview salary changes mid-period
+<li>Journey residuals: document delete landed (§6r — admin lane, mandatory
+   reason, audited); document replace does not exist (no replace command
+   or service), so replacing a wrong upload remains open — delete +
+   re-upload is the only path today. Preview salary changes mid-period
    remain advisory-only (single-rate preview by design).</li>
 <li>Big-company throughput residuals: none outstanding in code —
    bulk preview confirmations landed with §6p follow-up; preview
@@ -4113,8 +4159,8 @@ a design limit, not a defect list.</p>
    truncation flag, server-paged audit viewer), §6p (bulk anomaly
    resolution, persisted drafts), §6u (adjustment deltas, preview
    cache).</li>
-<li>UI follow-ups: none outstanding in code — Settings tabs landed in
-   §6t, document delete/replace in §6r, and <code>company_report</code> gained an
+<li>UI follow-ups: Settings tabs landed in §6t, document delete landed in
+   §6r (document replace does not exist — see item 6), and <code>company_report</code> gained an
    optional calendar-year filter (payroll-cost rows + leave-recap
    overlap counts; headcount/funnel stay current-state) across
    service, desktop command, agent tool, and the Reports year picker.
