@@ -8,6 +8,7 @@ import {
   HardDriveDownload,
   KeyRound,
   Lock,
+  Mail,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -21,6 +22,8 @@ import type {
   AuditVerification,
   CompanyProfileView,
   EffectStatusView,
+  EmailConfigView,
+  EmailOutboxEntry,
   EmployeeCsvOutcome,
   ImportOutcome,
   OperatorView,
@@ -31,7 +34,7 @@ import type {
   SessionView,
   StatutoryReviewStatus,
 } from "../types";
-import { ConfirmDialog, ErrorBox, Field, Modal, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
+import { ConfirmDialog, ErrorBox, Field, Modal, QueryState, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
 import { AnchorStatusCard } from "../components/AuditAnchor";
 import { useLanguage, useTheme, useT } from "../i18n";
 import { canAdmin, canMutate } from "../roles";
@@ -74,7 +77,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [auditFilter, setAuditFilter] = useState("");
   const [auditPage, setAuditPage] = useState(0);
-  type SettingsTab = "general" | "access" | "provider" | "backup-audit" | "data-tools";
+  type SettingsTab = "general" | "access" | "provider" | "email" | "backup-audit" | "data-tools";
   // Deep links (Today → erasure/breach) land on the compliance/audit tab.
   const [tab, setTab] = useState<SettingsTab>(focusId ? "backup-audit" : "general");
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -343,6 +346,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
           ["general", t("settings_tab_general")],
           ["access", t("settings_tab_access")],
           ["provider", t("settings_provider")],
+          ["email", t("settings_tab_email")],
           ["backup-audit", t("settings_tab_backup_audit")],
           ["data-tools", t("settings_tab_data_tools")],
         ] as const).map(([id, label]) => (
@@ -354,12 +358,12 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
             type="button"
             onClick={() => setTab(id)}
           >
-            {label}
+            {id === "email" ? <Mail size={13} /> : null} {label}
           </button>
         ))}
       </nav>
 
-      <div className={tab === "provider" || tab === "data-tools" ? "grid" : "grid two-col"}>
+      <div className={tab === "provider" || tab === "data-tools" || tab === "email" ? "grid" : "grid two-col"}>
         <div className="grid" style={{ alignContent: "start" }}>
       {tab === "general" && (<>
           <section className="card card-pad" id="settings-appearance">
@@ -434,6 +438,10 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
           <div id="settings-provider">
             <ProviderCard readOnly={readOnly} />
           </div>
+      </>)}
+
+      {tab === "email" && (<>
+          <EmailCard readOnly={readOnly} />
       </>)}
 
       {tab === "data-tools" && (<>
@@ -2233,6 +2241,324 @@ function EmployeeImportCard({ readOnly = false }: { readOnly?: boolean }) {
       ) : null}
       {error ? <ErrorBox>{error}</ErrorBox> : null}
     </section>
+  );
+}
+
+function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
+  const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [fromName, setFromName] = useState("");
+  const [fromEmail, setFromEmail] = useState("");
+  const [replyTo, setReplyTo] = useState("");
+  const [enabled, setEnabled] = useState(false);
+  const [automationEnabled, setAutomationEnabled] = useState(false);
+  const [apiKey, setApiKey] = useState("");
+  const [clearKey, setClearKey] = useState(false);
+  const [emailPassword, setEmailPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [testTo, setTestTo] = useState("");
+  const [testBusy, setTestBusy] = useState(false);
+  const [testResult, setTestResult] = useState<EmailOutboxEntry | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+  const [outboxBusyId, setOutboxBusyId] = useState<string | null>(null);
+  const [outboxError, setOutboxError] = useState<string | null>(null);
+  const adopted = useRef(false);
+
+  const emailConfig = useQuery({
+    queryKey: ["email-config"],
+    queryFn: () => command<EmailConfigView>("email_config"),
+  });
+  const outbox = useQuery({
+    queryKey: ["email-outbox"],
+    queryFn: () => command<EmailOutboxEntry[]>("list_email_outbox", { limit: 25 }),
+  });
+  const configured = emailConfig.data?.configured ?? false;
+
+  useEffect(() => {
+    if (adopted.current || !emailConfig.data) return;
+    const config = emailConfig.data.config;
+    setFromName(config.from_name);
+    setFromEmail(config.from_email);
+    setReplyTo(config.reply_to ?? "");
+    setEnabled(config.enabled);
+    setAutomationEnabled(config.automation_enabled);
+    adopted.current = true;
+  }, [emailConfig.data]);
+
+  async function save(event: React.FormEvent) {
+    if (readOnly) return;
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      if (emailPassword.trim()) {
+        await command("reauth", { password: emailPassword });
+      }
+      const saved = await command<EmailConfigView>("save_email_config", {
+        input: {
+          from_name: fromName.trim(),
+          from_email: fromEmail.trim(),
+          reply_to: replyTo.trim() || null,
+          enabled,
+          automation_enabled: automationEnabled,
+          api_key: apiKey.trim() || null,
+          clear_key: clearKey,
+        },
+      });
+      queryClient.setQueryData(["email-config"], saved);
+      setApiKey("");
+      setClearKey(false);
+      setEmailPassword("");
+      toast.ok(t("email_saved_toast"));
+      await queryClient.invalidateQueries({ queryKey: ["email-config"] });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendTest(event: React.FormEvent) {
+    if (readOnly) return;
+    event.preventDefault();
+    setTestBusy(true);
+    setTestError(null);
+    setTestResult(null);
+    try {
+      const entry = await command<EmailOutboxEntry>("send_test_email", {
+        to: testTo.trim(),
+      });
+      setTestResult(entry);
+      toast.ok(t("email_test_sent", { to: entry.to_address }));
+    } catch (caught) {
+      setTestError(errorMessage(caught));
+    } finally {
+      setTestBusy(false);
+      await queryClient.invalidateQueries({ queryKey: ["email-outbox"] });
+    }
+  }
+
+  async function retryOutbox(entry: EmailOutboxEntry) {
+    if (readOnly) return;
+    setOutboxBusyId(entry.id);
+    setOutboxError(null);
+    try {
+      await command("retry_email_outbox", { id: entry.id });
+      toast.ok(t("email_outbox_retry_done"));
+      await queryClient.invalidateQueries({ queryKey: ["email-outbox"] });
+    } catch (caught) {
+      setOutboxError(errorMessage(caught));
+    } finally {
+      setOutboxBusyId(null);
+      await queryClient.invalidateQueries({ queryKey: ["email-outbox"] });
+    }
+  }
+
+  function outboxStatusLabel(status: EmailOutboxEntry["status"]): string {
+    if (status === "sent") return t("email_status_sent");
+    if (status === "failed") return t("email_status_failed");
+    return t("email_status_queued");
+  }
+
+  return (
+    <div className="grid" style={{ gap: 16 }}>
+      <section className="card">
+        <div className="card-head">
+          <Mail size={15} />
+          <h2>{t("email_title")}</h2>
+          <span className="sub">{t("email_sub")}</span>
+        </div>
+        <div className="card-pad grid" style={{ gap: 12 }}>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <StatusPill
+              tone={configured ? "ok" : "neutral"}
+              label={configured ? t("settings_configured") : t("email_not_configured")}
+            />
+          </div>
+          {emailConfig.isError ? <ErrorBox>{errorMessage(emailConfig.error)}</ErrorBox> : null}
+          <form onSubmit={save} className="grid" style={{ gap: 10 }}>
+            <div className="form-grid">
+              <Field label={t("email_from_name")}>
+                <input value={fromName} onChange={(event) => setFromName(event.target.value)} />
+              </Field>
+              <Field label={t("email_from_email")}>
+                <input
+                  type="email"
+                  value={fromEmail}
+                  onChange={(event) => setFromEmail(event.target.value)}
+                />
+              </Field>
+              <Field label={t("email_reply_to")}>
+                <input
+                  type="email"
+                  value={replyTo}
+                  onChange={(event) => setReplyTo(event.target.value)}
+                />
+              </Field>
+              <Field label={t("settings_api_key")}>
+                <PasswordField
+                  value={apiKey}
+                  onChange={(value) => {
+                    setApiKey(value);
+                    if (clearKey) setClearKey(false);
+                  }}
+                  placeholder={
+                    configured ? t("email_api_key_saved_placeholder") : "re_..."
+                  }
+                />
+              </Field>
+            </div>
+            <label className="row small" style={{ gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(event) => setEnabled(event.target.checked)}
+              />
+              {t("email_enabled")}
+            </label>
+            <label className="row small" style={{ gap: 8, alignItems: "flex-start" }}>
+              <input
+                type="checkbox"
+                checked={automationEnabled}
+                onChange={(event) => setAutomationEnabled(event.target.checked)}
+                style={{ marginTop: 3 }}
+              />
+              <span>{t("email_automation_enabled")}</span>
+            </label>
+            {configured ? (
+              <label className="row small" style={{ gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={clearKey}
+                  onChange={(event) => {
+                    setClearKey(event.target.checked);
+                    if (event.target.checked) setApiKey("");
+                  }}
+                />
+                {t("email_clear_key")}
+              </label>
+            ) : null}
+            <Field label={t("settings_provider_reauth")} hint={t("email_reauth_hint")}>
+              <PasswordField
+                value={emailPassword}
+                onChange={setEmailPassword}
+                autoComplete="current-password"
+                placeholder=""
+              />
+            </Field>
+            {error ? <ErrorBox>{error}</ErrorBox> : null}
+            <div>
+              <button className="btn primary" type="submit" disabled={busy || readOnly}>
+                {busy ? t("common_saving") : t("email_save")}
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <Mail size={15} />
+          <h2>{t("email_test_title")}</h2>
+        </div>
+        <div className="card-pad grid" style={{ gap: 10 }}>
+          <form
+            onSubmit={sendTest}
+            className="row"
+            style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}
+          >
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <Field label={t("email_test_to")}>
+                <input
+                  type="email"
+                  value={testTo}
+                  onChange={(event) => setTestTo(event.target.value)}
+                  required
+                />
+              </Field>
+            </div>
+            <button
+              className="btn primary"
+              type="submit"
+              disabled={readOnly || testBusy || !testTo.trim()}
+            >
+              {testBusy ? t("email_test_sending") : t("email_test_send")}
+            </button>
+          </form>
+          {testError ? <ErrorBox>{testError}</ErrorBox> : null}
+          {testResult ? (
+            <div className="small muted" role="status">
+              {t("email_test_sent", { to: testResult.to_address })}
+            </div>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <Mail size={15} />
+          <h2>{t("email_outbox_title")}</h2>
+        </div>
+        {outboxError ? (
+          <div className="card-pad">
+            <ErrorBox>{outboxError}</ErrorBox>
+          </div>
+        ) : null}
+        <QueryState
+          isLoading={outbox.isLoading}
+          isError={outbox.isError}
+          error={outbox.error}
+          onRetry={() => void outbox.refetch()}
+          empty={(outbox.data ?? []).length === 0}
+          emptyTitle={t("email_outbox_empty")}
+        >
+          <div>
+            {(outbox.data ?? []).map((entry) => (
+              <div
+                key={entry.id}
+                className="list-row"
+                style={{ alignItems: "flex-start", flexWrap: "wrap" }}
+              >
+                <div className="grow">
+                  <div className="title wrap">{entry.subject}</div>
+                  <div className="meta wrap">
+                    {entry.event} · {entry.to_address} · {formatDateTime(entry.created_at)}
+                  </div>
+                  {entry.error ? (
+                    <div className="small" style={{ color: "var(--danger)", marginTop: 4 }}>
+                      {t("email_outbox_error_label", { error: entry.error })}
+                    </div>
+                  ) : null}
+                  <div className="small faint" style={{ marginTop: 2 }}>
+                    {t("email_outbox_attempts", { count: entry.attempts })}
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  <StatusPill
+                    tone={
+                      entry.status === "sent" ? "ok" : entry.status === "failed" ? "bad" : "info"
+                    }
+                    label={outboxStatusLabel(entry.status)}
+                  />
+                  {entry.status !== "sent" ? (
+                    <button
+                      className="btn sm"
+                      type="button"
+                      disabled={readOnly || outboxBusyId === entry.id}
+                      onClick={() => void retryOutbox(entry)}
+                    >
+                      {t("email_outbox_retry")}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </QueryState>
+      </section>
+    </div>
   );
 }
 

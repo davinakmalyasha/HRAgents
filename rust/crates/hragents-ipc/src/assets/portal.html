@@ -1,0 +1,3592 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c243d">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Portal karyawan HRAgents untuk absensi berbasis lokasi dan pengaduan kepada HR.">
+  <title>Portal Karyawan — Absensi &amp; Pengaduan</title>
+  <noscript><style>#boot-screen{display:none !important}</style></noscript>
+  <style>
+    :root {
+      --navy-950: #081a2e;
+      --navy-900: #0c243d;
+      --navy-800: #123254;
+      --navy-700: #1a4169;
+      --ink: #14263b;
+      --slate-700: #33485f;
+      --slate-600: #4b6078;
+      --slate-500: #66798e;
+      --slate-400: #8a9bae;
+      --line: #dbe4ec;
+      --line-soft: #e8eef3;
+      --surface: #ffffff;
+      --surface-muted: #f4f7fa;
+      --bg: #f2f5f8;
+      --teal-800: #08504c;
+      --teal-700: #0b6b66;
+      --teal-600: #0e827a;
+      --teal-500: #12a094;
+      --teal-100: #d9f3ef;
+      --teal-50: #edf9f7;
+      --green-700: #106b46;
+      --green-600: #0f7a4f;
+      --green-100: #d9f5e7;
+      --green-50: #eefaf4;
+      --amber-700: #805000;
+      --amber-600: #a86500;
+      --amber-100: #ffefd2;
+      --amber-50: #fff8ea;
+      --red-700: #9f241c;
+      --red-600: #b42318;
+      --red-100: #fee4e2;
+      --red-50: #fff3f2;
+      --info-700: #17517a;
+      --info-50: #edf6fb;
+      --focus-ring: #0b6b66;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+      --radius-card: 22px;
+      --radius-field: 14px;
+      --shadow-card: 0 10px 28px rgba(8, 26, 46, 0.06), 0 1px 3px rgba(8, 26, 46, 0.04);
+      --shadow-float: 0 18px 44px rgba(8, 26, 46, 0.15), 0 2px 6px rgba(8, 26, 46, 0.05);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    html {
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
+      scroll-padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.5;
+      color: var(--ink);
+      background-color: #e7edf2;
+      background-image:
+        radial-gradient(1100px 560px at 10% -8%, rgba(15, 143, 133, 0.16), transparent 62%),
+        radial-gradient(900px 620px at 100% 6%, rgba(12, 36, 61, 0.15), transparent 64%);
+      background-attachment: fixed;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      overflow-wrap: break-word;
+    }
+
+    button, input, select, textarea { font: inherit; }
+    button { -webkit-tap-highlight-color: transparent; }
+    h1, h2, h3 { text-wrap: balance; }
+    p, li { text-wrap: pretty; }
+    ::selection { background: rgba(18, 160, 148, 0.22); }
+
+    :where(button, a, input, select, textarea):focus-visible {
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .visually-hidden {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+
+    .svg-sprite {
+      position: absolute;
+      width: 0;
+      height: 0;
+      overflow: hidden;
+    }
+
+    .icon {
+      display: inline-block;
+      width: 1.25em;
+      height: 1.25em;
+      flex: none;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      vertical-align: middle;
+    }
+
+    .spinner {
+      display: inline-block;
+      width: 1.25rem;
+      height: 1.25rem;
+      flex: none;
+      border-radius: 50%;
+      border: 2.5px solid rgba(18, 50, 84, 0.18);
+      border-top-color: currentColor;
+      animation: spin 0.75s linear infinite;
+    }
+    .spinner-sm { width: 1rem; height: 1rem; border-width: 2px; }
+    .spinner-xs { width: 0.85rem; height: 0.85rem; border-width: 2px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ---------- Brand mark ---------- */
+    .brand-mark {
+      flex: none;
+      width: 40px;
+      height: 40px;
+      display: grid;
+      place-items: center;
+      border-radius: 13px;
+      color: #ffffff;
+      background: linear-gradient(145deg, #1bb3a6 0%, #0b6f69 62%, #0a5854 100%);
+      box-shadow: 0 6px 16px rgba(4, 22, 34, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+    }
+    .brand-mark .icon { width: 22px; height: 22px; stroke-width: 1.8; }
+    .brand-mark-lg { width: 58px; height: 58px; border-radius: 18px; }
+    .brand-mark-lg .icon { width: 31px; height: 31px; }
+
+    /* ---------- Boot screen ---------- */
+    .boot-screen {
+      max-width: 520px;
+      min-height: 100vh;
+      min-height: 100dvh;
+      margin: 0 auto;
+      padding: 24px;
+      display: grid;
+      place-items: center;
+      background: var(--bg);
+    }
+    .boot-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 8px;
+    }
+    .boot-spinner { margin-top: 14px; color: var(--teal-600); }
+    .boot-title { margin: 4px 0 0; font-size: 1.06rem; font-weight: 800; color: var(--navy-900); }
+    .boot-text { margin: 0; font-size: 0.84rem; color: var(--slate-600); }
+
+    /* ---------- Shared surfaces & cards ---------- */
+    .app-view, .login-view {
+      position: relative;
+      max-width: 520px;
+      min-height: 100vh;
+      min-height: 100dvh;
+      margin: 0 auto;
+      background: var(--bg);
+    }
+    @media (min-width: 560px) {
+      .app-view, .login-view { box-shadow: 0 24px 70px rgba(8, 26, 46, 0.16); }
+    }
+
+    .card {
+      position: relative;
+      padding: clamp(15px, 4.2vw, 20px);
+      border-radius: var(--radius-card);
+      background: var(--surface);
+      border: 1px solid rgba(219, 228, 236, 0.9);
+      box-shadow: var(--shadow-card);
+    }
+
+    .eyebrow {
+      margin: 0 0 4px;
+      font-size: 0.6875rem;
+      line-height: 1.35;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--teal-700);
+    }
+
+    .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .card-title {
+      margin: 0;
+      font-size: 1.125rem;
+      line-height: 1.25;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      color: var(--navy-900);
+    }
+    .card-title-sm { margin: 0; font-size: 1rem; line-height: 1.3; font-weight: 800; color: var(--navy-900); }
+    .card-sub { margin: 4px 0 0; font-size: 0.8125rem; line-height: 1.5; color: var(--slate-600); }
+
+    /* ---------- Buttons ---------- */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      min-height: 48px;
+      padding: 0.72rem 1.05rem;
+      border: 1px solid transparent;
+      border-radius: 14px;
+      font-size: 0.9375rem;
+      font-weight: 750;
+      line-height: 1.2;
+      text-align: center;
+      text-decoration: none;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
+    }
+    .btn .icon { width: 18px; height: 18px; }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { cursor: not-allowed; opacity: 0.58; box-shadow: none; }
+    .btn-primary {
+      color: #ffffff;
+      background: linear-gradient(135deg, #108f85 0%, #0b6b66 100%);
+      box-shadow: 0 8px 18px rgba(11, 107, 102, 0.25);
+    }
+    .btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #0d8178 0%, #095d59 100%); }
+    .btn-primary .spinner { border-color: rgba(255, 255, 255, 0.36); border-top-color: #ffffff; }
+    .btn-secondary {
+      color: var(--navy-800);
+      background: #ffffff;
+      border-color: var(--line);
+      box-shadow: 0 1px 2px rgba(8, 26, 46, 0.04);
+    }
+    .btn-secondary:hover:not(:disabled) { background: var(--surface-muted); border-color: #c4d2df; }
+    .btn-block { width: 100%; }
+
+    .ghost-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      flex: none;
+      min-height: 44px;
+      padding: 8px 12px;
+      border-radius: 14px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.86);
+      color: var(--navy-800);
+      font-size: 0.8125rem;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(8, 26, 46, 0.04);
+      transition: background-color 0.16s ease, border-color 0.16s ease;
+    }
+    .ghost-btn:hover:not(:disabled) { background: #ffffff; border-color: #c3d2df; }
+    .ghost-btn:disabled { opacity: 0.68; cursor: progress; }
+    .ghost-btn .icon { width: 16px; height: 16px; color: var(--teal-700); }
+    .ghost-btn .icon.spin { animation: spin 0.8s linear infinite; }
+
+    .back-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      align-self: flex-start;
+      min-height: 44px;
+      margin: -6px 0 -4px -8px;
+      padding: 8px 12px 8px 8px;
+      border: 0;
+      border-radius: 12px;
+      background: transparent;
+      color: var(--navy-800);
+      font-size: 0.875rem;
+      font-weight: 750;
+      cursor: pointer;
+    }
+    .back-btn:hover { background: var(--surface-muted); }
+    .back-btn .icon { width: 18px; height: 18px; color: var(--teal-700); }
+
+    .icon-btn {
+      display: inline-grid;
+      place-items: center;
+      flex: none;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border: 0;
+      border-radius: 13px;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+    }
+    .icon-btn:hover { background: rgba(20, 38, 59, 0.07); }
+    .icon-btn .icon { width: 19px; height: 19px; }
+
+    .link-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 6px 12px;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--teal-700);
+      font-size: 0.8rem;
+      font-weight: 750;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      cursor: pointer;
+    }
+    .link-btn:hover { background: var(--teal-50); }
+
+    /* ---------- Banners / alerts ---------- */
+    .banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      width: 100%;
+      padding: 11px 12px;
+      border-radius: 14px;
+      border: 1px solid transparent;
+      font-size: 0.8125rem;
+      line-height: 1.5;
+    }
+    .banner-icon { flex: none; display: inline-flex; margin-top: 1px; }
+    .banner-icon .icon { width: 17px; height: 17px; }
+    .banner-body { flex: 1 1 auto; min-width: 0; }
+    .banner-text { margin: 0; font-weight: 550; overflow-wrap: anywhere; }
+    .banner-actions { flex: none; display: flex; align-items: center; align-self: center; }
+    .banner-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+      padding: 6px 11px;
+      border-radius: 10px;
+      border: 1px solid currentColor;
+      background: rgba(255, 255, 255, 0.72);
+      color: inherit;
+      font-size: 0.78rem;
+      font-weight: 750;
+      line-height: 1.2;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .banner-action:hover { background: #ffffff; }
+    .banner-error { background: var(--red-50); border-color: #f2c5bf; color: #7d1c15; }
+    .banner-error .banner-icon { color: var(--red-600); }
+    .banner-warning { background: var(--amber-50); border-color: #efd7a8; color: #744800; }
+    .banner-warning .banner-icon { color: var(--amber-600); }
+    .banner-success { background: var(--green-50); border-color: #bfe3d0; color: #0d5539; }
+    .banner-success .banner-icon { color: var(--green-600); }
+    .banner-info { background: var(--info-50); border-color: #c6dfec; color: #164e70; }
+    .banner-info .banner-icon { color: var(--info-700); }
+
+    /* ---------- Pills ---------- */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      padding: 4px 9px 4px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      font-size: 0.72rem;
+      font-weight: 750;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+    .pill .icon { width: 14px; height: 14px; stroke-width: 2; }
+    .pill-pending { color: var(--amber-700); background: var(--amber-100); border-color: #edd29a; }
+    .pill-approved { color: var(--green-700); background: var(--green-100); border-color: #b9e2cd; }
+    .pill-rejected { color: var(--red-700); background: var(--red-100); border-color: #f2c1bc; }
+    .pill-info { color: var(--info-700); background: #e4f0f8; border-color: #c5ddeb; }
+    .pill-neutral { color: var(--slate-600); background: #eef2f6; border-color: #dbe4ec; }
+
+    /* ---------- Login ---------- */
+    .login-hero {
+      position: relative;
+      overflow: hidden;
+      padding: calc(36px + env(safe-area-inset-top, 0px)) clamp(20px, 6vw, 28px) 82px;
+      color: #ffffff;
+      background: linear-gradient(155deg, #081a2e 0%, #0d2a47 54%, #0c4d54 100%);
+      border-radius: 0 0 34px 34px;
+    }
+    .login-hero::before {
+      content: "";
+      position: absolute;
+      width: 280px;
+      height: 280px;
+      right: -100px;
+      top: -120px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(45, 212, 191, 0.36) 0%, rgba(45, 212, 191, 0) 68%);
+      pointer-events: none;
+    }
+    .login-hero::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1.25px);
+      background-size: 16px 16px;
+      -webkit-mask-image: linear-gradient(112deg, transparent 34%, #000000 100%);
+      mask-image: linear-gradient(112deg, transparent 34%, #000000 100%);
+      opacity: 0.55;
+      pointer-events: none;
+    }
+    .login-hero > * { position: relative; z-index: 1; }
+    .login-brand { display: flex; align-items: center; gap: 14px; }
+    .brand-kicker {
+      margin: 0 0 2px;
+      font-size: 0.6875rem;
+      font-weight: 800;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: rgba(153, 246, 228, 0.92);
+    }
+    .login-brand h1 {
+      margin: 0;
+      font-size: clamp(1.72rem, 6.4vw, 2.05rem);
+      line-height: 1.1;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .login-tagline {
+      margin: 20px 0 0;
+      max-width: 34ch;
+      font-size: 0.93rem;
+      line-height: 1.58;
+      color: rgba(255, 255, 255, 0.8);
+    }
+    .hero-chips {
+      list-style: none;
+      margin: 16px 0 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .hero-chips li {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 0.75rem;
+      font-weight: 650;
+      line-height: 1.3;
+      color: #f0fbfa;
+      backdrop-filter: blur(6px);
+    }
+    .hero-chips .icon { width: 14px; height: 14px; color: #8de3d8; }
+
+    .login-body {
+      position: relative;
+      z-index: 1;
+      margin-top: -46px;
+      padding: 0 clamp(14px, 4vw, 18px) calc(28px + env(safe-area-inset-bottom, 0px));
+    }
+    .login-card {
+      padding: clamp(19px, 5vw, 24px) clamp(17px, 5vw, 22px) clamp(17px, 4.5vw, 20px);
+      border-radius: 24px;
+      background: var(--surface);
+      border: 1px solid rgba(219, 228, 236, 0.85);
+      box-shadow: var(--shadow-float);
+    }
+    .login-card-head h2 {
+      margin: 0;
+      font-size: 1.15rem;
+      line-height: 1.3;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      color: var(--navy-900);
+    }
+    .login-card-head p:last-child { margin: 5px 0 0; font-size: 0.84rem; line-height: 1.5; color: var(--slate-600); }
+    .login-form { display: flex; flex-direction: column; gap: 15px; margin-top: 18px; }
+    .login-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      margin-top: 16px;
+      padding: 11px 12px;
+      border-radius: 14px;
+      border: 1px solid #cce9e4;
+      background: var(--teal-50);
+      color: var(--slate-700);
+      font-size: 0.8rem;
+      line-height: 1.5;
+    }
+    .login-note .icon { width: 17px; height: 17px; margin-top: 2px; color: var(--teal-700); }
+    .login-note p { margin: 0; }
+    .login-note strong { color: var(--navy-900); font-weight: 750; }
+
+    .login-status {
+      min-height: 28px;
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-align: center;
+    }
+    .health-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 30px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      font-size: 0.77rem;
+      font-weight: 650;
+      line-height: 1.35;
+    }
+    .health-chip .icon { width: 15px; height: 15px; }
+    .health-checking { color: var(--slate-600); background: rgba(255, 255, 255, 0.7); border-color: var(--line); }
+    .health-checking .spinner { color: var(--teal-600); }
+    .health-ok { color: var(--green-700); background: var(--green-50); border-color: #c3e5d3; }
+    .health-error { color: var(--red-700); background: var(--red-50); border-color: #f0c7c1; }
+    .health-detail { margin: 0; max-width: 36ch; font-size: 0.77rem; line-height: 1.48; color: var(--slate-600); overflow-wrap: anywhere; }
+    .login-foot { margin: 16px 0 0; text-align: center; font-size: 0.75rem; line-height: 1.5; color: var(--slate-500); }
+
+    /* ---------- Form fields ---------- */
+    .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .field-label { font-size: 0.875rem; line-height: 1.35; font-weight: 750; color: var(--navy-900); }
+    .req { color: var(--red-600); font-weight: 800; }
+    .char-count { flex: none; font-size: 0.72rem; font-weight: 650; color: var(--slate-500); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .field-input {
+      width: 100%;
+      min-height: 52px;
+      padding: 13px 14px;
+      border: 1.5px solid #c6d3e0;
+      border-radius: var(--radius-field);
+      background: #fcfdfe;
+      color: var(--ink);
+      font: inherit;
+      font-size: 1rem;
+      line-height: 1.45;
+      appearance: none;
+      -webkit-appearance: none;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+    }
+    .field-input::placeholder { color: #7b8da0; opacity: 1; }
+    .field-input:hover:not(:disabled) { border-color: #aabccd; }
+    .field-input:focus {
+      outline: 2px solid var(--teal-600);
+      outline-offset: 1px;
+      border-color: var(--teal-600);
+      background: #ffffff;
+      box-shadow: 0 0 0 4px rgba(18, 160, 148, 0.12);
+    }
+    .field-input[aria-invalid="true"] { border-color: var(--red-600); background: #fffafa; }
+    .field-input[aria-invalid="true"]:focus {
+      outline-color: var(--red-600);
+      border-color: var(--red-600);
+      box-shadow: 0 0 0 4px rgba(180, 35, 24, 0.12);
+    }
+    .field-input:disabled { background: #f0f4f7; border-color: #dbe4ec; color: var(--slate-500); cursor: not-allowed; opacity: 0.92; }
+    textarea.field-input { min-height: 118px; resize: vertical; line-height: 1.55; }
+    .input-wrap { position: relative; }
+    .input-wrap .field-input { padding-right: 54px; }
+    .pin-toggle {
+      position: absolute;
+      right: 5px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 44px;
+      height: 44px;
+      display: grid;
+      place-items: center;
+      border: 0;
+      border-radius: 12px;
+      background: transparent;
+      color: var(--slate-600);
+      cursor: pointer;
+    }
+    .pin-toggle:hover { background: var(--surface-muted); color: var(--navy-800); }
+    .pin-toggle .icon { width: 20px; height: 20px; }
+    .select-wrap { position: relative; }
+    .field-select { padding-right: 44px; cursor: pointer; }
+    .select-wrap .select-icon {
+      position: absolute;
+      right: 14px;
+      top: 50%;
+      transform: translateY(-50%);
+      display: inline-flex;
+      color: var(--slate-500);
+      pointer-events: none;
+    }
+    .select-wrap .select-icon .icon { width: 18px; height: 18px; }
+    .field-foot { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 3px 10px; }
+    .field-hint { flex: 1 1 160px; font-size: 0.75rem; line-height: 1.45; color: var(--slate-500); }
+    .field-error { flex: 1 1 100%; font-size: 0.78rem; line-height: 1.45; font-weight: 650; color: var(--red-700); }
+
+    .checkbox-field {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      min-height: 48px;
+      padding: 12px 13px;
+      border-radius: 14px;
+      border: 1px solid var(--line);
+      background: var(--surface-muted);
+      cursor: pointer;
+      transition: background-color 0.16s ease, border-color 0.16s ease;
+    }
+    .checkbox-field:has(input:checked) { background: var(--teal-50); border-color: #c2e7e1; }
+    .checkbox-field input[type="checkbox"] {
+      flex: none;
+      width: 22px;
+      height: 22px;
+      margin: 1px 0 0;
+      accent-color: var(--teal-600);
+      cursor: pointer;
+    }
+    .checkbox-text { font-size: 0.84rem; line-height: 1.5; font-weight: 550; color: var(--slate-700); }
+
+    .form-card { display: flex; flex-direction: column; gap: 16px; }
+    .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .form-actions .btn { flex: 1 1 140px; }
+    .form-actions .btn-secondary { flex: 0 0 auto; padding-inline: 18px; }
+    .form-alert-slot { display: block; }
+
+    /* ---------- App header ---------- */
+    .app-header {
+      position: relative;
+      overflow: hidden;
+      padding: calc(18px + env(safe-area-inset-top, 0px)) clamp(16px, 4.4vw, 22px) 56px;
+      color: #ffffff;
+      background: linear-gradient(155deg, #081a2e 0%, #0d2a47 54%, #0c4d54 100%);
+      border-radius: 0 0 30px 30px;
+    }
+    .app-header::before {
+      content: "";
+      position: absolute;
+      width: 260px;
+      height: 260px;
+      right: -90px;
+      top: -120px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(45, 212, 191, 0.34) 0%, rgba(45, 212, 191, 0) 68%);
+      pointer-events: none;
+    }
+    .app-header::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.15) 1px, transparent 1.25px);
+      background-size: 16px 16px;
+      -webkit-mask-image: linear-gradient(112deg, transparent 38%, #000000 100%);
+      mask-image: linear-gradient(112deg, transparent 38%, #000000 100%);
+      opacity: 0.45;
+      pointer-events: none;
+    }
+    .app-header > * { position: relative; z-index: 1; }
+    .header-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-text { display: flex; flex-direction: column; min-width: 0; }
+    .brand-name { font-size: 0.95rem; line-height: 1.25; font-weight: 800; letter-spacing: -0.005em; color: #ffffff; }
+    .brand-sub { margin-top: 1px; font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.06em; color: rgba(255, 255, 255, 0.62); }
+    .logout-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      flex: none;
+      min-height: 44px;
+      margin-left: auto;
+      padding: 8px 13px;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(255, 255, 255, 0.09);
+      color: #ffffff;
+      font-size: 0.84rem;
+      font-weight: 700;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+      transition: background-color 0.16s ease, border-color 0.16s ease;
+    }
+    .logout-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.17); border-color: rgba(255, 255, 255, 0.36); }
+    .logout-btn:disabled { opacity: 0.6; cursor: progress; }
+    .logout-btn .icon { width: 17px; height: 17px; }
+    .employee-row { display: flex; align-items: center; gap: 13px; margin-top: 20px; }
+    .avatar {
+      flex: none;
+      width: 52px;
+      height: 52px;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      background: linear-gradient(145deg, rgba(45, 212, 191, 0.32), rgba(255, 255, 255, 0.12));
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+      color: #ffffff;
+      font-size: 1rem;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+    }
+    .employee-info { min-width: 0; flex: 1; }
+    .employee-hi { margin: 0; font-size: 0.75rem; line-height: 1.4; font-weight: 550; color: rgba(255, 255, 255, 0.66); }
+    .employee-name { margin: 1px 0 0; font-size: 1.3rem; line-height: 1.25; font-weight: 800; letter-spacing: -0.015em; color: #ffffff; overflow-wrap: break-word; }
+    .employee-role { margin: 3px 0 0; font-size: 0.8125rem; line-height: 1.45; font-weight: 550; color: rgba(255, 255, 255, 0.78); overflow-wrap: break-word; }
+    .date-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      max-width: 100%;
+      margin-top: 14px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.1);
+      color: #f2fbff;
+      font-size: 0.8125rem;
+      line-height: 1.35;
+      font-weight: 650;
+      backdrop-filter: blur(6px);
+    }
+    .date-chip .icon { width: 15px; height: 15px; color: #8de3d8; }
+
+    /* ---------- Main, tab panels, bottom nav ---------- */
+    .app-main {
+      position: relative;
+      z-index: 2;
+      margin-top: -34px;
+      padding: 0 clamp(14px, 4vw, 18px) calc(116px + env(safe-area-inset-bottom, 0px));
+    }
+    .app-main:focus { outline: none; }
+    [data-view-heading]:focus { outline: none; }
+    [data-view-heading]:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 3px; border-radius: 6px; }
+    .tab-panel { display: flex; flex-direction: column; gap: 14px; }
+
+    .tabbar {
+      position: fixed;
+      left: 50%;
+      bottom: 0;
+      z-index: 40;
+      width: 100%;
+      max-width: 520px;
+      transform: translateX(-50%);
+      padding: 8px max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+      background: rgba(255, 255, 255, 0.94);
+      border-top: 1px solid var(--line);
+      box-shadow: 0 -8px 24px rgba(8, 26, 46, 0.08);
+      -webkit-backdrop-filter: blur(14px);
+      backdrop-filter: blur(14px);
+    }
+    .tabbar-inner {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 4px;
+      border-radius: 20px;
+      border: 1px solid var(--line-soft);
+      background: var(--surface-muted);
+    }
+    .tab-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 48px;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 16px;
+      background: transparent;
+      color: var(--slate-600);
+      font-size: 0.9375rem;
+      font-weight: 750;
+      line-height: 1.2;
+      cursor: pointer;
+      transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .tab-btn .icon { width: 20px; height: 20px; }
+    .tab-btn:hover { color: var(--navy-800); }
+    .tab-btn[aria-selected="true"] {
+      color: var(--teal-700);
+      background: #ffffff;
+      box-shadow: 0 3px 10px rgba(8, 26, 46, 0.1), inset 0 0 0 1px rgba(15, 118, 110, 0.12);
+    }
+
+    /* ---------- Attendance: today summary ---------- */
+    .today-card { overflow: hidden; }
+    .today-card::after {
+      content: "";
+      position: absolute;
+      right: -44px;
+      top: -48px;
+      width: 150px;
+      height: 150px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(18, 160, 148, 0.13) 0%, rgba(18, 160, 148, 0) 70%);
+      pointer-events: none;
+    }
+    .today-card > * { position: relative; z-index: 1; }
+    .today-rows { margin-top: 8px; }
+    .today-row { display: flex; align-items: flex-start; gap: 12px; padding: 14px 0; }
+    .today-row + .today-row { border-top: 1px solid var(--line-soft); }
+    .today-row:last-child { padding-bottom: 2px; }
+    .today-icon {
+      flex: none;
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      border-radius: 14px;
+      border: 1px solid transparent;
+    }
+    .today-icon .icon { width: 21px; height: 21px; }
+    .today-icon-in { color: var(--teal-700); background: var(--teal-50); border-color: #d1ede8; }
+    .today-icon-out { color: var(--navy-700); background: #edf4fa; border-color: #d6e3f0; }
+    .today-body { flex: 1 1 auto; min-width: 0; }
+    .today-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 9px; }
+    .today-kind { font-size: 0.75rem; line-height: 1.3; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; color: var(--slate-600); }
+    .today-head .pill { white-space: normal; }
+    .today-time {
+      margin: 3px 0 0;
+      font-size: 1.62rem;
+      line-height: 1.15;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--navy-900);
+      font-variant-numeric: tabular-nums;
+    }
+    .today-time.is-empty { font-size: 1.44rem; font-weight: 700; letter-spacing: 0.02em; color: var(--slate-400); }
+    .today-loc { display: flex; align-items: flex-start; gap: 6px; margin: 7px 0 0; font-size: 0.78rem; line-height: 1.45; color: var(--slate-600); }
+    .today-loc .icon { width: 15px; height: 15px; margin-top: 2px; color: var(--teal-700); }
+    .today-loc span { overflow-wrap: anywhere; }
+    .today-loc-muted .icon { color: var(--slate-400); }
+
+    .review-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      margin-top: 9px;
+      padding: 9px 10px;
+      border-radius: 12px;
+      border: 1px solid #f1c9c4;
+      background: var(--red-50);
+      color: #7d1c15;
+      font-size: 0.78rem;
+      line-height: 1.48;
+    }
+    .review-note .icon { width: 15px; height: 15px; margin-top: 2px; color: var(--red-600); }
+    .review-note p { margin: 0; overflow-wrap: anywhere; }
+    .review-note strong { font-weight: 800; }
+
+    /* ---------- Attendance: punch panel & slide-to-confirm ---------- */
+    .punch-card { display: flex; flex-direction: column; }
+    .heading-with-icon { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .icon-tile {
+      flex: none;
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      border-radius: 14px;
+      border: 1px solid transparent;
+    }
+    .icon-tile .icon { width: 21px; height: 21px; }
+    .icon-tile-teal { color: var(--teal-700); background: linear-gradient(145deg, #ecf9f7, #d8f2ee); border-color: #cbeae4; }
+    .sliders { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
+
+    .slider {
+      --slider-border: #cfe6e2;
+      --slider-bg: #f1f9f8;
+      --slider-fill-a: #c9eee8;
+      --slider-fill-b: #e2f6f3;
+      --slider-accent: #0e827a;
+      --slider-thumb-a: #16a69a;
+      --slider-thumb-b: #0b6f69;
+      --slider-shadow: rgba(11, 107, 102, 0.28);
+      position: relative;
+      height: 64px;
+      border-radius: 22px;
+      isolation: isolate;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .slider-out {
+      --slider-border: #d3e1ee;
+      --slider-bg: #f2f7fb;
+      --slider-fill-a: #cfe2f2;
+      --slider-fill-b: #e5f0f9;
+      --slider-accent: #1c5c87;
+      --slider-thumb-a: #2b6f9e;
+      --slider-thumb-b: #123254;
+      --slider-shadow: rgba(18, 50, 84, 0.28);
+    }
+    .slider-track {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      border-radius: inherit;
+      border: 1px solid var(--slider-border);
+      background: var(--slider-bg);
+      box-shadow: inset 0 1px 2px rgba(8, 26, 46, 0.05);
+    }
+    .slider-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 64px;
+      background: linear-gradient(90deg, var(--slider-fill-a), var(--slider-fill-b));
+      pointer-events: none;
+      transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .slider-label {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 36px 0 62px;
+      font-size: 0.875rem;
+      line-height: 1.25;
+      font-weight: 750;
+      text-align: center;
+      color: var(--slate-700);
+      pointer-events: none;
+      transition: opacity 0.12s ease;
+    }
+    .slider-endhint {
+      position: absolute;
+      right: 15px;
+      top: 50%;
+      z-index: 1;
+      display: inline-flex;
+      transform: translateY(-50%);
+      color: var(--slider-accent);
+      opacity: 0.65;
+      pointer-events: none;
+    }
+    .slider-endhint .icon { width: 18px; height: 18px; }
+    .slider-thumb {
+      position: absolute;
+      left: 4px;
+      top: 50%;
+      z-index: 2;
+      display: grid;
+      place-items: center;
+      width: 56px;
+      height: 56px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: linear-gradient(145deg, var(--slider-thumb-a), var(--slider-thumb-b));
+      color: #ffffff;
+      cursor: grab;
+      touch-action: none;
+      transform: translate3d(0, -50%, 0);
+      box-shadow: 0 7px 16px var(--slider-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+      transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, background 0.2s ease;
+      will-change: transform;
+    }
+    .slider-thumb .icon { width: 24px; height: 24px; stroke-width: 2.2; pointer-events: none; }
+    .slider-thumb-icon { display: grid; place-items: center; pointer-events: none; }
+    .slider.is-dragging .slider-thumb {
+      cursor: grabbing;
+      transition: box-shadow 0.2s ease, background 0.2s ease;
+      box-shadow: 0 10px 22px var(--slider-shadow), 0 0 0 5px rgba(255, 255, 255, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    }
+    .slider.is-armed .slider-thumb {
+      box-shadow: 0 10px 22px var(--slider-shadow), 0 0 0 5px rgba(255, 255, 255, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    }
+    .slider.is-dragging .slider-fill { transition: none; }
+    .slider-thumb:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 4px; }
+
+    .slider.is-disabled .slider-thumb {
+      cursor: not-allowed;
+      color: var(--slate-500);
+      background: #e5ebf1;
+      box-shadow: none;
+      transform: translate3d(0, -50%, 0) !important;
+    }
+    .slider.is-disabled .slider-fill { width: 64px !important; background: transparent; transition: none; }
+    .slider.is-disabled .slider-label { opacity: 1 !important; font-weight: 700; color: var(--slate-500); }
+    .slider.is-disabled .slider-endhint { opacity: 0; }
+    .slider.is-disabled[data-state="approved"] .slider-track { background: #f3fbf7; border-color: #cfe9da; }
+    .slider.is-disabled[data-state="approved"] .slider-thumb { color: var(--green-700); background: #dff5e9; box-shadow: inset 0 0 0 1px #b9e3cc; }
+    .slider.is-disabled[data-state="approved"] .slider-label { color: var(--green-700); }
+    .slider.is-disabled[data-state="pending"] .slider-track { background: #fffaf0; border-color: #f0dcb3; }
+    .slider.is-disabled[data-state="pending"] .slider-thumb { color: var(--amber-700); background: #fff0d2; box-shadow: inset 0 0 0 1px #f0d39a; }
+    .slider.is-disabled[data-state="pending"] .slider-label { color: var(--amber-700); }
+    .slider.is-busy .slider-fill { background: linear-gradient(90deg, var(--slider-fill-a), var(--slider-fill-b)); }
+    .slider.is-busy .slider-thumb {
+      cursor: progress;
+      color: #ffffff;
+      background: linear-gradient(145deg, var(--slider-thumb-a), var(--slider-thumb-b));
+      box-shadow: 0 8px 18px var(--slider-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    }
+    .slider.is-busy .slider-label { opacity: 1 !important; color: var(--navy-800); font-weight: 750; }
+    .slider.is-busy .slider-thumb .spinner {
+      width: 22px;
+      height: 22px;
+      border-width: 2.5px;
+      border-color: rgba(255, 255, 255, 0.35);
+      border-top-color: #ffffff;
+    }
+
+    .geo-note {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 7px;
+      margin: 14px 2px 0;
+      font-size: 0.78rem;
+      line-height: 1.45;
+      font-weight: 600;
+      text-align: center;
+      color: var(--slate-600);
+    }
+    .geo-note .icon { width: 15px; height: 15px; margin-top: 2px; color: var(--teal-700); }
+    .context-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 10px 0 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid #efd8aa;
+      background: var(--amber-50);
+      color: #744800;
+      font-size: 0.76rem;
+      line-height: 1.5;
+      font-weight: 550;
+    }
+    .context-note .icon { width: 16px; height: 16px; margin-top: 2px; color: var(--amber-600); }
+
+    /* ---------- Attendance: result card ---------- */
+    .result-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      padding: 13px 12px 13px 14px;
+      border-radius: 18px;
+      border: 1px solid transparent;
+      box-shadow: 0 6px 16px rgba(8, 26, 46, 0.05);
+    }
+    .result-card:focus { outline: none; }
+    .result-card:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+    .result-success { background: linear-gradient(180deg, #f3fbf7 0%, #e9f8f1 100%); border-color: #b7e2cb; color: #0c5137; }
+    .result-error { background: linear-gradient(180deg, #fff7f5 0%, #fff0ee 100%); border-color: #f2c2bc; color: #7c1c15; }
+    .result-icon {
+      flex: none;
+      width: 36px;
+      height: 36px;
+      display: grid;
+      place-items: center;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.72);
+    }
+    .result-icon .icon { width: 22px; height: 22px; }
+    .result-success .result-icon { color: var(--green-600); }
+    .result-error .result-icon { color: var(--red-600); }
+    .result-copy { flex: 1 1 auto; min-width: 0; padding-top: 1px; }
+    .result-title { margin: 0 0 2px; font-size: 0.875rem; line-height: 1.4; font-weight: 800; }
+    .result-text { margin: 0; font-size: 0.8125rem; line-height: 1.55; font-weight: 550; overflow-wrap: anywhere; }
+    .result-close { margin: -5px -5px -5px 0; opacity: 0.78; }
+    .result-close:hover { opacity: 1; background: rgba(8, 26, 46, 0.07); }
+
+    /* ---------- Attendance: history ---------- */
+    .history-section { display: flex; flex-direction: column; gap: 11px; margin-top: 2px; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 2px 0; }
+    .section-title { margin: 0; font-size: 1.05rem; line-height: 1.3; font-weight: 800; letter-spacing: -0.01em; color: var(--navy-900); }
+    .section-sub { margin: 2px 0 0; font-size: 0.77rem; line-height: 1.4; font-weight: 550; color: var(--slate-500); }
+    .history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .history-item {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 13px 14px;
+      border-radius: 18px;
+      border: 1px solid rgba(219, 228, 236, 0.92);
+      background: var(--surface);
+      box-shadow: 0 4px 14px rgba(8, 26, 46, 0.04);
+    }
+    .history-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; }
+    .history-date { display: inline-flex; align-items: center; gap: 6px; font-size: 0.77rem; line-height: 1.4; font-weight: 700; color: var(--slate-600); }
+    .history-date .icon { width: 15px; height: 15px; color: var(--slate-400); }
+    .history-main { display: flex; align-items: flex-start; gap: 10px; }
+    .kind-badge { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 12px; }
+    .kind-badge .icon { width: 18px; height: 18px; }
+    .kind-in { color: var(--teal-700); background: var(--teal-50); }
+    .kind-out { color: var(--navy-700); background: #edf4fa; }
+    .history-kind { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
+    .history-kind-label { font-size: 0.875rem; line-height: 1.35; font-weight: 800; color: var(--navy-900); }
+    .history-loc { display: flex; align-items: flex-start; gap: 5px; font-size: 0.78rem; line-height: 1.42; color: var(--slate-600); }
+    .history-loc .icon { width: 14px; height: 14px; margin-top: 2px; color: var(--slate-500); }
+    .history-loc span { overflow-wrap: anywhere; }
+    .history-time { flex: none; padding-top: 0; font-size: 1.22rem; line-height: 1.25; font-weight: 800; letter-spacing: -0.01em; color: var(--navy-900); font-variant-numeric: tabular-nums; }
+    .history-meta {
+      align-self: flex-start;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: calc(100% - 46px);
+      margin-left: 46px;
+      padding: 3px 8px;
+      border-radius: 8px;
+      background: var(--surface-muted);
+      font-size: 0.73rem;
+      line-height: 1.45;
+      font-weight: 600;
+      color: var(--slate-500);
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+    .history-meta .icon { width: 13px; height: 13px; color: var(--slate-400); }
+    .history-item .review-note { margin-top: 0; }
+
+    /* ---------- Empty / loading / blocking states ---------- */
+    .empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 26px 18px;
+      border-radius: 20px;
+      border: 1px dashed #c8d6e2;
+      background: rgba(255, 255, 255, 0.72);
+      text-align: center;
+    }
+    .empty-icon {
+      width: 52px;
+      height: 52px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 11px;
+      border-radius: 16px;
+      border: 1px solid var(--line);
+      background: #ffffff;
+      color: var(--slate-500);
+      box-shadow: 0 4px 12px rgba(8, 26, 46, 0.04);
+    }
+    .empty-icon .icon { width: 24px; height: 24px; }
+    .empty-title { margin: 0; font-size: 0.94rem; line-height: 1.4; font-weight: 800; color: var(--navy-900); }
+    .empty-text { margin: 5px 0 0; max-width: 32ch; font-size: 0.8125rem; line-height: 1.55; color: var(--slate-600); }
+
+    .loading-state { display: flex; align-items: center; justify-content: center; gap: 9px; padding: 8px 0 2px; color: var(--slate-600); font-size: 0.8125rem; font-weight: 600; }
+    .loading-state .spinner { color: var(--teal-600); }
+    .skeleton-card { display: flex; flex-direction: column; gap: 0; }
+    .skeleton-bar, .skeleton-circle {
+      border-radius: 999px;
+      background: linear-gradient(90deg, #e8eef4 25%, #f5f8fb 37%, #e8eef4 63%);
+      background-size: 400% 100%;
+      animation: shimmer 1.4s ease infinite;
+    }
+    .skeleton-bar { height: 11px; }
+    .skeleton-circle { width: 42px; height: 42px; flex: none; border-radius: 14px; }
+    .skeleton-row { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
+    .skeleton-lines { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+    @keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+
+    .state-card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 30px 20px; text-align: center; }
+    .state-icon { width: 56px; height: 56px; display: grid; place-items: center; margin-bottom: 4px; border-radius: 18px; border: 1px solid transparent; }
+    .state-icon .icon { width: 26px; height: 26px; }
+    .state-icon-error { color: var(--red-600); background: #fff1ef; border-color: #f5cac4; }
+    .state-title { margin: 0; font-size: 1.05rem; line-height: 1.35; font-weight: 800; color: var(--navy-900); }
+    .state-text { margin: 0 0 8px; max-width: 38ch; font-size: 0.84rem; line-height: 1.55; color: var(--slate-600); overflow-wrap: anywhere; }
+    .state-card .btn { min-width: 164px; }
+
+    /* ---------- Complaints: page intro card ---------- */
+    .page-card { display: flex; flex-direction: column; gap: 13px; overflow: hidden; }
+    .page-card::after {
+      content: "";
+      position: absolute;
+      right: -46px;
+      top: -48px;
+      width: 150px;
+      height: 150px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(18, 160, 148, 0.13) 0%, rgba(18, 160, 148, 0) 70%);
+      pointer-events: none;
+    }
+    .page-card > * { position: relative; z-index: 1; }
+    .page-title { margin: 0; font-size: 1.36rem; line-height: 1.25; font-weight: 800; letter-spacing: -0.018em; color: var(--navy-900); }
+    .page-sub { margin: 6px 0 0; max-width: 46ch; font-size: 0.84rem; line-height: 1.56; color: var(--slate-600); }
+    .btn-create { width: 100%; }
+    .page-card .back-btn { margin-top: -6px; }
+
+    /* ---------- Complaints: list ---------- */
+    .complaint-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .complaint-card { margin: 0; }
+    .complaint-card-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      width: 100%;
+      padding: 13px 14px;
+      border-radius: 18px;
+      border: 1px solid rgba(219, 228, 236, 0.92);
+      background: var(--surface);
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(8, 26, 46, 0.04);
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
+    }
+    .complaint-card-btn:hover { border-color: #b9d6d2; box-shadow: 0 8px 22px rgba(8, 26, 46, 0.08); }
+    .complaint-card-btn:active { transform: scale(0.994); }
+    .complaint-card-btn:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+    .complaint-card-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; }
+    .complaint-card-title { font-size: 0.975rem; line-height: 1.42; font-weight: 800; letter-spacing: -0.005em; color: var(--navy-900); overflow-wrap: break-word; }
+    .complaint-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font-size: 0.75rem; line-height: 1.4; font-weight: 600; color: var(--slate-500); }
+    .complaint-date { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+    .complaint-date .icon { width: 14px; height: 14px; color: var(--slate-400); }
+    .anon-flag { display: inline-flex; align-items: center; gap: 4px; font-weight: 650; color: var(--slate-600); }
+    .anon-flag .icon { width: 14px; height: 14px; }
+    .complaint-chevron { display: inline-flex; margin-left: auto; color: var(--slate-400); }
+    .complaint-chevron .icon { width: 17px; height: 17px; }
+
+    .category-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      padding: 4px 9px 4px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface-muted);
+      color: var(--slate-700);
+      font-size: 0.72rem;
+      line-height: 1.25;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .category-chip .icon { width: 14px; height: 14px; color: var(--slate-600); }
+    .anon-chip { color: #464a7a; background: #f1f1fa; border-color: #dcdcf1; }
+    .anon-chip .icon { color: #565a8f; }
+
+    /* ---------- Complaints: detail & thread ---------- */
+    .detail-card { gap: 11px; }
+    .detail-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .detail-title { margin: 1px 0 0; font-size: 1.28rem; line-height: 1.32; font-weight: 800; letter-spacing: -0.015em; color: var(--navy-900); overflow-wrap: break-word; }
+    .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; margin: 0; font-size: 0.75rem; line-height: 1.45; font-weight: 600; color: var(--slate-500); }
+    .detail-meta .icon { width: 14px; height: 14px; color: var(--slate-400); }
+    .meta-dot { color: var(--slate-400); }
+
+    .thread {
+      list-style: none;
+      margin: 4px 0 0;
+      padding: 15px 0 0;
+      border-top: 1px solid var(--line-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .bubble-row { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 88%; }
+    .bubble-employee { align-self: flex-end; align-items: flex-end; }
+    .bubble-hr { align-self: flex-start; align-items: flex-start; }
+    .bubble-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; padding-inline: 2px; font-size: 0.7rem; line-height: 1.35; font-weight: 600; color: var(--slate-500); }
+    .bubble-author { font-size: 0.73rem; font-weight: 800; color: var(--slate-700); }
+    .bubble-author-own { color: var(--teal-700); }
+    .bubble-author-hr { color: var(--navy-800); }
+    .bubble-avatar-hr {
+      display: inline-grid;
+      place-items: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--navy-800);
+      color: #ffffff;
+      font-size: 0.56rem;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+    }
+    .bubble-time { font-weight: 550; color: var(--slate-500); font-variant-numeric: tabular-nums; }
+    .bubble {
+      max-width: 100%;
+      padding: 10px 13px;
+      border-radius: 17px;
+      font-size: 0.875rem;
+      line-height: 1.56;
+      box-shadow: 0 3px 10px rgba(8, 26, 46, 0.05);
+    }
+    .bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .bubble-own { color: #ffffff; background: linear-gradient(145deg, #10867d 0%, #0b6863 100%); border-bottom-right-radius: 6px; }
+    .bubble-hr-body { color: var(--ink); background: #f4f7fb; border: 1px solid #d9e4ee; border-bottom-left-radius: 6px; }
+    .thread-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 4px 0 2px; color: var(--slate-600); font-size: 0.8rem; font-weight: 600; }
+    .thread-loading .spinner { color: var(--teal-600); }
+    .thread-empty-note { margin: 0; padding: 2px 2px 0; text-align: center; font-size: 0.78rem; line-height: 1.5; color: var(--slate-500); }
+
+    /* ---------- Complaints: reply ---------- */
+    .reply-card { display: flex; flex-direction: column; gap: 11px; }
+    .reply-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .closed-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--surface-muted);
+      color: var(--slate-600);
+      font-size: 0.8125rem;
+      line-height: 1.48;
+      font-weight: 600;
+    }
+    .closed-note .icon { width: 16px; height: 16px; margin-top: 2px; color: var(--slate-500); }
+    #reply-form { display: flex; flex-direction: column; gap: 12px; }
+
+    .noscript {
+      max-width: 520px;
+      margin: 24px auto;
+      padding: 16px;
+      border-radius: 16px;
+      border: 1px solid #f2c5bf;
+      background: var(--red-50);
+      color: #7d1c15;
+      font-weight: 600;
+    }
+
+    @media (max-width: 360px) {
+      .slider-label { padding: 0 30px 0 60px; font-size: 0.82rem; }
+      .brand-sub { display: none; }
+      .today-time { font-size: 1.5rem; }
+      .history-time { font-size: 1.15rem; }
+      .bubble-row { max-width: 92%; }
+    }
+
+    @media (pointer: coarse) {
+      .banner-action { min-height: 44px; }
+      .pin-toggle { width: 46px; height: 46px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-logo" viewBox="0 0 24 24">
+      <path d="M12 11.5a2.5 2.5 0 0 1 2.5 2.5c0 2.2-.4 4.3-1.3 6.2"/>
+      <path d="M12 7.5a6.5 6.5 0 0 1 6.5 6.5c0 1.5-.2 2.9-.5 4.3"/>
+      <path d="M12 7.5a6.5 6.5 0 0 0-6.5 6.5c0 1.8.2 3.4.7 5.1"/>
+      <path d="M9 12a3 3 0 0 1 6 0c0 2.4-.4 4.6-1.3 6.7"/>
+      <path d="M9.3 15.5c.2 1.4.6 2.7 1.3 3.9"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24">
+      <rect x="5" y="11" width="14" height="10" rx="2.5"/>
+      <path d="M8 11V8a4 4 0 0 1 8 0v3"/>
+      <path d="M12 15v2.4"/>
+    </symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24">
+      <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>
+      <circle cx="12" cy="12" r="2.8"/>
+    </symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24">
+      <path d="M3 3l18 18"/>
+      <path d="M10.6 6.1c.5-.1.9-.1 1.4-.1 6 0 9.5 6 9.5 6a17 17 0 0 1-3.2 3.9"/>
+      <path d="M6.3 7.7A16.6 16.6 0 0 0 2.5 12s3.5 6 9.5 6c1.3 0 2.5-.3 3.6-.7"/>
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <path d="M5 12h14"/>
+      <path d="M13 6l6 6-6 6"/>
+    </symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24">
+      <path d="M19 12H5"/>
+      <path d="M11 6l-6 6 6 6"/>
+    </symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24">
+      <path d="M9 6l6 6-6 6"/>
+    </symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24">
+      <path d="M6 9l6 6 6-6"/>
+    </symbol>
+    <symbol id="i-chevrons-right" viewBox="0 0 24 24">
+      <path d="M6 6l6 6-6 6"/>
+      <path d="M13 6l6 6-6 6"/>
+    </symbol>
+    <symbol id="i-log-in" viewBox="0 0 24 24">
+      <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/>
+      <path d="M3 12h11"/>
+      <path d="M10 8l4 4-4 4"/>
+    </symbol>
+    <symbol id="i-log-out" viewBox="0 0 24 24">
+      <path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/>
+      <path d="M21 12H10"/>
+      <path d="M17 8l4 4-4 4"/>
+    </symbol>
+    <symbol id="i-map-pin" viewBox="0 0 24 24">
+      <path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11Z"/>
+      <circle cx="12" cy="10" r="2.5"/>
+    </symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M12 7v5l3.2 2"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="M5 12.5l4.5 4.5L19 7.5"/>
+    </symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M8 12.3l2.8 2.8 5.4-5.6"/>
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24">
+      <path d="M6 6l12 12"/>
+      <path d="M18 6L6 18"/>
+    </symbol>
+    <symbol id="i-x-circle" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M9 9l6 6"/>
+      <path d="M15 9l-6 6"/>
+    </symbol>
+    <symbol id="i-minus-circle" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M8 12h8"/>
+    </symbol>
+    <symbol id="i-alert-triangle" viewBox="0 0 24 24">
+      <path d="M10.3 4.3L2.7 17.5A2 2 0 0 0 4.4 20.5h15.2a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0Z"/>
+      <path d="M12 9v4.5"/>
+      <path d="M12 17h.01"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M12 11v5"/>
+      <path d="M12 7.5h.01"/>
+    </symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24">
+      <rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/>
+      <path d="M3.5 10h17"/>
+      <path d="M8 3v4"/>
+      <path d="M16 3v4"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24">
+      <path d="M12 5v14"/>
+      <path d="M5 12h14"/>
+    </symbol>
+    <symbol id="i-send" viewBox="0 0 24 24">
+      <path d="M21 3L10.5 13.5"/>
+      <path d="M21 3l-6.5 18-4-7.5L3 9.5 21 3Z"/>
+    </symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24">
+      <path d="M20.5 11.5a8.5 8.5 0 0 1-12.2 7.6L3.5 20.5l1.4-4.8A8.5 8.5 0 1 1 20.5 11.5Z"/>
+      <circle cx="8.5" cy="11.8" r="0.9" fill="currentColor" stroke="none"/>
+      <circle cx="12" cy="11.8" r="0.9" fill="currentColor" stroke="none"/>
+      <circle cx="15.5" cy="11.8" r="0.9" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="i-wallet" viewBox="0 0 24 24">
+      <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6.5A2.5 2.5 0 0 1 4 17.5v-10Z"/>
+      <path d="M4 9.5h16"/>
+      <path d="M15.5 14.5H19"/>
+    </symbol>
+    <symbol id="i-building" viewBox="0 0 24 24">
+      <path d="M4 21V6.5A1.5 1.5 0 0 1 5.5 5h7A1.5 1.5 0 0 1 14 6.5V21"/>
+      <path d="M14 10h4.5A1.5 1.5 0 0 1 20 11.5V21"/>
+      <path d="M2.5 21h19"/>
+      <path d="M7.5 9h3"/>
+      <path d="M7.5 13h3"/>
+      <path d="M7.5 17h3"/>
+    </symbol>
+    <symbol id="i-users" viewBox="0 0 24 24">
+      <circle cx="9" cy="8.5" r="3.5"/>
+      <path d="M2.5 20a6.5 6.5 0 0 1 13 0"/>
+      <path d="M16 5.2a3.5 3.5 0 0 1 0 6.6"/>
+      <path d="M18 14.3a6.5 6.5 0 0 1 3.5 5.7"/>
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24">
+      <path d="M20 11a8 8 0 0 0-13.7-4.7L4 8.5"/>
+      <path d="M4 4v4.5h4.5"/>
+      <path d="M4 13a8 8 0 0 0 13.7 4.7L20 15.5"/>
+      <path d="M20 20v-4.5h-4.5"/>
+    </symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24">
+      <path d="M2.5 8.5a14 14 0 0 1 19 0"/>
+      <path d="M6 12.2a9 9 0 0 1 12 0"/>
+      <path d="M9.3 15.8a4.2 4.2 0 0 1 5.4 0"/>
+      <path d="M12 19.2h.01"/>
+    </symbol>
+    <symbol id="i-wifi-off" viewBox="0 0 24 24">
+      <path d="M3 3l18 18"/>
+      <path d="M8.6 5.5A14 14 0 0 1 21.5 8.5"/>
+      <path d="M5.2 9.8a14 14 0 0 1 3.5-1.9"/>
+      <path d="M8.5 13.3a8.8 8.8 0 0 1 2.2-1.2"/>
+      <path d="M14.8 12.4a9 9 0 0 1 3.2 1.6"/>
+      <path d="M10.2 16.6a4 4 0 0 1 3.8-.3"/>
+      <path d="M12 19.2h.01"/>
+    </symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24">
+      <path d="M12 3l7.5 3v5.5c0 4.6-3 7.9-7.5 9.5-4.5-1.6-7.5-4.9-7.5-9.5V6L12 3Z"/>
+      <path d="M8.8 12l2.2 2.2 4.3-4.4"/>
+    </symbol>
+  </svg>
+
+  <div id="boot-screen" class="boot-screen" role="status" aria-live="polite">
+    <div class="boot-card">
+      <span class="brand-mark brand-mark-lg" aria-hidden="true">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-logo"></use></svg>
+      </span>
+      <span class="spinner boot-spinner" aria-hidden="true"></span>
+      <p class="boot-title">Portal Karyawan</p>
+      <p class="boot-text">Menyiapkan portal…</p>
+    </div>
+  </div>
+
+  <main id="login-view" class="login-view" hidden>
+    <section class="login-hero" aria-labelledby="login-title">
+      <div class="login-brand">
+        <span class="brand-mark brand-mark-lg" aria-hidden="true">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-logo"></use></svg>
+        </span>
+        <div>
+          <p class="brand-kicker">HRAgents</p>
+          <h1 id="login-title">Portal Karyawan</h1>
+        </div>
+      </div>
+      <p class="login-tagline">Absensi dan pengaduan dalam satu tempat — sederhana, aman, dan transparan.</p>
+      <ul class="hero-chips" role="list">
+        <li><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-map-pin"></use></svg><span>Absensi berbasis lokasi</span></li>
+        <li><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-shield"></use></svg><span>Pengaduan dapat anonim</span></li>
+      </ul>
+    </section>
+
+    <div class="login-body">
+      <section class="login-card" aria-labelledby="login-card-title">
+        <div class="login-card-head">
+          <p class="eyebrow">Selamat datang</p>
+          <h2 id="login-card-title">Masuk ke portal</h2>
+          <p>Gunakan nomor karyawan dan PIN Anda untuk melanjutkan.</p>
+        </div>
+
+        <form id="login-form" class="login-form" novalidate>
+          <div class="field">
+            <label class="field-label" for="login-employee-no">Nomor karyawan</label>
+            <input class="field-input" id="login-employee-no" name="employee_no" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="Contoh: EMP-001" aria-invalid="false" required>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <label class="field-label" for="login-pin">PIN</label>
+            </div>
+            <div class="input-wrap">
+              <input class="field-input" id="login-pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8" enterkeyhint="go" placeholder="Masukkan PIN" aria-invalid="false" required>
+              <button type="button" class="pin-toggle" id="toggle-pin" aria-label="Tampilkan PIN" aria-pressed="false" aria-controls="login-pin">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-eye"></use></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="form-alert-slot" id="login-error" hidden></div>
+
+          <button type="submit" class="btn btn-primary btn-block" id="login-submit">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"></use></svg>
+            <span>Masuk</span>
+          </button>
+        </form>
+
+        <div class="login-note">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-lock"></use></svg>
+          <p><strong>Gunakan PIN yang diberikan HR.</strong> Jangan bagikan PIN Anda kepada siapa pun.</p>
+        </div>
+      </section>
+
+      <div class="login-status" id="health-status" aria-live="polite"></div>
+      <p class="login-foot">Portal internal karyawan · HRAgents</p>
+    </div>
+  </main>
+
+  <div id="app-view" class="app-view" hidden>
+    <header class="app-header" id="app-header"></header>
+
+    <main class="app-main" id="app-main" tabindex="-1">
+      <section class="tab-panel" id="panel-attendance" role="tabpanel" aria-labelledby="tab-attendance"></section>
+      <section class="tab-panel" id="panel-complaints" role="tabpanel" aria-labelledby="tab-complaints" hidden></section>
+    </main>
+
+    <nav class="tabbar" aria-label="Navigasi utama">
+      <div class="tabbar-inner" role="tablist" aria-label="Menu portal">
+        <button type="button" class="tab-btn" id="tab-attendance" role="tab" aria-selected="true" aria-controls="panel-attendance" tabindex="0" data-tab="attendance">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-log-in"></use></svg>
+          <span>Absensi</span>
+        </button>
+        <button type="button" class="tab-btn" id="tab-complaints" role="tab" aria-selected="false" aria-controls="panel-complaints" tabindex="-1" data-tab="complaints">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chat"></use></svg>
+          <span>Pengaduan</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <div id="app-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <noscript>
+    <div class="noscript" role="alert">Portal Karyawan memerlukan JavaScript. Aktifkan JavaScript di browser Anda, lalu muat ulang halaman ini.</div>
+  </noscript>
+
+  <script>
+    (() => {
+      'use strict';
+
+      /* ---------- Constants ---------- */
+      const TOKEN_KEY = 'hr_portal_token';
+      const ATTENDANCE_URL = '/api/attendance?days=14';
+      const KIND_LABEL = { in: 'Check-in', out: 'Check-out' };
+      const SLIDER_LABEL = { in: 'Geser untuk Check-in', out: 'Geser untuk Check-out' };
+      const PUNCH_TRIGGER_RATIO = 0.85;
+      const SLIDER_REST_FILL = 64;
+      const SLIDER_TRAVEL_PADDING = 64;
+
+      const DAY_NAMES = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+      const MONTH_NAMES = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+      const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+      const CATEGORY_META = {
+        attendance: { label: 'Absensi', icon: 'i-calendar' },
+        payroll: { label: 'Penggajian', icon: 'i-wallet' },
+        workplace: { label: 'Tempat kerja', icon: 'i-building' },
+        management: { label: 'Manajemen', icon: 'i-users' },
+        other: { label: 'Lainnya', icon: 'i-chat' },
+      };
+
+      const COMPLAINT_STATUS_META = {
+        open: { label: 'Terbuka', tone: 'info', icon: 'i-chat' },
+        in_review: { label: 'Ditinjau', tone: 'pending', icon: 'i-clock' },
+        resolved: { label: 'Selesai', tone: 'approved', icon: 'i-check-circle' },
+        rejected: { label: 'Ditolak', tone: 'rejected', icon: 'i-x-circle' },
+      };
+
+      const PUNCH_STATUS_META = {
+        pending: { label: 'Menunggu', summaryLabel: 'Menunggu persetujuan HR', tone: 'pending', icon: 'i-clock' },
+        approved: { label: 'Disetujui', summaryLabel: 'Disetujui', tone: 'approved', icon: 'i-check-circle' },
+        rejected: { label: 'Ditolak', summaryLabel: 'Ditolak', tone: 'rejected', icon: 'i-x-circle' },
+      };
+
+      const PUNCH_ERROR_TITLES = {
+        E_OUTSIDE_GEOFENCE: 'Di luar area kantor',
+        E_PORTAL_GEOFENCE: 'Lokasi kantor belum diatur',
+        E_PORTAL_PUNCH_PENDING: 'Masih menunggu persetujuan HR',
+        E_PORTAL_ALREADY_PUNCHED: 'Absensi sudah tercatat',
+        E_PORTAL_GEO: 'Lokasi tidak valid',
+      };
+
+      const BANNER_META = {
+        error: { icon: 'i-alert-triangle', role: 'alert' },
+        warning: { icon: 'i-alert-triangle', role: 'alert' },
+        success: { icon: 'i-check-circle', role: 'status' },
+        info: { icon: 'i-info', role: 'status' },
+      };
+
+      const GEO_MESSAGES = {
+        denied: 'Izin lokasi diperlukan. Aktifkan GPS/lokasi lalu izinkan akses lokasi di browser. Jika izin pernah ditolak, buka pengaturan situs di browser dan izinkan lokasi.',
+        unavailable: 'Lokasi tidak tersedia saat ini. Aktifkan GPS/lokasi perangkat dan pastikan Anda berada di area dengan sinyal yang baik, lalu coba lagi.',
+        timeout: 'Waktu pengambilan lokasi habis. Pastikan GPS/lokasi aktif, lalu coba lagi.',
+        unsupported: 'Izin lokasi diperlukan. Aktifkan GPS/lokasi lalu izinkan akses lokasi di browser. Perangkat atau browser ini tidak mendukung layanan lokasi.',
+        insecure: 'Izin lokasi diperlukan. Koneksi saat ini tidak aman (bukan localhost/HTTPS), sehingga browser memblokir akses lokasi. Buka portal melalui localhost di perangkat server atau gunakan koneksi HTTPS, lalu izinkan akses lokasi.',
+      };
+
+      /* ---------- State ---------- */
+      const state = {
+        token: '',
+        employee: null,
+        today: '',
+        tab: 'attendance',
+        loggingIn: false,
+        loggingOut: false,
+        health: 'checking',
+        healthError: '',
+        attendance: {
+          punches: [],
+          loaded: false,
+          loading: false,
+          error: null,
+          seq: 0,
+          busyPunch: null,
+          result: null,
+          focusResult: false,
+          focusRefresh: false,
+        },
+        complaints: {
+          items: [],
+          loaded: false,
+          loading: false,
+          error: null,
+          seq: 0,
+          view: 'list',
+          activeId: null,
+          active: null,
+          messages: [],
+          detailLoading: false,
+          detailError: null,
+          detailActionError: null,
+          detailSeq: 0,
+          sendingReply: false,
+          creating: false,
+          refocusListHeading: false,
+        },
+        focusTarget: null,
+      };
+
+      const els = {};
+      let healthSeq = 0;
+      let announceTimer = 0;
+
+      /* ---------- Tiny helpers ---------- */
+      const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+      function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, (character) => ESCAPE_MAP[character]);
+      }
+
+      function icon(name, extraClass) {
+        const suffix = extraClass ? ' ' + extraClass : '';
+        return '<svg class="icon' + suffix + '" aria-hidden="true" focusable="false"><use href="#' + name + '"></use></svg>';
+      }
+
+      function el(id) {
+        return document.getElementById(id);
+      }
+
+      function pad2(value) {
+        return String(value).padStart(2, '0');
+      }
+
+      function prefersReducedMotion() {
+        return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+
+      function scrollIntoViewSafe(node, block) {
+        if (!node || typeof node.scrollIntoView !== 'function') return;
+        node.scrollIntoView({ block: block || 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+      }
+
+      function readToken() {
+        try {
+          return window.sessionStorage.getItem(TOKEN_KEY) || '';
+        } catch (error) {
+          return state.token || '';
+        }
+      }
+
+      function writeToken(token) {
+        const next = token || '';
+        state.token = next;
+        try {
+          if (next) window.sessionStorage.setItem(TOKEN_KEY, next);
+          else window.sessionStorage.removeItem(TOKEN_KEY);
+        } catch (error) {
+          /* sessionStorage can be blocked in hardened browsers; the in-memory token still works. */
+        }
+      }
+
+      function initialsOf(name) {
+        const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) return 'K';
+        return parts.slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase();
+      }
+
+      function normalizePunchStatus(status) {
+        const value = String(status || '').toLowerCase();
+        return Object.prototype.hasOwnProperty.call(PUNCH_STATUS_META, value) ? value : 'pending';
+      }
+
+      function normalizeComplaintStatus(status) {
+        const value = String(status || '').toLowerCase();
+        return Object.prototype.hasOwnProperty.call(COMPLAINT_STATUS_META, value) ? value : 'open';
+      }
+
+      function categoryMeta(category) {
+        const key = String(category || '').toLowerCase();
+        return CATEGORY_META[key] || CATEGORY_META.other;
+      }
+
+      /* ---------- Formatting ---------- */
+      function parseYmd(value) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
+        if (!match) return null;
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        const date = new Date(Date.UTC(year, month - 1, day));
+        if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+        return { year, month, day, weekday: date.getUTCDay() };
+      }
+
+      function formatDateLong(value) {
+        const parts = parseYmd(value);
+        if (!parts) return value ? String(value) : 'Hari ini';
+        return DAY_NAMES[parts.weekday] + ', ' + parts.day + ' ' + MONTH_NAMES[parts.month - 1] + ' ' + parts.year;
+      }
+
+      function formatDateShort(value) {
+        const parts = parseYmd(value);
+        if (!parts) return value ? String(value) : 'Tanggal tidak diketahui';
+        return DAY_NAMES[parts.weekday] + ', ' + parts.day + ' ' + MONTH_SHORT[parts.month - 1] + ' ' + parts.year;
+      }
+
+      function jakartaParts(value) {
+        const date = value instanceof Date ? value : new Date(value);
+        if (Number.isNaN(date.getTime())) return null;
+        const wib = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+        return {
+          day: wib.getUTCDate(),
+          month: wib.getUTCMonth(),
+          year: wib.getUTCFullYear(),
+          hour: wib.getUTCHours(),
+          minute: wib.getUTCMinutes(),
+        };
+      }
+
+      function formatInstant(value, options) {
+        const withTime = !options || options.withTime !== false;
+        const parts = jakartaParts(value);
+        if (!parts) return '-';
+        const date = parts.day + ' ' + MONTH_SHORT[parts.month] + ' ' + parts.year;
+        return withTime ? date + ', ' + pad2(parts.hour) + ':' + pad2(parts.minute) : date;
+      }
+
+      function formatMinute(minute) {
+        const numeric = Number(minute);
+        const total = Number.isFinite(numeric) ? Math.max(0, Math.min(1439, Math.trunc(numeric))) : 0;
+        return pad2(Math.floor(total / 60)) + ':' + pad2(total % 60);
+      }
+
+      function formatMeters(value) {
+        const numeric = Number(value);
+        return Number.isFinite(numeric) ? String(Math.round(numeric)) : '0';
+      }
+
+      function punchDistanceText(punch) {
+        return '±' + formatMeters(punch.distance_m) + ' m; radius ' + formatMeters(punch.radius_m) + ' m';
+      }
+
+      /* ---------- Shared HTML fragments ---------- */
+      function bannerHtml(tone, message, actionHtml) {
+        const safeTone = Object.prototype.hasOwnProperty.call(BANNER_META, tone) ? tone : 'error';
+        const meta = BANNER_META[safeTone];
+        return '<div class="banner banner-' + safeTone + '" role="' + meta.role + '">' +
+          '<span class="banner-icon" aria-hidden="true">' + icon(meta.icon) + '</span>' +
+          '<div class="banner-body"><p class="banner-text">' + esc(message) + '</p></div>' +
+          (actionHtml ? '<div class="banner-actions">' + actionHtml + '</div>' : '') +
+          '</div>';
+      }
+
+      function emptyStateHtml(iconName, title, text) {
+        return '<div class="empty-state">' +
+          '<span class="empty-icon" aria-hidden="true">' + icon(iconName) + '</span>' +
+          '<p class="empty-title">' + esc(title) + '</p>' +
+          '<p class="empty-text">' + esc(text) + '</p>' +
+          '</div>';
+      }
+
+      function blockingErrorHtml(title, message, action) {
+        return '<section class="card state-card">' +
+          '<span class="state-icon state-icon-error" aria-hidden="true">' + icon('i-alert-triangle') + '</span>' +
+          '<h1 class="state-title" data-view-heading tabindex="-1">' + esc(title) + '</h1>' +
+          '<p class="state-text">' + esc(message) + '</p>' +
+          '<button type="button" class="btn btn-primary" data-action="' + esc(action) + '">' + icon('i-refresh') + '<span>Coba lagi</span></button>' +
+          '</section>';
+      }
+
+      function punchStatusPill(status, context) {
+        const meta = PUNCH_STATUS_META[status] || { label: 'Belum diketahui', summaryLabel: 'Belum diketahui', tone: 'neutral', icon: 'i-info' };
+        const label = context === 'summary' ? meta.summaryLabel : meta.label;
+        return '<span class="pill pill-' + meta.tone + '">' + icon(meta.icon) + '<span>' + esc(label) + '</span></span>';
+      }
+
+      function complaintStatusPill(status) {
+        const meta = COMPLAINT_STATUS_META[status] || { label: 'Terbuka', tone: 'info', icon: 'i-chat' };
+        return '<span class="pill pill-' + meta.tone + '">' + icon(meta.icon) + '<span>' + esc(meta.label) + '</span></span>';
+      }
+
+      function reviewNoteHtml(note) {
+        if (!note) return '';
+        return '<div class="review-note">' + icon('i-chat') + '<p><strong>Catatan HR:</strong> ' + esc(note) + '</p></div>';
+      }
+
+      function announce(message) {
+        const node = els.announcer;
+        if (!node) return;
+        window.clearTimeout(announceTimer);
+        node.textContent = '';
+        announceTimer = window.setTimeout(() => {
+          node.textContent = message;
+        }, 60);
+      }
+
+      function applyFocusTarget() {
+        const target = state.focusTarget;
+        state.focusTarget = null;
+        if (!target) return;
+        if (target === 'heading') {
+          const heading = els.panelComplaints.querySelector('[data-view-heading]');
+          if (heading) heading.focus({ preventScroll: false });
+        } else if (target === 'reply') {
+          const reply = document.getElementById('reply-body');
+          if (reply && !reply.disabled) reply.focus({ preventScroll: false });
+        }
+      }
+
+      function focusComplaintsHeading() {
+        const heading = els.panelComplaints.querySelector('[data-view-heading]');
+        if (heading) heading.focus({ preventScroll: false });
+      }
+
+      /* ---------- API ---------- */
+      async function api(path, options) {
+        const opts = options || {};
+        const method = opts.method || 'GET';
+        const auth = opts.auth !== false;
+        const headers = { Accept: 'application/json' };
+        if (auth && state.token) headers.Authorization = 'Bearer ' + state.token;
+        const init = { method, headers, cache: 'no-store' };
+        if (opts.body !== undefined) {
+          headers['Content-Type'] = 'application/json';
+          init.body = JSON.stringify(opts.body);
+        }
+        let response;
+        try {
+          response = await fetch(path, init);
+        } catch (cause) {
+          const error = new Error('Tidak dapat terhubung ke server. Periksa koneksi Anda lalu coba lagi.');
+          error.code = 'E_NETWORK';
+          throw error;
+        }
+        let raw = '';
+        try {
+          raw = await response.text();
+        } catch (cause) {
+          raw = '';
+        }
+        let data = null;
+        if (raw) {
+          try {
+            data = JSON.parse(raw);
+          } catch (cause) {
+            data = null;
+          }
+        }
+        if (!response.ok) {
+          const hasMessage = data && typeof data.message === 'string' && data.message.trim().length > 0;
+          const error = new Error(hasMessage ? data.message : 'Permintaan gagal (HTTP ' + response.status + '). Silakan coba lagi.');
+          error.status = response.status;
+          error.code = (data && data.code) || ('E_HTTP_' + response.status);
+          if (response.status === 401 && auth) {
+            handleUnauthorized(error.message);
+            error.handled = true;
+          }
+          throw error;
+        }
+        return data;
+      }
+
+      function setButtonBusy(button, busy, busyText) {
+        if (!button) return;
+        if (busy) {
+          if (!button.dataset.idleHtml) button.dataset.idleHtml = button.innerHTML;
+          button.disabled = true;
+          button.setAttribute('aria-busy', 'true');
+          button.innerHTML = '<span class="spinner spinner-sm" aria-hidden="true"></span><span>' + esc(busyText || 'Memproses…') + '</span>';
+        } else {
+          button.disabled = false;
+          button.removeAttribute('aria-busy');
+          if (button.dataset.idleHtml) {
+            button.innerHTML = button.dataset.idleHtml;
+            delete button.dataset.idleHtml;
+          }
+        }
+      }
+
+      function hideFormAlert(slot) {
+        if (!slot) return;
+        slot.hidden = true;
+        slot.innerHTML = '';
+      }
+
+      function showFormAlert(slot, message) {
+        if (!slot) return;
+        slot.innerHTML = bannerHtml('error', message);
+        slot.hidden = false;
+      }
+
+      function setFieldError(input, errorNode, message, baseIds) {
+        if (!input) return;
+        input.setAttribute('aria-invalid', 'true');
+        if (errorNode) {
+          errorNode.textContent = message;
+          errorNode.hidden = false;
+        }
+        const ids = Array.isArray(baseIds) ? baseIds.filter(Boolean) : [];
+        if (errorNode && errorNode.id) ids.push(errorNode.id);
+        if (ids.length) input.setAttribute('aria-describedby', ids.join(' '));
+        else input.removeAttribute('aria-describedby');
+      }
+
+      function clearFieldError(input, errorNode, baseIds) {
+        if (!input) return;
+        input.setAttribute('aria-invalid', 'false');
+        if (errorNode) {
+          errorNode.hidden = true;
+          errorNode.textContent = '';
+        }
+        const ids = Array.isArray(baseIds) ? baseIds.filter(Boolean) : [];
+        if (ids.length) input.setAttribute('aria-describedby', ids.join(' '));
+        else input.removeAttribute('aria-describedby');
+      }
+
+      /* ---------- Session & auth ---------- */
+      function handleUnauthorized(message) {
+        if (!state.token && !state.employee) return;
+        clearSession();
+        showLogin({ message: message || 'Sesi berakhir. Silakan masuk kembali.', tone: 'warning', focus: true });
+      }
+
+      function clearSession() {
+        writeToken('');
+        state.employee = null;
+        state.today = '';
+        state.tab = 'attendance';
+        state.loggingIn = false;
+        state.loggingOut = false;
+        state.attendance.punches = [];
+        state.attendance.loaded = false;
+        state.attendance.loading = false;
+        state.attendance.error = null;
+        state.attendance.seq += 1;
+        state.attendance.busyPunch = null;
+        state.attendance.result = null;
+        state.attendance.focusResult = false;
+        state.attendance.focusRefresh = false;
+        state.complaints.items = [];
+        state.complaints.loaded = false;
+        state.complaints.loading = false;
+        state.complaints.error = null;
+        state.complaints.seq += 1;
+        state.complaints.view = 'list';
+        state.complaints.activeId = null;
+        state.complaints.active = null;
+        state.complaints.messages = [];
+        state.complaints.detailLoading = false;
+        state.complaints.detailError = null;
+        state.complaints.detailActionError = null;
+        state.complaints.detailSeq += 1;
+        state.complaints.sendingReply = false;
+        state.complaints.creating = false;
+        state.complaints.refocusListHeading = false;
+        state.focusTarget = null;
+        if (els.appHeader) els.appHeader.innerHTML = '';
+        if (els.panelAttendance) els.panelAttendance.innerHTML = '';
+        if (els.panelComplaints) els.panelComplaints.innerHTML = '';
+      }
+
+      function hideBootScreen() {
+        if (els.bootScreen) els.bootScreen.hidden = true;
+      }
+
+      function setLoginAlert(message, tone) {
+        const box = els.loginError;
+        if (!box) return;
+        if (!message) {
+          box.hidden = true;
+          box.innerHTML = '';
+          return;
+        }
+        box.innerHTML = bannerHtml(tone || 'error', message);
+        box.hidden = false;
+      }
+
+      function updatePinToggle(show) {
+        if (!els.loginPin || !els.togglePin) return;
+        els.loginPin.type = show ? 'text' : 'password';
+        els.togglePin.setAttribute('aria-pressed', show ? 'true' : 'false');
+        els.togglePin.setAttribute('aria-label', show ? 'Sembunyikan PIN' : 'Tampilkan PIN');
+        const use = els.togglePin.querySelector('use');
+        if (use) use.setAttribute('href', show ? '#i-eye-off' : '#i-eye');
+      }
+
+      function clearLoginInvalid() {
+        [els.loginEmployee, els.loginPin].forEach((input) => {
+          if (!input) return;
+          input.setAttribute('aria-invalid', 'false');
+          input.removeAttribute('aria-describedby');
+        });
+      }
+
+      function resetLoginUi() {
+        if (els.loginForm) els.loginForm.reset();
+        updatePinToggle(false);
+        clearLoginInvalid();
+        state.loggingIn = false;
+        setButtonBusy(els.loginSubmit, false);
+      }
+
+      function showLogin(options) {
+        const opts = options || {};
+        hideBootScreen();
+        if (els.appView) els.appView.hidden = true;
+        if (els.loginView) els.loginView.hidden = false;
+        resetLoginUi();
+        setLoginAlert(opts.message || '', opts.tone || 'error');
+        document.title = 'Masuk · Portal Karyawan';
+        window.scrollTo(0, 0);
+        if (opts.focus) {
+          window.requestAnimationFrame(() => {
+            if (!els.loginView || els.loginView.hidden) return;
+            const target = els.loginEmployee.value.trim() ? els.loginPin : els.loginEmployee;
+            target.focus({ preventScroll: true });
+          });
+        }
+      }
+
+      async function handleLoginSubmit(event) {
+        event.preventDefault();
+        if (state.loggingIn) return;
+        const employeeNo = els.loginEmployee.value.trim();
+        const pin = els.loginPin.value.trim();
+        clearLoginInvalid();
+        let invalidField = null;
+        let message = '';
+        if (!employeeNo) {
+          invalidField = els.loginEmployee;
+          message = 'Nomor karyawan wajib diisi.';
+        } else if (!pin) {
+          invalidField = els.loginPin;
+          message = 'PIN wajib diisi.';
+        } else if (!/^\d{4,8}$/.test(pin)) {
+          invalidField = els.loginPin;
+          message = 'PIN harus berupa 4–8 digit angka.';
+        }
+        if (invalidField) {
+          invalidField.setAttribute('aria-invalid', 'true');
+          invalidField.setAttribute('aria-describedby', 'login-error');
+          setLoginAlert(message, 'error');
+          invalidField.focus({ preventScroll: true });
+          return;
+        }
+        state.loggingIn = true;
+        setLoginAlert('');
+        setButtonBusy(els.loginSubmit, true, 'Memeriksa…');
+        try {
+          const data = await api('/api/login', {
+            method: 'POST',
+            auth: false,
+            body: { employee_no: employeeNo, pin },
+          });
+          if (!data || typeof data.token !== 'string' || !data.token || !data.employee) {
+            throw new Error('Respons login dari server tidak lengkap. Silakan coba lagi.');
+          }
+          writeToken(data.token);
+          state.loggingIn = false;
+          setButtonBusy(els.loginSubmit, false);
+          enterApp(data.employee, data.today || '');
+        } catch (error) {
+          state.loggingIn = false;
+          setButtonBusy(els.loginSubmit, false);
+          setLoginAlert((error && error.message) || 'Gagal masuk. Silakan coba lagi.', 'error');
+          els.loginPin.setAttribute('aria-invalid', 'true');
+          els.loginPin.setAttribute('aria-describedby', 'login-error');
+          els.loginPin.focus({ preventScroll: true });
+          try {
+            els.loginPin.select();
+          } catch (selectError) {
+            /* select is a convenience only */
+          }
+        }
+      }
+
+      async function handleLogout() {
+        if (state.loggingOut) return;
+        state.loggingOut = true;
+        const button = document.getElementById('logout-btn');
+        if (button) {
+          button.disabled = true;
+          button.setAttribute('aria-busy', 'true');
+        }
+        try {
+          if (state.token) await api('/api/logout', { method: 'POST' });
+        } catch (error) {
+          /* Signing out locally must still work when the server is unreachable or the session already expired. */
+        } finally {
+          clearSession();
+          showLogin({ focus: true });
+        }
+      }
+
+      /* ---------- Health check ---------- */
+      async function checkHealth() {
+        const requestId = ++healthSeq;
+        state.health = 'checking';
+        state.healthError = '';
+        renderHealth();
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? window.setTimeout(() => controller.abort(), 6000) : 0;
+        try {
+          const response = await fetch('/api/health', {
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+            signal: controller ? controller.signal : undefined,
+          });
+          let data = null;
+          try {
+            data = await response.json();
+          } catch (parseError) {
+            data = null;
+          }
+          if (requestId !== healthSeq) return;
+          if (!response.ok || !data || data.ok !== true || data.portal !== 'attendance') {
+            state.health = 'error';
+            state.healthError = (data && typeof data.message === 'string' && data.message) || 'Server portal tidak merespons dengan benar.';
+          } else {
+            state.health = 'ok';
+            state.healthError = '';
+          }
+        } catch (error) {
+          if (requestId !== healthSeq) return;
+          state.health = 'error';
+          state.healthError = 'Tidak dapat terhubung ke server portal. Pastikan aplikasi HR terbuka dan Anda berada di jaringan yang sama.';
+        } finally {
+          if (timer) window.clearTimeout(timer);
+          if (requestId === healthSeq) renderHealth();
+        }
+      }
+
+      function renderHealth() {
+        const box = els.healthStatus;
+        if (!box) return;
+        if (state.health === 'checking') {
+          box.innerHTML = '<span class="health-chip health-checking"><span class="spinner spinner-xs" aria-hidden="true"></span><span>Memeriksa koneksi portal…</span></span>';
+        } else if (state.health === 'ok') {
+          box.innerHTML = '<span class="health-chip health-ok">' + icon('i-wifi') + '<span>Terhubung ke server portal</span></span>';
+        } else {
+          box.innerHTML = '<span class="health-chip health-error">' + icon('i-wifi-off') + '<span>Server portal tidak terjangkau</span></span>' +
+            (state.healthError ? '<p class="health-detail">' + esc(state.healthError) + '</p>' : '') +
+            '<button type="button" class="link-btn" data-action="retry-health">Coba lagi</button>';
+        }
+      }
+
+      /* ---------- App boot & navigation ---------- */
+      async function boot() {
+        renderHealth();
+        checkHealth();
+        const stored = readToken();
+        if (!stored) {
+          showLogin();
+          return;
+        }
+        state.token = stored;
+        try {
+          const data = await api('/api/me');
+          if (!state.token) {
+            hideBootScreen();
+            return;
+          }
+          if (!data || !data.employee) {
+            throw new Error('Data sesi dari server tidak lengkap. Silakan masuk kembali.');
+          }
+          enterApp(data.employee, data.today || '');
+        } catch (error) {
+          if (!state.token) return;
+          writeToken('');
+          hideBootScreen();
+          showLogin({ focus: false });
+          setLoginAlert((error && error.message) || 'Sesi tidak dapat dipulihkan. Silakan masuk kembali.', 'error');
+        }
+      }
+
+      function enterApp(employee, today) {
+        state.employee = employee;
+        state.today = today || '';
+        state.tab = 'attendance';
+        state.attendance.busyPunch = null;
+        state.attendance.result = null;
+        state.attendance.focusResult = false;
+        state.attendance.focusRefresh = false;
+        state.complaints.refocusListHeading = false;
+        state.focusTarget = null;
+        hideBootScreen();
+        if (els.loginView) els.loginView.hidden = true;
+        if (els.appView) els.appView.hidden = false;
+        window.scrollTo(0, 0);
+        if (els.panelComplaints) {
+          els.panelComplaints.hidden = true;
+          els.panelComplaints.innerHTML = '';
+        }
+        updateTabUi('attendance');
+        renderHeader();
+        loadAttendance();
+        window.requestAnimationFrame(() => {
+          if (els.appMain) els.appMain.focus({ preventScroll: true });
+        });
+        announce('Berhasil masuk sebagai ' + (employee.full_name || 'karyawan') + '.');
+      }
+
+      function updateTabUi(tab) {
+        const onAttendance = tab === 'attendance';
+        els.tabAttendance.setAttribute('aria-selected', onAttendance ? 'true' : 'false');
+        els.tabAttendance.tabIndex = onAttendance ? 0 : -1;
+        els.tabComplaints.setAttribute('aria-selected', onAttendance ? 'false' : 'true');
+        els.tabComplaints.tabIndex = onAttendance ? -1 : 0;
+        els.panelAttendance.hidden = !onAttendance;
+        els.panelComplaints.hidden = onAttendance;
+      }
+
+      function switchTab(tab, options) {
+        const opts = options || {};
+        if (!state.token) return;
+        if (tab !== 'attendance' && tab !== 'complaints') return;
+        state.tab = tab;
+        updateTabUi(tab);
+        if (opts.focusTab) {
+          const button = tab === 'attendance' ? els.tabAttendance : els.tabComplaints;
+          button.focus({ preventScroll: true });
+        }
+        if (tab === 'attendance') {
+          document.title = 'Absensi · Portal Karyawan';
+          loadAttendance();
+        } else if (state.complaints.view === 'create') {
+          renderComplaintsPanel();
+        } else if (state.complaints.view === 'detail' && state.complaints.activeId) {
+          loadComplaintDetail(state.complaints.activeId);
+        } else {
+          state.complaints.view = 'list';
+          state.complaints.refocusListHeading = false;
+          loadComplaints();
+        }
+      }
+
+      function renderHeader() {
+        const employee = state.employee || {};
+        const roles = [];
+        if (employee.job_title) roles.push(String(employee.job_title).trim());
+        if (employee.org_unit) roles.push(String(employee.org_unit).trim());
+        const roleLine = roles.filter(Boolean).join(' · ') || 'Karyawan';
+        els.appHeader.innerHTML =
+          '<div class="header-top">' +
+            '<div class="brand">' +
+              '<span class="brand-mark" aria-hidden="true">' + icon('i-logo') + '</span>' +
+              '<span class="brand-text">' +
+                '<span class="brand-name">Portal Karyawan</span>' +
+                '<span class="brand-sub">Absensi &amp; Pengaduan</span>' +
+              '</span>' +
+            '</div>' +
+            '<button type="button" class="logout-btn" id="logout-btn" data-action="logout">' + icon('i-log-out') + '<span>Keluar</span></button>' +
+          '</div>' +
+          '<div class="employee-row">' +
+            '<div class="avatar" aria-hidden="true">' + esc(initialsOf(employee.full_name)) + '</div>' +
+            '<div class="employee-info">' +
+              '<p class="employee-hi">Selamat bertugas,</p>' +
+              '<p class="employee-name">' + esc(employee.full_name || 'Karyawan') + '</p>' +
+              '<p class="employee-role">' + esc(roleLine) + '</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="date-chip">' + icon('i-calendar') + '<span>' + esc(formatDateLong(state.today)) + '</span></div>';
+      }
+
+      /* ---------- Attendance: data helpers ---------- */
+      function punchTimeKey(punch) {
+        const date = String((punch && punch.work_date) || '');
+        const minuteValue = Number(punch && punch.minute);
+        const minute = Number.isFinite(minuteValue) ? Math.trunc(minuteValue) : 0;
+        const atValue = Date.parse(punch && punch.at);
+        const at = Number.isFinite(atValue) ? atValue : 0;
+        const createdValue = Date.parse(punch && punch.created_at);
+        const created = Number.isFinite(createdValue) ? createdValue : 0;
+        return { date, minute, at, created };
+      }
+
+      function comparePunchesDesc(a, b) {
+        const left = punchTimeKey(a);
+        const right = punchTimeKey(b);
+        if (left.date !== right.date) return left.date < right.date ? 1 : -1;
+        if (left.at !== right.at) return right.at - left.at;
+        if (left.minute !== right.minute) return right.minute - left.minute;
+        return right.created - left.created;
+      }
+
+      function latestPunchFor(kind) {
+        const rank = { approved: 2, pending: 1, rejected: 0 };
+        const list = (state.attendance.punches || []).filter((punch) => punch && punch.work_date === state.today && punch.kind === kind);
+        if (!list.length) return null;
+        return list.slice().sort((a, b) => {
+          const aStatus = normalizePunchStatus(a.status);
+          const bStatus = normalizePunchStatus(b.status);
+          const aRank = Object.prototype.hasOwnProperty.call(rank, aStatus) ? rank[aStatus] : -1;
+          const bRank = Object.prototype.hasOwnProperty.call(rank, bStatus) ? rank[bStatus] : -1;
+          if (aRank !== bRank) return bRank - aRank;
+          return comparePunchesDesc(a, b);
+        })[0];
+      }
+
+      function isSliderLocked(kind) {
+        if (state.attendance.busyPunch) return true;
+        const punch = latestPunchFor(kind);
+        if (!punch) return false;
+        const status = normalizePunchStatus(punch.status);
+        return status === 'pending' || status === 'approved';
+      }
+
+      /* ---------- Attendance: rendering ---------- */
+      function todayRowHtml(kind, punch) {
+        const label = KIND_LABEL[kind];
+        const iconName = kind === 'in' ? 'i-log-in' : 'i-log-out';
+        const status = punch ? normalizePunchStatus(punch.status) : null;
+        let pillHtml = '';
+        if (!punch) {
+          pillHtml = '<span class="pill pill-neutral">' + icon('i-minus-circle') + '<span>Belum tercatat</span></span>';
+        } else {
+          pillHtml = punchStatusPill(status, 'summary');
+        }
+        const locationHtml = punch
+          ? '<p class="today-loc">' + icon('i-map-pin') + '<span>' + esc(punch.location_name || 'Lokasi kantor') + ' · ' + esc(punchDistanceText(punch)) + '</span></p>'
+          : '<p class="today-loc today-loc-muted">' + icon('i-info') + '<span>Belum ada absensi ' + (kind === 'in' ? 'check-in' : 'check-out') + ' hari ini.</span></p>';
+        const noteHtml = punch && status === 'rejected' ? reviewNoteHtml(punch.review_note) : '';
+        return '<div class="today-row">' +
+          '<span class="today-icon today-icon-' + kind + '" aria-hidden="true">' + icon(iconName) + '</span>' +
+          '<div class="today-body">' +
+            '<div class="today-head"><span class="today-kind">' + label + '</span>' + pillHtml + '</div>' +
+            '<p class="today-time' + (punch ? '' : ' is-empty') + '">' + (punch ? formatMinute(punch.minute) : '--:--') + '</p>' +
+            locationHtml +
+            noteHtml +
+          '</div>' +
+        '</div>';
+      }
+
+      function todayCardHtml(inPunch, outPunch) {
+        return '<section class="card today-card" aria-labelledby="today-title">' +
+          '<div class="card-head">' +
+            '<div>' +
+              '<p class="eyebrow">Ringkasan hari ini</p>' +
+              '<h1 class="card-title" id="today-title">Absensi Hari Ini</h1>' +
+            '</div>' +
+          '</div>' +
+          '<div class="today-rows">' + todayRowHtml('in', inPunch) + todayRowHtml('out', outPunch) + '</div>' +
+          '</section>';
+      }
+
+      function sliderState(kind) {
+        const label = KIND_LABEL[kind];
+        if (state.attendance.busyPunch) {
+          if (state.attendance.busyPunch === kind) {
+            return { disabled: true, busy: true, state: 'busy', text: 'Mengambil lokasi…', iconName: null };
+          }
+          return { disabled: true, busy: false, state: 'disabled', text: 'Sedang memproses…', iconName: 'i-chevrons-right' };
+        }
+        const punch = latestPunchFor(kind);
+        const status = punch ? normalizePunchStatus(punch.status) : null;
+        if (status === 'pending') {
+          return { disabled: true, busy: false, state: 'pending', text: 'Menunggu persetujuan', iconName: 'i-clock' };
+        }
+        if (status === 'approved') {
+          return { disabled: true, busy: false, state: 'approved', text: label + ' sudah tercatat', iconName: 'i-check' };
+        }
+        return { disabled: false, busy: false, state: 'idle', text: SLIDER_LABEL[kind], iconName: 'i-chevrons-right' };
+      }
+
+      function sliderHtml(kind) {
+        const info = sliderState(kind);
+        const ariaLabel = SLIDER_LABEL[kind];
+        const classes = ['slider', 'slider-' + kind];
+        if (info.disabled) classes.push('is-disabled');
+        if (info.busy) classes.push('is-busy');
+        const thumbInner = info.busy
+          ? '<span class="spinner" aria-hidden="true"></span>'
+          : icon(info.iconName || 'i-chevrons-right');
+        const labelInner = info.busy
+          ? '<span class="spinner spinner-sm" aria-hidden="true"></span><span>Mengambil lokasi…</span>'
+          : '<span>' + esc(info.text) + '</span>';
+        const valueText = info.disabled ? info.text : ariaLabel + '. Tekan Enter atau Spasi untuk konfirmasi.';
+        return '<div class="' + classes.join(' ') + '" id="slider-' + kind + '" data-slider="' + kind + '" data-state="' + info.state + '">' +
+          '<div class="slider-track" aria-hidden="true">' +
+            '<div class="slider-fill"></div>' +
+            '<span class="slider-label">' + labelInner + '</span>' +
+            '<span class="slider-endhint">' + icon('i-chevrons-right') + '</span>' +
+          '</div>' +
+          '<div class="slider-thumb" id="thumb-' + kind + '" role="slider" tabindex="' + (info.disabled ? '-1' : '0') + '" aria-label="' + esc(ariaLabel) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="' + esc(valueText) + '" aria-disabled="' + (info.disabled ? 'true' : 'false') + '" data-slider-thumb="' + kind + '">' +
+            '<span class="slider-thumb-icon" aria-hidden="true">' + thumbInner + '</span>' +
+          '</div>' +
+        '</div>';
+      }
+
+      function punchCardHtml() {
+        const insecure = window.isSecureContext === false;
+        const contextNote = insecure
+          ? '<p class="context-note">' + icon('i-lock') + '<span>Koneksi belum aman (bukan localhost/HTTPS). Browser dapat memblokir akses lokasi. Buka portal melalui localhost di perangkat server atau gunakan koneksi HTTPS.</span></p>'
+          : '';
+        return '<section class="card punch-card" aria-labelledby="punch-title">' +
+          '<div class="heading-with-icon">' +
+            '<span class="icon-tile icon-tile-teal" aria-hidden="true">' + icon('i-logo') + '</span>' +
+            '<div>' +
+              '<h2 class="card-title" id="punch-title">Catat Kehadiran</h2>' +
+              '<p class="card-sub">Geser tombol untuk mencatat absensi di lokasi kantor.</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="sliders">' + sliderHtml('in') + sliderHtml('out') + '</div>' +
+          '<p class="geo-note" id="location-hint">' + icon('i-map-pin') + '<span>Aktifkan GPS &amp; izin lokasi perangkat</span></p>' +
+          contextNote +
+          '</section>';
+      }
+
+      function punchResultHtml() {
+        const result = state.attendance.result;
+        if (!result) return '';
+        const success = result.type === 'success';
+        return '<div class="result-card ' + (success ? 'result-success' : 'result-error') + '" id="punch-result" role="' + (success ? 'status' : 'alert') + '" tabindex="-1">' +
+          '<span class="result-icon" aria-hidden="true">' + icon(success ? 'i-check-circle' : 'i-alert-triangle') + '</span>' +
+          '<div class="result-copy">' +
+            '<p class="result-title">' + esc(result.title || (success ? 'Absensi berhasil' : 'Absensi gagal')) + '</p>' +
+            '<p class="result-text">' + esc(result.message || '') + '</p>' +
+          '</div>' +
+          '<button type="button" class="icon-btn result-close" data-action="dismiss-punch-result" aria-label="Tutup pesan absensi">' + icon('i-x') + '</button>' +
+        '</div>';
+      }
+
+      function historyItemHtml(punch) {
+        const kind = punch.kind === 'out' ? 'out' : 'in';
+        const status = normalizePunchStatus(punch.status);
+        const noteHtml = status === 'rejected' ? reviewNoteHtml(punch.review_note) : '';
+        return '<li class="history-item">' +
+          '<div class="history-top">' +
+            '<span class="history-date">' + icon('i-calendar') + '<span>' + esc(formatDateShort(punch.work_date)) + '</span></span>' +
+            punchStatusPill(status, 'history') +
+          '</div>' +
+          '<div class="history-main">' +
+            '<span class="kind-badge kind-' + kind + '" aria-hidden="true">' + icon(kind === 'in' ? 'i-log-in' : 'i-log-out') + '</span>' +
+            '<div class="history-kind">' +
+              '<span class="history-kind-label">' + KIND_LABEL[kind] + '</span>' +
+              '<span class="history-loc">' + icon('i-map-pin') + '<span>' + esc(punch.location_name || 'Lokasi kantor') + '</span></span>' +
+            '</div>' +
+            '<span class="history-time">' + formatMinute(punch.minute) + '</span>' +
+          '</div>' +
+          '<span class="history-meta">' + icon('i-map-pin') + '<span>' + esc(punchDistanceText(punch)) + '</span></span>' +
+          noteHtml +
+        '</li>';
+      }
+
+      function attendanceSkeletonHtml() {
+        return '<section class="card skeleton-card" aria-hidden="true">' +
+          '<div class="skeleton-bar" style="width: 38%; height: 10px;"></div>' +
+          '<div class="skeleton-bar" style="width: 58%; height: 18px; margin-top: 10px;"></div>' +
+          '<div class="skeleton-row"><span class="skeleton-circle"></span><div class="skeleton-lines"><div class="skeleton-bar" style="width: 34%;"></div><div class="skeleton-bar" style="width: 52%; height: 22px;"></div><div class="skeleton-bar" style="width: 78%;"></div></div></div>' +
+          '<div class="skeleton-row"><span class="skeleton-circle"></span><div class="skeleton-lines"><div class="skeleton-bar" style="width: 38%;"></div><div class="skeleton-bar" style="width: 46%; height: 22px;"></div><div class="skeleton-bar" style="width: 68%;"></div></div></div>' +
+          '</section>' +
+          '<div class="loading-state" role="status"><span class="spinner" aria-hidden="true"></span><span>Memuat data absensi…</span></div>';
+      }
+
+      function renderAttendancePanel() {
+        if (!els.panelAttendance || !state.token) return;
+        const root = els.panelAttendance;
+        if (!state.attendance.loaded) {
+          if (state.attendance.error && !state.attendance.loading) {
+            root.innerHTML = blockingErrorHtml('Data absensi belum dapat dimuat', state.attendance.error, 'retry-attendance');
+            return;
+          }
+          root.innerHTML = attendanceSkeletonHtml();
+          return;
+        }
+        const inPunch = latestPunchFor('in');
+        const outPunch = latestPunchFor('out');
+        const history = (state.attendance.punches || []).slice().sort(comparePunchesDesc);
+        const banner = state.attendance.error
+          ? bannerHtml('error', state.attendance.error, '<button type="button" class="banner-action" data-action="retry-attendance">Coba lagi</button>')
+          : '';
+        const loading = state.attendance.loading;
+        const refreshButton = '<button type="button" class="ghost-btn" data-action="refresh-attendance" aria-label="Muat ulang riwayat absensi"' + (loading ? ' disabled aria-busy="true"' : '') + '>' +
+          icon('i-refresh', loading ? 'spin' : '') +
+          '<span>' + (loading ? 'Memuat…' : 'Perbarui') + '</span>' +
+          '</button>';
+        const historyHtml = history.length
+          ? '<ul class="history-list" role="list">' + history.map(historyItemHtml).join('') + '</ul>'
+          : emptyStateHtml('i-calendar', 'Belum ada data absensi.', 'Absensi check-in dan check-out yang Anda catat akan tampil di sini.');
+        root.innerHTML =
+          todayCardHtml(inPunch, outPunch) +
+          banner +
+          punchResultHtml() +
+          punchCardHtml() +
+          '<section class="history-section" aria-labelledby="history-title">' +
+            '<div class="section-head">' +
+              '<div>' +
+                '<h2 class="section-title" id="history-title">Riwayat Absensi</h2>' +
+                '<p class="section-sub">14 hari terakhir</p>' +
+              '</div>' +
+              refreshButton +
+            '</div>' +
+            historyHtml +
+          '</section>';
+        initSliders();
+        if (state.attendance.focusRefresh && !state.attendance.loading) {
+          state.attendance.focusRefresh = false;
+          const button = root.querySelector('[data-action="refresh-attendance"]');
+          if (button) button.focus({ preventScroll: true });
+        }
+        if (state.attendance.focusResult) {
+          state.attendance.focusResult = false;
+          const resultNode = document.getElementById('punch-result');
+          if (resultNode) {
+            resultNode.focus({ preventScroll: true });
+            scrollIntoViewSafe(resultNode, 'nearest');
+          }
+        }
+      }
+
+      /* ---------- Attendance: loading & punching ---------- */
+      async function loadAttendance(options) {
+        const opts = options || {};
+        if (!state.token) return;
+        const requestId = ++state.attendance.seq;
+        state.attendance.loading = true;
+        state.attendance.error = null;
+        if (!opts.skipStartRender) renderAttendancePanel();
+        try {
+          const data = await api(ATTENDANCE_URL);
+          if (requestId !== state.attendance.seq) return;
+          state.attendance.punches = Array.isArray(data && data.punches) ? data.punches.filter(Boolean) : [];
+          state.attendance.loaded = true;
+          state.attendance.error = null;
+        } catch (error) {
+          if (requestId !== state.attendance.seq) return;
+          if (!state.token) return;
+          state.attendance.error = (error && error.message) ? error.message : 'Data absensi gagal dimuat. Silakan coba lagi.';
+        } finally {
+          if (requestId === state.attendance.seq) {
+            state.attendance.loading = false;
+            if (state.token) renderAttendancePanel();
+          }
+        }
+      }
+
+      function getDevicePosition() {
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          const finish = (callback, value) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            callback(value);
+          };
+          const timer = window.setTimeout(() => {
+            finish(reject, { geoCode: 3 });
+          }, 13000);
+          try {
+            navigator.geolocation.getCurrentPosition(
+              (position) => finish(resolve, position),
+              (error) => finish(reject, { geoCode: error && typeof error.code === 'number' ? error.code : 2 }),
+              { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+            );
+          } catch (error) {
+            finish(reject, { geoCode: 2 });
+          }
+        });
+      }
+
+      async function performPunch(kind) {
+        if (!state.token || state.attendance.busyPunch) return;
+        if (kind !== 'in' && kind !== 'out') return;
+        if (isSliderLocked(kind)) return;
+
+        state.attendance.busyPunch = kind;
+        state.attendance.result = null;
+        renderAttendancePanel();
+
+        let outcome = null;
+        let shouldRefresh = false;
+        try {
+          if (!navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+            outcome = { type: 'error', title: 'Layanan lokasi tidak tersedia', message: GEO_MESSAGES.unsupported };
+          } else if (window.isSecureContext === false) {
+            outcome = { type: 'error', title: 'Akses lokasi diblokir', message: GEO_MESSAGES.insecure };
+          } else {
+            const position = await getDevicePosition();
+            if (!state.token) return;
+            const coords = position && position.coords ? position.coords : {};
+            const payload = {
+              kind,
+              latitude: coords.latitude,
+              longitude: coords.longitude,
+              accuracy_m: Number.isFinite(coords.accuracy) ? coords.accuracy : null,
+            };
+            const data = await api('/api/punch', { method: 'POST', body: payload });
+            const label = KIND_LABEL[kind];
+            const locationName = data && data.location_name ? String(data.location_name) : 'lokasi kantor';
+            const distance = formatMeters(data && data.distance_m);
+            const radius = formatMeters(data && data.radius_m);
+            outcome = {
+              type: 'success',
+              title: 'Absensi berhasil dikirim',
+              message: label + ' berhasil dicatat di ' + locationName + ' (±' + distance + ' m dari titik kantor, radius ' + radius + ' m). Menunggu persetujuan HR.',
+            };
+            if (data && data.punch) {
+              const punch = data.punch;
+              state.attendance.punches = (state.attendance.punches || []).filter((item) => item && item.id !== punch.id).concat([punch]);
+              state.attendance.loaded = true;
+            }
+            shouldRefresh = true;
+          }
+        } catch (error) {
+          if (!state.token) return;
+          if (error && error.geoCode !== undefined) {
+            const code = Number(error.geoCode);
+            if (code === 1) outcome = { type: 'error', title: 'Izin lokasi diperlukan', message: GEO_MESSAGES.denied };
+            else if (code === 2) outcome = { type: 'error', title: 'Lokasi tidak tersedia', message: GEO_MESSAGES.unavailable };
+            else outcome = { type: 'error', title: 'Waktu pengambilan lokasi habis', message: GEO_MESSAGES.timeout };
+          } else {
+            outcome = {
+              type: 'error',
+              title: PUNCH_ERROR_TITLES[error && error.code] || 'Absensi gagal diproses',
+              message: (error && error.message) ? error.message : 'Absensi gagal diproses. Silakan coba lagi.',
+            };
+            shouldRefresh = Boolean(error && ['E_PORTAL_PUNCH_PENDING', 'E_PORTAL_ALREADY_PUNCHED', 'E_PORTAL_GEOFENCE'].includes(error.code));
+          }
+        }
+
+        if (!state.token) return;
+        state.attendance.busyPunch = null;
+        state.attendance.result = outcome;
+        state.attendance.focusResult = true;
+        renderAttendancePanel();
+        if (outcome && outcome.type === 'success') announce(outcome.message);
+
+        if (shouldRefresh) {
+          await loadAttendance({ skipStartRender: true });
+          const resultNode = document.getElementById('punch-result');
+          const active = document.activeElement;
+          if (state.token && state.tab === 'attendance' && resultNode && (!active || active === document.body || active === els.appMain)) {
+            resultNode.focus({ preventScroll: true });
+          }
+        }
+      }
+
+      function initSliders() {
+        if (!els.panelAttendance) return;
+        const sliders = els.panelAttendance.querySelectorAll('.slider');
+        sliders.forEach((slider) => {
+          const thumb = slider.querySelector('.slider-thumb');
+          const fill = slider.querySelector('.slider-fill');
+          const label = slider.querySelector('.slider-label');
+          const kind = slider.getAttribute('data-slider');
+          if (!thumb || !kind) return;
+          if (thumb.getAttribute('aria-disabled') === 'true' || slider.classList.contains('is-disabled')) return;
+
+          let pointerId = null;
+          let startX = 0;
+          let maxTravel = 0;
+          let dragging = false;
+          let keyboardRatio = 0;
+
+          const getMaxTravel = () => Math.max(0, slider.clientWidth - SLIDER_TRAVEL_PADDING);
+
+          const setDrag = (distance) => {
+            const max = getMaxTravel();
+            const ratio = max > 0 ? Math.max(0, Math.min(1, distance / max)) : 0;
+            thumb.style.transform = 'translate3d(' + distance + 'px, -50%, 0)';
+            if (fill) fill.style.width = (SLIDER_REST_FILL + distance) + 'px';
+            if (label) label.style.opacity = String(Math.max(0, 1 - ratio * 1.4));
+            thumb.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+            return ratio;
+          };
+
+          const resetVisual = () => {
+            keyboardRatio = 0;
+            thumb.style.transform = 'translate3d(0px, -50%, 0)';
+            if (fill) fill.style.width = SLIDER_REST_FILL + 'px';
+            if (label) label.style.opacity = '';
+            thumb.setAttribute('aria-valuenow', '0');
+          };
+
+          const releasePointer = (id) => {
+            if (id === null || id === undefined) return;
+            try {
+              if (typeof thumb.hasPointerCapture === 'function' && thumb.hasPointerCapture(id)) thumb.releasePointerCapture(id);
+            } catch (error) {
+              /* pointer capture can already be gone */
+            }
+          };
+
+          const confirm = () => {
+            if (isSliderLocked(kind)) return;
+            releasePointer(pointerId);
+            dragging = false;
+            pointerId = null;
+            resetVisual();
+            performPunch(kind);
+          };
+
+          const finishWithoutConfirm = () => {
+            releasePointer(pointerId);
+            dragging = false;
+            pointerId = null;
+            slider.classList.remove('is-dragging', 'is-armed');
+            resetVisual();
+          };
+
+          const onPointerDown = (event) => {
+            if (isSliderLocked(kind) || dragging) return;
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            dragging = true;
+            pointerId = event.pointerId;
+            startX = event.clientX;
+            maxTravel = getMaxTravel();
+            keyboardRatio = 0;
+            slider.classList.add('is-dragging');
+            try {
+              thumb.focus({ preventScroll: true });
+            } catch (error) {
+              /* focus is best-effort */
+            }
+            try {
+              thumb.setPointerCapture(event.pointerId);
+            } catch (error) {
+              /* pointer capture is not available on every pointer implementation */
+            }
+            event.preventDefault();
+          };
+
+          const onPointerMove = (event) => {
+            if (!dragging || event.pointerId !== pointerId) return;
+            const rawDistance = event.clientX - startX;
+            const distance = Math.max(0, Math.min(maxTravel, rawDistance));
+            const ratio = setDrag(distance);
+            const armed = ratio >= PUNCH_TRIGGER_RATIO;
+            slider.classList.toggle('is-armed', armed);
+            if (armed) {
+              releasePointer(pointerId);
+              dragging = false;
+              pointerId = null;
+              slider.classList.remove('is-dragging', 'is-armed');
+              resetVisual();
+              performPunch(kind);
+            }
+          };
+
+          const onPointerEnd = (event) => {
+            if (!dragging) return;
+            if (event && event.pointerId !== undefined && event.pointerId !== pointerId) return;
+            finishWithoutConfirm();
+          };
+
+          thumb.addEventListener('pointerdown', onPointerDown);
+          thumb.addEventListener('pointermove', onPointerMove);
+          thumb.addEventListener('pointerup', onPointerEnd);
+          thumb.addEventListener('pointercancel', onPointerEnd);
+          thumb.addEventListener('lostpointercapture', onPointerEnd);
+
+          thumb.addEventListener('keydown', (event) => {
+            if (isSliderLocked(kind)) return;
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              confirm();
+            } else if (event.key === ' ' || event.key === 'Spacebar') {
+              event.preventDefault();
+            } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              keyboardRatio = Math.min(0.9, Math.round((keyboardRatio + 0.1) * 10) / 10);
+              setDrag(keyboardRatio * getMaxTravel());
+            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+              event.preventDefault();
+              keyboardRatio = Math.max(0, Math.round((keyboardRatio - 0.1) * 10) / 10);
+              setDrag(keyboardRatio * getMaxTravel());
+            } else if (event.key === 'Home') {
+              event.preventDefault();
+              keyboardRatio = 0;
+              resetVisual();
+            } else if (event.key === 'End') {
+              event.preventDefault();
+              keyboardRatio = 0.9;
+              setDrag(keyboardRatio * getMaxTravel());
+            }
+          });
+
+          thumb.addEventListener('keyup', (event) => {
+            if (event.key === ' ' || event.key === 'Spacebar') {
+              event.preventDefault();
+              if (!isSliderLocked(kind)) confirm();
+            }
+          });
+
+          thumb.addEventListener('blur', () => {
+            if (!dragging && keyboardRatio > 0) resetVisual();
+          });
+        });
+      }
+
+      /* ---------- Complaints: list ---------- */
+      function complaintsSkeletonHtml() {
+        return '<section class="card skeleton-card" aria-hidden="true">' +
+          '<div class="skeleton-bar" style="width: 32%; height: 10px;"></div>' +
+          '<div class="skeleton-bar" style="width: 48%; height: 22px; margin-top: 10px;"></div>' +
+          '<div class="skeleton-bar" style="width: 92%; margin-top: 12px;"></div>' +
+          '<div class="skeleton-bar" style="width: 68%; margin-top: 6px;"></div>' +
+          '<div class="skeleton-bar" style="width: 100%; height: 48px; border-radius: 14px; margin-top: 16px;"></div>' +
+          '</section>' +
+          '<section class="card skeleton-card" aria-hidden="true">' +
+          '<div class="skeleton-bar" style="width: 42%;"></div>' +
+          '<div class="skeleton-bar" style="width: 86%; height: 16px; margin-top: 12px;"></div>' +
+          '<div class="skeleton-bar" style="width: 58%; margin-top: 10px;"></div>' +
+          '</section>' +
+          '<div class="loading-state" role="status"><span class="spinner" aria-hidden="true"></span><span>Memuat pengaduan…</span></div>';
+      }
+
+      function complaintCardHtml(complaint) {
+        const status = normalizeComplaintStatus(complaint.status);
+        const category = categoryMeta(complaint.category);
+        const updatedLabel = formatInstant(complaint.updated_at || complaint.created_at, { withTime: false });
+        return '<li class="complaint-card">' +
+          '<button type="button" class="complaint-card-btn" data-action="open-complaint" data-id="' + esc(complaint.id) + '">' +
+            '<span class="complaint-card-top">' +
+              '<span class="category-chip">' + icon(category.icon) + '<span>' + esc(category.label) + '</span></span>' +
+              complaintStatusPill(status) +
+            '</span>' +
+            '<span class="complaint-card-title">' + esc(complaint.title || 'Pengaduan') + '</span>' +
+            '<span class="complaint-card-foot">' +
+              '<span class="complaint-date">' + icon('i-clock') + '<span>Diperbarui ' + esc(updatedLabel) + '</span></span>' +
+              (complaint.anonymous ? '<span class="anon-flag">' + icon('i-eye-off') + '<span>Anonim</span></span>' : '') +
+              '<span class="complaint-chevron" aria-hidden="true">' + icon('i-chevron-right') + '</span>' +
+            '</span>' +
+          '</button>' +
+        '</li>';
+      }
+
+      function renderComplaintListView() {
+        const root = els.panelComplaints;
+        if (!state.complaints.loaded) {
+          if (state.complaints.loading || !state.complaints.error) {
+            root.innerHTML = complaintsSkeletonHtml();
+          } else {
+            root.innerHTML = blockingErrorHtml('Pengaduan belum dapat dimuat', state.complaints.error, 'retry-complaints');
+          }
+          return;
+        }
+        const sorted = (state.complaints.items || []).slice().sort((a, b) => {
+          const aUpdated = Date.parse(a.updated_at) || Date.parse(a.created_at) || 0;
+          const bUpdated = Date.parse(b.updated_at) || Date.parse(b.created_at) || 0;
+          if (aUpdated !== bUpdated) return bUpdated - aUpdated;
+          return (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
+        });
+        const banner = state.complaints.error
+          ? bannerHtml('error', state.complaints.error, '<button type="button" class="banner-action" data-action="retry-complaints">Coba lagi</button>')
+          : '';
+        const listHtml = sorted.length
+          ? '<ul class="complaint-list" role="list">' + sorted.map(complaintCardHtml).join('') + '</ul>'
+          : emptyStateHtml('i-chat', 'Belum ada pengaduan.', 'Pengaduan yang Anda kirimkan beserta balasan HR akan tampil di sini.');
+        root.innerHTML =
+          '<section class="card page-card" aria-labelledby="complaints-title">' +
+            '<div>' +
+              '<p class="eyebrow">Layanan karyawan</p>' +
+              '<h1 class="page-title" id="complaints-title" data-view-heading tabindex="-1">Pengaduan</h1>' +
+              '<p class="page-sub">Sampaikan kendala Anda kepada HR secara terbuka atau anonim. Setiap pengaduan ditindaklanjuti di ruang percakapan ini.</p>' +
+            '</div>' +
+            '<button type="button" class="btn btn-primary btn-create" data-action="new-complaint">' + icon('i-plus') + '<span>Buat Pengaduan</span></button>' +
+          '</section>' +
+          banner +
+          listHtml;
+      }
+
+      /* ---------- Complaints: create ---------- */
+      function renderComplaintCreateView() {
+        els.panelComplaints.innerHTML =
+          '<section class="card page-card" aria-labelledby="create-title">' +
+            '<button type="button" class="back-btn" data-action="complaints-back">' + icon('i-arrow-left') + '<span>Kembali</span></button>' +
+            '<div>' +
+              '<p class="eyebrow">Pengaduan baru</p>' +
+              '<h1 class="page-title" id="create-title" data-view-heading tabindex="-1">Buat Pengaduan</h1>' +
+              '<p class="page-sub">Tuliskan kronologi dan detail yang relevan agar HR dapat menindaklanjuti dengan tepat.</p>' +
+            '</div>' +
+          '</section>' +
+          '<form class="card form-card" id="complaint-form" novalidate aria-labelledby="create-title">' +
+            '<div class="field">' +
+              '<div class="field-head">' +
+                '<label class="field-label" for="complaint-category">Kategori <span class="req" aria-hidden="true">*</span></label>' +
+              '</div>' +
+              '<div class="select-wrap">' +
+                '<select class="field-input field-select" id="complaint-category" name="category" aria-invalid="false" required>' +
+                  '<option value="" selected disabled>Pilih kategori</option>' +
+                  '<option value="attendance">Absensi</option>' +
+                  '<option value="payroll">Penggajian</option>' +
+                  '<option value="workplace">Tempat kerja</option>' +
+                  '<option value="management">Manajemen</option>' +
+                  '<option value="other">Lainnya</option>' +
+                '</select>' +
+                '<span class="select-icon" aria-hidden="true">' + icon('i-chevron-down') + '</span>' +
+              '</div>' +
+              '<span class="field-error" id="complaint-category-error" hidden></span>' +
+            '</div>' +
+            '<div class="field">' +
+              '<div class="field-head">' +
+                '<label class="field-label" for="complaint-title">Judul pengaduan <span class="req" aria-hidden="true">*</span></label>' +
+                '<span class="char-count" id="complaint-title-count" aria-hidden="true">0/120</span>' +
+              '</div>' +
+              '<input class="field-input" id="complaint-title" name="title" type="text" maxlength="120" autocomplete="off" placeholder="Contoh: Lembur bulan lalu belum tercatat" aria-describedby="complaint-title-hint" aria-invalid="false" required>' +
+              '<div class="field-foot">' +
+                '<span class="field-hint" id="complaint-title-hint">3–120 karakter. Tulis ringkasan yang jelas.</span>' +
+                '<span class="field-error" id="complaint-title-error" hidden></span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="field">' +
+              '<div class="field-head">' +
+                '<label class="field-label" for="complaint-body">Isi pengaduan <span class="req" aria-hidden="true">*</span></label>' +
+                '<span class="char-count" id="complaint-body-count" aria-hidden="true">0/4000</span>' +
+              '</div>' +
+              '<textarea class="field-input" id="complaint-body" name="body" rows="5" maxlength="4000" placeholder="Jelaskan kronologi, tanggal, dan detail yang relevan…" aria-describedby="complaint-body-hint" aria-invalid="false" required></textarea>' +
+              '<div class="field-foot">' +
+                '<span class="field-hint" id="complaint-body-hint">10–4000 karakter. Sertakan tanggal dan kronologi bila ada.</span>' +
+                '<span class="field-error" id="complaint-body-error" hidden></span>' +
+              '</div>' +
+            '</div>' +
+            '<label class="checkbox-field" for="complaint-anonymous">' +
+              '<input type="checkbox" id="complaint-anonymous" name="anonymous">' +
+              '<span class="checkbox-text">Kirim sebagai anonim (identitas tidak ditampilkan ke HR)</span>' +
+            '</label>' +
+            '<div class="form-alert-slot" id="complaint-form-alert" hidden></div>' +
+            '<div class="form-actions">' +
+              '<button type="button" class="btn btn-secondary" data-action="complaints-back">Batal</button>' +
+              '<button type="submit" class="btn btn-primary" id="complaint-submit">' + icon('i-send') + '<span>Kirim Pengaduan</span></button>' +
+            '</div>' +
+          '</form>';
+        bindCreateForm();
+      }
+
+      function bindCreateForm() {
+        const form = document.getElementById('complaint-form');
+        if (!form) return;
+        const categoryEl = document.getElementById('complaint-category');
+        const titleEl = document.getElementById('complaint-title');
+        const bodyEl = document.getElementById('complaint-body');
+        const titleErr = document.getElementById('complaint-title-error');
+        const bodyErr = document.getElementById('complaint-body-error');
+        const alertEl = document.getElementById('complaint-form-alert');
+
+        const syncCounter = (input, counterId) => {
+          const counter = document.getElementById(counterId);
+          if (input && counter) counter.textContent = input.value.length + '/' + input.maxLength;
+        };
+
+        if (titleEl) {
+          syncCounter(titleEl, 'complaint-title-count');
+          titleEl.addEventListener('input', () => {
+            syncCounter(titleEl, 'complaint-title-count');
+            clearFieldError(titleEl, titleErr, ['complaint-title-hint']);
+          });
+        }
+        if (bodyEl) {
+          syncCounter(bodyEl, 'complaint-body-count');
+          bodyEl.addEventListener('input', () => {
+            syncCounter(bodyEl, 'complaint-body-count');
+            clearFieldError(bodyEl, bodyErr, ['complaint-body-hint']);
+          });
+        }
+        if (categoryEl) {
+          categoryEl.addEventListener('change', () => {
+            clearFieldError(categoryEl, document.getElementById('complaint-category-error'), []);
+            if (alertEl && !alertEl.hidden) hideFormAlert(alertEl);
+          });
+        }
+        form.addEventListener('input', () => {
+          if (alertEl && !alertEl.hidden) hideFormAlert(alertEl);
+        });
+        form.addEventListener('submit', handleCreateComplaint);
+      }
+
+      async function handleCreateComplaint(event) {
+        event.preventDefault();
+        if (state.complaints.creating || !state.token) return;
+        const form = event.currentTarget;
+        const categoryEl = document.getElementById('complaint-category');
+        const titleEl = document.getElementById('complaint-title');
+        const bodyEl = document.getElementById('complaint-body');
+        const anonymousEl = document.getElementById('complaint-anonymous');
+        const alertEl = document.getElementById('complaint-form-alert');
+        const categoryErr = document.getElementById('complaint-category-error');
+        const titleErr = document.getElementById('complaint-title-error');
+        const bodyErr = document.getElementById('complaint-body-error');
+        if (!form || !categoryEl || !titleEl || !bodyEl) return;
+
+        clearFieldError(categoryEl, categoryErr, []);
+        clearFieldError(titleEl, titleErr, ['complaint-title-hint']);
+        clearFieldError(bodyEl, bodyErr, ['complaint-body-hint']);
+        hideFormAlert(alertEl);
+
+        const category = categoryEl.value;
+        const title = titleEl.value.trim();
+        const body = bodyEl.value.trim();
+        const anonymous = Boolean(anonymousEl && anonymousEl.checked);
+        const invalid = [];
+
+        if (!Object.prototype.hasOwnProperty.call(CATEGORY_META, category)) {
+          setFieldError(categoryEl, categoryErr, 'Pilih kategori pengaduan.', []);
+          invalid.push(categoryEl);
+        }
+        if (title.length === 0) {
+          setFieldError(titleEl, titleErr, 'Judul pengaduan wajib diisi.', ['complaint-title-hint']);
+          invalid.push(titleEl);
+        } else if (title.length < 3) {
+          setFieldError(titleEl, titleErr, 'Judul pengaduan minimal 3 karakter.', ['complaint-title-hint']);
+          invalid.push(titleEl);
+        } else if (title.length > 120) {
+          setFieldError(titleEl, titleErr, 'Judul pengaduan maksimal 120 karakter.', ['complaint-title-hint']);
+          invalid.push(titleEl);
+        }
+        if (body.length === 0) {
+          setFieldError(bodyEl, bodyErr, 'Isi pengaduan wajib diisi.', ['complaint-body-hint']);
+          invalid.push(bodyEl);
+        } else if (body.length < 10) {
+          setFieldError(bodyEl, bodyErr, 'Isi pengaduan minimal 10 karakter.', ['complaint-body-hint']);
+          invalid.push(bodyEl);
+        } else if (body.length > 4000) {
+          setFieldError(bodyEl, bodyErr, 'Isi pengaduan maksimal 4000 karakter.', ['complaint-body-hint']);
+          invalid.push(bodyEl);
+        }
+        if (invalid.length) {
+          showFormAlert(alertEl, 'Periksa kembali isian yang ditandai sebelum mengirim pengaduan.');
+          invalid[0].focus({ preventScroll: false });
+          return;
+        }
+
+        state.complaints.creating = true;
+        const submitButton = document.getElementById('complaint-submit');
+        setButtonBusy(submitButton, true, 'Mengirim…');
+        try {
+          const data = await api('/api/complaints', {
+            method: 'POST',
+            body: { category, title, body, anonymous },
+          });
+          if (!state.token) return;
+          const created = data && data.complaint;
+          if (!created || !created.id) throw new Error('Respons server tidak lengkap. Silakan coba lagi.');
+          state.complaints.creating = false;
+          state.complaints.items = [created].concat((state.complaints.items || []).filter((item) => item && item.id !== created.id));
+          state.complaints.loaded = true;
+          state.complaints.error = null;
+          state.complaints.view = 'detail';
+          state.complaints.activeId = created.id;
+          state.complaints.active = created;
+          state.complaints.messages = [];
+          state.complaints.detailLoading = true;
+          state.complaints.detailError = null;
+          state.complaints.detailActionError = null;
+          state.complaints.refocusListHeading = false;
+          state.focusTarget = 'heading';
+          announce('Pengaduan berhasil dikirim.');
+          await loadComplaintDetail(created.id, { seed: created });
+        } catch (error) {
+          state.complaints.creating = false;
+          if (!state.token) return;
+          if (submitButton && submitButton.isConnected) setButtonBusy(submitButton, false);
+          const currentAlert = document.getElementById('complaint-form-alert');
+          if (currentAlert) {
+            showFormAlert(currentAlert, (error && error.message) || 'Pengaduan gagal dikirim. Silakan coba lagi.');
+            scrollIntoViewSafe(currentAlert, 'nearest');
+          }
+        }
+      }
+
+      /* ---------- Complaints: detail & thread ---------- */
+      function employeeBubbleHtml(body, createdAt) {
+        return '<li class="bubble-row bubble-employee">' +
+          '<div class="bubble-meta"><span class="bubble-author bubble-author-own">Anda</span><span class="bubble-time">' + esc(formatInstant(createdAt)) + '</span></div>' +
+          '<div class="bubble bubble-own"><p>' + esc(body || '') + '</p></div>' +
+          '</li>';
+      }
+
+      function messageBubbleHtml(message) {
+        const isHr = String(message && message.author).toLowerCase() === 'hr';
+        if (!isHr) return employeeBubbleHtml(message && message.body, message && message.created_at);
+        return '<li class="bubble-row bubble-hr">' +
+          '<div class="bubble-meta"><span class="bubble-avatar-hr" aria-hidden="true">HR</span><span class="bubble-author bubble-author-hr">HR</span><span class="bubble-time">' + esc(formatInstant(message.created_at)) + '</span></div>' +
+          '<div class="bubble bubble-hr-body"><p>' + esc(message.body || '') + '</p></div>' +
+          '</li>';
+      }
+
+      function renderComplaintDetailView() {
+        const root = els.panelComplaints;
+        const complaint = state.complaints.active;
+        if (!complaint) {
+          if (state.complaints.detailLoading) {
+            root.innerHTML = '<section class="card state-card" aria-busy="true"><span class="spinner" aria-hidden="true"></span><h1 class="state-title" data-view-heading tabindex="-1">Memuat pengaduan…</h1></section>';
+          } else {
+            root.innerHTML = '<section class="card state-card">' +
+              '<span class="state-icon state-icon-error" aria-hidden="true">' + icon('i-alert-triangle') + '</span>' +
+              '<h1 class="state-title" data-view-heading tabindex="-1">Pengaduan tidak dapat ditampilkan</h1>' +
+              '<p class="state-text">' + esc(state.complaints.detailError || 'Data pengaduan belum tersedia.') + '</p>' +
+              '<button type="button" class="btn btn-secondary" data-action="complaints-back">' + icon('i-arrow-left') + '<span>Kembali ke daftar</span></button>' +
+              '</section>';
+          }
+          return;
+        }
+
+        const status = normalizeComplaintStatus(complaint.status);
+        const closed = status === 'resolved' || status === 'rejected';
+        const category = categoryMeta(complaint.category);
+        const messages = (state.complaints.messages || []).filter(Boolean).slice().sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
+        const threadInner = employeeBubbleHtml(complaint.body || '', complaint.created_at) + messages.map(messageBubbleHtml).join('');
+        let threadFooter = '';
+        if (state.complaints.detailLoading && messages.length === 0) {
+          threadFooter = '<div class="thread-loading" role="status"><span class="spinner spinner-sm" aria-hidden="true"></span><span>Memuat balasan…</span></div>';
+        } else if (state.complaints.detailError) {
+          threadFooter = bannerHtml('error', state.complaints.detailError, '<button type="button" class="banner-action" data-action="retry-detail">Coba lagi</button>');
+        } else if (messages.length === 0) {
+          threadFooter = '<p class="thread-empty-note">Belum ada balasan dari HR. Balasan akan muncul di sini.</p>';
+        }
+        const actionError = state.complaints.detailActionError
+          ? '<div class="form-alert-slot">' + bannerHtml('error', state.complaints.detailActionError) + '</div>'
+          : '';
+        const anonymousChip = complaint.anonymous
+          ? '<span class="category-chip anon-chip">' + icon('i-eye-off') + '<span>Anonim</span></span>'
+          : '';
+        const replyHint = closed ? '' : '<div class="field-foot"><span class="field-hint" id="reply-hint">Tulis tanggapan atau informasi tambahan untuk HR.</span><span class="field-error" id="reply-error" hidden></span></div>';
+        const replyAttrs = closed
+          ? 'placeholder="Pengaduan sudah ditutup." disabled aria-describedby="reply-closed-note"'
+          : 'placeholder="Tulis balasan untuk HR…" aria-describedby="reply-hint" aria-invalid="false"';
+        const replyField = '<textarea class="field-input" id="reply-body" name="body" rows="3" maxlength="2000" ' + replyAttrs + '></textarea>' + replyHint;
+
+        root.innerHTML =
+          '<section class="card page-card detail-card" aria-labelledby="complaint-detail-title">' +
+            '<button type="button" class="back-btn" data-action="complaints-back">' + icon('i-arrow-left') + '<span>Kembali</span></button>' +
+            '<div class="detail-chips">' +
+              '<span class="category-chip">' + icon(category.icon) + '<span>' + esc(category.label) + '</span></span>' +
+              complaintStatusPill(status) +
+              anonymousChip +
+            '</div>' +
+            '<h1 class="detail-title" id="complaint-detail-title" data-view-heading tabindex="-1">' + esc(complaint.title || 'Pengaduan') + '</h1>' +
+            '<p class="detail-meta">' + icon('i-send') + '<span>Dikirim ' + esc(formatInstant(complaint.created_at)) + '</span><span class="meta-dot" aria-hidden="true">·</span><span>Diperbarui ' + esc(formatInstant(complaint.updated_at)) + '</span></p>' +
+            '<ol class="thread" role="list" aria-label="Percakapan pengaduan">' + threadInner + '</ol>' +
+            threadFooter +
+          '</section>' +
+          '<section class="card reply-card" aria-labelledby="reply-title">' +
+            '<div class="reply-head"><h2 class="card-title-sm" id="reply-title">Balas HR</h2>' + (closed ? '' : '<span class="char-count" id="reply-count" aria-hidden="true">0/2000</span>') + '</div>' +
+            (closed ? '<p class="closed-note" id="reply-closed-note">' + icon('i-lock') + '<span>Pengaduan sudah ditutup.</span></p>' : '') +
+            actionError +
+            '<form id="reply-form" novalidate>' +
+              '<div class="field">' +
+                '<label class="field-label" for="reply-body">Balasan Anda</label>' +
+                replyField +
+              '</div>' +
+              '<div class="form-alert-slot" id="reply-alert" hidden></div>' +
+              '<button type="submit" class="btn btn-primary btn-block" id="reply-submit"' + (closed ? ' disabled' : '') + '>' + icon('i-send') + '<span>Kirim Balasan</span></button>' +
+            '</form>' +
+          '</section>';
+
+        if (!closed) bindReplyForm();
+      }
+
+      function bindReplyForm() {
+        const form = document.getElementById('reply-form');
+        const textarea = document.getElementById('reply-body');
+        if (!form || !textarea || textarea.disabled) return;
+        const counter = document.getElementById('reply-count');
+        const syncCounter = () => {
+          if (counter) counter.textContent = textarea.value.length + '/2000';
+        };
+        syncCounter();
+        textarea.addEventListener('input', () => {
+          syncCounter();
+          clearFieldError(textarea, document.getElementById('reply-error'), ['reply-hint']);
+          const alertEl = document.getElementById('reply-alert');
+          if (alertEl && !alertEl.hidden) hideFormAlert(alertEl);
+        });
+        form.addEventListener('submit', handleReplySubmit);
+      }
+
+      async function handleReplySubmit(event) {
+        event.preventDefault();
+        if (state.complaints.sendingReply || !state.token) return;
+        const complaint = state.complaints.active;
+        const complaintId = state.complaints.activeId;
+        if (!complaint || !complaintId) return;
+        const status = normalizeComplaintStatus(complaint.status);
+        if (status === 'resolved' || status === 'rejected') return;
+        const textarea = document.getElementById('reply-body');
+        const errorNode = document.getElementById('reply-error');
+        const alertEl = document.getElementById('reply-alert');
+        if (!textarea) return;
+        clearFieldError(textarea, errorNode, ['reply-hint']);
+        hideFormAlert(alertEl);
+        const body = textarea.value.trim();
+        if (body.length === 0) {
+          setFieldError(textarea, errorNode, 'Tulis balasan terlebih dahulu.', ['reply-hint']);
+          showFormAlert(alertEl, 'Tulis balasan terlebih dahulu.');
+          textarea.focus({ preventScroll: false });
+          return;
+        }
+        if (body.length > 2000) {
+          setFieldError(textarea, errorNode, 'Balasan maksimal 2000 karakter.', ['reply-hint']);
+          showFormAlert(alertEl, 'Balasan maksimal 2000 karakter.');
+          textarea.focus({ preventScroll: false });
+          return;
+        }
+
+        state.complaints.sendingReply = true;
+        const submitButton = document.getElementById('reply-submit');
+        setButtonBusy(submitButton, true, 'Mengirim…');
+        try {
+          const data = await api('/api/complaints/' + encodeURIComponent(complaintId) + '/messages', {
+            method: 'POST',
+            body: { body },
+          });
+          if (!state.token) return;
+          state.complaints.sendingReply = false;
+          const message = data && data.message;
+          const nowIso = (message && message.created_at) || new Date().toISOString();
+          state.complaints.items = (state.complaints.items || []).map((item) => item && item.id === complaintId ? Object.assign({}, item, { updated_at: nowIso }) : item);
+          const sameDetail = state.complaints.view === 'detail' && state.complaints.activeId === complaintId;
+          if (!sameDetail) return;
+          if (message) state.complaints.messages = (state.complaints.messages || []).filter(Boolean).concat([message]);
+          state.complaints.active = Object.assign({}, state.complaints.active, { updated_at: nowIso });
+          state.complaints.detailActionError = null;
+          if (!message) {
+            await loadComplaintDetail(complaintId);
+            return;
+          }
+          state.focusTarget = 'reply';
+          renderComplaintsPanel();
+          announce('Balasan terkirim.');
+        } catch (error) {
+          state.complaints.sendingReply = false;
+          if (!state.token) return;
+          const sameDetail = state.complaints.view === 'detail' && state.complaints.activeId === complaintId;
+          if (!sameDetail) return;
+          if (error && error.code === 'E_COMPLAINT_CLOSED') {
+            state.complaints.detailActionError = error.message || 'Pengaduan sudah ditutup.';
+            await loadComplaintDetail(complaintId);
+          } else {
+            if (submitButton && submitButton.isConnected) setButtonBusy(submitButton, false);
+            const currentAlert = document.getElementById('reply-alert');
+            if (currentAlert) showFormAlert(currentAlert, (error && error.message) || 'Balasan gagal dikirim. Silakan coba lagi.');
+          }
+        }
+      }
+
+      async function loadComplaintDetail(id, options) {
+        const opts = options || {};
+        if (!state.token || !id) return;
+        const requestId = ++state.complaints.detailSeq;
+        state.complaints.detailLoading = true;
+        state.complaints.detailError = null;
+        if (opts.seed) {
+          state.complaints.active = opts.seed;
+          state.complaints.messages = [];
+        }
+        if (state.complaints.view === 'detail' && state.complaints.activeId === id) renderComplaintsPanel();
+        try {
+          const data = await api('/api/complaints/' + encodeURIComponent(id));
+          if (requestId !== state.complaints.detailSeq) return;
+          if (state.complaints.view !== 'detail' || state.complaints.activeId !== id) return;
+          if (data && data.complaint) state.complaints.active = data.complaint;
+          state.complaints.messages = Array.isArray(data && data.messages) ? data.messages.filter(Boolean) : [];
+          state.complaints.detailError = null;
+          if (state.complaints.active) {
+            const current = state.complaints.active;
+            state.complaints.items = (state.complaints.items || []).map((item) => item && item.id === id ? Object.assign({}, item, current) : item);
+          }
+        } catch (error) {
+          if (requestId !== state.complaints.detailSeq) return;
+          if (!state.token) return;
+          state.complaints.detailError = (error && error.message) || 'Detail pengaduan gagal dimuat.';
+        } finally {
+          if (requestId === state.complaints.detailSeq && state.token) {
+            state.complaints.detailLoading = false;
+            if (state.complaints.view === 'detail' && state.complaints.activeId === id) renderComplaintsPanel();
+          }
+        }
+      }
+
+      async function loadComplaints() {
+        if (!state.token) return;
+        const requestId = ++state.complaints.seq;
+        state.complaints.loading = true;
+        state.complaints.error = null;
+        if (state.complaints.view === 'list') renderComplaintsPanel();
+        try {
+          const data = await api('/api/complaints');
+          if (requestId !== state.complaints.seq) return;
+          state.complaints.items = Array.isArray(data && data.complaints) ? data.complaints.filter(Boolean) : [];
+          state.complaints.loaded = true;
+          state.complaints.error = null;
+        } catch (error) {
+          if (requestId !== state.complaints.seq) return;
+          if (!state.token) return;
+          state.complaints.error = (error && error.message) || 'Daftar pengaduan gagal dimuat. Silakan coba lagi.';
+        } finally {
+          if (requestId === state.complaints.seq && state.token) {
+            state.complaints.loading = false;
+            if (state.complaints.view === 'list') {
+              renderComplaintsPanel();
+              if (state.complaints.refocusListHeading) {
+                state.complaints.refocusListHeading = false;
+                focusComplaintsHeading();
+              }
+            }
+          }
+        }
+      }
+
+      function renderComplaintsPanel() {
+        if (!els.panelComplaints || !state.token) return;
+        if (state.complaints.view === 'create') {
+          document.title = 'Buat Pengaduan · Portal Karyawan';
+          renderComplaintCreateView();
+        } else if (state.complaints.view === 'detail') {
+          document.title = 'Detail Pengaduan · Portal Karyawan';
+          renderComplaintDetailView();
+        } else {
+          document.title = 'Pengaduan · Portal Karyawan';
+          renderComplaintListView();
+        }
+        applyFocusTarget();
+      }
+
+      function openCreateView() {
+        state.complaints.detailSeq += 1;
+        state.complaints.view = 'create';
+        state.complaints.activeId = null;
+        state.complaints.active = null;
+        state.complaints.messages = [];
+        state.complaints.detailLoading = false;
+        state.complaints.detailError = null;
+        state.complaints.detailActionError = null;
+        state.complaints.creating = false;
+        state.complaints.sendingReply = false;
+        state.complaints.refocusListHeading = false;
+        state.complaints.seq += 1;
+        state.focusTarget = 'heading';
+        renderComplaintsPanel();
+      }
+
+      function openComplaint(id) {
+        if (!id) return;
+        const seed = (state.complaints.items || []).find((item) => item && item.id === id) || null;
+        state.complaints.view = 'detail';
+        state.complaints.activeId = id;
+        state.complaints.active = seed;
+        state.complaints.messages = [];
+        state.complaints.detailLoading = true;
+        state.complaints.detailError = null;
+        state.complaints.detailActionError = null;
+        state.complaints.sendingReply = false;
+        state.complaints.refocusListHeading = false;
+        state.focusTarget = 'heading';
+        loadComplaintDetail(id, { seed });
+      }
+
+      function goComplaintsList() {
+        state.complaints.detailSeq += 1;
+        state.complaints.view = 'list';
+        state.complaints.activeId = null;
+        state.complaints.active = null;
+        state.complaints.messages = [];
+        state.complaints.detailLoading = false;
+        state.complaints.detailError = null;
+        state.complaints.detailActionError = null;
+        state.complaints.creating = false;
+        state.complaints.sendingReply = false;
+        state.complaints.refocusListHeading = true;
+        state.focusTarget = 'heading';
+        loadComplaints();
+      }
+
+      /* ---------- Event wiring ---------- */
+      function handleAction(action, target) {
+        switch (action) {
+          case 'retry-health':
+            checkHealth();
+            break;
+          case 'logout':
+            handleLogout();
+            break;
+          case 'dismiss-punch-result':
+            state.attendance.result = null;
+            state.attendance.focusResult = false;
+            renderAttendancePanel();
+            break;
+          case 'refresh-attendance':
+            if (!state.attendance.loading) {
+              state.attendance.focusRefresh = true;
+              loadAttendance();
+            }
+            break;
+          case 'retry-attendance':
+            loadAttendance();
+            break;
+          case 'new-complaint':
+            openCreateView();
+            break;
+          case 'open-complaint':
+            openComplaint(target.getAttribute('data-id'));
+            break;
+          case 'complaints-back':
+            goComplaintsList();
+            break;
+          case 'retry-complaints':
+            state.complaints.refocusListHeading = true;
+            loadComplaints();
+            break;
+          case 'retry-detail':
+            if (state.complaints.activeId) loadComplaintDetail(state.complaints.activeId);
+            break;
+          default:
+            break;
+        }
+      }
+
+      function bindStaticEvents() {
+        els.loginForm.addEventListener('submit', handleLoginSubmit);
+
+        [els.loginEmployee, els.loginPin].forEach((input) => {
+          input.addEventListener('input', () => {
+            clearLoginInvalid();
+            if (els.loginError && !els.loginError.hidden) setLoginAlert('');
+          });
+        });
+
+        els.togglePin.addEventListener('click', () => {
+          updatePinToggle(els.loginPin.type === 'password');
+        });
+
+        const tabs = [els.tabAttendance, els.tabComplaints];
+        tabs.forEach((button, index) => {
+          button.addEventListener('click', () => switchTab(button.getAttribute('data-tab')));
+          button.addEventListener('keydown', (event) => {
+            let nextIndex = null;
+            if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+            else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+            else if (event.key === 'Home') nextIndex = 0;
+            else if (event.key === 'End') nextIndex = tabs.length - 1;
+            if (nextIndex === null) return;
+            event.preventDefault();
+            const next = tabs[nextIndex];
+            switchTab(next.getAttribute('data-tab'), { focusTab: true });
+          });
+        });
+
+        document.addEventListener('click', (event) => {
+          if (!(event.target instanceof Element)) return;
+          const target = event.target.closest('[data-action]');
+          if (!target) return;
+          handleAction(target.getAttribute('data-action'), target);
+        });
+      }
+
+      function cacheElements() {
+        els.bootScreen = el('boot-screen');
+        els.loginView = el('login-view');
+        els.loginForm = el('login-form');
+        els.loginEmployee = el('login-employee-no');
+        els.loginPin = el('login-pin');
+        els.togglePin = el('toggle-pin');
+        els.loginError = el('login-error');
+        els.loginSubmit = el('login-submit');
+        els.healthStatus = el('health-status');
+        els.appView = el('app-view');
+        els.appHeader = el('app-header');
+        els.appMain = el('app-main');
+        els.panelAttendance = el('panel-attendance');
+        els.panelComplaints = el('panel-complaints');
+        els.tabAttendance = el('tab-attendance');
+        els.tabComplaints = el('tab-complaints');
+        els.announcer = el('app-announcer');
+      }
+
+      cacheElements();
+      bindStaticEvents();
+      boot();
+    })();
+  </script>
+</body>
+</html>

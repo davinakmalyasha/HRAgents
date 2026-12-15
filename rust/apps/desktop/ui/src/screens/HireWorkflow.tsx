@@ -959,6 +959,21 @@ export function MessageSection({
                   <button className="btn ghost sm" style={{ marginTop: 8, marginLeft: 6 }} disabled={busy} onClick={() => setCancelFor(item)}>
                     {t("message_cancel")}
                   </button>
+                  {candidate.email && candidate.email.trim() ? (
+                    <button
+                      className="btn sm"
+                      style={{ marginTop: 8, marginLeft: 6 }}
+                      disabled={busy}
+                      onClick={() =>
+                        act(async () => {
+                          await command("send_candidate_message_email", { message_id: item.id });
+                          toast.ok(t("message_send_email_sent"));
+                        })
+                      }
+                    >
+                      <Mail size={13} /> {t("message_send_email")}
+                    </button>
+                  ) : null}
                 </>
               ) : null}
               {item.status === "queued" ? (
@@ -1000,6 +1015,21 @@ export function MessageSection({
                   }>
                     <Send size={13} /> {t("message_mark_sent")}
                   </button>
+                  {candidate.email && candidate.email.trim() ? (
+                    <button
+                      className="btn sm"
+                      style={{ marginTop: 8, marginLeft: 6 }}
+                      disabled={busy}
+                      onClick={() =>
+                        act(async () => {
+                          await command("send_candidate_message_email", { message_id: item.id });
+                          toast.ok(t("message_send_email_sent"));
+                        })
+                      }
+                    >
+                      <Mail size={13} /> {t("message_send_email")}
+                    </button>
+                  ) : null}
                   <button className="btn ghost sm" style={{ marginTop: 8, marginLeft: 6 }} disabled={busy} onClick={() => setCancelFor(item)}>
                     {t("message_cancel")}
                   </button>
@@ -1568,13 +1598,59 @@ export function FadSection({
   );
 }
 
-export function DckSection({ application }: { application: Application }) {
+export function DckSection({
+  application,
+  readOnly = false,
+}: {
+  application: Application;
+  readOnly?: boolean;
+}) {
   const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const dck = useQuery({
     queryKey: ["dck-report", application.id],
     queryFn: () => command<DckReport>("dck_report", { application_id: application.id }),
   });
   const report = dck.data;
+
+  async function autofill() {
+    if (readOnly) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await command("autofill_candidate_profile", { application_id: application.id });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["dck-report", application.id] }),
+        queryClient.invalidateQueries({ queryKey: ["fad-report", application.id] }),
+      ]);
+      toast.ok(t("ui_action_done"));
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function draftReminder() {
+    if (readOnly) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await command("draft_dck_reminder", {
+        application_id: application.id,
+        channel: "whatsapp",
+      });
+      await queryClient.invalidateQueries({ queryKey: ["messages", application.id] });
+      toast.ok(t("hire_dck_reminder_done"));
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div>
@@ -1587,6 +1663,29 @@ export function DckSection({ application }: { application: Application }) {
           />
         ) : null}
       </div>
+      <div className="row" style={{ gap: 8, marginBottom: 8 }}>
+        <button
+          className="btn sm"
+          type="button"
+          disabled={busy || readOnly}
+          title={readOnly ? t("role_readonly_note") : undefined}
+          onClick={() => void autofill()}
+        >
+          {t("hire_dck_autofill")}
+        </button>
+        {report && !report.complete ? (
+          <button
+            className="btn sm"
+            type="button"
+            disabled={busy || readOnly}
+            title={readOnly ? t("role_readonly_note") : undefined}
+            onClick={() => void draftReminder()}
+          >
+            {t("hire_dck_reminder")}
+          </button>
+        ) : null}
+      </div>
+      {error ? <ErrorBox>{error}</ErrorBox> : null}
       {dck.isLoading ? (
         <div className="small muted">{t("common_loading")}</div>
       ) : dck.isError ? (

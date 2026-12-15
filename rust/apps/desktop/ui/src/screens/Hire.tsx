@@ -707,7 +707,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                   <TalentPoolControl application={activeApplication} readOnly={readOnly} onError={setError} />
                 </div>
                 <FadSection application={activeApplication} readOnly={readOnly} onError={setError} />
-                <DckSection application={activeApplication} />
+                <DckSection application={activeApplication} readOnly={readOnly} />
                 <PsikotesSection application={activeApplication} readOnly={readOnly} onError={setError} />
                 <PendingApprovalsSection application={activeApplication} readOnly={readOnly} onError={setError} />
                 <FinalReviewSection application={activeApplication} readOnly={readOnly} onError={setError} />

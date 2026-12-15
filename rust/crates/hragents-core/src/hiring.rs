@@ -869,6 +869,266 @@ pub fn recommendation_band(
     }
 }
 
+/// Profile fields auto-filled from raw CV text (DCK auto-fill). Every
+/// field is optional: only evidence present in the text is returned,
+/// and the service only fills fields the candidate is missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CvProfile {
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub major: Option<String>,
+    pub university: Option<String>,
+    pub accreditation: Option<String>,
+    pub gpa_centi: Option<i64>,
+    pub experience_months: Option<i64>,
+    pub address: Option<String>,
+}
+
+fn strip_label<'a>(line: &'a str, labels: &[&str]) -> Option<&'a str> {
+    let lower = line.to_lowercase();
+    for label in labels {
+        for needle in [
+            format!("{label}:"),
+            format!("{label} :"),
+            format!("{label} "),
+        ] {
+            if let Some(index) = lower.find(&needle) {
+                return Some(line[index + needle.len()..].trim());
+            }
+        }
+    }
+    None
+}
+
+fn clean_value(raw: &str) -> Option<String> {
+    let cut = raw
+        .split(['|', '\n', ';'])
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .trim_matches(|c: char| c == ',' || c == '.' || c == '-' || c == ':' || c == ' ')
+        .trim();
+    (!cut.is_empty() && cut.len() <= 120).then(|| cut.to_owned())
+}
+
+fn parse_decimal_centi(token: &str) -> Option<i64> {
+    let cleaned: String = token
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let normalized = if cleaned.contains(',') && !cleaned.contains('.') {
+        cleaned.replace(',', ".")
+    } else {
+        cleaned.replacen(',', "", 1)
+    };
+    let value: f64 = normalized.parse().ok()?;
+    if !(0.0..=4.0).contains(&value) {
+        return None;
+    }
+    Some((value * 100.0).round() as i64)
+}
+
+fn extract_email_token(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .map(|token| {
+            token.trim_matches(|character: char| {
+                !character.is_ascii_alphanumeric()
+                    && character != '@'
+                    && character != '.'
+                    && character != '_'
+                    && character != '-'
+                    && character != '+'
+            })
+        })
+        .find(|token| {
+            token.len() >= 5
+                && token.matches('@').count() == 1
+                && token
+                    .split('@')
+                    .nth(1)
+                    .is_some_and(|domain| domain.contains('.') && !domain.starts_with('.'))
+        })
+        .map(str::to_owned)
+}
+
+fn extract_phone_token(text: &str) -> Option<String> {
+    let is_phone_char = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | '.');
+    let check = |run: &Vec<&str>| -> Option<String> {
+        if run.is_empty() {
+            return None;
+        }
+        let joined = run.join(" ");
+        let compact: String = run.join("");
+        let trimmed = compact.trim_matches(|c: char| !c.is_ascii_digit() && c != '+');
+        let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+        // Indonesian mobile forms: 08…, 628…, or +62 8… (spaced or not).
+        let indonesian = (9..=15).contains(&digits.len())
+            && (digits.starts_with("08")
+                || digits.starts_with("628")
+                || (digits.starts_with("62") && trimmed.starts_with("+62")));
+        indonesian.then_some(joined)
+    };
+    for line in text.lines() {
+        let mut run: Vec<&str> = Vec::new();
+        for token in line.split_whitespace() {
+            let phone_like =
+                token.chars().all(is_phone_char) && token.chars().any(|c| c.is_ascii_digit());
+            if phone_like {
+                run.push(token);
+            } else {
+                if let Some(found) = check(&run) {
+                    return Some(found);
+                }
+                run.clear();
+            }
+        }
+        if let Some(found) = check(&run) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn parse_experience_months(line: &str) -> Option<i64> {
+    // "3 tahun 6 bulan pengalaman" / "Pengalaman kerja: 2 tahun" /
+    // "3 years 6 months experience" — sums the first year/month pair.
+    let lower = line.to_lowercase();
+    let mut total = 0_i64;
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    for (index, token) in tokens.iter().enumerate() {
+        let number: Option<i64> = token
+            .trim_matches(|c: char| !c.is_ascii_digit())
+            .parse()
+            .ok();
+        let Some(number) = number else { continue };
+        let next = tokens.get(index + 1).copied().unwrap_or("");
+        if next.starts_with("tahun") || next.starts_with("year") {
+            total += number.saturating_mul(12);
+        } else if next.starts_with("bulan") || next.starts_with("month") {
+            total += number;
+        }
+    }
+    (total > 0 && total <= 600).then_some(total)
+}
+
+/// Deterministic CV → DCK profile extraction. Labels win ("Alamat:",
+/// "Jurusan:", "Program Studi:", "IPK"/"GPA", "Akreditasi", "Pengalaman");
+/// university/major otherwise come from the education line naming a
+/// campus. No model involved; unavailable fields stay `None`.
+pub fn parse_cv_profile(text: &str) -> CvProfile {
+    let mut profile = CvProfile {
+        email: extract_email_token(text),
+        phone: extract_phone_token(text),
+        ..CvProfile::default()
+    };
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    for line in &lines {
+        if line.is_empty() {
+            continue;
+        }
+        let lower_line = line.to_lowercase();
+        if profile.gpa_centi.is_none() && (lower_line.contains("ipk") || lower_line.contains("gpa"))
+        {
+            for token in line.split_whitespace() {
+                if let Some(value) = parse_decimal_centi(token) {
+                    profile.gpa_centi = Some(value);
+                    break;
+                }
+            }
+        }
+        if profile.major.is_none() {
+            profile.major = strip_label(line, &["jurusan", "program studi", "prodi", "major"])
+                .and_then(clean_value);
+        }
+        if profile.accreditation.is_none() {
+            profile.accreditation =
+                strip_label(line, &["akreditasi", "accreditation"]).and_then(|raw| {
+                    let word = raw
+                        .split(|c: char| !c.is_alphabetic() && c != ' ')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_lowercase();
+                    match word.as_str() {
+                        "unggul" => Some("Unggul".to_owned()),
+                        "a" => Some("A".to_owned()),
+                        "b" => Some("B".to_owned()),
+                        "c" => Some("C".to_owned()),
+                        _ => {
+                            let lower_word = raw.to_lowercase();
+                            if lower_word.starts_with("baik sekali") {
+                                Some("Baik Sekali".to_owned())
+                            } else if lower_word.starts_with("baik") {
+                                Some("Baik".to_owned())
+                            } else {
+                                None
+                            }
+                        }
+                    }
+                });
+        }
+        if profile.experience_months.is_none()
+            && (lower_line.contains("pengalaman") || lower_line.contains("experience"))
+        {
+            profile.experience_months = parse_experience_months(line);
+        }
+        if profile.university.is_none()
+            && (lower_line.contains("universitas")
+                || lower_line.contains("institut ")
+                || lower_line.contains("sekolah tinggi")
+                || lower_line.contains("politeknik"))
+        {
+            let marker = ["universitas", "institut", "sekolah tinggi", "politeknik"]
+                .iter()
+                .find_map(|needle| lower_line.find(needle));
+            if let Some(index) = marker {
+                let rest = &line[index..];
+                let university = rest
+                    .split(['|', ',', ';', '\n', '('])
+                    .next()
+                    .unwrap_or(rest)
+                    .trim();
+                if university.len() >= 4 {
+                    profile.university = Some(university.to_owned());
+                }
+                if profile.major.is_none() {
+                    let before = line[..index].trim();
+                    let candidate = before
+                        .trim_start_matches(['-', '—', ',', ' '])
+                        .trim_end_matches(['-', '—', ',', ' ']);
+                    let mut candidate = candidate.to_owned();
+                    for prefix in [
+                        "s1 ", "s-1 ", "sarjana ", "d3 ", "d-3 ", "diploma ", "s.kom ", "s.t. ",
+                    ] {
+                        if candidate.to_lowercase().starts_with(prefix) {
+                            candidate = candidate[prefix.len()..].trim().to_owned();
+                        }
+                    }
+                    if candidate.len() >= 3 && candidate.len() <= 60 {
+                        profile.major = Some(candidate);
+                    }
+                }
+            }
+        }
+        if profile.address.is_none() {
+            let label = line.to_lowercase();
+            let is_email_label = label.contains("alamat email")
+                || label.contains("alamat surel")
+                || label.contains("email address");
+            if !is_email_label {
+                profile.address = strip_label(line, &["alamat", "address", "domisili"])
+                    .filter(|rest| !rest.starts_with('@') && !rest.contains('@'))
+                    .and_then(clean_value);
+            }
+        }
+    }
+    profile
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -964,6 +1224,71 @@ mod tests {
                 requires_signoff: true
             }
         );
+    }
+
+    #[test]
+    fn cv_profile_parser_extracts_labelled_indonesian_fields() {
+        let cv = "Budi Santoso\nEmail: budi.santoso@example.co.id\nTelepon: +62 812-3456-7890\n\
+                  Alamat: Jl. Merdeka No. 10, Bandung\nJurusan: Teknik Informatika\n\
+                  Universitas: Universitas Indonesia (Akreditasi: Unggul)\nIPK: 3.75 / 4.00\n\
+                  Pengalaman kerja: 3 tahun 6 bulan sebagai backend engineer.";
+        let profile = parse_cv_profile(cv);
+        assert_eq!(profile.email.as_deref(), Some("budi.santoso@example.co.id"));
+        assert_eq!(profile.phone.as_deref(), Some("+62 812-3456-7890"));
+        assert_eq!(
+            profile.address.as_deref(),
+            Some("Jl. Merdeka No. 10, Bandung")
+        );
+        assert_eq!(profile.major.as_deref(), Some("Teknik Informatika"));
+        assert!(
+            profile
+                .university
+                .as_deref()
+                .is_some_and(|value| value.contains("Universitas Indonesia"))
+        );
+        assert_eq!(profile.accreditation.as_deref(), Some("Unggul"));
+        assert_eq!(profile.gpa_centi, Some(375));
+        assert_eq!(profile.experience_months, Some(42));
+    }
+
+    #[test]
+    fn cv_profile_parser_education_line_and_english_forms() {
+        let cv = "Ayu Lestari — Finance & Operations\nayu@example.com | 0812 3456 7890\n\
+                  S1 Akuntansi, Universitas Padjadjaran — Akreditasi A\nGPA 3,40\n\
+                  Experience: 2 years 6 months in AP/AR.";
+        let profile = parse_cv_profile(cv);
+        assert_eq!(profile.email.as_deref(), Some("ayu@example.com"));
+        assert_eq!(profile.phone.as_deref(), Some("0812 3456 7890"));
+        assert_eq!(profile.major.as_deref(), Some("Akuntansi"));
+        assert!(
+            profile
+                .university
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Universitas Padjadjaran"))
+        );
+        assert_eq!(profile.accreditation.as_deref(), Some("A"));
+        assert_eq!(profile.gpa_centi, Some(340));
+        assert_eq!(profile.experience_months, Some(30));
+    }
+
+    #[test]
+    fn cv_profile_parser_never_invents_or_misreads_email_labels() {
+        let profile =
+            parse_cv_profile("Curriculum Vitae\nAlamat email: someone@example.com\nTahun 2021.");
+        assert_eq!(profile.email.as_deref(), Some("someone@example.com"));
+        assert_eq!(profile.address, None);
+        assert_eq!(profile.phone, None);
+        assert_eq!(profile.gpa_centi, None);
+        assert_eq!(profile.experience_months, None);
+        assert_eq!(profile.major, None);
+        assert_eq!(profile.university, None);
+    }
+
+    #[test]
+    fn cv_profile_rejects_out_of_range_gpa_and_foreign_phones() {
+        let profile = parse_cv_profile("IPK 5.00\nTelepon: +1 415 555 2671");
+        assert_eq!(profile.gpa_centi, None);
+        assert_eq!(profile.phone, None);
     }
 
     #[test]

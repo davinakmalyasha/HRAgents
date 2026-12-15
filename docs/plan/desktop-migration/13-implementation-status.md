@@ -17,7 +17,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
 | Database schema | **v26** — v26 payroll `baseline_run_id` (adjustment deltas), v25 message templates, v24 offer `created_by` (approval SoD) + scale indexes, v23 rolling Ask summary columns (`summary_text`, `summary_through_id`), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
-| Tauri commands | 280 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
+| Tauri commands | 300 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
 | UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
 
@@ -133,7 +133,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Big-company UI pass (2026-12-06) | **Yes** — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; `window.prompt` eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (`E_EXIT_VIA_OFFBOARDING`), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (`E_SELF_APPROVAL`), single-operator self-sign-off is flagged in the audit payload | `components/ui.tsx`, `EmployeePicker.tsx`, `DocumentsVault.tsx`, screens above, `crates/hragents-ipc/src/lib.rs` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — 2,440 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
+| i18n / dark theme | **Yes** — 2,578 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + fresh-password reauth gate + audit (confirm-password field may stay blank within minutes of sign-in) | `Settings.tsx`, `provider.rs`, `agent_helpers.rs` |
@@ -1368,19 +1368,102 @@ statutory reviews; new `cli_demo` test) and the docs-truthfulness
 batch landed (16 rollback rewrite, quickstart/README provider-key +
 verify-tool fixes, §7 item 6/8 + §2 offer-row corrections, 15 header).
 Gate now: **280 commands** (parity 280/280/280), schema **v27**, 405
-error codes, 2,440 i18n keys. Real external integrations in the
+error codes, 2,578 i18n keys. Real external integrations in the
 picture (job boards, WhatsApp/SMS gateway, psych-test provider,
 candidate-facing AI interviewer, hiring-manager accounts) remain
 server-edition scope — the career web is explicitly a local test
 harness. Human gates unchanged: accountant attestation, native
 Bahasa review, optional Authenticode, real-company pilot.
 
+**§6x DCK auto-fill + packaged-e2e loop (2026-12-15).** Closed the
+"Auto-Fill DCK via CV parsing" gap: `parse_cv_profile` (core,
+deterministic offline) extracts email/phone/major/university/
+accreditation/GPA/experience/address from CV text; service
+`autofill_candidate_profile` fills ONLY missing candidate fields
+(never overwrites operator-entered data; consent + verified-bytes
+gated) and `draft_dck_reminder` drafts a completeness message listing
+missing DCK fields (manual send stays with HR). UI buttons on the DCK
+card; 8 new tests (core parser + service). Testing loop hardened:
+`e2e_hiring_edges` (27 adversarial tests: FPPK/FAD/psikotes/
+recommendation boundaries/DAA/final review/web import/consent
+withdrawal) exposed and fixed a real bug — `confirm_fad_reject`
+accepted a 1-char operator reason because the ≥10-char rule measured
+the composed prefix; career-web eval grown to 62 assertions and fixed
+3 server bugs (unknown job_id accepted, `gpa_centi` bypass, non-object
+JSON 500); `packaged.spec.ts` statically realigned and driven green
+step-by-step against the real Tauri window (tabs, confirm dialogs,
+demo-shape confirm, entitlement ordering, picker, provider-less Ask,
+Settings tabs, verified minimum-wage table, human-recorded
+`below_minimum_wage` exception), which also exposed and fixed a real
+UI bug: resolving a payroll anomaly did not invalidate
+`payroll-run-detail`, leaving the stale blocker and a disabled
+Sign-off button on screen. Packaged harness gets an env-gated
+`pick_save_file` bypass (`HRAGENTS_E2E_DATA_DIR` only; inert in
+production) since native file dialogs are outside CDP. The real-app
+journey now also clicks through the picture workflow: FPPK
+"Approve & publish" (note + password), the FAD/DCK/psikotes/
+recommendation/talent-pool cards, DCK completeness reminder draft,
+DAA request + in-app approval decide, and D4E final review
+(checklist → password → recorded) — all passing against the packaged
+WebView2 app. Gate now:
+**282 commands**, 407 error codes, 2,578 i18n keys.
+
+**§6y attendance portal + complaints + Resend email (2026-12-15).**
+Schema **v28**: `portal_punches`, `employee_portal_credentials`,
+`complaints`, `complaint_messages`, `email_outbox`, plus the
+`attendance_checkins` table rebuilt so `source` accepts `portal`.
+**Geofenced employee attendance portal**: the desktop app embeds a
+LAN HTTP server (`hragents-ipc` `portal.rs`, tiny_http, bound
+`0.0.0.0:<port>` while the app is open & unlocked; managed by a 2 s
+reconciler over `attendance.portal` config). Settings (Attendance
+screen "Employee attendance portal (geofence)" card): enable/port,
+multiple geofence locations (name, lat/lng, radius 10-10000 m),
+server status + LAN URLs, employee PIN issuance (4-8 digits, Argon2
+hash, shown once) / revoke, and the punch review inbox. Employees
+open the self-contained mobile page (`src/assets/portal.html`):
+employee_no + PIN login (lockout after 5 failures), **slide-to-confirm
+check-in / check-out** with browser geolocation; the server computes
+the haversine distance to the nearest office location and refuses
+outside the radius (`E_OUTSIDE_GEOFENCE` with distance/radius text).
+Punches are pending until a named HR operator approves or rejects
+(reason ≥5 chars). Approving both an In and Out for the same business
+date materializes the day's check-in (source `portal`, order-checked
+`E_PUNCH_ORDER`, never overwriting manual/imported check-ins) so
+attendance summaries and payroll see it. Audit actions under
+`portal.*` / `attendance_portal.*`.
+**Complaints (pengaduan)**: portal-side filing (category, title,
+body, optional **anonymous** — HR views and audit payloads never
+expose the employee; HR list shows "Anonim"), two-way thread (employee
+messages + HR replies with `operator_id`), status flow open →
+in_review → resolved/rejected with closed-thread guards; HR UI is a
+new "Complaints" surface in the primary nav; Today-adjacent counts
+not added. **Resend email**: Settings → Email (Resend) tab (admin/
+operator save with reauth; API key DPAPI-sealed via `resend.key`,
+never in settings/audit), test email, outbox list + retry; explicit
+"Send via email" on draft/queued candidate messages marks the message
+sent and audits (`message.sent_email`); automated lifecycle emails
+when `automation_enabled`: `application.received`,
+`application.dck_incomplete` (lists missing DCK fields),
+`candidate.rejected`, `offer.sent`, `attendance.punch_decided`,
+`complaint.reply` (non-anonymous only). Transport is Resend HTTP
+`POST /emails` (blocking reqwest, 15 s timeout; `HRAGENTS_RESEND_BASE_URL`
+override for tests). **Hiring follow-up**: DCK auto-fill from CV
+(`autofill_candidate_profile` + 4 core parser tests + 4 service tests)
+and `confirm_fad_reject` operator-reason gate fixed (≥10 chars on the
+operator's own reason; discovered by adversarial test). Tests:
+`e2e_portal_email` (4 integration tests incl. a real tiny_http server
+round-trip with reqwest and a local Resend stub), UI parity **300
+commands**, 436 error codes, 2,578 i18n keys. Real external
+integrations the picture implies (WhatsApp/SMS gateway, certified
+psych-test provider, job boards) remain server-edition scope; email
+uses Resend.
+
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.
-2. Native-speaker review of the 2,440-key Bahasa catalog using the exported
+2. Native-speaker review of the 2,578-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.
 3. Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):

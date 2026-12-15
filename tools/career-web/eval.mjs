@@ -1,7 +1,14 @@
-// eval.mjs — end-to-end smoke test for the career-web harness.
+// eval.mjs — end-to-end smoke + adversarial test for the career-web harness.
 // Starts the server on a random port with a temp data dir, asserts the
-// jobs -> apply -> psikotes -> export flow, then cleans up.
+// jobs -> apply -> psikotes -> export happy path plus edge cases (consent,
+// missing fields, unknown job, GPA boundaries, oversized/malformed bodies,
+// psikotes boundaries and second-submission semantics, jobs.json override,
+// export contract), then cleans up.
 // Prints PASS/FAIL per assertion and exits non-zero on any failure.
+//
+// Note on jobs.json: server.mjs loadJobs() reads the filesystem on EVERY
+// request (per-request, not at boot), so writing <tempDataDir>/jobs.json
+// mid-run must take effect without a server restart — asserted below.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -55,6 +62,16 @@ async function stopChild(child) {
   }
 }
 
+const EXPORT_CONTRACT_FIELDS = [
+  "external_id", "job_id", "job_title", "full_name", "email", "phone", "source",
+  "major", "university", "accreditation", "gpa_centi", "experience_months",
+  "address", "headline", "cv_filename", "cv_text", "consent", "submitted_at",
+  "psikotes",
+];
+const PSIKOTES_CONTRACT_FIELDS = [
+  "source", "dominant_bucket", "aptitude_bp", "passed_standard", "external_ref",
+];
+
 async function main() {
   const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "career-web-eval-"));
   const child = spawn(process.execPath, [path.join(rootDir, "server.mjs")], {
@@ -69,12 +86,60 @@ async function main() {
   child.stdout.on("data", (chunk) => { serverOutput += chunk.toString(); });
   child.stderr.on("data", (chunk) => { serverOutput += chunk.toString(); });
 
+  // Ids of accepted applications, filled in as the phases below succeed.
+  let externalId = ""; // CV-01 happy path
+  let gpa400Id = ""; // gpa exactly 4.0
+  let gpa0Id = ""; // gpa 0
+  let noGpaId = ""; // no gpa at all
+  let cv02Id = ""; // seed CV-02
+
   try {
     const healthy = await waitForHealth(child);
     check("health endpoint responds {ok:true}", healthy, serverOutput.trim());
     if (!healthy) return;
 
-    // 1) Jobs list has the 2 seed jobs.
+    // Request helpers (closures over BASE).
+    async function postApply(payload) {
+      const response = await fetch(`${BASE}/api/apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: typeof payload === "string" ? payload : JSON.stringify(payload),
+      });
+      return { response, body: await response.json().catch(() => ({})) };
+    }
+    async function postPsikotes(id, payload) {
+      const response = await fetch(`${BASE}/api/apply/${encodeURIComponent(id)}/psikotes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: typeof payload === "string" ? payload : JSON.stringify(payload),
+      });
+      return { response, body: await response.json().catch(() => ({})) };
+    }
+    async function getExport() {
+      const response = await fetch(`${BASE}/api/export`);
+      return { response, body: response.ok ? await response.json().catch(() => ({})) : {} };
+    }
+    async function healthOk() {
+      try {
+        const response = await fetch(`${BASE}/api/health`);
+        const body = response.ok ? await response.json().catch(() => ({})) : {};
+        return Boolean(response.ok && body && body.ok === true);
+      } catch {
+        return false;
+      }
+    }
+
+    // 0) Health endpoint shape, asserted exactly.
+    const healthResponse = await fetch(`${BASE}/api/health`);
+    const healthBody = healthResponse.ok ? await healthResponse.json().catch(() => ({})) : {};
+    check("GET /api/health shape is exactly {ok:true}",
+      healthResponse.ok && healthBody.ok === true && Object.keys(healthBody).length === 1,
+      `status=${healthResponse.status} body=${JSON.stringify(healthBody)}`);
+
+    // 1) Jobs fallback: the temp data dir has no jobs.json yet, so the
+    //    server must fall back to seed/jobs.json.
+    check("setup: temp data dir initially has no jobs.json (seed fallback path)",
+      !fs.existsSync(path.join(tempDataDir, "jobs.json")));
     const jobsResponse = await fetch(`${BASE}/api/jobs`);
     const jobs = jobsResponse.ok ? await jobsResponse.json() : [];
     check("GET /api/jobs returns 200 with 2 seed jobs",
@@ -85,70 +150,216 @@ async function main() {
     check("job-seed-001 is Software Engineer", Boolean(job001) && job001.title === "Software Engineer");
     check("job-seed-002 is HR Officer", Boolean(job002) && job002.title === "HR Officer");
 
-    // 2) POST one application built from seed CV-01.
+    // Seed payloads (CV-01 happy path + CV-02 round-trip later).
     const seedExport = JSON.parse(
       fs.readFileSync(path.join(rootDir, "seed", "seed-applications.json"), "utf8"),
     );
     const candidate01 = seedExport.applications[0];
-    check("seed candidate 01 uses CV-01.txt", candidate01.cv_filename === "CV-01.txt", candidate01.cv_filename);
-    const cv01Text = fs.readFileSync(path.join(rootDir, "seed", "cvs", "CV-01.txt"), "utf8");
-    check("CV-01.txt content matches seed application cv_text", cv01Text === candidate01.cv_text);
+    const candidate02 = seedExport.applications[1];
+    function payloadFrom(candidate, cvText, overrides = {}) {
+      return {
+        job_id: candidate.job_id,
+        job_title: candidate.job_title,
+        full_name: candidate.full_name,
+        email: candidate.email,
+        phone: candidate.phone,
+        source: candidate.source,
+        major: candidate.major,
+        university: candidate.university,
+        accreditation: candidate.accreditation,
+        gpa: candidate.gpa_centi === null ? null : candidate.gpa_centi / 100,
+        experience_months: candidate.experience_months,
+        address: candidate.address,
+        headline: candidate.headline,
+        cv_filename: candidate.cv_filename,
+        cv_text: cvText,
+        consent: true,
+        ...overrides,
+      };
+    }
+    function without(payload, key) {
+      const copy = { ...payload };
+      delete copy[key];
+      return copy;
+    }
 
-    const applyPayload = {
-      job_id: candidate01.job_id,
-      job_title: candidate01.job_title,
-      full_name: candidate01.full_name,
-      email: candidate01.email,
-      phone: candidate01.phone,
-      source: candidate01.source,
-      major: candidate01.major,
-      university: candidate01.university,
-      accreditation: candidate01.accreditation,
-      gpa: candidate01.gpa_centi / 100,
-      experience_months: candidate01.experience_months,
-      address: candidate01.address,
-      headline: candidate01.headline,
-      cv_filename: candidate01.cv_filename,
-      cv_text: cv01Text,
-      consent: true,
-    };
-    const applyResponse = await fetch(`${BASE}/api/apply`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(applyPayload),
-    });
-    const applyResult = await applyResponse.json().catch(() => ({}));
-    const externalId = applyResult.external_id || "";
+    const cv01Text = fs.readFileSync(path.join(rootDir, "seed", "cvs", "CV-01.txt"), "utf8");
+    check("seed candidate 01 uses CV-01.txt", candidate01.cv_filename === "CV-01.txt", candidate01.cv_filename);
+    check("CV-01.txt content matches seed application cv_text", cv01Text === candidate01.cv_text);
+    const validPayload = payloadFrom(candidate01, cv01Text);
+
+    // 2) POST one application built from seed CV-01 (happy path, kept).
+    const applyResult = await postApply(validPayload);
+    externalId = applyResult.body.external_id || "";
     check("POST /api/apply returns 201 with an id",
-      applyResponse.ok && Boolean(applyResult.id) && Boolean(externalId),
-      `status=${applyResponse.status} body=${JSON.stringify(applyResult)}`);
+      applyResult.response.ok && Boolean(applyResult.body.id) && Boolean(externalId),
+      `status=${applyResult.response.status} body=${JSON.stringify(applyResult.body)}`);
     check("assigned external_id looks like WEB-0001", /^WEB-\d{4,}$/.test(externalId), externalId);
 
-    // 3) POST psikotes for that application.
-    const psikotesResponse = await fetch(`${BASE}/api/apply/${encodeURIComponent(externalId)}/psikotes`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dominant_bucket: "D", aptitude_bp: 8000, passed_standard: true }),
-    });
-    const psikotesResult = await psikotesResponse.json().catch(() => ({}));
-    check("POST psikotes returns 200", psikotesResponse.ok, `status=${psikotesResponse.status}`);
+    // 3) POST psikotes for that application (happy path ceiling value, kept).
+    const psikotesResult = await postPsikotes(externalId,
+      { dominant_bucket: "D", aptitude_bp: 8000, passed_standard: true });
+    check("POST psikotes returns 200", psikotesResult.response.ok, `status=${psikotesResult.response.status}`);
     check("stored psikotes has web_simulation source and external_ref",
-      Boolean(psikotesResult.psikotes)
-      && psikotesResult.psikotes.source === "web_simulation"
-      && psikotesResult.psikotes.external_ref === `${externalId}-psikotes`,
-      JSON.stringify(psikotesResult.psikotes || {}));
+      Boolean(psikotesResult.body.psikotes)
+      && psikotesResult.body.psikotes.source === "web_simulation"
+      && psikotesResult.body.psikotes.external_ref === `${externalId}-psikotes`,
+      JSON.stringify(psikotesResult.body.psikotes || {}));
     check("stored psikotes passed_standard is true for 8000 bp",
-      Boolean(psikotesResult.psikotes) && psikotesResult.psikotes.passed_standard === true);
+      Boolean(psikotesResult.body.psikotes) && psikotesResult.body.psikotes.passed_standard === true);
 
-    // 4) Export contains the application with its psikotes.
-    const exportResponse = await fetch(`${BASE}/api/export`);
-    const exportBody = exportResponse.ok ? await exportResponse.json() : {};
+    // 4) Adversarial /api/apply validation. Every payload here must be
+    //    rejected and must NOT create an application (count asserted in
+    //    the export phase: exactly the 5 accepted applications exist).
+    const noConsent = await postApply(without(validPayload, "consent"));
+    check("POST /api/apply without consent -> 400",
+      noConsent.response.status === 400, `status=${noConsent.response.status}`);
+
+    const consentFalse = await postApply({ ...validPayload, consent: false });
+    check("POST /api/apply with consent=false -> 400",
+      consentFalse.response.status === 400, `status=${consentFalse.response.status}`);
+
+    const missingEmail = await postApply(without(validPayload, "email"));
+    check("POST /api/apply missing email -> 400",
+      missingEmail.response.status === 400, `status=${missingEmail.response.status}`);
+
+    const missingCv = await postApply(without(validPayload, "cv_text"));
+    check("POST /api/apply missing cv_text -> 400",
+      missingCv.response.status === 400, `status=${missingCv.response.status}`);
+
+    const unknownJob = await postApply({ ...validPayload, job_id: "job-does-not-exist" });
+    check("POST /api/apply unknown job_id -> 400",
+      unknownJob.response.status === 400, `status=${unknownJob.response.status}`);
+
+    const gpaTooHigh = await postApply({ ...validPayload, gpa: 4.01 });
+    check("POST /api/apply gpa > 4.0 (4.01) -> 400",
+      gpaTooHigh.response.status === 400, `status=${gpaTooHigh.response.status}`);
+
+    const gpaCentiTooHigh = await postApply(
+      without({ ...validPayload, gpa_centi: 401 }, "gpa"));
+    check("POST /api/apply gpa_centi 401 (>400) -> 400",
+      gpaCentiTooHigh.response.status === 400, `status=${gpaCentiTooHigh.response.status}`);
+
+    // Hostile bodies: malformed JSON, oversized, and valid JSON of the
+    // wrong shape. None may crash or hang the server.
+    const malformed = await postApply("{not-valid-json");
+    check("POST /api/apply malformed JSON body -> 400 (not crash/hang)",
+      malformed.response.status === 400, `status=${malformed.response.status}`);
+
+    const oversized = await postApply({
+      ...validPayload,
+      cv_text: "x".repeat(2 * 1024 * 1024 + 1024),
+    });
+    check("POST /api/apply body over 2MB -> 413",
+      oversized.response.status === 413, `status=${oversized.response.status}`);
+
+    const nullBody = await postApply("null");
+    check("POST /api/apply JSON null body -> 400 (not 500)",
+      nullBody.response.status === 400, `status=${nullBody.response.status}`);
+
+    const nullPsikotes = await postPsikotes(externalId, "null");
+    check("POST psikotes JSON null body -> 400 (not 500, existing result untouched)",
+      nullPsikotes.response.status === 400, `status=${nullPsikotes.response.status}`);
+
+    check("server still healthy after malformed/oversized/null bodies (no crash/hang)",
+      await healthOk());
+
+    // 5) GPA boundary successes.
+    const gpa4 = await postApply({
+      ...validPayload, gpa: 4.0,
+      full_name: "Edge Batas Empat", email: "edge.gpa400@example.com",
+    });
+    gpa400Id = gpa4.body.external_id || "";
+    check("POST /api/apply gpa exactly 4.0 -> accepted (201)",
+      gpa4.response.status === 201 && Boolean(gpa400Id), `status=${gpa4.response.status}`);
+
+    const gpa0 = await postApply({
+      ...validPayload, gpa: 0,
+      full_name: "Edge Nol IPK", email: "edge.gpa0@example.com",
+    });
+    gpa0Id = gpa0.body.external_id || "";
+    check("POST /api/apply gpa 0 -> accepted (201)",
+      gpa0.response.status === 201 && Boolean(gpa0Id), `status=${gpa0.response.status}`);
+
+    const noGpa = await postApply(without({
+      ...validPayload,
+      full_name: "Edge Tanpa IPK", email: "edge.nogpa@example.com",
+    }, "gpa"));
+    noGpaId = noGpa.body.external_id || "";
+    check("POST /api/apply without gpa -> accepted (201, gpa_centi null expected in export)",
+      noGpa.response.status === 201 && Boolean(noGpaId), `status=${noGpa.response.status}`);
+
+    // 6) Seed CV-02 application (round-trip asserted in the export phase).
+    const cv02Text = fs.readFileSync(path.join(rootDir, "seed", "cvs", "CV-02.txt"), "utf8");
+    check("seed candidate 02 uses CV-02.txt", candidate02.cv_filename === "CV-02.txt", candidate02.cv_filename);
+    check("CV-02.txt content matches seed application cv_text", cv02Text === candidate02.cv_text);
+    const cv02Apply = await postApply(payloadFrom(candidate02, cv02Text));
+    cv02Id = cv02Apply.body.external_id || "";
+    check("POST /api/apply from seed CV-02 returns 201 with an id",
+      cv02Apply.response.status === 201 && Boolean(cv02Id), `status=${cv02Apply.response.status}`);
+
+    // 7) Psikotes edges: unknown id, the 6000 boundary on two applications,
+    //    and the second-submission semantics on the CV-02 application.
+    const unknownPsikotes = await postPsikotes("WEB-9999",
+      { dominant_bucket: "D", aptitude_bp: 6000 });
+    check("POST psikotes for unknown external_id -> 404",
+      unknownPsikotes.response.status === 404, `status=${unknownPsikotes.response.status}`);
+
+    const boundary6000 = await postPsikotes(gpa400Id,
+      { dominant_bucket: "S", aptitude_bp: 6000 });
+    check("psikotes aptitude_bp 6000 (boundary) -> passed_standard true in response",
+      boundary6000.response.status === 200
+      && Boolean(boundary6000.body.psikotes)
+      && boundary6000.body.psikotes.aptitude_bp === 6000
+      && boundary6000.body.psikotes.passed_standard === true,
+      `status=${boundary6000.response.status} body=${JSON.stringify(boundary6000.body.psikotes || {})}`);
+
+    const boundary5999 = await postPsikotes(gpa0Id,
+      { dominant_bucket: "C", aptitude_bp: 5999 });
+    check("psikotes aptitude_bp 5999 (just below boundary) -> passed_standard false in response",
+      boundary5999.response.status === 200
+      && Boolean(boundary5999.body.psikotes)
+      && boundary5999.body.psikotes.aptitude_bp === 5999
+      && boundary5999.body.psikotes.passed_standard === false,
+      `status=${boundary5999.response.status} body=${JSON.stringify(boundary5999.body.psikotes || {})}`);
+
+    // Second submission for the SAME application: current server semantics
+    // are overwrite (last submission wins, no 409 / keep-first guard).
+    // Pin that here; see README "Endpoint" note.
+    const firstCv02Psikotes = await postPsikotes(cv02Id,
+      { dominant_bucket: "D", aptitude_bp: 8000 });
+    check("first psikotes submission for CV-02 application -> 200 (8000bp, passed)",
+      firstCv02Psikotes.response.status === 200
+      && Boolean(firstCv02Psikotes.body.psikotes)
+      && firstCv02Psikotes.body.psikotes.dominant_bucket === "D"
+      && firstCv02Psikotes.body.psikotes.aptitude_bp === 8000
+      && firstCv02Psikotes.body.psikotes.passed_standard === true,
+      `status=${firstCv02Psikotes.response.status}`);
+
+    const secondCv02Psikotes = await postPsikotes(cv02Id,
+      { dominant_bucket: "I", aptitude_bp: 4500 });
+    check("second psikotes submission for same application overwrites first in response (last wins)",
+      secondCv02Psikotes.response.status === 200
+      && Boolean(secondCv02Psikotes.body.psikotes)
+      && secondCv02Psikotes.body.psikotes.dominant_bucket === "I"
+      && secondCv02Psikotes.body.psikotes.aptitude_bp === 4500
+      && secondCv02Psikotes.body.psikotes.passed_standard === false
+      && secondCv02Psikotes.body.psikotes.external_ref === `${cv02Id}-psikotes`,
+      `status=${secondCv02Psikotes.response.status} body=${JSON.stringify(secondCv02Psikotes.body.psikotes || {})}`);
+
+    // 8) Export: format, contract shape, and every stored value.
+    const { response: exportResponse, body: exportBody } = await getExport();
     check("GET /api/export returns the hragents-web-applications/1 format",
       exportResponse.ok && exportBody.format === "hragents-web-applications/1",
       `status=${exportResponse.status}`);
-    const exported = Array.isArray(exportBody.applications)
-      ? exportBody.applications.find((app) => app.external_id === externalId)
-      : undefined;
+    check("export format field equals \"hragents-web-applications/1\"",
+      exportBody.format === "hragents-web-applications/1", String(exportBody.format));
+    const exportedApps = Array.isArray(exportBody.applications) ? exportBody.applications : [];
+    const byId = (id) => exportedApps.find((app) => app.external_id === id);
+    const exported = byId(externalId);
+    check("export applications is an array with exactly the 5 accepted applications (rejected attempts created none)",
+      Array.isArray(exportBody.applications) && exportedApps.length === 5,
+      `count=${exportedApps.length} ids=${exportedApps.map((app) => app.external_id).join(",")}`);
     check("export contains the submitted application", Boolean(exported));
     check("exported application has psikotes stored",
       Boolean(exported && exported.psikotes && exported.psikotes.aptitude_bp === 8000
@@ -162,6 +373,112 @@ async function main() {
       Boolean(exported) && exported.consent === true);
     check("exported application cv_text matches CV-01.txt",
       Boolean(exported) && exported.cv_text === cv01Text);
+    check("exported CV-02 application cv_text matches CV-02.txt",
+      Boolean(byId(cv02Id)) && byId(cv02Id).cv_text === cv02Text);
+    check("every exported application has consent===true",
+      exportedApps.length > 0 && exportedApps.every((app) => app.consent === true));
+    check("every exported application gpa_centi is an integer or null",
+      exportedApps.length > 0
+      && exportedApps.every((app) => app.gpa_centi === null || Number.isInteger(app.gpa_centi)));
+    check("every exported application carries all desktop contract fields",
+      exportedApps.length > 0
+      && exportedApps.every((app) => EXPORT_CONTRACT_FIELDS.every(
+        (field) => Object.prototype.hasOwnProperty.call(app, field))));
+    check("every non-null exported psikotes carries contract fields and passed_standard consistent with aptitude_bp >= 6000",
+      exportedApps.some((app) => app.psikotes !== null && app.psikotes !== undefined)
+      && exportedApps.filter((app) => app.psikotes !== null && app.psikotes !== undefined).every(
+        (app) => PSIKOTES_CONTRACT_FIELDS.every(
+          (field) => Object.prototype.hasOwnProperty.call(app.psikotes, field))
+        && app.psikotes.source === "web_simulation"
+        && Number.isInteger(app.psikotes.aptitude_bp)
+        && typeof app.psikotes.passed_standard === "boolean"
+        && app.psikotes.passed_standard === (app.psikotes.aptitude_bp >= 6000)
+        && app.psikotes.external_ref === `${app.external_id}-psikotes`));
+
+    // Per-application GPA expectations (integer centi, or null when absent).
+    for (const [id, expected] of [
+      [externalId, 375], [gpa400Id, 400], [gpa0Id, 0], [noGpaId, null], [cv02Id, 350],
+    ]) {
+      check(`exported gpa_centi for ${id} is ${expected}`,
+        Boolean(byId(id)) && byId(id).gpa_centi === expected,
+        byId(id) ? String(byId(id).gpa_centi) : "not found");
+    }
+
+    // Stored boundary values and second-submission outcome, via export.
+    const gpa400Exported = byId(gpa400Id);
+    check("exported psikotes for 6000bp application: aptitude_bp 6000, passed_standard true",
+      Boolean(gpa400Exported && gpa400Exported.psikotes)
+      && gpa400Exported.psikotes.aptitude_bp === 6000
+      && gpa400Exported.psikotes.passed_standard === true,
+      gpa400Exported ? JSON.stringify(gpa400Exported.psikotes) : "not found");
+    const gpa0Exported = byId(gpa0Id);
+    check("exported psikotes for 5999bp application: aptitude_bp 5999, passed_standard false",
+      Boolean(gpa0Exported && gpa0Exported.psikotes)
+      && gpa0Exported.psikotes.aptitude_bp === 5999
+      && gpa0Exported.psikotes.passed_standard === false,
+      gpa0Exported ? JSON.stringify(gpa0Exported.psikotes) : "not found");
+    const cv02Exported = byId(cv02Id);
+    check("exported psikotes for CV-02 application is the SECOND submission (overwrite semantics)",
+      Boolean(cv02Exported && cv02Exported.psikotes)
+      && cv02Exported.psikotes.dominant_bucket === "I"
+      && cv02Exported.psikotes.aptitude_bp === 4500
+      && cv02Exported.psikotes.passed_standard === false,
+      cv02Exported ? JSON.stringify(cv02Exported.psikotes) : "not found");
+    check("exported application without psikotes has psikotes null",
+      Boolean(byId(noGpaId)) && byId(noGpaId).psikotes === null);
+
+    // 9) data/jobs.json present: server reads jobs per request, so writing
+    //    the override mid-run (no restart) must change /api/jobs — and
+    //    job validation must follow the new list too.
+    const customJob = {
+      id: "job-custom-001",
+      title: "Custom Role From Data Dir",
+      org_unit: "Operasional",
+      location: "Surabaya",
+      employment_type: "full_time",
+      description: "Lowongan kustom yang hanya ada di data/jobs.json direktori data sementara eval.",
+      fad: {
+        min_gpa_centi: 300,
+        required_majors: ["Informatika"],
+        min_experience_months: 0,
+        min_accreditation: "B",
+      },
+    };
+    fs.writeFileSync(
+      path.join(tempDataDir, "jobs.json"),
+      `${JSON.stringify([customJob], null, 2)}\n`, "utf8");
+    const customJobsResponse = await fetch(`${BASE}/api/jobs`);
+    const customJobs = customJobsResponse.ok ? await customJobsResponse.json().catch(() => []) : [];
+    check("GET /api/jobs uses data/jobs.json when present (per-request read, no server restart)",
+      customJobsResponse.ok
+      && Array.isArray(customJobs)
+      && customJobs.length === 1
+      && customJobs[0].id === "job-custom-001"
+      && customJobs[0].title === "Custom Role From Data Dir",
+      `status=${customJobsResponse.status} body=${JSON.stringify(customJobs)}`);
+
+    const customApply = await postApply({
+      ...validPayload,
+      job_id: "job-custom-001",
+      job_title: "Bogus Title From Body",
+      full_name: "Edge Custom Job", email: "edge.custom@example.com",
+    });
+    const customId = customApply.body.external_id || "";
+    check("POST /api/apply with job_id from data/jobs.json -> accepted (201)",
+      customApply.response.status === 201 && Boolean(customId), `status=${customApply.response.status}`);
+
+    const seedNowUnknown = await postApply(validPayload);
+    check("after data/jobs.json override, former seed job_id is unknown -> 400",
+      seedNowUnknown.response.status === 400, `status=${seedNowUnknown.response.status}`);
+
+    const { body: finalExportBody } = await getExport();
+    const finalApps = Array.isArray(finalExportBody.applications) ? finalExportBody.applications : [];
+    const customExported = finalApps.find((app) => app.external_id === customId);
+    check("exported custom-job application job_id/job_title come from data/jobs.json (not the body)",
+      Boolean(customExported)
+      && customExported.job_id === "job-custom-001"
+      && customExported.job_title === "Custom Role From Data Dir",
+      customExported ? `${customExported.job_id} / ${customExported.job_title}` : "not found");
   } catch (err) {
     failures += 1;
     console.log(`FAIL unexpected eval error — ${err && err.stack ? err.stack : err}`);

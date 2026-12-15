@@ -732,6 +732,7 @@ function RunDetail({
             setResolveCode(null);
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: ["payroll-runs"] }),
+              queryClient.invalidateQueries({ queryKey: ["payroll-run-detail", run.id] }),
               queryClient.invalidateQueries({ queryKey: ["payroll-readiness", run.id] }),
               queryClient.invalidateQueries({ queryKey: ["today"] }),
             ]);

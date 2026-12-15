@@ -1,12 +1,25 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Clock, Download, Pencil, Trash2, Upload } from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock, Copy, Download, MapPin, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { businessToday, command, csvCell, downloadText, isDesktop } from "../api";
-import type { AttendanceCsvOutcome, AttendanceFinding, AttendanceSummary, Checkin, Employee, SessionView, Shift } from "../types";
+import type {
+  AttendanceCsvOutcome,
+  AttendanceFinding,
+  AttendancePortalConfig,
+  AttendanceSummary,
+  Checkin,
+  Employee,
+  PortalCredentialView,
+  PortalPinIssued,
+  PortalPunchView,
+  PortalServerStatus,
+  SessionView,
+  Shift,
+} from "../types";
 import { canMutate } from "../roles";
-import { ErrorBox, Field, Modal, PasswordField, QueryState, errorMessage, useToast } from "../components/ui";
+import { ErrorBox, Field, Modal, PasswordField, QueryState, ReasonDialog, StatusPill, errorMessage, useToast } from "../components/ui";
 import { EmployeePicker } from "../components/EmployeePicker";
-import { formatMonthYear } from "../api";
+import { formatDateTime, formatMonthYear } from "../api";
 import { useT } from "../i18n";
 
 function parseTime(input: string): number | null {
@@ -30,6 +43,16 @@ function shiftMonth(year: number, month: number, delta: number): { year: number;
 }
 
 const WEEKDAY_KEYS = ["attendance_mon", "attendance_tue", "attendance_wed", "attendance_thu", "attendance_fri", "attendance_sat", "attendance_sun"] as const;
+
+interface PortalLocationDraft {
+  id: string;
+  name: string;
+  latitude: string;
+  longitude: string;
+  radius_m: string;
+}
+
+const PUNCH_FILTERS = ["pending", "approved", "rejected", "all"] as const;
 
 export function Attendance({ session }: { session?: SessionView }) {
   const readOnly = !canMutate(session?.role);
@@ -58,6 +81,22 @@ export function Attendance({ session }: { session?: SessionView }) {
   const [grace, setGrace] = useState("10");
   const [weekdays, setWeekdays] = useState<boolean[]>([true, true, true, true, true, false, false]);
   const [shiftBusy, setShiftBusy] = useState(false);
+
+  const [portalEnabled, setPortalEnabled] = useState(false);
+  const [portalPort, setPortalPort] = useState("17890");
+  const [portalLocations, setPortalLocations] = useState<PortalLocationDraft[]>([]);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
+  const [pinEmployee, setPinEmployee] = useState<Employee | null>(null);
+  const [customPin, setCustomPin] = useState("");
+  const [issuedPin, setIssuedPin] = useState<PortalPinIssued | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [credentialBusy, setCredentialBusy] = useState<string | null>(null);
+  const [punchFilter, setPunchFilter] = useState<(typeof PUNCH_FILTERS)[number]>("pending");
+  const [punchBusyId, setPunchBusyId] = useState<string | null>(null);
+  const [punchError, setPunchError] = useState<string | null>(null);
+  const [rejectFor, setRejectFor] = useState<PortalPunchView | null>(null);
+  const portalAdopted = useRef(false);
 
   const shifts = useQuery({ queryKey: ["shifts"], queryFn: () => command<Shift[]>("list_shifts") });
   const activeShiftId = shiftId || shifts.data?.[0]?.id || "";
@@ -91,6 +130,43 @@ export function Attendance({ session }: { session?: SessionView }) {
       command<Checkin[]>("list_checkins", { employee_id: employee!.id, year, month }),
     enabled: Boolean(employee),
   });
+
+  const portalConfig = useQuery({
+    queryKey: ["attendance-portal-config"],
+    queryFn: () => command<AttendancePortalConfig>("attendance_portal_config"),
+  });
+  const portalStatus = useQuery({
+    queryKey: ["portal-server-status"],
+    queryFn: () => command<PortalServerStatus>("portal_server_status"),
+  });
+  const portalCredentials = useQuery({
+    queryKey: ["employee-portal-status"],
+    queryFn: () => command<PortalCredentialView[]>("employee_portal_status"),
+  });
+  const punches = useQuery({
+    queryKey: ["portal-punches", punchFilter],
+    queryFn: () =>
+      command<PortalPunchView[]>("list_portal_punches", {
+        status: punchFilter === "all" ? null : punchFilter,
+        limit: 50,
+      }),
+  });
+
+  useEffect(() => {
+    if (portalAdopted.current || !portalConfig.data) return;
+    setPortalEnabled(portalConfig.data.enabled);
+    setPortalPort(String(portalConfig.data.port));
+    setPortalLocations(
+      portalConfig.data.locations.map((location) => ({
+        id: location.id,
+        name: location.name,
+        latitude: String(location.latitude),
+        longitude: String(location.longitude),
+        radius_m: String(location.radius_m),
+      })),
+    );
+    portalAdopted.current = true;
+  }, [portalConfig.data]);
 
   const csvPreview = useMemo(() => {
     if (!csvText) return null;
@@ -227,6 +303,125 @@ export function Attendance({ session }: { session?: SessionView }) {
     } finally {
       setCsvBusy(false);
     }
+  }
+
+  function copyText(value: string) {
+    navigator.clipboard
+      .writeText(value)
+      .then(() => toast.ok(t("ui_copied")))
+      .catch((caught) => toast.error(errorMessage(caught)));
+  }
+
+  function updateLocation(id: string, field: keyof Omit<PortalLocationDraft, "id">, value: string) {
+    setPortalLocations((rows) =>
+      rows.map((row) => (row.id === id ? { ...row, [field]: value } : row)),
+    );
+  }
+
+  function addLocation() {
+    const id =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `loc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setPortalLocations((rows) => [
+      ...rows,
+      { id, name: "", latitude: "", longitude: "", radius_m: "150" },
+    ]);
+  }
+
+  async function savePortalConfig(event: React.FormEvent) {
+    if (readOnly) return;
+    event.preventDefault();
+    setPortalBusy(true);
+    setPortalError(null);
+    try {
+      const config: AttendancePortalConfig = {
+        enabled: portalEnabled,
+        port: Number(portalPort),
+        locations: portalLocations.map((location) => ({
+          id: location.id,
+          name: location.name,
+          latitude: Number(location.latitude),
+          longitude: Number(location.longitude),
+          radius_m: Number(location.radius_m),
+        })),
+      };
+      await command("save_attendance_portal_config", { config });
+      toast.ok(t("ui_saved"));
+      await Promise.all([portalConfig.refetch(), portalStatus.refetch()]);
+    } catch (caught) {
+      setPortalError(errorMessage(caught));
+    } finally {
+      setPortalBusy(false);
+    }
+  }
+
+  async function issuePin() {
+    if (readOnly || !pinEmployee) return;
+    const pin = customPin.trim();
+    if (pin && !/^\d{4,8}$/.test(pin)) {
+      setPortalError(t("portal_pin_invalid"));
+      return;
+    }
+    setPinBusy(true);
+    setPortalError(null);
+    try {
+      const issued = await command<PortalPinIssued>("set_employee_portal_pin", {
+        employee_id: pinEmployee.id,
+        pin: pin || null,
+      });
+      setIssuedPin(issued);
+      setCustomPin("");
+      setPinEmployee(null);
+      toast.ok(t("portal_pin_issued_toast"));
+      await queryClient.invalidateQueries({ queryKey: ["employee-portal-status"] });
+    } catch (caught) {
+      setPortalError(errorMessage(caught));
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
+  async function revokeCredential(employeeId: string) {
+    if (readOnly) return;
+    setCredentialBusy(employeeId);
+    setPortalError(null);
+    try {
+      await command("revoke_employee_portal_credential", { employee_id: employeeId });
+      toast.ok(t("portal_revoked_toast"));
+      await queryClient.invalidateQueries({ queryKey: ["employee-portal-status"] });
+    } catch (caught) {
+      setPortalError(errorMessage(caught));
+    } finally {
+      setCredentialBusy(null);
+    }
+  }
+
+  async function approvePunch(punch: PortalPunchView) {
+    if (readOnly) return;
+    setPunchBusyId(punch.id);
+    setPunchError(null);
+    try {
+      await command("approve_portal_punch", { punch_id: punch.id, note: null });
+      toast.ok(t("portal_approved_toast"));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["portal-punches"] }),
+        queryClient.invalidateQueries({ queryKey: ["checkins"] }),
+        queryClient.invalidateQueries({ queryKey: ["today"] }),
+      ]);
+    } catch (caught) {
+      setPunchError(errorMessage(caught));
+    } finally {
+      setPunchBusyId(null);
+    }
+  }
+
+  async function refreshPunches() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["portal-punches"] }),
+      queryClient.invalidateQueries({ queryKey: ["checkins"] }),
+      queryClient.invalidateQueries({ queryKey: ["today"] }),
+    ]);
   }
 
   return (
@@ -479,6 +674,349 @@ export function Attendance({ session }: { session?: SessionView }) {
         ) : null}
       </section>
 
+      <section className="card card-pad" style={{ marginTop: 16 }}>
+        <h2><MapPin size={15} /> {t("portal_section_title")}</h2>
+        {portalError ? (
+          <div style={{ marginBottom: 10 }}>
+            <ErrorBox>{portalError}</ErrorBox>
+          </div>
+        ) : null}
+        <div className="grid two-col">
+          <div className="grid" style={{ alignContent: "start", gap: 12 }}>
+            <QueryState
+              isLoading={portalConfig.isLoading}
+              isError={portalConfig.isError}
+              error={portalConfig.error}
+              onRetry={() => void portalConfig.refetch()}
+            >
+              <form onSubmit={savePortalConfig} className="grid" style={{ gap: 10 }}>
+                <label className="row small" style={{ gap: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={portalEnabled}
+                    onChange={(event) => setPortalEnabled(event.target.checked)}
+                  />
+                  {t("portal_enable")}
+                </label>
+                <label className="small" style={{ maxWidth: 180 }}>
+                  {t("portal_port")}
+                  <input
+                    type="number"
+                    min="1024"
+                    max="65535"
+                    value={portalPort}
+                    onChange={(event) => setPortalPort(event.target.value)}
+                    required
+                  />
+                </label>
+                <div className="grid" style={{ gap: 8 }}>
+                  <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                    <span className="small" style={{ fontWeight: 620 }}>{t("portal_locations")}</span>
+                    <button className="btn sm" type="button" disabled={readOnly} onClick={addLocation}>
+                      <Plus size={13} /> {t("portal_add_location")}
+                    </button>
+                  </div>
+                  {portalLocations.map((location, index) => (
+                    <div key={location.id} className="card card-pad" style={{ display: "grid", gap: 8 }}>
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+                        <label className="small" style={{ flex: "1 1 160px" }}>
+                          {t("portal_location_name")}
+                          <input
+                            value={location.name}
+                            onChange={(event) => updateLocation(location.id, "name", event.target.value)}
+                            aria-label={`${t("portal_location_name")} ${index + 1}`}
+                            required
+                            minLength={2}
+                            maxLength={120}
+                          />
+                        </label>
+                        <label className="small" style={{ flex: "1 1 110px" }}>
+                          {t("portal_latitude")}
+                          <input
+                            type="number"
+                            step="any"
+                            value={location.latitude}
+                            onChange={(event) => updateLocation(location.id, "latitude", event.target.value)}
+                            aria-label={`${t("portal_latitude")} ${index + 1}`}
+                            required
+                          />
+                        </label>
+                        <label className="small" style={{ flex: "1 1 110px" }}>
+                          {t("portal_longitude")}
+                          <input
+                            type="number"
+                            step="any"
+                            value={location.longitude}
+                            onChange={(event) => updateLocation(location.id, "longitude", event.target.value)}
+                            aria-label={`${t("portal_longitude")} ${index + 1}`}
+                            required
+                          />
+                        </label>
+                        <label className="small" style={{ flex: "1 1 100px" }}>
+                          {t("portal_radius")}
+                          <input
+                            type="number"
+                            step="1"
+                            min="10"
+                            max="10000"
+                            value={location.radius_m}
+                            onChange={(event) => updateLocation(location.id, "radius_m", event.target.value)}
+                            aria-label={`${t("portal_radius")} ${index + 1}`}
+                            required
+                          />
+                        </label>
+                        <button
+                          className="btn ghost sm"
+                          type="button"
+                          disabled={readOnly}
+                          onClick={() =>
+                            setPortalLocations((rows) => rows.filter((row) => row.id !== location.id))
+                          }
+                        >
+                          <Trash2 size={13} /> {t("portal_remove_location")}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div>
+                  <button className="btn primary" type="submit" disabled={readOnly || portalBusy}>
+                    {portalBusy ? t("common_saving") : t("portal_save_config")}
+                  </button>
+                </div>
+              </form>
+            </QueryState>
+
+            <div className="grid" style={{ gap: 8 }}>
+              <div style={{ fontWeight: 620 }}>{t("portal_status_title")}</div>
+              {portalStatus.isError ? (
+                <ErrorBox>{errorMessage(portalStatus.error)}</ErrorBox>
+              ) : portalStatus.data ? (
+                <>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <StatusPill
+                      tone={portalStatus.data.running ? "ok" : "neutral"}
+                      label={
+                        portalStatus.data.running
+                          ? t("portal_running_port", { port: portalStatus.data.port })
+                          : t("portal_not_running")
+                      }
+                    />
+                    {portalStatus.data.error ? (
+                      <span className="small" style={{ color: "var(--danger)" }}>
+                        {portalStatus.data.error}
+                      </span>
+                    ) : null}
+                  </div>
+                  {portalStatus.data.urls.length === 0 ? (
+                    <div className="small faint">{t("portal_no_urls")}</div>
+                  ) : (
+                    <ul className="grid" style={{ gap: 6, margin: 0, padding: 0, listStyle: "none" }}>
+                      {portalStatus.data.urls.map((url) => (
+                        <li key={url} className="row" style={{ gap: 8, justifyContent: "space-between", flexWrap: "wrap" }}>
+                          <span className="mono" style={{ overflowWrap: "anywhere" }}>{url}</span>
+                          <button className="btn sm" type="button" onClick={() => copyText(url)}>
+                            <Copy size={13} /> {t("portal_copy_url")}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="small faint">{t("portal_url_hint")}</div>
+                </>
+              ) : (
+                <div className="small faint">{t("loading")}</div>
+              )}
+            </div>
+          </div>
+
+          <div className="grid" style={{ alignContent: "start", gap: 12 }}>
+            <div className="grid" style={{ gap: 10 }}>
+              <div style={{ fontWeight: 620 }}>{t("portal_pin_title")}</div>
+              <div>
+                <span className="small faint">{t("attendance_employee")}</span>
+                <div style={{ marginTop: 4 }}>
+                  <EmployeePicker value={pinEmployee} onChange={setPinEmployee} />
+                </div>
+              </div>
+              <Field label={t("portal_pin_custom")} hint={t("portal_pin_custom_hint")}>
+                <input
+                  value={customPin}
+                  inputMode="numeric"
+                  maxLength={8}
+                  onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, ""))}
+                />
+              </Field>
+              <div>
+                <button
+                  className="btn sm"
+                  type="button"
+                  disabled={readOnly || pinBusy || !pinEmployee}
+                  onClick={() => void issuePin()}
+                >
+                  {pinBusy ? t("common_saving") : t("portal_pin_issue")}
+                </button>
+              </div>
+              {issuedPin ? (
+                <div
+                  className="card card-pad"
+                  role="status"
+                  style={{ borderColor: "var(--accent)", background: "var(--accent-soft)" }}
+                >
+                  <div style={{ fontWeight: 650 }}>
+                    {t("portal_pin_issued_line", {
+                      name: issuedPin.full_name,
+                      no: issuedPin.employee_no,
+                      pin: issuedPin.pin,
+                    })}
+                  </div>
+                  <div className="small muted" style={{ marginTop: 4 }}>
+                    {t("portal_pin_once_note")}
+                  </div>
+                  <button className="btn sm" type="button" style={{ marginTop: 8 }} onClick={() => copyText(issuedPin.pin)}>
+                    <Copy size={13} /> {t("portal_pin_copy")}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            <QueryState
+              isLoading={portalCredentials.isLoading}
+              isError={portalCredentials.isError}
+              error={portalCredentials.error}
+              onRetry={() => void portalCredentials.refetch()}
+              empty={(portalCredentials.data ?? []).length === 0}
+              emptyTitle={t("portal_credentials_empty")}
+            >
+              <div>
+                {(portalCredentials.data ?? []).map((credential) => (
+                  <div
+                    key={credential.employee_id}
+                    className="list-row"
+                    style={{ paddingLeft: 0, paddingRight: 0, alignItems: "flex-start", flexWrap: "wrap" }}
+                  >
+                    <div className="grow">
+                      <div className="title">{credential.full_name}</div>
+                      <div className="meta">
+                        {credential.employee_no} · {t("portal_last_login")}:{" "}
+                        {credential.last_login_at ? formatDateTime(credential.last_login_at) : "-"}
+                      </div>
+                      <div className="row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                        <StatusPill
+                          tone={credential.active ? "ok" : "neutral"}
+                          label={credential.active ? t("portal_active") : t("portal_inactive")}
+                        />
+                        {credential.locked ? (
+                          <StatusPill tone="warn" label={t("portal_locked")} />
+                        ) : null}
+                      </div>
+                    </div>
+                    {credential.active ? (
+                      <button
+                        className="btn ghost sm"
+                        type="button"
+                        disabled={readOnly || credentialBusy === credential.employee_id}
+                        onClick={() => void revokeCredential(credential.employee_id)}
+                      >
+                        {t("portal_revoke")}
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </QueryState>
+          </div>
+        </div>
+
+        <div className="grid" style={{ gap: 10, marginTop: 16 }}>
+          <div className="row" style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+            <h3 style={{ margin: 0 }}>{t("portal_punch_inbox")}</h3>
+            <label className="small">
+              {t("portal_punch_filter")}{" "}
+              <select
+                value={punchFilter}
+                onChange={(event) => setPunchFilter(event.target.value as (typeof PUNCH_FILTERS)[number])}
+                aria-label={t("portal_punch_filter")}
+              >
+                <option value="pending">{t("status_pending")}</option>
+                <option value="approved">{t("status_approved")}</option>
+                <option value="rejected">{t("status_rejected")}</option>
+                <option value="all">{t("portal_status_all")}</option>
+              </select>
+            </label>
+          </div>
+          {punchError ? <ErrorBox>{punchError}</ErrorBox> : null}
+          <QueryState
+            isLoading={punches.isLoading}
+            isError={punches.isError}
+            error={punches.error}
+            onRetry={() => void punches.refetch()}
+            empty={(punches.data ?? []).length === 0}
+            emptyTitle={t("portal_punches_empty")}
+          >
+            <div className="grid" style={{ gap: 8 }}>
+              {(punches.data ?? []).map((punch) => (
+                <div key={punch.id} className="card card-pad" style={{ display: "grid", gap: 6 }}>
+                  <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                    <div style={{ fontWeight: 600 }}>
+                      {punch.employee_name}{" "}
+                      <span className="faint">({punch.employee_no})</span>
+                    </div>
+                    <StatusPill
+                      tone={
+                        punch.status === "approved"
+                          ? "ok"
+                          : punch.status === "rejected"
+                            ? "bad"
+                            : "warn"
+                      }
+                      label={punch.status}
+                    />
+                  </div>
+                  <div className="small muted">
+                    <span className="mono">{punch.work_date}</span> ·{" "}
+                    {punch.kind === "in" ? t("portal_kind_in") : t("portal_kind_out")} ·{" "}
+                    <span className="mono">{formatMinute(punch.minute)}</span>
+                  </div>
+                  <div className="small muted">
+                    {t("portal_punch_distance", {
+                      distance: Math.round(punch.distance_m),
+                      location: punch.location_name,
+                      radius: punch.radius_m,
+                    })}
+                  </div>
+                  {punch.review_note ? (
+                    <div className="small">
+                      {t("portal_review_note", { note: punch.review_note })}
+                    </div>
+                  ) : null}
+                  {punch.status === "pending" ? (
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap", marginTop: 2 }}>
+                      <button
+                        className="btn primary sm"
+                        type="button"
+                        disabled={readOnly || punchBusyId === punch.id}
+                        onClick={() => void approvePunch(punch)}
+                      >
+                        {t("common_approve")}
+                      </button>
+                      <button
+                        className="btn ghost sm"
+                        type="button"
+                        disabled={readOnly || punchBusyId === punch.id}
+                        onClick={() => setRejectFor(punch)}
+                      >
+                        {t("common_reject")}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </QueryState>
+        </div>
+      </section>
+
       {editFor ? (
         <EditCheckinDialog readOnly={readOnly}
           checkin={editFor}
@@ -532,6 +1070,22 @@ export function Attendance({ session }: { session?: SessionView }) {
             </Field>
           </form>
         </Modal>
+      ) : null}
+      {rejectFor ? (
+        <ReasonDialog
+          title={t("portal_reject_title")}
+          body={`${rejectFor.employee_name} (${rejectFor.employee_no}) · ${rejectFor.work_date} · ${formatMinute(rejectFor.minute)}`}
+          confirmLabel={t("common_reject")}
+          danger
+          minLength={5}
+          reasonLabel={t("portal_reject_reason_label")}
+          onClose={() => setRejectFor(null)}
+          onSubmit={async (reason) => {
+            await command("reject_portal_punch", { punch_id: rejectFor.id, reason });
+            toast.ok(t("portal_rejected_toast"));
+            await refreshPunches();
+          }}
+        />
       ) : null}
     </>
   );

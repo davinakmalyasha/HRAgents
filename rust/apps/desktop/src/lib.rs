@@ -38,6 +38,8 @@ mod compliance_commands;
 use compliance_commands::*;
 mod hiring_commands;
 use hiring_commands::*;
+mod portal_commands;
+use portal_commands::*;
 
 type ServiceSlot = Arc<Mutex<Option<AppService>>>;
 
@@ -87,6 +89,9 @@ pub(crate) struct AppStateInner {
     /// a compromised renderer cannot turn an export into an arbitrary
     /// file overwrite. Entries are single-use.
     approved_paths: Mutex<std::collections::HashSet<PathBuf>>,
+    /// Employee attendance portal server manager (LAN HTTP server while
+    /// the app is open and unlocked; bound to the configured port).
+    portal: Mutex<portal_commands::PortalManagerState>,
 }
 
 impl std::ops::Deref for AppState {
@@ -3315,6 +3320,28 @@ async fn pick_save_file(
     filter_name: String,
     extension: String,
 ) -> CmdResult<Option<String>> {
+    // Packaged-e2e harness only: the native dialog cannot be driven by
+    // CDP, so when the harness sets HRAGENTS_E2E_DATA_DIR the save goes
+    // to <dir>/<default file name> (still single-use approved). Inert
+    // in production (the env var is never set there).
+    if let Ok(dir) = std::env::var("HRAGENTS_E2E_DATA_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).map_err(|error| CommandError {
+            code: "E_DIALOG".into(),
+            message: format!("e2e save dir: {error}"),
+        })?;
+        let mut file_name = std::path::Path::new(&default_name)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("export")
+            .to_owned();
+        if std::path::Path::new(&file_name).extension().is_none() && !extension.is_empty() {
+            file_name = format!("{file_name}.{extension}");
+        }
+        let canonical = state.approve_path(&dir.join(file_name))?;
+        return Ok(Some(canonical.to_string_lossy().into_owned()));
+    }
     let Some(app) = state.app_handle.get().cloned() else {
         return Err(CommandError {
             code: "E_DIALOG".into(),
@@ -5759,6 +5786,7 @@ pub fn run() {
                     operations: Mutex::new(std::collections::HashMap::new()),
                     restore_interrupted: Mutex::new(restore_interrupted),
                     approved_paths: Mutex::new(std::collections::HashSet::new()),
+                    portal: Mutex::new(portal_commands::PortalManagerState::new()),
                 }),
             };
             let _ = state.app_handle.set(app.handle().clone());
@@ -5771,6 +5799,7 @@ pub fn run() {
                 .map(|hwnd| hwnd.0 as isize);
             session_guard::install(state.handle(), hwnd);
             let idle_state = state.handle();
+            let portal_state = state.handle();
             app.manage(state);
             // Idle guard: lock in Rust even if the webview is frozen or no
             // command arrives. The UI also reacts to `session-locked`, but the
@@ -5781,6 +5810,15 @@ pub fn run() {
                     if idle_state.should_idle_lock() {
                         let _ = idle_state.lock_now("idle");
                     }
+                }
+            });
+            // Attendance-portal lifecycle: reconcile the running LAN
+            // server with the saved `attendance.portal` config shortly
+            // after login/unlock or a config change.
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    portal_state.maybe_sync_portal_server();
                 }
             });
             // Background jobs: retention sweep, offer-expiry sweep, daily
@@ -5951,6 +5989,26 @@ pub fn run() {
             decline_offer,
             list_offers,
             draft_message,
+            autofill_candidate_profile,
+            draft_dck_reminder,
+            attendance_portal_config,
+            save_attendance_portal_config,
+            portal_server_status,
+            set_employee_portal_pin,
+            revoke_employee_portal_credential,
+            employee_portal_status,
+            list_portal_punches,
+            approve_portal_punch,
+            reject_portal_punch,
+            list_complaints,
+            complaint_detail,
+            reply_complaint,
+            email_config,
+            save_email_config,
+            send_test_email,
+            send_candidate_message_email,
+            list_email_outbox,
+            retry_email_outbox,
             list_message_templates,
             save_message_template,
             delete_message_template,
@@ -6123,6 +6181,7 @@ mod tests {
             operations: Mutex::new(std::collections::HashMap::new()),
             restore_interrupted: Mutex::new(None),
             approved_paths: Mutex::new(std::collections::HashSet::new()),
+            portal: Mutex::new(portal_commands::PortalManagerState::new()),
         }
     }
 

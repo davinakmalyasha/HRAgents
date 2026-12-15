@@ -68,7 +68,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -415,6 +415,7 @@ impl StoreTx<'_> {
                 match checkin.source {
                     hragents_core::attendance::CheckinSource::Manual => "manual",
                     hragents_core::attendance::CheckinSource::Import => "import",
+                    hragents_core::attendance::CheckinSource::Portal => "portal",
                 },
                 checkin.note,
                 checkin.created_at.millis()
@@ -561,6 +562,41 @@ impl StoreTx<'_> {
 
     pub fn loan(&self, id: LoanId) -> StoreResult<EmployeeLoan> {
         loan_on(self.conn, id)
+    }
+
+    pub fn save_portal_punch(
+        &mut self,
+        punch: &hragents_core::attendance::PortalPunch,
+    ) -> StoreResult<()> {
+        save_portal_punch_on(self.conn, punch)
+    }
+
+    pub fn save_employee_portal_credential(
+        &mut self,
+        credential: &hragents_core::attendance::EmployeePortalCredential,
+    ) -> StoreResult<()> {
+        save_portal_credential_on(self.conn, credential)
+    }
+
+    pub fn save_complaint(
+        &mut self,
+        complaint: &hragents_core::complaints::Complaint,
+    ) -> StoreResult<()> {
+        save_complaint_on(self.conn, complaint)
+    }
+
+    pub fn save_complaint_message(
+        &mut self,
+        message: &hragents_core::complaints::ComplaintMessage,
+    ) -> StoreResult<()> {
+        save_complaint_message_on(self.conn, message)
+    }
+
+    pub fn save_email_outbox_entry(
+        &mut self,
+        entry: &hragents_core::email::EmailOutboxEntry,
+    ) -> StoreResult<()> {
+        save_email_outbox_on(self.conn, entry)
     }
 
     pub fn save_review_cycle(&mut self, cycle: &ReviewCycle) -> StoreResult<()> {
@@ -2515,6 +2551,134 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 27)?;
+            tx.commit()?;
+        }
+        if version < 28 && target >= 28 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Attendance portal (geofenced employee punches + PIN
+            // credentials), employee complaints, and the Resend email
+            // outbox. Rebuild attendance_checkins so the source CHECK
+            // accepts 'portal' (approved portal punches materialize a
+            // check-in row).
+            tx.execute_batch(
+                "ALTER TABLE attendance_checkins RENAME TO attendance_checkins_old;
+                 CREATE TABLE attendance_checkins (
+                     id          TEXT PRIMARY KEY,
+                     employee_id TEXT NOT NULL REFERENCES employees(id),
+                     date        TEXT NOT NULL,
+                     in_minute   INTEGER NOT NULL CHECK (in_minute BETWEEN 0 AND 1440),
+                     out_minute  INTEGER NOT NULL CHECK (out_minute BETWEEN 0 AND 1440),
+                     source      TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','import','portal')),
+                     note        TEXT,
+                     created_at  INTEGER NOT NULL,
+                     UNIQUE (employee_id, date)
+                 ) STRICT;
+                 INSERT INTO attendance_checkins (id, employee_id, date, in_minute, out_minute, source, note, created_at)
+                     SELECT id, employee_id, date, in_minute, out_minute, source, note, created_at
+                     FROM attendance_checkins_old;
+                 DROP TABLE attendance_checkins_old;
+                 CREATE INDEX IF NOT EXISTS attendance_checkins_employee_date_idx
+                     ON attendance_checkins(employee_id, date);
+                 CREATE INDEX IF NOT EXISTS attendance_checkins_date_idx
+                     ON attendance_checkins(date);
+                 CREATE TABLE IF NOT EXISTS portal_punches (
+                     id TEXT PRIMARY KEY,
+                     employee_id TEXT NOT NULL,
+                     work_date TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     at INTEGER NOT NULL,
+                     minute INTEGER NOT NULL,
+                     latitude REAL NOT NULL,
+                     longitude REAL NOT NULL,
+                     accuracy_m REAL,
+                     distance_m REAL NOT NULL,
+                     location_id TEXT NOT NULL,
+                     location_name TEXT NOT NULL,
+                     radius_m INTEGER NOT NULL,
+                     status TEXT NOT NULL,
+                     review_note TEXT,
+                     reviewed_by TEXT,
+                     reviewed_at INTEGER,
+                     created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS portal_punches_employee_idx
+                     ON portal_punches(employee_id, work_date);
+                 CREATE INDEX IF NOT EXISTS portal_punches_status_idx
+                     ON portal_punches(status, work_date);
+                 CREATE TABLE IF NOT EXISTS employee_portal_credentials (
+                     employee_id TEXT PRIMARY KEY,
+                     pin_hash TEXT NOT NULL,
+                     active INTEGER NOT NULL DEFAULT 1,
+                     failed_attempts INTEGER NOT NULL DEFAULT 0,
+                     locked_until INTEGER,
+                     last_login_at INTEGER,
+                     created_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS complaints (
+                     id TEXT PRIMARY KEY,
+                     employee_id TEXT NOT NULL,
+                     anonymous INTEGER NOT NULL DEFAULT 0,
+                     category TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     body TEXT NOT NULL,
+                     status TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS complaints_status_idx
+                     ON complaints(status, updated_at);
+                 CREATE INDEX IF NOT EXISTS complaints_employee_idx
+                     ON complaints(employee_id, created_at);
+                 CREATE TABLE IF NOT EXISTS complaint_messages (
+                     id TEXT PRIMARY KEY,
+                     complaint_id TEXT NOT NULL,
+                     author TEXT NOT NULL,
+                     operator_id TEXT,
+                     body TEXT NOT NULL,
+                     created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS complaint_messages_complaint_idx
+                     ON complaint_messages(complaint_id, created_at);
+                 CREATE TABLE IF NOT EXISTS email_outbox (
+                     id TEXT PRIMARY KEY,
+                     event TEXT NOT NULL,
+                     to_address TEXT NOT NULL,
+                     subject TEXT NOT NULL,
+                     body TEXT NOT NULL,
+                     status TEXT NOT NULL,
+                     provider TEXT NOT NULL,
+                     provider_id TEXT,
+                     error TEXT,
+                     attempts INTEGER NOT NULL DEFAULT 0,
+                     created_at INTEGER NOT NULL,
+                     sent_at INTEGER
+                 );
+                 CREATE INDEX IF NOT EXISTS email_outbox_created_idx
+                     ON email_outbox(created_at DESC);",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "28",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 28,
+                        "attendance_portal_complaints_email": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (28, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 28)?;
             tx.commit()?;
         }
         Ok(())
@@ -5502,6 +5666,216 @@ impl Store {
         Ok(out)
     }
 
+    // ---- Attendance portal punches / credentials ----------------------
+
+    pub fn save_portal_punch(
+        &mut self,
+        punch: &hragents_core::attendance::PortalPunch,
+    ) -> StoreResult<()> {
+        save_portal_punch_on(&self.conn, punch)
+    }
+
+    pub fn portal_punch(&self, id: PunchId) -> StoreResult<hragents_core::attendance::PortalPunch> {
+        self.conn
+            .query_row(
+                "SELECT id, employee_id, work_date, kind, at, minute, latitude, longitude,
+                        accuracy_m, distance_m, location_id, location_name, radius_m, status,
+                        review_note, reviewed_by, reviewed_at, created_at
+                 FROM portal_punches WHERE id = ?1",
+                params![id.to_string()],
+                portal_punch_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound {
+                entity: "portal_punch",
+                id: id.to_string(),
+            })
+    }
+
+    pub fn portal_punches_for_employee(
+        &self,
+        employee_id: EmployeeId,
+        from: BusinessDate,
+        to: BusinessDate,
+    ) -> StoreResult<Vec<hragents_core::attendance::PortalPunch>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, work_date, kind, at, minute, latitude, longitude,
+                    accuracy_m, distance_m, location_id, location_name, radius_m, status,
+                    review_note, reviewed_by, reviewed_at, created_at
+             FROM portal_punches
+             WHERE employee_id = ?1 AND work_date >= ?2 AND work_date <= ?3
+             ORDER BY at DESC",
+        )?;
+        let rows = statement.query_map(
+            params![employee_id.to_string(), from.to_string(), to.to_string()],
+            portal_punch_row,
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_portal_punches(
+        &self,
+        status: Option<hragents_core::attendance::PunchStatus>,
+        work_date: Option<BusinessDate>,
+        limit: usize,
+    ) -> StoreResult<Vec<hragents_core::attendance::PortalPunch>> {
+        let status_raw = status.map(|value| value.as_str().to_owned());
+        let date_raw = work_date.map(|value| value.to_string());
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, work_date, kind, at, minute, latitude, longitude,
+                    accuracy_m, distance_m, location_id, location_name, radius_m, status,
+                    review_note, reviewed_by, reviewed_at, created_at
+             FROM portal_punches
+             WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR work_date = ?2)
+             ORDER BY at DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![status_raw, date_raw, sql_limit(limit)],
+            portal_punch_row,
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn save_employee_portal_credential(
+        &mut self,
+        credential: &hragents_core::attendance::EmployeePortalCredential,
+    ) -> StoreResult<()> {
+        save_portal_credential_on(&self.conn, credential)
+    }
+
+    pub fn portal_credential(
+        &self,
+        employee_id: EmployeeId,
+    ) -> StoreResult<Option<hragents_core::attendance::EmployeePortalCredential>> {
+        self.conn
+            .query_row(
+                "SELECT employee_id, pin_hash, active, failed_attempts, locked_until,
+                        last_login_at, created_at
+                 FROM employee_portal_credentials WHERE employee_id = ?1",
+                params![employee_id.to_string()],
+                portal_credential_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    pub fn list_portal_credentials(
+        &self,
+    ) -> StoreResult<Vec<hragents_core::attendance::EmployeePortalCredential>> {
+        let mut statement = self.conn.prepare(
+            "SELECT employee_id, pin_hash, active, failed_attempts, locked_until,
+                    last_login_at, created_at
+             FROM employee_portal_credentials ORDER BY created_at DESC",
+        )?;
+        let rows = statement.query_map([], portal_credential_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    // ---- Complaints -----------------------------------------------------
+
+    pub fn save_complaint(
+        &mut self,
+        complaint: &hragents_core::complaints::Complaint,
+    ) -> StoreResult<()> {
+        save_complaint_on(&self.conn, complaint)
+    }
+
+    pub fn complaint(&self, id: ComplaintId) -> StoreResult<hragents_core::complaints::Complaint> {
+        self.conn
+            .query_row(
+                "SELECT id, employee_id, anonymous, category, title, body, status, created_at, updated_at
+                 FROM complaints WHERE id = ?1",
+                params![id.to_string()],
+                complaint_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound {
+                entity: "complaint",
+                id: id.to_string(),
+            })
+    }
+
+    pub fn list_complaints(
+        &self,
+        status: Option<hragents_core::complaints::ComplaintStatus>,
+        employee_id: Option<EmployeeId>,
+        limit: usize,
+    ) -> StoreResult<Vec<hragents_core::complaints::Complaint>> {
+        let status_raw = status.map(|value| value.as_str().to_owned());
+        let employee_raw = employee_id.map(|value| value.to_string());
+        let mut statement = self.conn.prepare(
+            "SELECT id, employee_id, anonymous, category, title, body, status, created_at, updated_at
+             FROM complaints
+             WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR employee_id = ?2)
+             ORDER BY updated_at DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![status_raw, employee_raw, sql_limit(limit)],
+            complaint_row,
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn save_complaint_message(
+        &mut self,
+        message: &hragents_core::complaints::ComplaintMessage,
+    ) -> StoreResult<()> {
+        save_complaint_message_on(&self.conn, message)
+    }
+
+    pub fn list_complaint_messages(
+        &self,
+        complaint_id: ComplaintId,
+    ) -> StoreResult<Vec<hragents_core::complaints::ComplaintMessage>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, complaint_id, author, operator_id, body, created_at
+             FROM complaint_messages WHERE complaint_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = statement.query_map(params![complaint_id.to_string()], complaint_message_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    // ---- Email outbox ----------------------------------------------------
+
+    pub fn save_email_outbox_entry(
+        &mut self,
+        entry: &hragents_core::email::EmailOutboxEntry,
+    ) -> StoreResult<()> {
+        save_email_outbox_on(&self.conn, entry)
+    }
+
+    pub fn email_outbox_entry(
+        &self,
+        id: EmailId,
+    ) -> StoreResult<hragents_core::email::EmailOutboxEntry> {
+        self.conn
+            .query_row(
+                "SELECT id, event, to_address, subject, body, status, provider, provider_id,
+                        error, attempts, created_at, sent_at
+                 FROM email_outbox WHERE id = ?1",
+                params![id.to_string()],
+                email_outbox_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound {
+                entity: "email_outbox",
+                id: id.to_string(),
+            })
+    }
+
+    pub fn list_email_outbox(
+        &self,
+        limit: usize,
+    ) -> StoreResult<Vec<hragents_core::email::EmailOutboxEntry>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, event, to_address, subject, body, status, provider, provider_id,
+                    error, attempts, created_at, sent_at
+             FROM email_outbox ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![sql_limit(limit)], email_outbox_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn assessment(&self, id: AssessmentId) -> StoreResult<Assessment> {
         self.conn
             .query_row(
@@ -7548,6 +7922,7 @@ impl Store {
                 match checkin.source {
                     hragents_core::attendance::CheckinSource::Manual => "manual",
                     hragents_core::attendance::CheckinSource::Import => "import",
+                    hragents_core::attendance::CheckinSource::Portal => "portal",
                 },
                 checkin.note,
                 checkin.created_at.millis()
@@ -7571,6 +7946,7 @@ impl Store {
             |row| {
                 let source = match row.get::<_, String>(5)?.as_str() {
                     "import" => hragents_core::attendance::CheckinSource::Import,
+                    "portal" => hragents_core::attendance::CheckinSource::Portal,
                     _ => hragents_core::attendance::CheckinSource::Manual,
                 };
                 Ok(hragents_core::attendance::Checkin {
@@ -7603,6 +7979,7 @@ impl Store {
         let rows = stmt.query_map(params![start.to_string(), end.to_string()], |row| {
             let source = match row.get::<_, String>(5)?.as_str() {
                 "import" => hragents_core::attendance::CheckinSource::Import,
+                "portal" => hragents_core::attendance::CheckinSource::Portal,
                 _ => hragents_core::attendance::CheckinSource::Manual,
             };
             Ok(hragents_core::attendance::Checkin {
@@ -7633,6 +8010,7 @@ impl Store {
             .query_row(params![id.to_string()], |row| {
                 let source = match row.get::<_, String>(5)?.as_str() {
                     "import" => hragents_core::attendance::CheckinSource::Import,
+                    "portal" => hragents_core::attendance::CheckinSource::Portal,
                     _ => hragents_core::attendance::CheckinSource::Manual,
                 };
                 Ok(hragents_core::attendance::Checkin {
@@ -8465,6 +8843,245 @@ fn save_assessment_on(conn: &Connection, assessment: &Assessment) -> StoreResult
             assessment.note,
             assessment.recorded_by.map(|id| id.to_string()),
             assessment.created_at.millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn portal_punch_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<hragents_core::attendance::PortalPunch> {
+    let kind_raw: String = row.get(3)?;
+    let status_raw: String = row.get(13)?;
+    Ok(hragents_core::attendance::PortalPunch {
+        id: parse_id(&row.get::<_, String>(0)?, "punch")?,
+        employee_id: parse_id(&row.get::<_, String>(1)?, "employee")?,
+        work_date: parse_date(&row.get::<_, String>(2)?)?,
+        kind: hragents_core::attendance::PunchKind::parse(&kind_raw)
+            .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
+        at: instant(row.get(4)?)?,
+        minute: row.get(5)?,
+        latitude: row.get(6)?,
+        longitude: row.get(7)?,
+        accuracy_m: row.get(8)?,
+        distance_m: row.get(9)?,
+        location_id: row.get(10)?,
+        location_name: row.get(11)?,
+        radius_m: row.get::<_, i64>(12)? as u32,
+        status: hragents_core::attendance::PunchStatus::parse(&status_raw)
+            .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
+        review_note: row.get(14)?,
+        reviewed_by: optional_id::<OperatorId>(
+            row.get::<_, Option<String>>(15)?.as_deref(),
+            "operator",
+        )?,
+        reviewed_at: row.get::<_, Option<i64>>(16)?.map(instant).transpose()?,
+        created_at: instant(row.get(17)?)?,
+    })
+}
+
+fn save_portal_punch_on(
+    conn: &Connection,
+    punch: &hragents_core::attendance::PortalPunch,
+) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO portal_punches
+         (id, employee_id, work_date, kind, at, minute, latitude, longitude, accuracy_m,
+          distance_m, location_id, location_name, radius_m, status, review_note, reviewed_by,
+          reviewed_at, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+         ON CONFLICT(id) DO UPDATE SET status=excluded.status, review_note=excluded.review_note,
+            reviewed_by=excluded.reviewed_by, reviewed_at=excluded.reviewed_at",
+        params![
+            punch.id.to_string(),
+            punch.employee_id.to_string(),
+            punch.work_date.to_string(),
+            punch.kind.as_str(),
+            punch.at.millis(),
+            punch.minute,
+            punch.latitude,
+            punch.longitude,
+            punch.accuracy_m,
+            punch.distance_m,
+            punch.location_id,
+            punch.location_name,
+            i64::from(punch.radius_m),
+            punch.status.as_str(),
+            punch.review_note,
+            punch.reviewed_by.map(|id| id.to_string()),
+            punch.reviewed_at.map(|value| value.millis()),
+            punch.created_at.millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn portal_credential_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<hragents_core::attendance::EmployeePortalCredential> {
+    Ok(hragents_core::attendance::EmployeePortalCredential {
+        employee_id: parse_id(&row.get::<_, String>(0)?, "employee")?,
+        pin_hash: row.get(1)?,
+        active: row.get::<_, i64>(2)? != 0,
+        failed_attempts: row.get(3)?,
+        locked_until: row.get::<_, Option<i64>>(4)?.map(instant).transpose()?,
+        last_login_at: row.get::<_, Option<i64>>(5)?.map(instant).transpose()?,
+        created_at: instant(row.get(6)?)?,
+    })
+}
+
+fn save_portal_credential_on(
+    conn: &Connection,
+    credential: &hragents_core::attendance::EmployeePortalCredential,
+) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO employee_portal_credentials
+         (employee_id, pin_hash, active, failed_attempts, locked_until, last_login_at, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(employee_id) DO UPDATE SET pin_hash=excluded.pin_hash,
+            active=excluded.active, failed_attempts=excluded.failed_attempts,
+            locked_until=excluded.locked_until, last_login_at=excluded.last_login_at",
+        params![
+            credential.employee_id.to_string(),
+            credential.pin_hash,
+            i64::from(credential.active),
+            credential.failed_attempts,
+            credential.locked_until.map(|value| value.millis()),
+            credential.last_login_at.map(|value| value.millis()),
+            credential.created_at.millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn complaint_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<hragents_core::complaints::Complaint> {
+    let category_raw: String = row.get(3)?;
+    let status_raw: String = row.get(6)?;
+    Ok(hragents_core::complaints::Complaint {
+        id: parse_id(&row.get::<_, String>(0)?, "complaint")?,
+        employee_id: parse_id(&row.get::<_, String>(1)?, "employee")?,
+        anonymous: row.get::<_, i64>(2)? != 0,
+        category: hragents_core::complaints::ComplaintCategory::parse(&category_raw)
+            .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
+        title: row.get(4)?,
+        body: row.get(5)?,
+        status: hragents_core::complaints::ComplaintStatus::parse(&status_raw)
+            .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
+        created_at: instant(row.get(7)?)?,
+        updated_at: instant(row.get(8)?)?,
+    })
+}
+
+fn save_complaint_on(
+    conn: &Connection,
+    complaint: &hragents_core::complaints::Complaint,
+) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO complaints (id, employee_id, anonymous, category, title, body, status, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(id) DO UPDATE SET anonymous=excluded.anonymous, category=excluded.category,
+            title=excluded.title, body=excluded.body, status=excluded.status,
+            updated_at=excluded.updated_at",
+        params![
+            complaint.id.to_string(),
+            complaint.employee_id.to_string(),
+            i64::from(complaint.anonymous),
+            complaint.category.as_str(),
+            complaint.title,
+            complaint.body,
+            complaint.status.as_str(),
+            complaint.created_at.millis(),
+            complaint.updated_at.millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn complaint_message_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<hragents_core::complaints::ComplaintMessage> {
+    let author_raw: String = row.get(2)?;
+    Ok(hragents_core::complaints::ComplaintMessage {
+        id: parse_id(&row.get::<_, String>(0)?, "complaint_message")?,
+        complaint_id: parse_id(&row.get::<_, String>(1)?, "complaint")?,
+        author: hragents_core::complaints::ComplaintAuthor::parse(&author_raw)
+            .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
+        operator_id: optional_id::<OperatorId>(
+            row.get::<_, Option<String>>(3)?.as_deref(),
+            "operator",
+        )?,
+        body: row.get(4)?,
+        created_at: instant(row.get(5)?)?,
+    })
+}
+
+fn save_complaint_message_on(
+    conn: &Connection,
+    message: &hragents_core::complaints::ComplaintMessage,
+) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO complaint_messages (id, complaint_id, author, operator_id, body, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        params![
+            message.id.to_string(),
+            message.complaint_id.to_string(),
+            message.author.as_str(),
+            message.operator_id.map(|id| id.to_string()),
+            message.body,
+            message.created_at.millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn email_outbox_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<hragents_core::email::EmailOutboxEntry> {
+    let status_raw: String = row.get(5)?;
+    Ok(hragents_core::email::EmailOutboxEntry {
+        id: parse_id(&row.get::<_, String>(0)?, "email")?,
+        event: row.get(1)?,
+        to_address: row.get(2)?,
+        subject: row.get(3)?,
+        body: row.get(4)?,
+        status: hragents_core::email::EmailStatus::parse(&status_raw)
+            .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
+        provider: row.get(6)?,
+        provider_id: row.get(7)?,
+        error: row.get(8)?,
+        attempts: row.get::<_, i64>(9)? as u32,
+        created_at: instant(row.get(10)?)?,
+        sent_at: row.get::<_, Option<i64>>(11)?.map(instant).transpose()?,
+    })
+}
+
+fn save_email_outbox_on(
+    conn: &Connection,
+    entry: &hragents_core::email::EmailOutboxEntry,
+) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO email_outbox
+         (id, event, to_address, subject, body, status, provider, provider_id, error, attempts,
+          created_at, sent_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+         ON CONFLICT(id) DO UPDATE SET status=excluded.status, provider_id=excluded.provider_id,
+            error=excluded.error, attempts=excluded.attempts, sent_at=excluded.sent_at",
+        params![
+            entry.id.to_string(),
+            entry.event,
+            entry.to_address,
+            entry.subject,
+            entry.body,
+            entry.status.as_str(),
+            entry.provider,
+            entry.provider_id,
+            entry.error,
+            i64::from(entry.attempts),
+            entry.created_at.millis(),
+            entry.sent_at.map(|value| value.millis()),
         ],
     )?;
     Ok(())
@@ -11247,7 +11864,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 16);
+        assert_eq!(store.verify_audit().unwrap().entries, 17);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -11477,7 +12094,7 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28);
                  PRAGMA user_version = 1;",
             )
             .unwrap();

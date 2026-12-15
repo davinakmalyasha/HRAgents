@@ -61,6 +61,15 @@ import type {
   EmployeeLoan,
   RateTable,
   Shift,
+  AttendancePortalConfig,
+  PortalServerStatus,
+  PortalPunch,
+  ComplaintReplyInput,
+  ComplaintView,
+  ComplaintDetailView,
+  EmailConfigInput,
+  EmailConfigView,
+  EmailOutboxEntry,
 } from "./types";
 
 const mockContracts: Contract[] = [];
@@ -2413,6 +2422,37 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       state.messages.unshift(message);
       return message as T;
     }
+    case "autofill_candidate_profile": {
+      requireSession();
+      const application = state.applications.find(
+        (item) => item.id === String(args.application_id),
+      );
+      const found = state.candidates.find((item) => item.id === application?.candidate_id);
+      if (!found) throw { code: "E_NOT_FOUND", message: "Candidate not found" };
+      return found as T;
+    }
+    case "draft_dck_reminder": {
+      requireSession();
+      const application = state.applications.find(
+        (item) => item.id === String(args.application_id),
+      );
+      const candidate = state.candidates.find((item) => item.id === application?.candidate_id);
+      const message: CandidateMessage = {
+        id: uuid(),
+        candidate_id: candidate?.id ?? uuid(),
+        application_id: application?.id ?? null,
+        kind: "update",
+        channel: args.channel as MessageChannel,
+        subject: "Lengkapi data lamaran",
+        body: `Halo ${candidate?.full_name ?? "Kandidat"}, untuk melengkapi data lamaran Anda, mohon lengkapi data yang belum terisi. Terima kasih.`,
+        status: "draft",
+        direction: "outbound",
+        created_at: now(),
+        sent_at: null,
+      };
+      state.messages.unshift(message);
+      return message as T;
+    }
     case "list_message_templates":
       requireSession();
       return [...state.messageTemplates] as T;
@@ -4153,6 +4193,147 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "restore_backup_set":
       requireSession();
       return { snapshot_path: String(args.archive ?? "mock-backup"), audit_entries: state.audit.length, documents: state.documents.length } as T;
+    case "attendance_portal_config":
+      return { enabled: false, port: 17890, locations: [] } satisfies AttendancePortalConfig as T;
+    case "save_attendance_portal_config":
+      return args.config as T;
+    case "portal_server_status":
+      return { enabled: false, running: false, port: 17890, urls: [], error: null } satisfies PortalServerStatus as T;
+    case "set_employee_portal_pin":
+      return {
+        employee_id: String(args.employee_id),
+        employee_no: "E-1001",
+        full_name: "Mock Employee",
+        pin: String(args.pin ?? "123456"),
+      } as T;
+    case "revoke_employee_portal_credential":
+      return undefined as T;
+    case "employee_portal_status":
+      return [] as T;
+    case "list_portal_punches":
+      return [] as T;
+    case "approve_portal_punch":
+    case "reject_portal_punch": {
+      const rejected = name === "reject_portal_punch";
+      const punch: PortalPunch = {
+        id: String(args.punch_id),
+        employee_id: uuid(),
+        work_date: "2026-01-01",
+        kind: "in",
+        at: now(),
+        minute: 480,
+        latitude: 0,
+        longitude: 0,
+        accuracy_m: null,
+        distance_m: 10,
+        location_id: "loc-1",
+        location_name: "Kantor Pusat",
+        radius_m: 150,
+        status: rejected ? "rejected" : "approved",
+        review_note: rejected ? String(args.reason ?? "") : args.note == null ? null : String(args.note),
+        reviewed_by: "mock-operator",
+        reviewed_at: now(),
+        created_at: now(),
+      };
+      return punch as T;
+    }
+    case "list_complaints":
+      return [] as T;
+    case "complaint_detail": {
+      const complaint: ComplaintView = {
+        id: String(args.complaint_id),
+        anonymous: false,
+        category: "attendance",
+        title: "Mock complaint",
+        body: "Mock body text",
+        status: "open",
+        created_at: now(),
+        updated_at: now(),
+        employee_name: "Mock Employee",
+        employee_no: "E-1001",
+        message_count: 0,
+      };
+      return { complaint, messages: [] } satisfies ComplaintDetailView as T;
+    }
+    case "reply_complaint": {
+      const input = (args.input ?? {}) as ComplaintReplyInput;
+      const complaintId = String(input.complaint_id ?? "");
+      const status: ComplaintView["status"] =
+        input.status === "open" ||
+        input.status === "in_review" ||
+        input.status === "resolved" ||
+        input.status === "rejected"
+          ? input.status
+          : "in_review";
+      return {
+        complaint: {
+          id: complaintId,
+          anonymous: false,
+          category: "attendance",
+          title: "Mock complaint",
+          body: "Mock body text",
+          status,
+          created_at: now(),
+          updated_at: now(),
+          employee_name: "Mock Employee",
+          employee_no: "E-1001",
+          message_count: 1,
+        },
+        messages: [
+          {
+            id: uuid(),
+            complaint_id: complaintId,
+            author: "hr",
+            operator_id: "mock-operator",
+            body: input.body ?? "",
+            created_at: now(),
+          },
+        ],
+      } satisfies ComplaintDetailView as T;
+    }
+    case "email_config":
+      return {
+        config: {
+          from_name: "",
+          from_email: "",
+          reply_to: null,
+          enabled: false,
+          automation_enabled: false,
+        },
+        configured: false,
+      } satisfies EmailConfigView as T;
+    case "save_email_config": {
+      const input = (args.input ?? {}) as EmailConfigInput;
+      return {
+        config: {
+          from_name: input.from_name,
+          from_email: input.from_email,
+          reply_to: input.reply_to ?? null,
+          enabled: !!input.enabled,
+          automation_enabled: !!input.automation_enabled,
+        },
+        configured: !input.clear_key && (!!input.api_key || false),
+      } satisfies EmailConfigView as T;
+    }
+    case "send_test_email":
+    case "send_candidate_message_email":
+    case "retry_email_outbox":
+      return {
+        id: uuid(),
+        event: "test",
+        to_address: "test@example.com",
+        subject: "Test",
+        body: "Test",
+        status: "sent",
+        provider: "resend",
+        provider_id: "mock",
+        error: null,
+        attempts: 1,
+        created_at: now(),
+        sent_at: now(),
+      } satisfies EmailOutboxEntry as T;
+    case "list_email_outbox":
+      return [] as T;
     default:
       if (name === "repair_interrupted_restore") return [] as T;
       if (name === "stay_signed_in") {

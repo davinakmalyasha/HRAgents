@@ -13,6 +13,7 @@ import {
   Lock,
   LogOut,
   MessageSquare,
+  MessageSquareWarning,
   Minus,
   Monitor,
   Moon,
@@ -57,29 +58,34 @@ const Hire = lazy(() => import("./screens/Hire").then((module) => ({ default: mo
 const People = lazy(() => import("./screens/People").then((module) => ({ default: module.People })));
 const Pay = lazy(() => import("./screens/Pay").then((module) => ({ default: module.Pay })));
 const Attendance = lazy(() => import("./screens/Attendance").then((module) => ({ default: module.Attendance })));
+const Complaints = lazy(() => import("./screens/Complaints").then((module) => ({ default: module.Complaints })));
 const Reports = lazy(() => import("./screens/Reports").then((module) => ({ default: module.Reports })));
 const DocumentsVault = lazy(() => import("./screens/DocumentsVault").then((module) => ({ default: module.DocumentsVault })));
 const Ask = lazy(() => import("./screens/Ask").then((module) => ({ default: module.Ask })));
 const Settings = lazy(() => import("./screens/Settings").then((module) => ({ default: module.Settings })));
 
-const PRELOAD: Partial<Record<Surface, () => void>> = {
+type AppSurface = Surface | "complaints";
+
+const PRELOAD: Partial<Record<AppSurface, () => void>> = {
   today: () => void import("./screens/Today"),
   hire: () => void import("./screens/Hire"),
   people: () => void import("./screens/People"),
   pay: () => void import("./screens/Pay"),
   attendance: () => void import("./screens/Attendance"),
+  complaints: () => void import("./screens/Complaints"),
   reports: () => void import("./screens/Reports"),
   documents: () => void import("./screens/DocumentsVault"),
   ask: () => void import("./screens/Ask"),
   settings: () => void import("./screens/Settings"),
 };
 
-const NAV: { id: Surface; labelKey: StringKey; icon: typeof Sun }[] = [
+const NAV: { id: AppSurface; labelKey: StringKey; icon: typeof Sun }[] = [
   { id: "today", labelKey: "nav_today", icon: Sun },
   { id: "hire", labelKey: "nav_hire", icon: Briefcase },
   { id: "people", labelKey: "nav_people", icon: Users },
   { id: "pay", labelKey: "nav_pay", icon: Wallet },
   { id: "attendance", labelKey: "nav_attendance", icon: CalendarDays },
+  { id: "complaints", labelKey: "nav_complaints", icon: MessageSquareWarning },
   { id: "reports", labelKey: "nav_reports", icon: BarChart3 },
   { id: "documents", labelKey: "nav_documents", icon: FolderOpen },
   { id: "ask", labelKey: "nav_ask", icon: MessageSquare },
@@ -89,9 +95,9 @@ const NAV: { id: Surface; labelKey: StringKey; icon: typeof Sun }[] = [
 export function App() {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const t = useT();  const [surface, setSurface] = useState<Surface>("today");
+  const t = useT();  const [surface, setSurface] = useState<AppSurface>("today");
   const [showRecovery, setShowRecovery] = useState(false);
-  const [focus, setFocus] = useState<{ surface: Surface; id: string } | null>(null);
+  const [focus, setFocus] = useState<{ surface: AppSurface; id: string } | null>(null);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchActive, setSearchActive] = useState(0);
@@ -159,7 +165,7 @@ export function App() {
   const searchTruncated = results.data?.truncated ?? false;
 
   function openSearchHit(hit: SearchHit) {
-    const surface: Surface = hit.kind === "candidate" || hit.kind === "job"
+    const surface: AppSurface = hit.kind === "candidate" || hit.kind === "job"
       ? "hire"
       : hit.kind === "policy"
         ? "ask"
@@ -251,7 +257,7 @@ export function App() {
       }
       if (gPrefix.current !== null && Date.now() - gPrefix.current < 1200) {
         gPrefix.current = null;
-        const destination: Record<string, Surface> = {
+        const destination: Record<string, AppSurface> = {
           t: "today",
           h: "hire",
           p: "people",
@@ -367,7 +373,7 @@ export function App() {
 
   const approvals = today.data?.approvals.length ?? 0;
 
-  function navigate(next: Surface, id?: string) {
+  function navigate(next: AppSurface, id?: string) {
     setSurface(next);
     setFocus(id ? { surface: next, id } : null);
     setSearchOpen(false);
@@ -571,6 +577,7 @@ export function App() {
             {surface === "people" ? <People session={session.data} focusId={focus?.surface === "people" ? focus.id : undefined} /> : null}
             {surface === "pay" ? <Pay session={session.data} focusId={focus?.surface === "pay" ? focus.id : undefined} /> : null}
             {surface === "attendance" ? <Attendance session={session.data} /> : null}
+            {surface === "complaints" ? <Complaints session={session.data} /> : null}
             {surface === "reports" ? <Reports onNavigate={navigate} /> : null}
             {surface === "documents" ? <DocumentsVault onNavigate={navigate} /> : null}
             {surface === "ask" ? <Ask onNavigate={navigate} session={session.data} /> : null}

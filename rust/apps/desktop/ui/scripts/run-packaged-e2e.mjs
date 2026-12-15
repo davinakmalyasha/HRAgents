@@ -31,6 +31,9 @@ const child = spawn(executable, [], {
   env: {
     ...process.env,
     HRAGENTS_DATA_DIR: dataDir,
+    // Lets pick_save_file skip the native dialog (undrivable via CDP)
+    // and approve <dataDir>/<default name> for exports/backups.
+    HRAGENTS_E2E_DATA_DIR: dataDir,
     HRAGENTS_CDP_URL: `http://127.0.0.1:${port}`,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
       `--remote-debugging-port=${port}`,

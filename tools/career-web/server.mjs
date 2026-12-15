@@ -112,7 +112,14 @@ function readJsonBody(req) {
         return;
       }
       try {
-        resolve(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          const err = new Error("request body must be a JSON object");
+          err.statusCode = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed);
       } catch {
         const err = new Error("request body is not valid JSON");
         err.statusCode = 400;
@@ -127,7 +134,9 @@ function normalizeGpaCenti(body) {
   // Returns { ok: true, value } or { ok: false, error }.
   if (body.gpa_centi !== undefined && body.gpa_centi !== null && body.gpa_centi !== "") {
     const num = Number(body.gpa_centi);
-    if (!Number.isFinite(num)) return { ok: false, error: "gpa_centi must be a number" };
+    if (!Number.isFinite(num) || num < 0 || num > 400) {
+      return { ok: false, error: "gpa_centi must be a number between 0 and 400" };
+    }
     return { ok: true, value: Math.round(num) };
   }
   if (body.gpa !== undefined && body.gpa !== null && body.gpa !== "") {
@@ -166,15 +175,17 @@ function handleApply(req, res, body) {
     experienceMonths = Math.trunc(num);
   }
 
+  const jobId = trimString(body.job_id);
   const jobs = loadJobs();
-  const job = jobs.find((candidate) => candidate && candidate.id === body.job_id);
-  const jobTitle = job ? String(job.title || "") : trimString(body.job_title);
+  const job = jobs.find((candidate) => candidate && candidate.id === jobId);
+  if (!job) return sendError(res, 400, "job_id is unknown");
+  const jobTitle = String(job.title || "");
 
   const applications = loadApplications();
   const externalId = nextExternalId(applications);
   const application = {
     external_id: externalId,
-    job_id: trimString(body.job_id),
+    job_id: jobId,
     job_title: jobTitle,
     full_name: trimString(body.full_name),
     email: trimString(body.email),

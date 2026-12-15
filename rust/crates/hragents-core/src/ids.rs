@@ -99,3 +99,7 @@ id_type!(CheckinId, "CI");
 id_type!(InterviewSessionId, "IN");
 id_type!(InterviewScorecardId, "IS");
 id_type!(AssessmentId, "AS");
+id_type!(PunchId, "PN");
+id_type!(ComplaintId, "CP");
+id_type!(ComplaintMessageId, "CM");
+id_type!(EmailId, "EM");

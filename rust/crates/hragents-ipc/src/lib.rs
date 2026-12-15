@@ -22,7 +22,7 @@ use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{
     Application, ApplicationStage, Candidate, ConsentStatus, Evaluation, Evidence, Job, JobStatus,
-    PolicyOutcome, Rubric, RunScores, evaluate_policy,
+    PolicyOutcome, Rubric, RunScores, dck_completeness, evaluate_policy,
 };
 use hragents_core::ids::*;
 use hragents_core::leave::{LeaveBalance, LeaveRequest, LeaveStatus, LeaveType};
@@ -50,17 +50,23 @@ pub mod agent_loop;
 mod attendance_reports;
 pub mod backup_set;
 mod batch_stream;
+mod complaints_services;
 mod compliance_services;
+mod email_services;
 mod employee_retention;
 mod growth_services;
 mod hiring_services;
 pub mod import;
 pub mod interview_services;
 mod offer_letter;
+pub mod portal;
+mod portal_services;
 pub mod scheduler;
 
+pub use complaints_services::{ComplaintDetailView, ComplaintReplyInput, ComplaintView};
 pub use compliance_services::{DeadLetterEffectView, EffectStatusView};
 pub use compliance_services::{RetentionDueItem, RetentionPolicyInput};
+pub use email_services::{EmailConfigInput, EmailConfigView};
 pub use employee_retention::{
     AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
     EmployeeRetentionPreview, EmployeeRetentionResult,
@@ -71,6 +77,9 @@ pub use hiring_services::{
 };
 pub use hragents_store::PayrollRunSummary;
 pub use interview_services::InterviewView;
+pub use portal_services::{
+    PortalCredentialView, PortalEmployeeView, PortalPinIssued, PortalPunchResult, PortalPunchView,
+};
 use rust_xlsxwriter::{Format, Workbook};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -896,6 +905,7 @@ pub struct AppService {
     session: Option<Session>,
     operator: Option<Operator>,
     provider_key_memory: Option<String>,
+    resend_key_memory: Option<String>,
     /// (seq, millis) of the last successful audit-anchor refresh; drives
     /// the 100-entry / 60-second throttle in `refresh_audit_anchor`.
     last_anchor_refresh: Option<(i64, i64)>,
@@ -1222,6 +1232,7 @@ impl AppService {
             session: None,
             operator: None,
             provider_key_memory: None,
+            resend_key_memory: None,
             last_anchor_refresh: None,
             preview_cache: None,
         })
@@ -1244,6 +1255,7 @@ impl AppService {
             session: None,
             operator: None,
             provider_key_memory: None,
+            resend_key_memory: None,
             last_anchor_refresh: None,
             preview_cache: None,
         })
@@ -4172,6 +4184,37 @@ impl AppService {
             }
             return Err(error.into());
         }
+        if candidate.consent.permits_processing() {
+            self.queue_automated_email(
+                "application.received",
+                candidate.email.clone(),
+                &format!("Lamaran Anda untuk {} telah diterima", job.title),
+                &format!(
+                    "Halo {}, terima kasih telah melamar posisi {}. Tim HR akan meninjau lamaran Anda dan menghubungi Anda untuk tahap berikutnya.",
+                    candidate.full_name, job.title
+                ),
+            );
+            let report = dck_completeness(&candidate, !candidate.document_ids.is_empty());
+            if !report.complete {
+                let missing: Vec<&str> = report
+                    .fields
+                    .iter()
+                    .filter(|field| !field.present)
+                    .map(|field| field.label.as_str())
+                    .collect();
+                self.queue_automated_email(
+                    "application.dck_incomplete",
+                    candidate.email.clone(),
+                    "Lengkapi data lamaran Anda",
+                    &format!(
+                        "Halo {}, lamaran Anda untuk {} sudah kami terima. Mohon lengkapi data berikut: {}. Terima kasih.",
+                        candidate.full_name,
+                        job.title,
+                        missing.join(", ")
+                    ),
+                );
+            }
+        }
         Ok((candidate, application))
     }
 
@@ -4598,6 +4641,17 @@ impl AppService {
             )?;
             Ok(())
         })?;
+        if candidate.consent.permits_processing() {
+            self.queue_automated_email(
+                "candidate.rejected",
+                candidate.email.clone(),
+                "Hasil lamaran Anda",
+                &format!(
+                    "Halo {}, terima kasih telah melamar dan mengikuti proses rekrutmen kami. Setelah meninjau lamaran Anda, kami belum dapat melanjutkan ke tahap berikutnya. Kami menghargai waktu dan minat Anda.",
+                    candidate.full_name
+                ),
+            );
+        }
         Ok(application)
     }
 

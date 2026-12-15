@@ -1,7 +1,7 @@
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{CheckinId, EmployeeId, ShiftId};
-use crate::time::{BusinessDate, UtcInstant};
-use chrono::{Datelike, Weekday};
+use crate::ids::{CheckinId, EmployeeId, OperatorId, PunchId, ShiftId};
+use crate::time::{BUSINESS_TZ, BusinessDate, UtcInstant};
+use chrono::{Datelike, Timelike, Weekday};
 use serde::{Deserialize, Serialize};
 
 /// Minutes since midnight, 0..=1440.
@@ -103,6 +103,8 @@ impl Shift {
 pub enum CheckinSource {
     Manual,
     Import,
+    /// Materialized from HR-approved employee-portal punches.
+    Portal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -241,6 +243,228 @@ pub fn summarize_month(
     }
 }
 
+/// One office/worksite geofence an employee punch must fall inside.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GeofenceLocation {
+    pub id: String,
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub radius_m: u32,
+}
+
+impl GeofenceLocation {
+    pub fn validate(&self) -> DomainResult<()> {
+        if self.id.trim().is_empty() {
+            return Err(DomainError::validation(
+                "E_GEOFENCE",
+                "a geofence location needs an id",
+            ));
+        }
+        if self.name.trim().len() < 2 {
+            return Err(DomainError::validation(
+                "E_GEOFENCE",
+                "a geofence location needs a name of at least 2 characters",
+            ));
+        }
+        if !(-90.0..=90.0).contains(&self.latitude) || !(-180.0..=180.0).contains(&self.longitude) {
+            return Err(DomainError::validation(
+                "E_GEOFENCE",
+                "latitude must be -90..=90 and longitude -180..=180",
+            ));
+        }
+        if !(10..=10_000).contains(&self.radius_m) {
+            return Err(DomainError::validation(
+                "E_GEOFENCE",
+                "geofence radius must be between 10 and 10000 metres",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Operator-maintained attendance-portal settings (settings key
+/// `attendance.portal`): whether the embedded employee portal listens,
+/// its TCP port, and the geofence locations punches must fall inside.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AttendancePortalConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub locations: Vec<GeofenceLocation>,
+}
+
+impl Default for AttendancePortalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 17_890,
+            locations: Vec::new(),
+        }
+    }
+}
+
+impl AttendancePortalConfig {
+    pub fn validate(&self) -> DomainResult<()> {
+        if self.port < 1024 {
+            return Err(DomainError::validation(
+                "E_PORTAL_PORT",
+                "the portal port must be between 1024 and 65535",
+            ));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for location in &self.locations {
+            location.validate()?;
+            if !names.insert(location.name.trim().to_lowercase()) {
+                return Err(DomainError::validation(
+                    "E_GEOFENCE",
+                    "geofence location names must be unique",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Great-circle distance in metres (haversine, mean Earth radius).
+pub fn haversine_meters(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    const EARTH_RADIUS_M: f64 = 6_371_000.0;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * a.sqrt().clamp(0.0, 1.0).asin()
+}
+
+/// Nearest configured geofence location and its distance in metres.
+pub fn nearest_geofence(
+    locations: &[GeofenceLocation],
+    latitude: f64,
+    longitude: f64,
+) -> Option<(&GeofenceLocation, f64)> {
+    locations
+        .iter()
+        .map(|location| {
+            (
+                location,
+                haversine_meters(latitude, longitude, location.latitude, location.longitude),
+            )
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Jakarta-local minute of day (0..=1439) for a UTC instant.
+pub fn business_minute_of_day(instant: UtcInstant) -> DayMinutes {
+    let local = instant.datetime().with_timezone(&BUSINESS_TZ);
+    i64::from(local.hour()) * 60 + i64::from(local.minute())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PunchKind {
+    In,
+    Out,
+}
+
+impl PunchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::In => "in",
+            Self::Out => "out",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "in" | "check_in" | "checkin" => Some(Self::In),
+            "out" | "check_out" | "checkout" => Some(Self::Out),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PunchStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl PunchStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "rejected" => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+}
+
+/// One employee check-in / check-out punch captured by the attendance
+/// portal inside a geofence. Pending until a named HR operator approves
+/// or rejects it; approving both an In and an Out for the same business
+/// date materializes the day's check-in record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PortalPunch {
+    pub id: PunchId,
+    pub employee_id: EmployeeId,
+    pub work_date: BusinessDate,
+    pub kind: PunchKind,
+    pub at: UtcInstant,
+    /// Jakarta-local minute of day (0..=1439) derived from `at`.
+    pub minute: DayMinutes,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy_m: Option<f64>,
+    pub distance_m: f64,
+    pub location_id: String,
+    pub location_name: String,
+    pub radius_m: u32,
+    pub status: PunchStatus,
+    pub review_note: Option<String>,
+    pub reviewed_by: Option<OperatorId>,
+    pub reviewed_at: Option<UtcInstant>,
+    pub created_at: UtcInstant,
+}
+
+impl PortalPunch {
+    pub fn inside_geofence(&self) -> bool {
+        self.distance_m <= f64::from(self.radius_m)
+    }
+}
+
+/// Employee-portal login credential: the employee number + a PIN whose
+/// Argon2 hash lives in the database. Lockout mirrors the operator vault:
+/// repeated failures lock the credential until a timestamp.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EmployeePortalCredential {
+    pub employee_id: EmployeeId,
+    pub pin_hash: String,
+    pub active: bool,
+    pub failed_attempts: i64,
+    pub locked_until: Option<UtcInstant>,
+    pub last_login_at: Option<UtcInstant>,
+    pub created_at: UtcInstant,
+}
+
+impl EmployeePortalCredential {
+    pub const MAX_FAILED_ATTEMPTS: i64 = 5;
+    pub const LOCKOUT_MINUTES: i64 = 15;
+
+    pub fn is_locked(&self, now: UtcInstant) -> bool {
+        self.locked_until.is_some_and(|until| until > now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +514,58 @@ mod tests {
         assert_eq!(summary.present_days, 2);
         assert_eq!(summary.absent_days, 18);
         assert_eq!(summary.overtime_minutes, 30);
+    }
+
+    #[test]
+    fn haversine_monas_and_geofence_edges() {
+        // Monas (Jakarta) to Bundaran HI is roughly 2.0 km.
+        let distance = haversine_meters(-6.175_392, 106.827_153, -6.193_093, 106.822_900);
+        assert!(
+            (1_800.0..=2_300.0).contains(&distance),
+            "distance {distance}"
+        );
+        assert!(haversine_meters(-6.2, 106.8, -6.2, 106.8) < 1e-6);
+        let location = GeofenceLocation {
+            id: "loc-1".into(),
+            name: "Kantor Pusat".into(),
+            latitude: -6.175_392,
+            longitude: 106.827_153,
+            radius_m: 100,
+        };
+        assert!(location.validate().is_ok());
+        let (nearest, metres) =
+            nearest_geofence(std::slice::from_ref(&location), -6.175_5, 106.827_2).unwrap();
+        assert_eq!(nearest.name, "Kantor Pusat");
+        assert!(metres < 100.0);
+        let bad = GeofenceLocation {
+            radius_m: 5,
+            ..location.clone()
+        };
+        assert!(bad.validate().is_err());
+        let portal = AttendancePortalConfig {
+            enabled: true,
+            port: 17890,
+            locations: vec![location],
+        };
+        assert!(portal.validate().is_ok());
+        let duplicate = AttendancePortalConfig {
+            locations: vec![portal.locations[0].clone(), portal.locations[0].clone()],
+            ..portal.clone()
+        };
+        assert!(duplicate.validate().is_err());
+        let low_port = AttendancePortalConfig { port: 80, ..portal };
+        assert!(low_port.validate().is_err());
+    }
+
+    #[test]
+    fn business_minute_of_day_is_jakarta_local() {
+        // 2026-12-15T01:30:00Z is 08:30 WIB.
+        let instant = crate::time::UtcInstant::from_rfc3339("2026-12-15T01:30:00Z").unwrap();
+        assert_eq!(business_minute_of_day(instant), 510);
+        // 2026-12-15T18:10:00Z is 01:10 WIB next day.
+        let evening = crate::time::UtcInstant::from_rfc3339("2026-12-15T18:10:00Z").unwrap();
+        assert_eq!(business_minute_of_day(evening), 70);
+        assert_eq!(evening.business_date().to_string(), "2026-12-16");
     }
 
     #[test]

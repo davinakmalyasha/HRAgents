@@ -1480,3 +1480,140 @@ export interface AnnualTaxReconciliation {
   tax_due: Money;
   over_withheld: Money;
 }
+
+export interface GeofenceLocation {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  radius_m: number;
+}
+
+export interface AttendancePortalConfig {
+  enabled: boolean;
+  port: number;
+  locations: GeofenceLocation[];
+}
+
+export interface PortalServerStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  urls: string[];
+  error: string | null;
+}
+
+export interface PortalPunch {
+  id: string;
+  employee_id: string;
+  work_date: string;
+  kind: "in" | "out";
+  at: string;
+  minute: number;
+  latitude: number;
+  longitude: number;
+  accuracy_m: number | null;
+  distance_m: number;
+  location_id: string;
+  location_name: string;
+  radius_m: number;
+  status: "pending" | "approved" | "rejected";
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+export type PortalPunchView = PortalPunch & {
+  employee_no: string;
+  employee_name: string;
+};
+
+export interface PortalCredentialView {
+  employee_id: string;
+  employee_no: string;
+  full_name: string;
+  active: boolean;
+  locked: boolean;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+export interface PortalPinIssued {
+  employee_id: string;
+  employee_no: string;
+  full_name: string;
+  pin: string;
+}
+
+export interface ComplaintView {
+  id: string;
+  anonymous: boolean;
+  category: string;
+  title: string;
+  body: string;
+  status: "open" | "in_review" | "resolved" | "rejected";
+  created_at: string;
+  updated_at: string;
+  employee_name: string;
+  employee_no: string | null;
+  message_count: number;
+}
+
+export interface ComplaintMessage {
+  id: string;
+  complaint_id: string;
+  author: "employee" | "hr";
+  operator_id?: string | null;
+  body: string;
+  created_at: string;
+}
+
+export interface ComplaintDetailView {
+  complaint: ComplaintView;
+  messages: ComplaintMessage[];
+}
+
+export interface ComplaintReplyInput {
+  complaint_id: string;
+  body?: string | null;
+  status?: string | null;
+}
+
+export interface EmailTransportConfig {
+  from_name: string;
+  from_email: string;
+  reply_to: string | null;
+  enabled: boolean;
+  automation_enabled: boolean;
+}
+
+export interface EmailConfigView {
+  config: EmailTransportConfig;
+  configured: boolean;
+}
+
+export interface EmailConfigInput {
+  from_name: string;
+  from_email: string;
+  reply_to?: string | null;
+  enabled: boolean;
+  automation_enabled: boolean;
+  api_key?: string | null;
+  clear_key: boolean;
+}
+
+export interface EmailOutboxEntry {
+  id: string;
+  event: string;
+  to_address: string;
+  subject: string;
+  body: string;
+  status: "queued" | "sent" | "failed";
+  provider: string;
+  provider_id: string | null;
+  error: string | null;
+  attempts: number;
+  created_at: string;
+  sent_at: string | null;
+}

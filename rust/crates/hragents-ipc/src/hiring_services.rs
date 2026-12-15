@@ -13,7 +13,7 @@ use hragents_core::error::DomainError;
 use hragents_core::hiring::{
     Assessment, AssessmentKind, Candidate, ConsentStatus, DckReport, Evaluation, FadReport, Job,
     JobStatus, Recommendation, Rubric, dck_completeness, evaluate_fad, evaluate_policy,
-    recommendation_band,
+    parse_cv_profile, recommendation_band,
 };
 use hragents_core::hiring_comms::{
     CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, MessageTemplate,
@@ -339,7 +339,7 @@ impl AppService {
         }
         offer.send()?;
         let subject_id = offer.id.to_string();
-        self.transact_audit(
+        let sent = self.transact_audit(
             "offer.sent",
             "offer",
             &subject_id,
@@ -349,7 +349,26 @@ impl AppService {
                 tx.save_offer(&offer)?;
                 Ok(offer.clone())
             },
-        )
+        )?;
+        let application = self.store().application(offer.application_id)?;
+        if let Ok(candidate) = self.store().candidate(application.candidate_id)
+            && candidate.consent.permits_processing()
+        {
+            let expiry = offer
+                .expires_on
+                .map(|date| format!(" Berlaku sampai {date}."))
+                .unwrap_or_default();
+            self.queue_automated_email(
+                "offer.sent",
+                candidate.email.clone(),
+                &format!("Tawaran kerja: {}", offer.position_title),
+                &format!(
+                    "Halo {}, kami dengan senang hati menawarkan posisi {} kepada Anda.{} Silakan hubungi HR untuk informasi lebih lanjut dan proses selanjutnya.",
+                    candidate.full_name, offer.position_title, expiry
+                ),
+            );
+        }
+        Ok(sent)
     }
 
     /// Render and store the offer letter as an encrypted candidate document.
@@ -1702,6 +1721,14 @@ impl AppService {
                 "this application meets the configured FAD criteria (or none are configured); use the normal rejection path instead",
             )));
         }
+        // The ≥10-char rule applies to the OPERATOR's reason, not the
+        // composed prefix (which would always pass it).
+        if reason.trim().chars().count() < 10 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_REJECT_REASON",
+                "a rejection needs a reason of at least 10 characters",
+            )));
+        }
         let failed: Vec<String> = report
             .checks
             .iter()
@@ -1728,6 +1755,17 @@ impl AppService {
                 Ok(())
             },
         )?;
+        if candidate.consent.permits_processing() {
+            self.queue_automated_email(
+                "candidate.rejected",
+                candidate.email.clone(),
+                "Hasil lamaran Anda",
+                &format!(
+                    "Halo {}, terima kasih telah melamar dan mengikuti proses rekrutmen kami. Setelah meninjau lamaran Anda, kami belum dapat melanjutkan ke tahap berikutnya. Kami menghargai waktu dan minat Anda.",
+                    candidate.full_name
+                ),
+            );
+        }
         Ok(application)
     }
 
@@ -2365,10 +2403,163 @@ impl AppService {
             if assessment.is_some() {
                 outcome.assessments += 1;
             }
+            self.queue_automated_email(
+                "application.received",
+                candidate.email.clone(),
+                &format!("Lamaran Anda untuk {} telah diterima", job.title),
+                &format!(
+                    "Halo {}, terima kasih telah melamar posisi {}. Tim HR akan meninjau lamaran Anda dan menghubungi Anda untuk tahap berikutnya.",
+                    candidate.full_name, job.title
+                ),
+            );
+            let report = dck_completeness(&candidate, !candidate.document_ids.is_empty());
+            if !report.complete {
+                let missing: Vec<&str> = report
+                    .fields
+                    .iter()
+                    .filter(|field| !field.present)
+                    .map(|field| field.label.as_str())
+                    .collect();
+                self.queue_automated_email(
+                    "application.dck_incomplete",
+                    candidate.email.clone(),
+                    "Lengkapi data lamaran Anda",
+                    &format!(
+                        "Halo {}, lamaran Anda untuk {} sudah kami terima. Mohon lengkapi data berikut: {}. Terima kasih.",
+                        candidate.full_name,
+                        job.title,
+                        missing.join(", ")
+                    ),
+                );
+            }
             outcome.imported += 1;
             outcome.application_ids.push(application.id);
         }
         Ok(outcome)
+    }
+
+    /// DCK auto-fill: deterministic offline parse of the candidate's CV
+    /// text fills ONLY the profile fields that are currently missing
+    /// (never overwrites operator-entered data). No model call.
+    pub fn autofill_candidate_profile(
+        &mut self,
+        application_id: ApplicationId,
+    ) -> AppResult<Candidate> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let (_, mut candidate, _) = self.fad_and_candidate(application_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; CV processing is blocked",
+            )));
+        }
+        let document_id = candidate.document_ids.first().copied().ok_or_else(|| {
+            AppError::Domain(DomainError::validation(
+                "E_DOCUMENT_REQUIRED",
+                "the candidate has no CV document to auto-fill from",
+            ))
+        })?;
+        let document = self.store().document(document_id)?;
+        let path = self.store().document_path(document_id)?;
+        let bytes = self.verified_document_bytes(&document, &path)?;
+        let text = documents_text::extract_text(&document.filename, &bytes)
+            .map_err(|error| AppError::Agent(error.to_string()))?;
+        let profile = parse_cv_profile(&text);
+        let mut filled: Vec<&'static str> = Vec::new();
+        let mut fill = |slot: &mut Option<String>, value: Option<String>, name: &'static str| {
+            if slot
+                .as_deref()
+                .is_none_or(|current| current.trim().is_empty())
+                && let Some(value) = value
+                && !value.trim().is_empty()
+            {
+                *slot = Some(value);
+                filled.push(name);
+            }
+        };
+        fill(&mut candidate.email, profile.email, "email");
+        fill(&mut candidate.phone, profile.phone, "phone");
+        fill(&mut candidate.major, profile.major, "major");
+        fill(&mut candidate.university, profile.university, "university");
+        fill(
+            &mut candidate.accreditation,
+            profile.accreditation,
+            "accreditation",
+        );
+        fill(&mut candidate.address, profile.address, "address");
+        if candidate.gpa_centi.is_none()
+            && let Some(value) = profile.gpa_centi
+        {
+            candidate.gpa_centi = Some(value);
+            filled.push("gpa");
+        }
+        if candidate.experience_months.is_none()
+            && let Some(value) = profile.experience_months
+        {
+            candidate.experience_months = Some(value);
+            filled.push("experience");
+        }
+        let actor = self.require_active_pub()?.actor();
+        let candidate_for_tx = candidate.clone();
+        let filled_log = filled.clone();
+        let subject_id = candidate.id.to_string();
+        self.store_mut().transact(|tx| {
+            tx.save_candidate(&candidate_for_tx)?;
+            tx.append_audit(
+                &actor,
+                "candidate.profile_autofilled",
+                "candidate",
+                &subject_id,
+                serde_json::json!({
+                    "application_id": application_id.to_string(),
+                    "document_id": document_id.to_string(),
+                    "fields": filled_log,
+                    "extractor": "cv-profile-offline-v1",
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(candidate)
+    }
+
+    /// Draft a completeness-reminder message listing the candidate's
+    /// missing DCK fields (manual send stays with HR; the message is a
+    /// draft only). Channel is chosen by the operator.
+    pub fn draft_dck_reminder(
+        &mut self,
+        application_id: ApplicationId,
+        channel: MessageChannel,
+    ) -> AppResult<CandidateMessage> {
+        self.require_active_pub()?;
+        let (application, candidate, _) = self.fad_and_candidate(application_id)?;
+        let report = dck_completeness(&candidate, !candidate.document_ids.is_empty());
+        if report.complete {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_DCK_COMPLETE",
+                "the candidate's data is already complete; no completeness reminder is needed",
+            )));
+        }
+        let missing: Vec<&str> = report
+            .fields
+            .iter()
+            .filter(|field| !field.present)
+            .map(|field| field.label.as_str())
+            .collect();
+        let body = format!(
+            "Halo {}, untuk melengkapi data lamaran Anda, mohon lengkapi: {}. Terima kasih.",
+            candidate.full_name,
+            missing.join(", ")
+        );
+        self.draft_message(
+            candidate.id,
+            Some(application.id),
+            MessageKind::Update,
+            channel,
+            Some("Lengkapi data lamaran".to_owned()),
+            &body,
+        )
     }
 
     /// Read + parse a career-web export file from a dialog-approved path.

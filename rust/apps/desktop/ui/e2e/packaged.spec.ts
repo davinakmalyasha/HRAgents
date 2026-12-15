@@ -80,13 +80,18 @@ async function verifyAndReviewAllTables(page: Page): Promise<void> {
   await openSurface(page, "Pay");
   await expect(page.getByText("7 review(s) required")).toBeVisible();
   await page.getByRole("button", { name: "Load demo shapes" }).click();
+  const seedDialog = page.getByRole("dialog", { name: "Load demo rate tables?" });
+  await expect(seedDialog).toBeVisible();
+  await seedDialog.getByRole("button", { name: "Load demo shapes", exact: true }).click();
+  await expect(seedDialog).toBeHidden();
   await page.getByRole("button", { name: "Rate tables" }).click();
   const rates = page.getByRole("dialog", { name: "Statutory rate tables" });
   await expect(rates).toBeVisible();
 
-  // Payroll needs exactly these seven tables. The demo seed also creates
-  // minimum-wage, overtime, severance, and THR formulas; they are not part of
-  // the monthly readiness gate, so do not verify them just to fill a count.
+  // The monthly readiness gate needs seven tables; the engine ALSO
+  // fail-closes when a minimum-wage table is present but unverified
+  // (blocking `minimum_wage_unusable` anomaly), so verify it here too.
+  // Overtime/severance/THR formulas stay unverified on purpose.
   const required = [
     "bpjs kesehatan",
     "bpjs ketenagakerjaan jht",
@@ -95,6 +100,7 @@ async function verifyAndReviewAllTables(page: Page): Promise<void> {
     "bpjs jkm",
     "pph21 ter",
     "pph21 ptkp",
+    "minimum wage",
   ];
 
   for (const [index, kind] of required.entries()) {
@@ -172,6 +178,18 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await expect(jobDialog).toBeHidden();
   await expect(page.getByRole("button", { name: "Finance & Operations Associate" })).toBeVisible();
 
+  // FPPK: jobs are created as requisition drafts and must be approved and
+  // published by a named human (note + password) before sourcing.
+  await page.getByRole("button", { name: "Approve & publish" }).click();
+  const approveRequisition = page.getByRole("dialog", { name: "Approve this requisition?" });
+  await expect(approveRequisition).toBeVisible();
+  await approveRequisition
+    .getByLabel("Reason")
+    .fill("Kebutuhan tim finance untuk proyek kuartal ini");
+  await approveRequisition.getByLabel("Confirm your password").fill(PASSWORD);
+  await approveRequisition.getByRole("button", { name: "Approve & publish" }).click();
+  await expect(approveRequisition).toBeHidden();
+
   await page.getByRole("button", { name: "Import CV" }).click();
   const importDialog = page.getByRole("dialog", { name: "Import a candidate" });
   await importDialog.getByLabel("Full name").fill("Ayu Lestari");
@@ -183,6 +201,54 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await importDialog.getByRole("button", { name: /Import and open/ }).click();
   await expect(importDialog).toBeHidden();
   await expect(page.getByRole("heading", { name: "Ayu Lestari" })).toBeVisible();
+
+  step("picture-workflow cards: FAD, DCK, recommendation, psikotes, DAA, D4E");
+  await expect(page.getByText("FAD absolute criteria")).toBeVisible();
+  await expect(page.getByText("No FAD criteria are configured for this job.")).toBeVisible();
+  await expect(page.getByText("Candidate data completeness (DCK)")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Auto-fill DCK from CV" })).toBeVisible();
+  await expect(page.getByText("Psychological test (psikotes)")).toBeVisible();
+  await expect(page.getByText("Final review (D4E)")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add to talent pool" })).toBeVisible();
+  await expect(page.getByText("Recommendation", { exact: true })).toBeVisible();
+
+  // DCK completeness: a fresh import is incomplete, so the reminder draft
+  // button exists and creates a real draft message listing missing fields.
+  await page.getByRole("button", { name: "Draft data-completion message" }).click();
+  await expect(page.getByText(/Halo Ayu Lestari, untuk melengkapi data lamaran Anda/)).toBeVisible();
+
+  // DAA: request user-interview approval; the pending approval card appears
+  // in the application and can be decided there (note + password).
+  await page.getByRole("button", { name: "Request user approval (DAA)" }).click();
+  const daaTitle = page.getByText("DAA: wawancara user Ayu Lestari").first();
+  await expect(daaTitle).toBeVisible();
+  const daaCard = page
+    .locator(".card.card-pad", { hasText: "DAA: wawancara user Ayu Lestari" })
+    .first();
+  await daaCard.getByRole("button", { name: "Approve", exact: true }).click();
+  const decideDaa = page.getByRole("dialog", { name: "Approve this request?" });
+  await expect(decideDaa).toBeVisible();
+  await decideDaa
+    .getByLabel("Reason")
+    .fill("User menyetujui wawancara kandidat untuk tahap berikutnya");
+  await decideDaa.getByLabel("Confirm your password").fill(PASSWORD);
+  await decideDaa.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(decideDaa).toBeHidden();
+  await expect(page.getByText("DAA: wawancara user Ayu Lestari")).toHaveCount(0);
+
+  // D4E final review: checklist recorded under a fresh password.
+  await expect(page.getByText("No final review recorded yet.")).toBeVisible();
+  await page.getByLabel("Documents verified").check();
+  await page.getByLabel("Evaluation reviewed").check();
+  await page.getByLabel("User approved").check();
+  await page.getByRole("button", { name: "Record final review" }).click();
+  const finalReviewDialog = page.getByRole("dialog", { name: "Final review (D4E)" });
+  await expect(finalReviewDialog).toBeVisible();
+  await finalReviewDialog.getByLabel("Reason").fill("Dokumen, evaluasi, dan persetujuan user lengkap");
+  await finalReviewDialog.getByLabel("Confirm your password").fill(PASSWORD);
+  await finalReviewDialog.getByRole("button", { name: "Record final review" }).click();
+  await expect(finalReviewDialog).toBeHidden();
+  await expect(page.getByText("No final review recorded yet.")).toHaveCount(0);
 
   await page.getByRole("button", { name: /Extract|Re-extract/ }).click();
   const extract = page.getByRole("dialog", { name: /Extract evidence and score/ });
@@ -218,6 +284,10 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await approveOffer.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(approveOffer).toBeHidden();
   await page.getByRole("button", { name: "Mark sent" }).click();
+  const sendOffer = page.getByRole("dialog", { name: "Mark offer as sent" });
+  await expect(sendOffer).toBeVisible();
+  await sendOffer.getByRole("button", { name: "Mark sent" }).click();
+  await expect(sendOffer).toBeHidden();
   await page.getByRole("button", { name: "Generate letter" }).click();
   await page.getByRole("button", { name: "Sign & accept" }).click();
   const signOffer = page.getByRole("dialog", { name: "Record signed acceptance" });
@@ -226,6 +296,10 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await signOffer.getByRole("button", { name: "Record acceptance" }).click();
   await expect(signOffer).toBeHidden();
   await page.getByRole("button", { name: "Create employee record" }).click();
+  const createEmployee = page.getByRole("dialog", { name: "Create employee record" });
+  await expect(createEmployee).toBeVisible();
+  await createEmployee.getByRole("button", { name: "Create employee record" }).click();
+  await expect(createEmployee).toBeHidden();
   await expect(page.getByText(/Ayu Lestari/).first()).toBeVisible();
 
   step("complete the offer-created payroll profile");
@@ -267,25 +341,30 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   });
 
   step("onboarding for the new intern");
-  await page.getByRole("button", { name: "Onboarding", exact: true }).click();
+  await page.getByRole("tab", { name: "Onboarding", exact: true }).click();
   await page.getByRole("button", { name: "Start onboarding" }).click();
   await expect(page.getByText(/steps complete/)).toBeVisible();
   await page.getByRole("button", { name: /^Mark .* complete$/ }).first().click();
   await expect(page.getByText(/steps complete/)).toBeVisible();
 
   step("leave request and approval");
-  await page.getByRole("button", { name: "Leave", exact: true }).click();
+  await page.getByRole("tab", { name: "Leave", exact: true }).click();
   await page.getByLabel("New leave type name").fill("Cuti tahunan");
   await page.getByLabel("Annual days").fill("12");
   await page.getByRole("button", { name: "Add type" }).click();
   await expect(page.getByText(/Cuti tahunan/).first()).toBeVisible();
-  await page.getByRole("button", { name: "Set entitlement" }).click();
   await page.getByRole("combobox", { name: /^Leave type/ }).selectOption({ label: "Cuti tahunan" });
+  await page.getByLabel("Entitlement days", { exact: true }).fill("12");
+  await page.getByRole("button", { name: "Set entitlement" }).click();
   await page.getByRole("spinbutton", { name: /^Days/ }).fill("1");
   await page.getByLabel("Reason").fill("Family wedding in Surabaya");
   await page.getByRole("button", { name: "Record request" }).click();
   const requestRow = page.locator(".list-row", { hasText: "Family wedding in Surabaya" }).first();
   await requestRow.getByRole("button", { name: "Approve" }).click();
+  const leaveApprove = page.getByRole("dialog", { name: "Approve leave" });
+  await expect(leaveApprove).toBeVisible();
+  await leaveApprove.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(leaveApprove).toBeHidden();
   await expect(page.getByText("approved").first()).toBeVisible();
 
   step("attendance and overtime evidence");
@@ -295,11 +374,165 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await page.getByLabel("End", { exact: true }).first().fill("17:00");
   await page.getByRole("button", { name: "Add shift" }).click();
   await expect(page.getByText(/Pagi/).first()).toBeVisible();
-  await page.getByLabel("Employee").selectOption({ index: 1 });
+  // Two EmployeePickers exist now (check-in form + portal PIN card): scope
+  // the check-in one to its own form.
+  const checkinForm = page.locator("form").filter({ hasText: "Save check-in" }).first();
+  await checkinForm.getByLabel(/Type at least 2 letters/).fill("Ayu");
+  await page.getByRole("option", { name: /Ayu Lestari/ }).click();
+  await expect(page.getByRole("button", { name: "Save check-in" })).toBeEnabled();
   await page.getByLabel("In", { exact: true }).fill("08:05");
   await page.getByLabel("Out", { exact: true }).fill("18:15");
   await page.getByRole("button", { name: "Save check-in" }).click();
   await expect(page.getByText(/Workdays/)).toBeVisible();
+
+  step("attendance portal: geofence, PIN, employee punch, HR review");
+  const portalSection = page
+    .locator("section.card", { hasText: "Employee attendance portal (geofence)" })
+    .first();
+  await expect(portalSection).toBeVisible();
+  await portalSection.getByLabel("Enable attendance portal").check();
+  await page.getByRole("button", { name: "Add location" }).click();
+  await page.getByLabel("Location name 1").fill("Kantor Pusat");
+  await page.getByLabel("Latitude 1").fill("-6.175392");
+  await page.getByLabel("Longitude 1").fill("106.827153");
+  await page.getByLabel("Radius (m) 1").fill("150");
+  await page.getByRole("button", { name: "Save portal settings" }).click();
+  await expect(page.getByText("Running on port 17890")).toBeVisible();
+  // Issue a known PIN for the intern (E-1003) and confirm the one-time panel.
+  await portalSection.getByLabel(/Type at least 2 letters/).fill("Citra");
+  await page.getByRole("option", { name: /Citra Dewi/ }).click();
+  await portalSection
+    .getByLabel("Custom PIN (4-8 digits, optional)")
+    .fill("246810");
+  await page.getByRole("button", { name: "Issue PIN" }).click();
+  await expect(
+    portalSection.getByText("PIN for Citra Dewi (E-1003): 246810"),
+  ).toBeVisible();
+
+  // The employee portal is a real HTTP server: log in, try a punch outside
+  // the geofence (refused), then check in/out inside the office radius.
+  const portalBase = "http://127.0.0.1:17890";
+  const portalLoginResponse = await fetch(`${portalBase}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ employee_no: "E-1003", pin: "246810" }),
+  });
+  expect(portalLoginResponse.status).toBe(200);
+  const portalLogin = (await portalLoginResponse.json()) as {
+    token: string;
+    employee: { full_name: string };
+  };
+  expect(portalLogin.employee.full_name).toBe("Citra Dewi");
+  const portalAuth = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${portalLogin.token}`,
+  };
+  const portalMe = await fetch(`${portalBase}/api/me`, { headers: portalAuth });
+  expect(portalMe.status).toBe(200);
+  const outsidePunch = await fetch(`${portalBase}/api/punch`, {
+    method: "POST",
+    headers: portalAuth,
+    body: JSON.stringify({ kind: "in", latitude: -6.3, longitude: 106.827153 }),
+  });
+  expect(outsidePunch.status).toBe(422);
+  expect(((await outsidePunch.json()) as { code: string }).code).toBe(
+    "E_OUTSIDE_GEOFENCE",
+  );
+  const insidePunchIn = await fetch(`${portalBase}/api/punch`, {
+    method: "POST",
+    headers: portalAuth,
+    body: JSON.stringify({
+      kind: "in",
+      latitude: -6.1755,
+      longitude: 106.8272,
+      accuracy_m: 8,
+    }),
+  });
+  expect(insidePunchIn.status).toBe(201);
+  const insidePunchOut = await fetch(`${portalBase}/api/punch`, {
+    method: "POST",
+    headers: portalAuth,
+    body: JSON.stringify({
+      kind: "out",
+      latitude: -6.1755,
+      longitude: 106.8272,
+      accuracy_m: 8,
+    }),
+  });
+  expect(insidePunchOut.status).toBe(201);
+
+  // HR review inbox: approve the check-in, reject the check-out.
+  await page.getByLabel("Status filter").selectOption("all");
+  // Inner punch cards are div.card.card-pad (the outer section is a
+  // section.card.card-pad and also contains the employee's name).
+  const portalInCard = page
+    .locator("div.card.card-pad", { hasText: "Citra Dewi" })
+    .filter({ hasText: "Check-in" })
+    .first();
+  await expect(portalInCard).toBeVisible();
+  await portalInCard.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(portalInCard.getByText("approved", { exact: true })).toBeVisible();
+  const portalOutCard = page
+    .locator("div.card.card-pad", { hasText: "Citra Dewi" })
+    .filter({ hasText: "Check-out" })
+    .first();
+  await portalOutCard.getByRole("button", { name: "Reject", exact: true }).click();
+  const rejectPunch = page.getByRole("dialog", { name: "Reject portal punch" });
+  await expect(rejectPunch).toBeVisible();
+  await rejectPunch
+    .getByLabel("Rejection reason")
+    .fill("Check-out ganda di menit yang sama; cukup satu catatan");
+  await rejectPunch.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(rejectPunch).toBeHidden();
+  await expect(portalOutCard.getByText("rejected", { exact: true })).toBeVisible();
+
+  step("complaints: employee files via portal, HR replies and resolves");
+  const complaintCreate = await fetch(`${portalBase}/api/complaints`, {
+    method: "POST",
+    headers: portalAuth,
+    body: JSON.stringify({
+      category: "attendance",
+      title: "Lembur belum tercatat",
+      body: "Lembur tanggal kemarin belum tercatat di rekap absensi.",
+      anonymous: false,
+    }),
+  });
+  expect(complaintCreate.status).toBe(201);
+  const complaintId = ((await complaintCreate.json()) as { complaint: { id: string } })
+    .complaint.id;
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("button", { name: /Complaints/ })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Complaints", exact: true, level: 1 }),
+  ).toBeVisible();
+  const complaintRow = page
+    .locator("button.list-row", { hasText: "Lembur belum tercatat" })
+    .first();
+  await expect(complaintRow).toBeVisible();
+  await complaintRow.click();
+  await expect(page.getByText("Citra Dewi (E-1003)").first()).toBeVisible();
+  await page
+    .getByLabel("Reply")
+    .fill("Kami cek ke atasan langsung; rekap akan dikoreksi minggu ini.");
+  await page.getByLabel("Change status (optional)").selectOption("resolved");
+  await page.getByRole("button", { name: "Send reply" }).click();
+  await expect(complaintRow.getByText("Resolved", { exact: true })).toBeVisible();
+  // The employee sees the HR reply and the resolved status on their portal.
+  const portalComplaintResponse = await fetch(
+    `${portalBase}/api/complaints/${complaintId}`,
+    { headers: portalAuth },
+  );
+  expect(portalComplaintResponse.status).toBe(200);
+  const portalComplaint = (await portalComplaintResponse.json()) as {
+    complaint: { status: string };
+    messages: Array<{ author: string; body: string }>;
+  };
+  expect(portalComplaint.complaint.status).toBe("resolved");
+  expect(portalComplaint.messages.length).toBe(1);
+  expect(portalComplaint.messages[0].author).toBe("hr");
+  expect(portalComplaint.messages[0].body).toContain("rekap akan dikoreksi");
 
   step("statutory tables: verify and record named reviews");
   await verifyAndReviewAllTables(page);
@@ -312,13 +545,33 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await expect(preview.getByRole("button", { name: "Compute confirmed run" })).toBeEnabled();
   await preview.getByRole("button", { name: "Compute confirmed run" }).click();
   await expect(preview).toBeHidden();
-  await expect(page.getByText("computed").first()).toBeVisible();
+  // Scope to the run row: "computed" also exists as a hidden filter option.
+  await expect(
+    page.getByRole("button", { name: /employee\(s\) · net .*computed/ }).first(),
+  ).toBeVisible();
+  // The verified (demo) minimum wage exceeds the intern's wage, so the
+  // engine records a blocking `below_minimum_wage` anomaly. A named human
+  // records the exception (reason + reauth) before sign-off.
+  const wageAnomalyRow = page.locator("div.row", { hasText: "below_minimum_wage" }).first();
+  await expect(wageAnomalyRow).toBeVisible();
+  await wageAnomalyRow.getByRole("button", { name: "Resolve", exact: true }).click();
+  const resolveAnomaly = page.getByRole("dialog", { name: "Resolve blocking anomaly" });
+  await expect(resolveAnomaly).toBeVisible();
+  await resolveAnomaly
+    .getByLabel("Reason")
+    .fill("Upah magang di bawah demo UMK; koreksi dijalankan terpisah dengan persetujuan HR");
+  await resolveAnomaly.getByLabel("Confirm your password").fill(PASSWORD);
+  await resolveAnomaly.getByRole("button", { name: "Record exception" }).click();
+  await expect(resolveAnomaly).toBeHidden();
+  await expect(page.getByText("below_minimum_wage")).toHaveCount(0);
   await page.getByRole("button", { name: "Sign off payroll" }).click();
   const approvePayroll = page.getByRole("dialog", { name: "Sign off this payroll run" });
   await approvePayroll.getByLabel("Confirm your password").fill(PASSWORD);
   await approvePayroll.getByRole("button", { name: "Approve and freeze" }).click();
   await expect(approvePayroll).toBeHidden();
-  await expect(page.getByText("approved").first()).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /employee\(s\) · net .*approved/ }).first(),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "Export review packet" }).click();
   const exportDialog = page.getByRole("dialog", { name: "Export the payroll review packet" });
@@ -335,9 +588,9 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
 
   step("reports and Ask HR");
   await openSurface(page, "Reports");
-  await expect(page.getByText(/Headcount/)).toBeVisible();
-  await expect(page.getByText(/Payroll cost/)).toBeVisible();
-  await expect(page.getByText(/Hiring funnel/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Headcount \(/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Payroll cost" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Hiring funnel" })).toBeVisible();
 
   await openSurface(page, "Ask");
   await page.getByLabel("Slug").fill("cuti-tahunan");
@@ -346,12 +599,27 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
     "Karyawan tetap mendapat 12 hari cuti tahunan berbayar per tahun. Cuti harus disetujui HR sebelum diambil.",
   );
   await page.getByRole("button", { name: "Save policy" }).click();
+  await expect(page.getByText(/cuti-tahunan/)).toBeVisible();
   await page.getByLabel("Ask a policy question").fill("Berapa hari cuti tahunan?");
   await page.locator("main").getByRole("button", { name: "Ask", exact: true }).click();
-  await expect(page.getByText(/12 hari/)).toBeVisible();
+  // A fresh packaged install has no provider configured and this run must
+  // not spend a real LLM call, so Ask fails closed with Settings guidance
+  // instead of answering from the saved policy.
+  await expect(page.getByRole("button", { name: "Open Settings → Provider" })).toBeVisible();
+
+  step("email (Resend) settings save with reauth");
+  await openSurface(page, "Settings");
+  await page.getByRole("tab", { name: "Email (Resend)", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Email delivery (Resend)" })).toBeVisible();
+  await expect(page.getByText("API key not set")).toBeVisible();
+  await page.getByLabel("Sender name").fill("Nusantara Kopi HR");
+  await page.getByLabel("Sender email").fill("hr@nusantarakopi.example");
+  await page.getByLabel("Confirm password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Save email settings" }).click();
+  await expect(page.getByText("Email settings saved.")).toBeVisible();
 
   step("backup, audit chain, and retention disclosure");
-  await openSurface(page, "Settings");
+  await page.getByRole("tab", { name: "Backup, audit & compliance", exact: true }).click();
   await page.getByLabel("Backup path").fill(`${dataDir}/hr-backup.hrbackup`);
   await page.getByRole("button", { name: "Create encrypted backup set" }).click();
   await expect(page.getByText(/Encrypted backup set written/)).toBeVisible();
@@ -362,6 +630,7 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await expect(page.getByText(/\d+ active policies/)).toBeVisible();
 
   step("language switch and lock/unlock");
+  await page.getByRole("tab", { name: "General", exact: true }).click();
   await page.getByLabel("Language").selectOption("id");
   await expect(page.getByRole("button", { name: /Gaji/ })).toBeVisible();
   await page.getByLabel("Bahasa").selectOption("en");

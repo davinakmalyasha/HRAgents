@@ -47,9 +47,9 @@ node server.mjs
 | `GET /` | `index.html` — halaman karir berbahasa Indonesia. |
 | `GET /app.js`, `GET /styles.css` | Aset frontend. |
 | `GET /api/health` | `{"ok":true}`. |
-| `GET /api/jobs` | Membaca `<data>/jobs.json` bila ada, jika tidak `seed/jobs.json`. |
-| `POST /api/apply` | JSON ≤ 2 MB. Wajib: `full_name`, `email`, `job_id`, `cv_text` tidak kosong dan `consent === true`. IPK boleh dikirim sebagai `gpa` (angka 0–4.0, dikonversi ke `gpa_centi`) atau langsung `gpa_centi` (int). Server menetapkan `external_id` berurutan `WEB-0001`, `WEB-0002`, … (tersimpan di `data/applications.json`) dan `psikotes: null`. Respons: `{"id", "external_id"}`. |
-| `POST /api/apply/:externalId/psikotes` | Body `{dominant_bucket, aptitude_bp, passed_standard}`. Server menyimpan `{source:"web_simulation", dominant_bucket, aptitude_bp, passed_standard, external_ref:"<id>-psikotes"}` dengan `passed_standard` dihitung server sebagai `aptitude_bp >= 6000`. |
+| `GET /api/jobs` | Membaca `<data>/jobs.json` bila ada, jika tidak `seed/jobs.json`. Berkas dibaca ulang setiap request (bukan hanya saat boot), jadi mengganti `jobs.json` langsung berlaku tanpa restart server. |
+| `POST /api/apply` | JSON ≤ 2 MB. Wajib: `full_name`, `email`, `job_id`, `cv_text` tidak kosong dan `consent === true`; `job_id` yang tidak dikenal ditolak (400) dan `job_title` diambil dari data lowongan server, bukan dari body. IPK boleh dikirim sebagai `gpa` (angka 0–4.0, dikonversi ke `gpa_centi`), langsung sebagai `gpa_centi` (integer 0–400), atau tidak dikirim sama sekali (`gpa_centi: null` di ekspor). Server menetapkan `external_id` berurutan `WEB-0001`, `WEB-0002`, … (tersimpan di `data/applications.json`) dan `psikotes: null`. Respons: `{"id", "external_id"}`. |
+| `POST /api/apply/:externalId/psikotes` | Body `{dominant_bucket, aptitude_bp, passed_standard}`. Server menyimpan `{source:"web_simulation", dominant_bucket, aptitude_bp, passed_standard, external_ref:"<id>-psikotes"}` dengan `passed_standard` dihitung server sebagai `aptitude_bp >= 6000`. **Pengiriman kedua untuk aplikasi yang sama menimpa hasil pertama (last-wins)** — tidak ada penolakan 409 dan tidak ada keep-first; hanya hasil terakhir yang muncul di ekspor. |
 | `GET /api/export` | JSON unduhan format `hragents-web-applications/1` (lihat di bawah). |
 
 Di halaman web, setelah lamaran terkirim, panel **Psikotes Simulasi** muncul:
@@ -149,14 +149,19 @@ pengalaman 1); psikotes hadir 12 (lolos 8, gagal 4), tidak ada 8; DCK tidak leng
   cukup untuk satu proses uji lokal, bukan untuk beban nyata.
 - **Psikotes adalah simulasi**, bukan instrumen psikologi yang tervalidasi; skor aptitudo
   hanya berasal dari 5 soal deret angka buatan.
-- Validasi server hanya sesuai kontrak harness (field wajib + consent + ukuran body);
-  `job_id` yang tidak dikenal tidak ditolak, `job_title`-nya diambil dari body bila ada.
+- Validasi server hanya sesuai kontrak harness (field wajib + consent + ukuran body +
+  rentang IPK + `job_id` harus dikenal); `job_title` selalu diambil dari data lowongan
+  server. Pengiriman psikotes kedua menimpa yang pertama (last-wins, lihat tabel endpoint).
 
 ## Berkas
 
 - `server.mjs` — server HTTP lokal.
 - `index.html`, `app.js`, `styles.css` — halaman karir (Bahasa Indonesia).
 - `seed.mjs` — generator data contoh deterministik.
-- `eval.mjs` — uji ujung-ke-ujung otomatis (server anak + direktori data sementara).
+- `eval.mjs` — uji ujung-ke-ujung otomatis (server anak + direktori data sementara),
+  termasuk asersi adversarial: consent hilang/`false`, field wajib hilang, `job_id` tak
+  dikenal, batas IPK (4.01 ditolak, 4.0 dan 0 diterima, tanpa IPK → `null`), body > 2 MB
+  (413), JSON rusak/`null` (400, server tetap hidup), batas psikotes 6000/5999, psikotes
+  tak dikenal (404), penimpaan psikotes kedua, override `data/jobs.json`, dan kontrak ekspor.
 - `seed/` — hasil keluaran seed (jobs, CV, aplikasi, ekspektasi).
 - `data/` — data runtime server (diabaikan git).

@@ -49,6 +49,23 @@ pub fn hash_password(password: &str) -> Result<String, PasswordError> {
         .map_err(|_| PasswordError::Hash)
 }
 
+/// Employee attendance-portal PIN: 4-8 digits, hashed with the same
+/// Argon2id scheme as operator passwords (the operator 12-char policy
+/// does not apply to numeric employee PINs). Verify with
+/// [`verify_password`].
+pub fn hash_pin(pin: &str) -> Result<String, PasswordError> {
+    let trimmed = pin.trim();
+    if !(4..=8).contains(&trimmed.chars().count()) || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return Err(PasswordError::TooShort);
+    }
+    let mut salt = [0_u8; 16];
+    rand::rng().fill_bytes(&mut salt);
+    Argon2::default()
+        .hash_password_with_salt(trimmed.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|_| PasswordError::Hash)
+}
+
 pub fn verify_password(hash: &str, password: &str) -> Result<bool, PasswordError> {
     let parsed = PasswordHash::new(hash).map_err(|_| PasswordError::InvalidHash)?;
     Ok(Argon2::default()
@@ -66,6 +83,16 @@ mod tests {
         assert!(verify_password(&hash, "correct horse battery staple").unwrap());
         assert!(!verify_password(&hash, "wrong password").unwrap());
         assert!(hash.starts_with("$argon2id$"));
+    }
+
+    #[test]
+    fn pins_hash_and_verify_independently_of_operator_policy() {
+        let hash = hash_pin("123456").unwrap();
+        assert!(verify_password(&hash, "123456").unwrap());
+        assert!(!verify_password(&hash, "654321").unwrap());
+        assert!(hash_pin("123").is_err());
+        assert!(hash_pin("123456789").is_err());
+        assert!(hash_pin("12ab56").is_err());
     }
 
     #[test]
