@@ -2975,6 +2975,157 @@ fn create_job(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn create_job_requisition(
+    state: State<'_, AppState>,
+    input: hragents_ipc::JobRequisitionInput,
+) -> CmdResult<hragents_core::hiring::Job> {
+    with_service(&state, |service| service.create_job_requisition(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn decide_job_requisition(
+    state: State<'_, AppState>,
+    job_id: String,
+    approve: bool,
+    note: String,
+) -> CmdResult<hragents_core::hiring::Job> {
+    let job_id: JobId = parse_id(&job_id)?;
+    with_service(&state, |service| {
+        service.decide_job_requisition(job_id, approve, &note)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn fad_report(
+    state: State<'_, AppState>,
+    application_id: String,
+) -> CmdResult<hragents_core::hiring::FadReport> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| service.fad_report(application_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn dck_report(
+    state: State<'_, AppState>,
+    application_id: String,
+) -> CmdResult<hragents_core::hiring::DckReport> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| service.dck_report(application_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn confirm_fad_reject(
+    state: State<'_, AppState>,
+    application_id: String,
+    reason: String,
+) -> CmdResult<hragents_core::hiring::Application> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| {
+        service.confirm_fad_reject(application_id, &reason)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn record_assessment(
+    state: State<'_, AppState>,
+    input: hragents_ipc::RecordAssessmentInput,
+) -> CmdResult<hragents_core::hiring::Assessment> {
+    with_service(&state, |service| service.record_assessment(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn override_assessment(
+    state: State<'_, AppState>,
+    assessment_id: String,
+    reason: String,
+) -> CmdResult<hragents_core::hiring::Assessment> {
+    let assessment_id: hragents_core::ids::AssessmentId = parse_id(&assessment_id)?;
+    with_service(&state, |service| {
+        service.override_assessment(assessment_id, &reason)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn assessments_for(
+    state: State<'_, AppState>,
+    application_id: String,
+) -> CmdResult<Vec<hragents_core::hiring::Assessment>> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| service.assessments_for(application_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_talent_pool(
+    state: State<'_, AppState>,
+    application_id: String,
+    enabled: bool,
+    note: Option<String>,
+) -> CmdResult<hragents_core::hiring::Application> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| {
+        service.set_talent_pool(application_id, enabled, note.as_deref().unwrap_or(""))
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn request_user_interview(
+    state: State<'_, AppState>,
+    application_id: String,
+    note: Option<String>,
+) -> CmdResult<hragents_core::approvals::ApprovalRequest> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| {
+        service.request_user_interview(application_id, note.as_deref().unwrap_or(""))
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn pending_approvals_for_application(
+    state: State<'_, AppState>,
+    application_id: String,
+) -> CmdResult<Vec<hragents_core::approvals::ApprovalRequest>> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| {
+        service.pending_approvals_for_application(application_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn record_final_review(
+    state: State<'_, AppState>,
+    input: hragents_ipc::FinalReviewInput,
+) -> CmdResult<hragents_core::hiring::Assessment> {
+    with_service(&state, |service| service.record_final_review(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn recommendation(
+    state: State<'_, AppState>,
+    application_id: String,
+) -> CmdResult<hragents_ipc::RecommendationView> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| service.recommendation(application_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn export_career_jobs(state: State<'_, AppState>, path: String) -> CmdResult<u64> {
+    let approved = state.take_approved_path(&path)?;
+    with_service_blocking(&state, move |service| service.export_career_jobs(&approved)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn import_web_applications(
+    state: State<'_, AppState>,
+    path: String,
+) -> CmdResult<hragents_ipc::WebImportOutcome> {
+    let approved = state.take_approved_path(&path)?;
+    with_service_blocking(&state, move |service| {
+        service.import_web_applications_from_path(&approved)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn list_jobs(state: State<'_, AppState>) -> CmdResult<Vec<hragents_core::hiring::Job>> {
     with_service(&state, |service| service.list_jobs())
 }
@@ -5689,6 +5840,21 @@ pub fn run() {
             complete_onboarding_step,
             skip_onboarding_step,
             create_job,
+            create_job_requisition,
+            decide_job_requisition,
+            fad_report,
+            dck_report,
+            confirm_fad_reject,
+            record_assessment,
+            override_assessment,
+            assessments_for,
+            set_talent_pool,
+            request_user_interview,
+            pending_approvals_for_application,
+            record_final_review,
+            recommendation,
+            export_career_jobs,
+            import_web_applications,
             create_contract,
             list_contracts,
             terminate_contract,

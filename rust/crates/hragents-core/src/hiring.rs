@@ -1,5 +1,7 @@
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{ApplicationId, CandidateId, DocumentId, EvaluationId, JobId, OperatorId};
+use crate::ids::{
+    ApplicationId, AssessmentId, CandidateId, DocumentId, EvaluationId, JobId, OperatorId,
+};
 use crate::time::UtcInstant;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +41,30 @@ pub struct Job {
     pub openings: u16,
     pub rubric_id: Option<String>,
     pub created_at: UtcInstant,
+    // — FPPK requisition (schema v27; defaults keep older payloads valid)
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub requisition_no: Option<String>,
+    #[serde(default)]
+    pub requested_by: Option<String>,
+    #[serde(default)]
+    pub justification: Option<String>,
+    #[serde(default)]
+    pub approved_by: Option<OperatorId>,
+    #[serde(default)]
+    pub approved_at: Option<UtcInstant>,
+    #[serde(default)]
+    pub posting_channels: Vec<String>,
+    // — FAD absolute criteria (only configured criteria are checked)
+    #[serde(default)]
+    pub fad_required_majors: Vec<String>,
+    #[serde(default)]
+    pub fad_min_gpa_centi: Option<i64>,
+    #[serde(default)]
+    pub fad_min_experience_months: Option<i64>,
+    #[serde(default)]
+    pub fad_min_accreditation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -50,6 +76,19 @@ pub struct Candidate {
     pub source: String,
     pub headline: Option<String>,
     pub location: Option<String>,
+    // — Structured profile / DCK fields (schema v27)
+    #[serde(default)]
+    pub major: Option<String>,
+    #[serde(default)]
+    pub university: Option<String>,
+    #[serde(default)]
+    pub accreditation: Option<String>,
+    #[serde(default)]
+    pub gpa_centi: Option<i64>,
+    #[serde(default)]
+    pub experience_months: Option<i64>,
+    #[serde(default)]
+    pub address: Option<String>,
     pub consent: ConsentStatus,
     pub document_ids: Vec<DocumentId>,
     pub created_at: UtcInstant,
@@ -65,6 +104,12 @@ impl Candidate {
             source: source.into(),
             headline: None,
             location: None,
+            major: None,
+            university: None,
+            accreditation: None,
+            gpa_centi: None,
+            experience_months: None,
+            address: None,
             consent: ConsentStatus::Pending,
             document_ids: Vec::new(),
             created_at: now,
@@ -119,6 +164,10 @@ pub struct Application {
     pub updated_at: UtcInstant,
     pub rejection_reason: Option<String>,
     pub rejected_by: Option<OperatorId>,
+    /// Talent-pool archive flag (schema v27): a rejected/parked
+    /// candidate kept as a reserve for future openings.
+    #[serde(default)]
+    pub talent_pool: bool,
     /// Joined candidate display name, populated only by list queries
     /// that join candidates (paging screens). None elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +186,7 @@ impl Application {
             updated_at: now,
             rejection_reason: None,
             rejected_by: None,
+            talent_pool: false,
             candidate_name: None,
         }
     }
@@ -502,6 +552,320 @@ pub fn evaluate_policy(
             requires_signoff: true,
         },
         Some(_) => PolicyOutcome::HumanReview,
+    }
+}
+
+/// One absolute (FAD) criterion result. FAD never auto-rejects by
+/// itself in this product: an unmet criterion blocks progression and
+/// queues a named-human confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FadCheck {
+    pub key: String,
+    pub label: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FadReport {
+    pub checks: Vec<FadCheck>,
+    pub eligible: bool,
+    pub complete: bool,
+    pub configured: bool,
+}
+
+fn accreditation_rank(value: &str) -> i64 {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "unggul" | "a" => 3,
+        "baik sekali" | "b" => 2,
+        "baik" | "c" => 1,
+        _ => 0,
+    }
+}
+
+/// Deterministic FAD evaluation over structured candidate facts vs the
+/// job's configured absolute criteria. Unconfigured criteria are not
+/// checked; configured-but-missing candidate data fails that check.
+pub fn evaluate_fad(job: &Job, candidate: &Candidate) -> FadReport {
+    let mut checks = Vec::new();
+    let mut complete = true;
+    if !job.fad_required_majors.is_empty() {
+        let (passed, detail) = match &candidate.major {
+            Some(major) if !major.trim().is_empty() => {
+                let haystack = major.trim().to_ascii_lowercase();
+                let hit = job
+                    .fad_required_majors
+                    .iter()
+                    .any(|required| haystack.contains(&required.trim().to_ascii_lowercase()));
+                (
+                    hit,
+                    if hit {
+                        format!("jurusan {major} memenuhi kriteria")
+                    } else {
+                        format!(
+                            "jurusan {major} di luar {}",
+                            job.fad_required_majors.join(", ")
+                        )
+                    },
+                )
+            }
+            _ => {
+                complete = false;
+                (false, "data jurusan belum ada".to_owned())
+            }
+        };
+        checks.push(FadCheck {
+            key: "major".to_owned(),
+            label: "Jurusan sesuai".to_owned(),
+            passed,
+            detail,
+        });
+    }
+    if let Some(min_gpa) = job.fad_min_gpa_centi {
+        let (passed, detail) = match candidate.gpa_centi {
+            Some(gpa) => (gpa >= min_gpa, format!("IPK {gpa} (syarat ≥ {min_gpa})")),
+            None => {
+                complete = false;
+                (false, format!("data IPK belum ada (syarat ≥ {min_gpa})"))
+            }
+        };
+        checks.push(FadCheck {
+            key: "gpa".to_owned(),
+            label: "IPK minimum".to_owned(),
+            passed,
+            detail,
+        });
+    }
+    if let Some(required) = &job.fad_min_accreditation {
+        let need = accreditation_rank(required);
+        let (passed, detail) = match &candidate.accreditation {
+            Some(value) if !value.trim().is_empty() => (
+                accreditation_rank(value) >= need,
+                format!("akreditasi {value} (syarat ≥ {required})"),
+            ),
+            _ => {
+                complete = false;
+                (
+                    false,
+                    format!("data akreditasi belum ada (syarat ≥ {required})"),
+                )
+            }
+        };
+        checks.push(FadCheck {
+            key: "accreditation".to_owned(),
+            label: "Akreditasi kampus".to_owned(),
+            passed,
+            detail,
+        });
+    }
+    if let Some(min_months) = job.fad_min_experience_months {
+        let (passed, detail) = match candidate.experience_months {
+            Some(months) => (
+                months >= min_months,
+                format!("pengalaman {months} bulan (syarat ≥ {min_months})"),
+            ),
+            None => {
+                complete = false;
+                (
+                    false,
+                    format!("data pengalaman belum ada (syarat ≥ {min_months})"),
+                )
+            }
+        };
+        checks.push(FadCheck {
+            key: "experience".to_owned(),
+            label: "Pengalaman relevan".to_owned(),
+            passed,
+            detail,
+        });
+    }
+    let eligible = checks.iter().all(|check| check.passed);
+    FadReport {
+        checks,
+        eligible,
+        complete,
+        configured: !{
+            job.fad_required_majors.is_empty()
+                && job.fad_min_gpa_centi.is_none()
+                && job.fad_min_experience_months.is_none()
+                && job.fad_min_accreditation.is_none()
+        },
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DckField {
+    pub key: String,
+    pub label: String,
+    pub present: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DckReport {
+    pub fields: Vec<DckField>,
+    pub complete: bool,
+}
+
+/// DCK (Data Calon Karyawan) completeness over structured fields + CV.
+pub fn dck_completeness(candidate: &Candidate, has_cv: bool) -> DckReport {
+    let present = [
+        (
+            "full_name",
+            "Nama lengkap",
+            !candidate.full_name.trim().is_empty(),
+        ),
+        (
+            "email",
+            "Email",
+            candidate
+                .email
+                .as_ref()
+                .is_some_and(|v| !v.trim().is_empty()),
+        ),
+        (
+            "phone",
+            "Telepon",
+            candidate
+                .phone
+                .as_ref()
+                .is_some_and(|v| !v.trim().is_empty()),
+        ),
+        (
+            "major",
+            "Jurusan",
+            candidate
+                .major
+                .as_ref()
+                .is_some_and(|v| !v.trim().is_empty()),
+        ),
+        (
+            "university",
+            "Universitas",
+            candidate
+                .university
+                .as_ref()
+                .is_some_and(|v| !v.trim().is_empty()),
+        ),
+        ("gpa", "IPK", candidate.gpa_centi.is_some()),
+        (
+            "experience",
+            "Pengalaman",
+            candidate.experience_months.is_some(),
+        ),
+        (
+            "address",
+            "Alamat",
+            candidate
+                .address
+                .as_ref()
+                .is_some_and(|v| !v.trim().is_empty()),
+        ),
+        ("cv", "CV", has_cv),
+    ];
+    let fields = present
+        .into_iter()
+        .map(|(key, label, present)| DckField {
+            key: key.to_owned(),
+            label: label.to_owned(),
+            present,
+        })
+        .collect::<Vec<_>>();
+    let complete = fields.iter().all(|field| field.present);
+    DckReport { fields, complete }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AssessmentKind {
+    Psikotes,
+    FinalReview,
+}
+
+/// A recorded assessment event: an external psikotes result (with an
+/// optional HR override) or a D4E-style final review checklist. The
+/// original result is never rewritten — overrides are separate flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Assessment {
+    pub id: AssessmentId,
+    pub application_id: ApplicationId,
+    pub kind: AssessmentKind,
+    /// Where the result came from, e.g. "web_simulation", "external_provider", "hr_manual".
+    pub source: String,
+    pub external_ref: Option<String>,
+    /// Dominant DISC bucket for psikotes, e.g. "D", "I", "S", "C".
+    pub dominant_bucket: Option<String>,
+    pub aptitude_bp: Option<i64>,
+    pub passed_standard: Option<bool>,
+    pub override_passed: bool,
+    pub override_reason: Option<String>,
+    /// FinalReview checklist JSON (documents_verified etc.); None for psikotes.
+    pub payload_json: Option<String>,
+    pub note: Option<String>,
+    pub recorded_by: Option<OperatorId>,
+    pub created_at: UtcInstant,
+}
+
+impl Assessment {
+    pub fn effectively_passed(&self) -> bool {
+        self.passed_standard.unwrap_or(false) || self.override_passed
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecommendationBand {
+    Recommend,
+    Consider,
+    NotRecommend,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Recommendation {
+    pub band: RecommendationBand,
+    pub combined_bp: Option<i64>,
+    pub reasons: Vec<String>,
+}
+
+/// Deterministic 3-point recommendation derived from HUMAN facts only
+/// (CV evaluation score, human interview aggregate, FAD eligibility,
+/// psikotes outcome). The model never issues this band.
+pub fn recommendation_band(
+    cv_bp: Option<i64>,
+    interview_weighted_centi: Option<i64>,
+    fad_eligible: bool,
+    assessment_blocked: bool,
+) -> Recommendation {
+    let mut reasons = Vec::new();
+    if !fad_eligible {
+        reasons.push("fad_not_met".to_owned());
+    }
+    if assessment_blocked {
+        reasons.push("psikotes_failed".to_owned());
+    }
+    let interview_bp = interview_weighted_centi.map(|centi| centi * 20);
+    let combined_bp = match (cv_bp, interview_bp) {
+        (Some(cv), Some(iv)) => Some((cv * 2 + iv * 3) / 5),
+        (Some(cv), None) => Some(cv),
+        (None, Some(iv)) => Some(iv),
+        (None, None) => None,
+    };
+    let band = if !reasons.is_empty() {
+        RecommendationBand::NotRecommend
+    } else {
+        match combined_bp {
+            Some(score) if score >= 7_500 => RecommendationBand::Recommend,
+            Some(score) if score >= 5_500 => RecommendationBand::Consider,
+            Some(_) => RecommendationBand::NotRecommend,
+            None => {
+                reasons.push("no_evidence".to_owned());
+                RecommendationBand::NotRecommend
+            }
+        }
+    };
+    Recommendation {
+        band,
+        combined_bp,
+        reasons,
     }
 }
 

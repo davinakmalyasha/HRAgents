@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   CalendarDays,
   CheckCircle2,
   Download,
@@ -8,19 +9,27 @@ import {
   Mail,
   Send,
   Wallet as WalletIcon,
+  XCircle,
 } from "lucide-react";
 import { loadDocumentBytes } from "./Documents";
 import { businessToday, command, downloadText, formatDate, formatDateTime, formatIdr } from "../api";
 import type {
   Application,
+  ApprovalRequest,
+  Assessment,
   Candidate,
   CandidateMessage,
+  DckReport,
   Document,
   Employee,
+  FadReport,
   FeedbackReport,
+  FinalReviewInput,
   InterviewSlot,
   MessageTemplate,
   Offer,
+  RecommendationView,
+  RecordAssessmentInput,
   ScheduleProposal,
 } from "../types";
 import { ConfirmDialog, ErrorBox, Field, Modal, ReasonDialog, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
@@ -1442,6 +1451,835 @@ export function FeedbackSection({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Expanded hiring workflow: FAD / DCK / psikotes / recommendation /
+// talent pool / DAA pending approvals / D4E final review
+// ---------------------------------------------------------------------------
+
+function useAssessments(applicationId: string) {
+  return useQuery({
+    queryKey: ["assessments", applicationId],
+    queryFn: () => command<Assessment[]>("assessments_for", { application_id: applicationId }),
+  });
+}
+
+export function FadSection({
+  application,
+  onError,
+  readOnly = false,
+}: {
+  application: Application;
+  onError: (error: string | null) => void;
+  readOnly?: boolean;
+}) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const fad = useQuery({
+    queryKey: ["fad-report", application.id],
+    queryFn: () => command<FadReport>("fad_report", { application_id: application.id }),
+  });
+  const report = fad.data;
+
+  async function refresh() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["fad-report", application.id] }),
+      queryClient.invalidateQueries({ queryKey: ["applications"] }),
+      queryClient.invalidateQueries({ queryKey: ["recommendation", application.id] }),
+      queryClient.invalidateQueries({ queryKey: ["today"] }),
+      queryClient.invalidateQueries({ queryKey: ["approvals"] }),
+    ]);
+  }
+
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>{t("hire_fad_title")}</div>
+        {report?.configured ? (
+          <StatusPill
+            tone={report.eligible ? "ok" : "bad"}
+            label={report.eligible ? t("hire_fad_eligible") : t("hire_fad_not_eligible")}
+          />
+        ) : null}
+      </div>
+      {fad.isLoading ? (
+        <div className="small muted">{t("common_loading")}</div>
+      ) : fad.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(fad.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void fad.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : report && !report.configured ? (
+        <div className="small muted">{t("hire_fad_not_configured")}</div>
+      ) : report ? (
+        <div className="grid" style={{ gap: 6 }}>
+          {report.checks.map((check) => (
+            <div className="row small" key={check.key} style={{ gap: 8 }}>
+              {check.passed ? (
+                <CheckCircle2 size={14} style={{ color: "var(--success)", flex: "0 0 auto" }} aria-hidden />
+              ) : (
+                <XCircle size={14} style={{ color: "var(--danger)", flex: "0 0 auto" }} aria-hidden />
+              )}
+              <span style={{ fontWeight: 550 }}>{check.label}</span>
+              <StatusPill tone={check.passed ? "ok" : "bad"} label={check.passed ? t("hire_pass") : t("hire_fail")} />
+              <span className="muted">{check.detail}</span>
+            </div>
+          ))}
+          {report.configured && !report.eligible ? (
+            <div style={{ marginTop: 6 }}>
+              <button
+                className="btn sm danger"
+                type="button"
+                disabled={readOnly}
+                title={readOnly ? t("role_readonly_note") : undefined}
+                onClick={() => setConfirmOpen(true)}
+              >
+                {t("hire_fad_confirm_reject")}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {confirmOpen ? (
+        <ReasonDialog
+          title={t("hire_fad_reject_title")}
+          body={t("hire_fad_reject_body")}
+          confirmLabel={t("hire_fad_confirm_reject")}
+          danger
+          requirePassword
+          minLength={10}
+          onClose={() => setConfirmOpen(false)}
+          onSubmit={async (reason, password) => {
+            if (readOnly) { onError(t("role_readonly_note")); return; }
+            await command("reauth", { password });
+            await command("confirm_fad_reject", { application_id: application.id, reason });
+            setConfirmOpen(false);
+            await refresh();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export function DckSection({ application }: { application: Application }) {
+  const t = useT();
+  const dck = useQuery({
+    queryKey: ["dck-report", application.id],
+    queryFn: () => command<DckReport>("dck_report", { application_id: application.id }),
+  });
+  const report = dck.data;
+
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>{t("hire_dck_title")}</div>
+        {report ? (
+          <StatusPill
+            tone={report.complete ? "ok" : "warn"}
+            label={report.complete ? t("hire_dck_complete") : t("hire_dck_incomplete")}
+          />
+        ) : null}
+      </div>
+      {dck.isLoading ? (
+        <div className="small muted">{t("common_loading")}</div>
+      ) : dck.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(dck.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void dck.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : report && report.fields.length > 0 ? (
+        <div className="grid" style={{ gap: 6 }}>
+          {report.fields.map((field) => (
+            <div className="row small" key={field.key} style={{ gap: 8 }}>
+              {field.present ? (
+                <CheckCircle2 size={14} style={{ color: "var(--success)", flex: "0 0 auto" }} aria-hidden />
+              ) : (
+                <XCircle size={14} style={{ color: "var(--danger)", flex: "0 0 auto" }} aria-hidden />
+              )}
+              <span style={{ fontWeight: 550 }}>{field.label}</span>
+              <StatusPill
+                tone={field.present ? "ok" : "bad"}
+                label={field.present ? t("hire_present") : t("hire_missing")}
+              />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="small muted">{t("empty")}</div>
+      )}
+    </div>
+  );
+}
+
+export function PsikotesSection({
+  application,
+  onError,
+  readOnly = false,
+}: {
+  application: Application;
+  onError: (error: string | null) => void;
+  readOnly?: boolean;
+}) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const assessments = useAssessments(application.id);
+  const [source, setSource] = useState("web_simulation");
+  const [bucket, setBucket] = useState("");
+  const [aptitude, setAptitude] = useState("");
+  const [passed, setPassed] = useState("");
+  const [externalRef, setExternalRef] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [overrideFor, setOverrideFor] = useState<Assessment | null>(null);
+
+  const list = (assessments.data ?? []).filter((item) => item.kind === "psikotes");
+  const aptitudeInvalid =
+    aptitude.trim() !== "" &&
+    (!Number.isFinite(Number(aptitude)) || Number(aptitude) < 0 || Number(aptitude) > 100);
+
+  async function refresh() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["assessments", application.id] }),
+      queryClient.invalidateQueries({ queryKey: ["recommendation", application.id] }),
+      queryClient.invalidateQueries({ queryKey: ["today"] }),
+    ]);
+  }
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (readOnly) { onError(t("role_readonly_note")); return; }
+    setBusy(true);
+    setError(null);
+    onError(null);
+    try {
+      const input: RecordAssessmentInput = {
+        application_id: application.id,
+        kind: "psikotes",
+        source,
+        external_ref: externalRef.trim() || null,
+        dominant_bucket: bucket || null,
+        aptitude_bp: aptitude.trim() === "" ? null : Math.round(Number(aptitude) * 100),
+        passed_standard: passed === "" ? null : passed === "true",
+        note: note.trim() || null,
+      };
+      await command<Assessment>("record_assessment", { input });
+      setAptitude("");
+      setExternalRef("");
+      setNote("");
+      await refresh();
+    } catch (caught) {
+      const text = message(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function sourceLabel(value: string): string {
+    if (value === "web_simulation") return t("hire_psikotes_source_web");
+    if (value === "external_provider") return t("hire_psikotes_source_external");
+    if (value === "hr_manual") return t("hire_psikotes_source_hr");
+    return value;
+  }
+
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>
+          {t("hire_psikotes_title")} <span className="pill">{list.length}</span>
+        </div>
+      </div>
+      {assessments.isLoading ? (
+        <div className="small muted">{t("common_loading")}</div>
+      ) : assessments.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(assessments.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void assessments.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : list.length === 0 ? (
+        <div className="small muted">{t("hire_psikotes_none")}</div>
+      ) : (
+        <div className="grid" style={{ gap: 8 }}>
+          {list.map((item) => {
+            const effectivePassed = item.passed_standard === true || item.override_passed;
+            return (
+              <div className="card card-pad" key={item.id}>
+                <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {sourceLabel(item.source)}
+                    {item.dominant_bucket ? <span className="small faint" style={{ marginLeft: 6 }}>DISC {item.dominant_bucket}</span> : null}
+                    {item.aptitude_bp != null ? (
+                      <span className="small muted" style={{ marginLeft: 6 }}>{(item.aptitude_bp / 100).toFixed(1)}%</span>
+                    ) : null}
+                  </div>
+                  <StatusPill
+                    tone={effectivePassed ? "ok" : item.passed_standard === false ? "bad" : "neutral"}
+                    label={
+                      effectivePassed
+                        ? t("hire_pass")
+                        : item.passed_standard === false
+                          ? t("hire_fail")
+                          : t("hire_psikotes_unset")
+                    }
+                  />
+                </div>
+                {item.external_ref ? <div className="small muted mono" style={{ marginTop: 4 }}>{item.external_ref}</div> : null}
+                {item.note ? <div className="small" style={{ marginTop: 4 }}>{item.note}</div> : null}
+                {item.override_passed ? (
+                  <div className="small" style={{ marginTop: 4, color: "var(--success)" }}>
+                    {t("hire_psikotes_overridden")}
+                    {item.override_reason ? ` — ${item.override_reason}` : ""}
+                  </div>
+                ) : null}
+                <div className="small faint" style={{ marginTop: 4 }}>{formatDateTime(item.created_at)}</div>
+                {item.passed_standard === false && !item.override_passed ? (
+                  <div style={{ marginTop: 8 }}>
+                    <button
+                      className="btn sm"
+                      type="button"
+                      disabled={busy || readOnly}
+                      title={readOnly ? t("role_readonly_note") : undefined}
+                      onClick={() => setOverrideFor(item)}
+                    >
+                      {t("hire_psikotes_override")}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <form onSubmit={submit} className="form-grid" style={{ marginTop: 12 }}>
+        <Field label={t("common_source")}>
+          <select value={source} onChange={(event) => setSource(event.target.value)} disabled={readOnly}>
+            <option value="web_simulation">{t("hire_psikotes_source_web")}</option>
+            <option value="external_provider">{t("hire_psikotes_source_external")}</option>
+            <option value="hr_manual">{t("hire_psikotes_source_hr")}</option>
+          </select>
+        </Field>
+        <Field label={t("hire_psikotes_bucket")}>
+          <select value={bucket} onChange={(event) => setBucket(event.target.value)} disabled={readOnly}>
+            <option value="">{t("common_not_set")}</option>
+            <option value="D">D</option>
+            <option value="I">I</option>
+            <option value="S">S</option>
+            <option value="C">C</option>
+          </select>
+        </Field>
+        <Field label={t("hire_psikotes_aptitude")}>
+          <input
+            type="number"
+            min="0"
+            max="100"
+            step="any"
+            value={aptitude}
+            onChange={(event) => setAptitude(event.target.value)}
+            disabled={readOnly}
+          />
+        </Field>
+        <Field label={t("hire_psikotes_passed")}>
+          <select value={passed} onChange={(event) => setPassed(event.target.value)} disabled={readOnly}>
+            <option value="">{t("hire_psikotes_unset")}</option>
+            <option value="true">{t("hire_pass")}</option>
+            <option value="false">{t("hire_fail")}</option>
+          </select>
+        </Field>
+        <Field label={t("hire_psikotes_external_ref")}>
+          <input value={externalRef} onChange={(event) => setExternalRef(event.target.value)} disabled={readOnly} />
+        </Field>
+        <Field label={t("common_note")}>
+          <input value={note} onChange={(event) => setNote(event.target.value)} disabled={readOnly} />
+        </Field>
+        {error ? <div className="span-2"><ErrorBox>{error}</ErrorBox></div> : null}
+        <div className="span-2 row">
+          <button
+            className="btn sm primary"
+            type="submit"
+            disabled={busy || readOnly || aptitudeInvalid}
+            title={readOnly ? t("role_readonly_note") : undefined}
+          >
+            {busy ? t("common_saving") : t("hire_psikotes_record")}
+          </button>
+        </div>
+      </form>
+      {overrideFor ? (
+        <ReasonDialog
+          title={t("hire_psikotes_override_title")}
+          body={t("hire_psikotes_override_body")}
+          confirmLabel={t("hire_psikotes_override")}
+          requirePassword
+          minLength={10}
+          onClose={() => setOverrideFor(null)}
+          onSubmit={async (reason, password) => {
+            if (readOnly) { onError(t("role_readonly_note")); return; }
+            await command("reauth", { password });
+            await command("override_assessment", { assessment_id: overrideFor.id, reason });
+            setOverrideFor(null);
+            await refresh();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export function RecommendationSection({ application }: { application: Application }) {
+  const t = useT();
+  const recommendation = useQuery({
+    queryKey: ["recommendation", application.id],
+    queryFn: () => command<RecommendationView>("recommendation", { application_id: application.id }),
+  });
+  const view = recommendation.data;
+
+  function reasonLabel(code: string): string {
+    if (code === "fad_not_met") return t("hire_rec_reason_fad");
+    if (code === "psikotes_failed") return t("hire_rec_reason_psikotes");
+    if (code === "no_evidence") return t("hire_rec_reason_no_evidence");
+    return code.replaceAll("_", " ");
+  }
+
+  const tone = view?.band === "recommend" ? "ok" : view?.band === "consider" ? "warn" : "bad";
+  const label = view
+    ? view.band === "recommend"
+      ? t("hire_rec_recommend")
+      : view.band === "consider"
+        ? t("hire_rec_consider")
+        : t("hire_rec_not_recommend")
+    : t("hire_recommendation_title");
+
+  return (
+    <div style={{ flex: "1 1 280px" }}>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>{t("hire_recommendation_title")}</div>
+        {view ? <StatusPill tone={tone} label={label} /> : null}
+      </div>
+      {recommendation.isLoading ? (
+        <div className="small muted">{t("common_loading")}</div>
+      ) : recommendation.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(recommendation.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void recommendation.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : view ? (
+        <div className="grid" style={{ gap: 6 }}>
+          <div className="small">
+            {view.combined_bp != null
+              ? t("hire_rec_combined", { score: `${(view.combined_bp / 100).toFixed(1)}%` })
+              : t("hire_rec_no_score")}
+          </div>
+          {view.reasons.length > 0 ? (
+            <div className="grid" style={{ gap: 4 }}>
+              {view.reasons.map((reason) => (
+                <div className="row small muted" key={reason} style={{ gap: 6 }}>
+                  <AlertTriangle size={13} style={{ color: "var(--warning)", flex: "0 0 auto" }} aria-hidden />
+                  <span>{reasonLabel(reason)}</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function TalentPoolControl({
+  application,
+  onError,
+  readOnly = false,
+}: {
+  application: Application;
+  onError: (error: string | null) => void;
+  readOnly?: boolean;
+}) {
+  const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  async function toggle() {
+    if (readOnly) { onError(t("role_readonly_note")); return; }
+    setBusy(true);
+    onError(null);
+    try {
+      await command("set_talent_pool", {
+        application_id: application.id,
+        enabled: !application.talent_pool,
+        note: null,
+      });
+      toast.ok(t("ui_action_done"));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["applications"] }),
+        queryClient.invalidateQueries({ queryKey: ["today"] }),
+      ]);
+    } catch (caught) {
+      onError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ flex: "0 1 auto" }}>
+      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+        {application.talent_pool ? <StatusPill tone="info" label={t("hire_talent_pool_badge")} /> : null}
+        <button
+          className="btn sm"
+          type="button"
+          disabled={busy || readOnly}
+          title={readOnly ? t("role_readonly_note") : undefined}
+          onClick={toggle}
+        >
+          {application.talent_pool ? t("hire_talent_pool_remove") : t("hire_talent_pool_add")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function PendingApprovalsSection({
+  application,
+  onError,
+  readOnly = false,
+}: {
+  application: Application;
+  onError: (error: string | null) => void;
+  readOnly?: boolean;
+}) {
+  const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [decideFor, setDecideFor] = useState<{ approval: ApprovalRequest; approve: boolean } | null>(null);
+
+  const pending = useQuery({
+    queryKey: ["pending-approvals", application.id],
+    queryFn: () =>
+      command<ApprovalRequest[]>("pending_approvals_for_application", {
+        application_id: application.id,
+      }),
+  });
+  const list = pending.data ?? [];
+
+  async function refresh() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["pending-approvals", application.id] }),
+      queryClient.invalidateQueries({ queryKey: ["today"] }),
+      queryClient.invalidateQueries({ queryKey: ["approvals"] }),
+      queryClient.invalidateQueries({ queryKey: ["applications"] }),
+    ]);
+  }
+
+  async function requestUserInterview() {
+    if (readOnly) { onError(t("role_readonly_note")); return; }
+    setBusy(true);
+    onError(null);
+    try {
+      await command("request_user_interview", { application_id: application.id, note: null });
+      toast.ok(t("hire_daa_requested"));
+      await refresh();
+    } catch (caught) {
+      onError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>
+          {t("hire_pending_title")} <span className="pill">{list.length}</span>
+        </div>
+        <button
+          className="btn sm"
+          type="button"
+          disabled={busy || readOnly}
+          title={readOnly ? t("role_readonly_note") : undefined}
+          onClick={requestUserInterview}
+        >
+          {t("hire_daa_request")}
+        </button>
+      </div>
+      {pending.isLoading ? (
+        <div className="small muted">{t("common_loading")}</div>
+      ) : pending.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(pending.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void pending.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : list.length === 0 ? (
+        <div className="small muted">{t("hire_pending_none")}</div>
+      ) : (
+        <div className="grid" style={{ gap: 8 }}>
+          {list.map((approval) => (
+            <div className="card card-pad" key={approval.id}>
+              <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                <div style={{ fontWeight: 600 }}>{approval.title}</div>
+                <span className="small faint">{approval.kind.replaceAll("_", " ")}</span>
+              </div>
+              {approval.summary ? <div className="small muted" style={{ marginTop: 4 }}>{approval.summary}</div> : null}
+              <div className="row" style={{ gap: 6, marginTop: 8 }}>
+                <button
+                  className="btn sm primary"
+                  type="button"
+                  disabled={busy || readOnly}
+                  title={readOnly ? t("role_readonly_note") : undefined}
+                  onClick={() => setDecideFor({ approval, approve: true })}
+                >
+                  {t("common_approve")}
+                </button>
+                <button
+                  className="btn sm danger"
+                  type="button"
+                  disabled={busy || readOnly}
+                  title={readOnly ? t("role_readonly_note") : undefined}
+                  onClick={() => setDecideFor({ approval, approve: false })}
+                >
+                  {t("common_reject")}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {decideFor ? (
+        <ReasonDialog
+          title={decideFor.approve ? t("hire_approval_approve_title") : t("hire_approval_reject_title")}
+          body={t("hire_approval_decide_body")}
+          confirmLabel={decideFor.approve ? t("common_approve") : t("common_reject")}
+          danger={!decideFor.approve}
+          requirePassword
+          minLength={10}
+          onClose={() => setDecideFor(null)}
+          onSubmit={async (reason, password) => {
+            if (readOnly) { onError(t("role_readonly_note")); return; }
+            await command("reauth", { password });
+            await command("decide_approval", {
+              approval_id: decideFor.approval.id,
+              approve: decideFor.approve,
+              note: reason,
+            });
+            setDecideFor(null);
+            await refresh();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+interface FinalReviewPayload {
+  documents_verified?: boolean;
+  evaluation_reviewed?: boolean;
+  user_approved?: boolean;
+}
+
+function parseFinalReviewPayload(raw: string | null | undefined): FinalReviewPayload | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as FinalReviewPayload;
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function FinalReviewSection({
+  application,
+  onError,
+  readOnly = false,
+}: {
+  application: Application;
+  onError: (error: string | null) => void;
+  readOnly?: boolean;
+}) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const assessments = useAssessments(application.id);
+  const [documentsVerified, setDocumentsVerified] = useState(false);
+  const [evaluationReviewed, setEvaluationReviewed] = useState(false);
+  const [userApproved, setUserApproved] = useState(false);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const list = (assessments.data ?? []).filter((item) => item.kind === "final_review");
+
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (readOnly) { onError(t("role_readonly_note")); return; }
+    // Backend requires fresh reauth: collect the password first.
+    setConfirmOpen(true);
+  }
+
+  async function record(password: string) {
+    setBusy(true);
+    setError(null);
+    onError(null);
+    try {
+      await command("reauth", { password });
+      const input: FinalReviewInput = {
+        application_id: application.id,
+        documents_verified: documentsVerified,
+        evaluation_reviewed: evaluationReviewed,
+        user_approved: userApproved,
+        note: note.trim() || null,
+      };
+      await command<Assessment>("record_final_review", { input });
+      setDocumentsVerified(false);
+      setEvaluationReviewed(false);
+      setUserApproved(false);
+      setNote("");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["assessments", application.id] }),
+        queryClient.invalidateQueries({ queryKey: ["recommendation", application.id] }),
+        queryClient.invalidateQueries({ queryKey: ["today"] }),
+      ]);
+    } catch (caught) {
+      const text = message(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function checkRow(done: boolean | undefined, label: string) {
+    return (
+      <div className="row small" style={{ gap: 8 }}>
+        {done ? (
+          <CheckCircle2 size={14} style={{ color: "var(--success)", flex: "0 0 auto" }} aria-hidden />
+        ) : (
+          <XCircle size={14} style={{ color: "var(--danger)", flex: "0 0 auto" }} aria-hidden />
+        )}
+        <span>{label}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>
+          {t("hire_final_title")} <span className="pill">{list.length}</span>
+        </div>
+      </div>
+      {assessments.isLoading ? (
+        <div className="small muted">{t("common_loading")}</div>
+      ) : assessments.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(assessments.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void assessments.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : list.length === 0 ? (
+        <div className="small muted">{t("hire_final_none")}</div>
+      ) : (
+        <div className="grid" style={{ gap: 8 }}>
+          {list.map((item) => {
+            const payload = parseFinalReviewPayload(item.payload_json);
+            return (
+              <div className="card card-pad" key={item.id}>
+                {payload ? (
+                  <div className="grid" style={{ gap: 4 }}>
+                    {checkRow(payload.documents_verified, t("hire_final_docs"))}
+                    {checkRow(payload.evaluation_reviewed, t("hire_final_eval"))}
+                    {checkRow(payload.user_approved, t("hire_final_user"))}
+                  </div>
+                ) : (
+                  <div className="row small" style={{ gap: 8 }}>
+                    <StatusPill
+                      tone={item.passed_standard ? "ok" : "bad"}
+                      label={item.passed_standard ? t("hire_pass") : t("hire_fail")}
+                    />
+                  </div>
+                )}
+                {item.note ? <div className="small" style={{ marginTop: 6 }}>{item.note}</div> : null}
+                <div className="small faint" style={{ marginTop: 4 }}>{formatDateTime(item.created_at)}</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <form onSubmit={submit} className="grid" style={{ gap: 10, marginTop: 12 }}>
+        <label className="row small" style={{ gap: 8 }}>
+          <input
+            type="checkbox"
+            checked={documentsVerified}
+            onChange={(event) => setDocumentsVerified(event.target.checked)}
+            disabled={readOnly}
+          />
+          {t("hire_final_docs")}
+        </label>
+        <label className="row small" style={{ gap: 8 }}>
+          <input
+            type="checkbox"
+            checked={evaluationReviewed}
+            onChange={(event) => setEvaluationReviewed(event.target.checked)}
+            disabled={readOnly}
+          />
+          {t("hire_final_eval")}
+        </label>
+        <label className="row small" style={{ gap: 8 }}>
+          <input
+            type="checkbox"
+            checked={userApproved}
+            onChange={(event) => setUserApproved(event.target.checked)}
+            disabled={readOnly}
+          />
+          {t("hire_final_user")}
+        </label>
+        <Field label={t("common_note")}>
+          <input value={note} onChange={(event) => setNote(event.target.value)} disabled={readOnly} />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+        <div className="row">
+          <button
+            className="btn sm primary"
+            type="submit"
+            disabled={busy || readOnly}
+            title={readOnly ? t("role_readonly_note") : undefined}
+          >
+            {busy ? t("common_saving") : t("hire_final_record")}
+          </button>
+        </div>
+      </form>
+      {confirmOpen ? (
+        <ReasonDialog
+          title={t("hire_final_title")}
+          confirmLabel={t("hire_final_record")}
+          requirePassword
+          minLength={1}
+          onClose={() => setConfirmOpen(false)}
+          onSubmit={async (_reason, password) => {
+            if (readOnly) { onError(t("role_readonly_note")); return; }
+            await record(password);
+            setConfirmOpen(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

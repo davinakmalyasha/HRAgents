@@ -6,20 +6,27 @@
 use super::{AppError, AppResult, AppService, EvaluationView};
 use hragents_agents::provider::ProviderExtractor;
 use hragents_agents::{ExtractionRequest, Extractor, KeywordExtractor, documents_text};
+use hragents_core::approvals::{ApprovalKind, ApprovalRequest, ApprovalStatus, Priority};
 use hragents_core::compensation::Compensation;
+use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
 use hragents_core::error::DomainError;
-use hragents_core::hiring::{Evaluation, Rubric, evaluate_policy};
+use hragents_core::hiring::{
+    Assessment, AssessmentKind, Candidate, ConsentStatus, DckReport, Evaluation, FadReport, Job,
+    JobStatus, Recommendation, Rubric, dck_completeness, evaluate_fad, evaluate_policy,
+    recommendation_band,
+};
 use hragents_core::hiring_comms::{
     CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, MessageTemplate,
     Offer, ScheduleProposal,
 };
 use hragents_core::ids::{
-    ApplicationId, CandidateId, ContractId, DocumentId, MessageId, MessageTemplateId, OfferId,
-    ScheduleId,
+    ApplicationId, AssessmentId, CandidateId, ContractId, DocumentId, JobId, MessageId,
+    MessageTemplateId, OfferId, ScheduleId,
 };
 use hragents_core::money::Money;
 use hragents_core::people::{
-    Contract, ContractKind, ContractStatus, Document, DocumentOwnerType, OnboardingPlan,
+    Contract, ContractKind, ContractStatus, Document, DocumentOwnerType, DocumentStatus,
+    OnboardingPlan,
 };
 use hragents_core::time::{BusinessDate, UtcInstant};
 use sha2::{Digest, Sha256};
@@ -1327,5 +1334,1051 @@ impl AppService {
             policy,
             candidate_name: candidate.full_name,
         })
+    }
+}
+
+// ----------------------------------------------------------------------
+// Picture-workflow expansion (FPPK → FAD/DCK → psikotes → DAA/D4E →
+// talent pool → recommendation). Deterministic core functions decide;
+// every consequential transition is named, reauthenticated where the
+// existing hiring gates require it, and audited.
+// ----------------------------------------------------------------------
+
+/// FPPK create shape (desktop requisition form).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JobRequisitionInput {
+    pub title: String,
+    pub org_unit: String,
+    pub location: String,
+    pub employment_type: String,
+    pub openings: u16,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub requisition_no: Option<String>,
+    #[serde(default)]
+    pub requested_by: Option<String>,
+    #[serde(default)]
+    pub justification: Option<String>,
+    #[serde(default)]
+    pub posting_channels: Vec<String>,
+    #[serde(default)]
+    pub fad_required_majors: Vec<String>,
+    #[serde(default)]
+    pub fad_min_gpa_centi: Option<i64>,
+    #[serde(default)]
+    pub fad_min_experience_months: Option<i64>,
+    #[serde(default)]
+    pub fad_min_accreditation: Option<String>,
+}
+
+/// Record-assessment shape (psikotes result or final review).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RecordAssessmentInput {
+    pub application_id: ApplicationId,
+    pub kind: String,
+    pub source: String,
+    #[serde(default)]
+    pub external_ref: Option<String>,
+    #[serde(default)]
+    pub dominant_bucket: Option<String>,
+    #[serde(default)]
+    pub aptitude_bp: Option<i64>,
+    #[serde(default)]
+    pub passed_standard: Option<bool>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// D4E final-review checklist shape.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FinalReviewInput {
+    pub application_id: ApplicationId,
+    pub documents_verified: bool,
+    pub evaluation_reviewed: bool,
+    pub user_approved: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Deterministic 3-point recommendation view (computed, never stored
+/// as a model verdict).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RecommendationView {
+    pub band: hragents_core::hiring::RecommendationBand,
+    pub combined_bp: Option<i64>,
+    pub reasons: Vec<String>,
+    pub fad_eligible: bool,
+    pub assessment_blocked: bool,
+    pub evaluation_bp: Option<i64>,
+    pub interview_weighted_centi: Option<i64>,
+}
+
+/// One application from the test career web export.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct WebPsikotesInput {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub dominant_bucket: Option<String>,
+    #[serde(default)]
+    pub aptitude_bp: Option<i64>,
+    #[serde(default)]
+    pub passed_standard: Option<bool>,
+    #[serde(default)]
+    pub external_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct WebApplicationInput {
+    #[serde(default)]
+    pub external_id: String,
+    #[serde(default)]
+    pub job_id: Option<JobId>,
+    #[serde(default)]
+    pub job_title: Option<String>,
+    #[serde(default)]
+    pub full_name: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub major: Option<String>,
+    #[serde(default)]
+    pub university: Option<String>,
+    #[serde(default)]
+    pub accreditation: Option<String>,
+    #[serde(default)]
+    pub gpa_centi: Option<i64>,
+    #[serde(default)]
+    pub experience_months: Option<i64>,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub headline: Option<String>,
+    #[serde(default)]
+    pub cv_filename: Option<String>,
+    #[serde(default)]
+    pub cv_text: Option<String>,
+    #[serde(default)]
+    pub consent: bool,
+    #[serde(default)]
+    pub psikotes: Option<WebPsikotesInput>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WebApplicationImportFile {
+    pub format: String,
+    #[serde(default)]
+    pub applications: Vec<WebApplicationInput>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WebImportOutcome {
+    pub imported: usize,
+    pub skipped: usize,
+    pub assessments: usize,
+    pub application_ids: Vec<ApplicationId>,
+}
+
+impl AppService {
+    /// FPPK: create a job in Draft with its requisition + FAD criteria
+    /// and raise the JobRequisition approval. The job cannot accept
+    /// applications as a published opening until approved (decide).
+    pub fn create_job_requisition(&mut self, input: JobRequisitionInput) -> AppResult<Job> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        if input.title.trim().is_empty()
+            || input.org_unit.trim().is_empty()
+            || input.location.trim().is_empty()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_JOB_TERMS",
+                "job title, org unit, and location are required",
+            )));
+        }
+        if input.openings == 0 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_JOB_OPENINGS",
+                "a job needs at least one opening",
+            )));
+        }
+        if let Some(gpa) = input.fad_min_gpa_centi
+            && !(0..=400).contains(&gpa)
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_JOB_TERMS",
+                "FAD minimum GPA must be between 0.00 and 4.00",
+            )));
+        }
+        let mut job = Job {
+            id: JobId::new(),
+            title: input.title.trim().to_owned(),
+            org_unit: input.org_unit.trim().to_owned(),
+            location: input.location.trim().to_owned(),
+            employment_type: input.employment_type.trim().to_owned(),
+            status: JobStatus::Draft,
+            openings: input.openings,
+            rubric_id: None,
+            created_at: now,
+            description: input.description,
+            requisition_no: input.requisition_no,
+            requested_by: input.requested_by.clone(),
+            justification: input.justification.clone(),
+            approved_by: None,
+            approved_at: None,
+            posting_channels: input.posting_channels,
+            fad_required_majors: input.fad_required_majors,
+            fad_min_gpa_centi: input.fad_min_gpa_centi,
+            fad_min_experience_months: input.fad_min_experience_months,
+            fad_min_accreditation: input.fad_min_accreditation,
+        };
+        let actor = self.require_active_pub()?.actor();
+        let operator_id = self.require_active_pub()?.operator_id;
+        let mut approval = ApprovalRequest::new(
+            ApprovalKind::JobRequisition,
+            format!(
+                "FPPK {}: {}",
+                job.requisition_no.as_deref().unwrap_or("tanpa nomor"),
+                job.title
+            ),
+            format!(
+                "Permintaan pemenuhan karyawan {}. {}",
+                input.requested_by.as_deref().unwrap_or(""),
+                input.justification.as_deref().unwrap_or("")
+            ),
+            "job",
+            job.id.to_string(),
+            now,
+        );
+        approval.priority = Priority::High;
+        approval.requested_by = Some(operator_id);
+        let subject_id = job.id.to_string();
+        let job_for_tx = job.clone();
+        self.store_mut().transact(|tx| {
+            tx.save_job(&job_for_tx)?;
+            tx.save_approval(&approval)?;
+            tx.append_audit(
+                &actor,
+                "job.requisition_created",
+                "job",
+                &subject_id,
+                serde_json::json!({
+                    "title": job_for_tx.title,
+                    "requisition_no": job_for_tx.requisition_no,
+                    "approval_id": approval.id,
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        job.status = JobStatus::Draft;
+        Ok(job)
+    }
+
+    /// Decide an FPPK requisition: approval opens the job for sourcing;
+    /// rejection closes it. Reauthenticated; the requester cannot
+    /// self-approve while another approver-capable operator exists.
+    pub fn decide_job_requisition(
+        &mut self,
+        job_id: JobId,
+        approve: bool,
+        note: &str,
+    ) -> AppResult<Job> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth_pub()?.operator_id;
+        let mut job = self.store().job(job_id)?;
+        if job.status != JobStatus::Draft {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_JOB_TERMS",
+                "only a draft requisition job can be decided",
+            )));
+        }
+        let mut approval = self
+            .store()
+            .list_approvals(false)?
+            .into_iter()
+            .find(|approval| {
+                approval.kind == ApprovalKind::JobRequisition
+                    && approval.subject_type == "job"
+                    && approval.subject_id == job_id.to_string()
+                    && approval.status == ApprovalStatus::Open
+            })
+            .ok_or_else(|| {
+                AppError::Domain(DomainError::conflict(
+                    "E_APPROVAL_REQUIRED",
+                    "no open requisition approval exists for this job",
+                ))
+            })?;
+        if approve
+            && approval.requested_by == Some(operator_id)
+            && self.another_checker_exists(operator_id)?
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_SELF_APPROVAL",
+                "the requisition requester cannot approve their own FPPK while another approver-capable operator exists",
+            )));
+        }
+        if approve {
+            approval.approve(operator_id, note, now)?;
+            job.status = JobStatus::Open;
+            job.approved_by = Some(operator_id);
+            job.approved_at = Some(now);
+        } else {
+            approval.reject(operator_id, note, now)?;
+            job.status = JobStatus::Closed;
+        }
+        let actor = self.require_active_pub()?.actor();
+        let subject_id = job.id.to_string();
+        let job_for_tx = job.clone();
+        self.store_mut().transact(|tx| {
+            tx.save_job(&job_for_tx)?;
+            tx.save_approval(&approval)?;
+            tx.append_audit(
+                &actor,
+                "job.requisition_decided",
+                "job",
+                &subject_id,
+                serde_json::json!({"approved": approve, "note": note, "reauth": true}),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(job)
+    }
+
+    fn fad_and_candidate(
+        &self,
+        application_id: ApplicationId,
+    ) -> AppResult<(hragents_core::hiring::Application, Candidate, Job)> {
+        let application = self.store().application(application_id)?;
+        let candidate = self.store().candidate(application.candidate_id)?;
+        let job = self.store().job(application.job_id)?;
+        Ok((application, candidate, job))
+    }
+
+    /// FAD absolute-criteria report for an application (deterministic).
+    pub fn fad_report(&self, application_id: ApplicationId) -> AppResult<FadReport> {
+        self.require_session_pub()?;
+        let (_, candidate, job) = self.fad_and_candidate(application_id)?;
+        Ok(evaluate_fad(&job, &candidate))
+    }
+
+    /// DCK completeness report for an application (deterministic).
+    pub fn dck_report(&self, application_id: ApplicationId) -> AppResult<DckReport> {
+        self.require_session_pub()?;
+        let (_, candidate, _) = self.fad_and_candidate(application_id)?;
+        Ok(dck_completeness(
+            &candidate,
+            !candidate.document_ids.is_empty(),
+        ))
+    }
+
+    /// Confirm a FAD rejection as a named human (reauth + reason ≥10).
+    /// FAD failure alone never rejects: this is the explicit act.
+    pub fn confirm_fad_reject(
+        &mut self,
+        application_id: ApplicationId,
+        reason: &str,
+    ) -> AppResult<hragents_core::hiring::Application> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth_pub()?.operator_id;
+        let (mut application, candidate, job) = self.fad_and_candidate(application_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; the record cannot be processed",
+            )));
+        }
+        let report = evaluate_fad(&job, &candidate);
+        if !report.configured || report.eligible {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_FAD_NOT_FAILED",
+                "this application meets the configured FAD criteria (or none are configured); use the normal rejection path instead",
+            )));
+        }
+        let failed: Vec<String> = report
+            .checks
+            .iter()
+            .filter(|check| !check.passed)
+            .map(|check| format!("{}: {}", check.label, check.detail))
+            .collect();
+        let full_reason = format!(
+            "FAD tidak memenuhi [{}]: {}",
+            failed.join("; "),
+            reason.trim()
+        );
+        application.reject(operator_id, &full_reason, now)?;
+        let _actor = self.require_active_pub()?.actor();
+        let subject_id = application.id.to_string();
+        let to_save = application.clone();
+        self.transact_audit(
+            "application.fad_rejected",
+            "application",
+            &subject_id,
+            serde_json::json!({"reason": full_reason, "reauth": true}),
+            now,
+            |tx| {
+                tx.save_application(&to_save)?;
+                Ok(())
+            },
+        )?;
+        Ok(application)
+    }
+
+    /// Record a psikotes result (or another assessment) for an application.
+    pub fn record_assessment(&mut self, input: RecordAssessmentInput) -> AppResult<Assessment> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let (_, candidate, _) = self.fad_and_candidate(input.application_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; assessment recording is blocked",
+            )));
+        }
+        let kind = match input.kind.trim().to_ascii_lowercase().as_str() {
+            "psikotes" => AssessmentKind::Psikotes,
+            "final_review" => AssessmentKind::FinalReview,
+            _ => {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_ASSESSMENT_KIND",
+                    "assessment kind must be psikotes or final_review",
+                )));
+            }
+        };
+        if let Some(aptitude) = input.aptitude_bp
+            && !(0..=10_000).contains(&aptitude)
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ASSESSMENT_KIND",
+                "aptitude score must be between 0 and 10000 bp",
+            )));
+        }
+        let operator_id = self.require_active_pub()?.operator_id;
+        let assessment = Assessment {
+            id: AssessmentId::new(),
+            application_id: input.application_id,
+            kind,
+            source: input.source,
+            external_ref: input.external_ref,
+            dominant_bucket: input.dominant_bucket,
+            aptitude_bp: input.aptitude_bp,
+            passed_standard: input.passed_standard,
+            override_passed: false,
+            override_reason: None,
+            payload_json: None,
+            note: input.note,
+            recorded_by: Some(operator_id),
+            created_at: now,
+        };
+        let _actor = self.require_active_pub()?.actor();
+        let subject_id = assessment.id.to_string();
+        let to_save = assessment.clone();
+        self.transact_audit(
+            "assessment.recorded",
+            "application",
+            &input.application_id.to_string(),
+            serde_json::json!({
+                "assessment_id": subject_id,
+                "kind": format!("{:?}", assessment.kind),
+                "source": assessment.source,
+                "passed_standard": assessment.passed_standard,
+            }),
+            now,
+            |tx| {
+                tx.save_assessment(&to_save)?;
+                Ok(())
+            },
+        )?;
+        Ok(assessment)
+    }
+
+    /// HR override of a failed psikotes standard (reauth + reason).
+    /// The original failing result stays visible; the override is a flag.
+    pub fn override_assessment(
+        &mut self,
+        assessment_id: AssessmentId,
+        reason: &str,
+    ) -> AppResult<Assessment> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth_pub()?.operator_id;
+        if reason.trim().chars().count() < 10 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ASSESSMENT_OVERRIDE",
+                "an override needs a reason of at least 10 characters",
+            )));
+        }
+        let mut assessment = self.store().assessment(assessment_id)?;
+        if assessment.kind != AssessmentKind::Psikotes {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_ASSESSMENT_KIND",
+                "only a psikotes assessment can be overridden",
+            )));
+        }
+        assessment.override_passed = true;
+        assessment.override_reason = Some(reason.trim().to_owned());
+        let _actor = self.require_active_pub()?.actor();
+        let subject_id = assessment.id.to_string();
+        let to_save = assessment.clone();
+        self.transact_audit(
+            "assessment.overridden",
+            "application",
+            &assessment.application_id.to_string(),
+            serde_json::json!({
+                "assessment_id": subject_id,
+                "reason": reason.trim(),
+                "overridden_by": operator_id.to_string(),
+            }),
+            now,
+            |tx| {
+                tx.save_assessment(&to_save)?;
+                Ok(())
+            },
+        )?;
+        Ok(assessment)
+    }
+
+    pub fn assessments_for(&self, application_id: ApplicationId) -> AppResult<Vec<Assessment>> {
+        self.require_session_pub()?;
+        Ok(self.store().assessments_for_application(application_id)?)
+    }
+
+    /// Archive/unarchive an application in the talent pool.
+    pub fn set_talent_pool(
+        &mut self,
+        application_id: ApplicationId,
+        enabled: bool,
+        note: &str,
+    ) -> AppResult<hragents_core::hiring::Application> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let mut application = self.store().application(application_id)?;
+        application.talent_pool = enabled;
+        application.updated_at = now;
+        let _actor = self.require_active_pub()?.actor();
+        let subject_id = application.id.to_string();
+        let to_save = application.clone();
+        self.transact_audit(
+            if enabled {
+                "application.talent_pooled"
+            } else {
+                "application.talent_unpooled"
+            },
+            "application",
+            &subject_id,
+            serde_json::json!({"note": note}),
+            now,
+            |tx| {
+                tx.save_application(&to_save)?;
+                Ok(())
+            },
+        )?;
+        Ok(application)
+    }
+
+    /// DAA: request the hiring user's approval to interview this
+    /// candidate. Decision runs through the generic decide_approval
+    /// separation-of-duties path.
+    pub fn request_user_interview(
+        &mut self,
+        application_id: ApplicationId,
+        note: &str,
+    ) -> AppResult<ApprovalRequest> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let (_, candidate, _) = self.fad_and_candidate(application_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; a user-interview request is blocked",
+            )));
+        }
+        if let Some(existing) = self
+            .store()
+            .list_approvals(false)?
+            .into_iter()
+            .find(|approval| {
+                approval.kind == ApprovalKind::UserInterview
+                    && approval.subject_type == "application"
+                    && approval.subject_id == application_id.to_string()
+                    && approval.status == ApprovalStatus::Open
+            })
+        {
+            return Ok(existing);
+        }
+        let evaluation_bp = self
+            .store()
+            .evaluation_for(application_id)?
+            .map(|e| e.overall_bp);
+        let mut approval = ApprovalRequest::new(
+            ApprovalKind::UserInterview,
+            format!("DAA: wawancara user {}", candidate.full_name),
+            format!(
+                "Persetujuan user untuk mewawancarai {} (skor CV: {} bp). {}",
+                candidate.full_name,
+                evaluation_bp
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                note.trim()
+            ),
+            "application",
+            application_id.to_string(),
+            now,
+        );
+        approval.requested_by = Some(self.require_active_pub()?.operator_id);
+        let _actor = self.require_active_pub()?.actor();
+        let subject_id = application_id.to_string();
+        let to_save = approval.clone();
+        self.transact_audit(
+            "user_interview.requested",
+            "application",
+            &subject_id,
+            serde_json::json!({"approval_id": approval.id, "note": note}),
+            now,
+            |tx| {
+                tx.save_approval(&to_save)?;
+                Ok(())
+            },
+        )?;
+        Ok(approval)
+    }
+
+    /// Open approvals attached to one application (decide surface data).
+    pub fn pending_approvals_for_application(
+        &self,
+        application_id: ApplicationId,
+    ) -> AppResult<Vec<ApprovalRequest>> {
+        self.require_session_pub()?;
+        Ok(self
+            .store()
+            .list_approvals(false)?
+            .into_iter()
+            .filter(|approval| {
+                approval.subject_type == "application"
+                    && approval.subject_id == application_id.to_string()
+                    && approval.status == ApprovalStatus::Open
+            })
+            .collect())
+    }
+
+    /// D4E: record the final review checklist (reauthenticated).
+    pub fn record_final_review(&mut self, input: FinalReviewInput) -> AppResult<Assessment> {
+        let now = UtcInstant::now();
+        let operator_id = self.require_reauth_pub()?.operator_id;
+        let (_, candidate, _) = self.fad_and_candidate(input.application_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; final review is blocked",
+            )));
+        }
+        let payload = serde_json::json!({
+            "documents_verified": input.documents_verified,
+            "evaluation_reviewed": input.evaluation_reviewed,
+            "user_approved": input.user_approved,
+            "note": input.note,
+        });
+        let assessment = Assessment {
+            id: AssessmentId::new(),
+            application_id: input.application_id,
+            kind: AssessmentKind::FinalReview,
+            source: "hr_manual".to_owned(),
+            external_ref: None,
+            dominant_bucket: None,
+            aptitude_bp: None,
+            passed_standard: Some(
+                input.documents_verified && input.evaluation_reviewed && input.user_approved,
+            ),
+            override_passed: false,
+            override_reason: None,
+            payload_json: Some(payload.to_string()),
+            note: input.note.clone(),
+            recorded_by: Some(operator_id),
+            created_at: now,
+        };
+        let _actor = self.require_active_pub()?.actor();
+        let subject_id = assessment.id.to_string();
+        let to_save = assessment.clone();
+        self.transact_audit(
+            "final_review.recorded",
+            "application",
+            &input.application_id.to_string(),
+            serde_json::json!({
+                "assessment_id": subject_id,
+                "documents_verified": input.documents_verified,
+                "evaluation_reviewed": input.evaluation_reviewed,
+                "user_approved": input.user_approved,
+                "reauth": true,
+            }),
+            now,
+            |tx| {
+                tx.save_assessment(&to_save)?;
+                Ok(())
+            },
+        )?;
+        Ok(assessment)
+    }
+
+    /// Deterministic 3-point recommendation from stored human facts.
+    pub fn recommendation(&self, application_id: ApplicationId) -> AppResult<RecommendationView> {
+        self.require_session_pub()?;
+        let (_, candidate, job) = self.fad_and_candidate(application_id)?;
+        let fad_eligible = evaluate_fad(&job, &candidate).eligible;
+        let assessments = self.store().assessments_for_application(application_id)?;
+        let latest_psikotes = assessments
+            .iter()
+            .find(|item| item.kind == AssessmentKind::Psikotes);
+        let assessment_blocked = latest_psikotes.is_some_and(|item| !item.effectively_passed());
+        let evaluation_bp = self
+            .store()
+            .evaluation_for(application_id)?
+            .map(|evaluation| evaluation.overall_bp);
+        let mut interview_centi: Option<i64> = None;
+        for session in self.store().list_interview_sessions(application_id)? {
+            let view = self.interview_session_view(session.id)?;
+            if let Some(centi) = view.aggregate.weighted_average_centi {
+                interview_centi = Some(centi);
+            }
+        }
+        let rec: Recommendation = recommendation_band(
+            evaluation_bp,
+            interview_centi,
+            fad_eligible,
+            assessment_blocked,
+        );
+        Ok(RecommendationView {
+            band: rec.band,
+            combined_bp: rec.combined_bp,
+            reasons: rec.reasons,
+            fad_eligible,
+            assessment_blocked,
+            evaluation_bp,
+            interview_weighted_centi: interview_centi,
+        })
+    }
+
+    /// Export open jobs for the test career web to a dialog-approved path.
+    pub fn export_career_jobs(&mut self, path: impl AsRef<std::path::Path>) -> AppResult<u64> {
+        use std::io::Write;
+        self.require_active_pub()?;
+        let path = path.as_ref();
+        let jobs: Vec<_> = self
+            .store()
+            .list_jobs()?
+            .into_iter()
+            .filter(|job| job.status == JobStatus::Open)
+            .map(|job| {
+                serde_json::json!({
+                    "id": job.id.to_string(),
+                    "title": job.title,
+                    "org_unit": job.org_unit,
+                    "location": job.location,
+                    "employment_type": job.employment_type,
+                    "description": job.description,
+                    "fad": {
+                        "min_gpa_centi": job.fad_min_gpa_centi,
+                        "required_majors": job.fad_required_majors,
+                        "min_experience_months": job.fad_min_experience_months,
+                        "min_accreditation": job.fad_min_accreditation,
+                    },
+                })
+            })
+            .collect();
+        let count = jobs.len();
+        let body = serde_json::to_string_pretty(&jobs)
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| AppError::Export(e.to_string()))?;
+        }
+        {
+            let mut file = std::io::BufWriter::new(
+                std::fs::File::create(path).map_err(|e| AppError::Export(e.to_string()))?,
+            );
+            file.write_all(body.as_bytes())
+                .and_then(|()| file.flush())
+                .map_err(|e| AppError::Export(e.to_string()))?;
+        }
+        hragents_store::security::protect_path(path).map_err(AppError::Export)?;
+        let size = std::fs::metadata(path)
+            .map_err(|e| AppError::Export(e.to_string()))?
+            .len();
+        let now = UtcInstant::now();
+        let actor = self.require_active_pub()?.actor();
+        if let Err(error) = self.store_mut().transact(|tx| {
+            tx.append_audit(
+                &actor,
+                "job.career_exported",
+                "job",
+                "career_web",
+                serde_json::json!({"count": count, "size_bytes": size}),
+                now,
+            )
+        }) {
+            let _ = std::fs::remove_file(path);
+            return Err(error.into());
+        }
+        Ok(size)
+    }
+
+    /// Import applications exported from the test career web. Each row
+    /// becomes candidate + encrypted CV document + application (+
+    /// psikotes assessment when present). Duplicates (same email
+    /// already applied to the same job) are skipped, not duplicated.
+    pub fn import_web_applications(
+        &mut self,
+        applications: Vec<WebApplicationInput>,
+    ) -> AppResult<WebImportOutcome> {
+        let now = UtcInstant::now();
+        self.require_active_pub()?;
+        let mut outcome = WebImportOutcome {
+            imported: 0,
+            skipped: 0,
+            assessments: 0,
+            application_ids: Vec::new(),
+        };
+        for (index, input) in applications.into_iter().enumerate() {
+            if input.external_id.trim().is_empty()
+                || input.full_name.trim().is_empty()
+                || !input.consent
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_WEB_IMPORT",
+                    format!(
+                        "application #{} needs an external id, a name, and consent",
+                        index + 1
+                    ),
+                )));
+            }
+            let job = match input.job_id {
+                Some(job_id) => self.store().job(job_id)?,
+                None => {
+                    let title = input.job_title.unwrap_or_default();
+                    self.store()
+                        .list_jobs()?
+                        .into_iter()
+                        .find(|job| job.title.eq_ignore_ascii_case(title.trim()))
+                        .ok_or_else(|| {
+                            AppError::Domain(DomainError::validation(
+                                "E_WEB_IMPORT",
+                                format!("unknown job '{title}' in web application #{}", index + 1),
+                            ))
+                        })?
+                }
+            };
+            if job.status == JobStatus::Closed {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_WEB_IMPORT",
+                    format!("job '{}' is closed", job.title),
+                )));
+            }
+            // Dedup: same email already applied to this job → skip.
+            let mut duplicate = false;
+            if let Some(email) = &input.email
+                && !email.trim().is_empty()
+            {
+                for existing in self.store().list_candidates()? {
+                    if existing
+                        .email
+                        .as_ref()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(email.trim()))
+                    {
+                        let apps = self.store().applications_for_candidate(existing.id)?;
+                        if apps.iter().any(|app| app.job_id == job.id) {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if duplicate {
+                outcome.skipped += 1;
+                continue;
+            }
+            let mut candidate = Candidate::new(
+                input.full_name.trim().to_owned(),
+                input
+                    .source
+                    .clone()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| "web_karir".to_owned()),
+                now,
+            );
+            candidate.email = input.email.clone();
+            candidate.phone = input.phone.clone();
+            candidate.headline = input.headline.clone();
+            candidate.major = input.major.clone();
+            candidate.university = input.university.clone();
+            candidate.accreditation = input.accreditation.clone();
+            candidate.gpa_centi = input.gpa_centi;
+            candidate.experience_months = input.experience_months;
+            candidate.address = input.address.clone();
+            candidate.consent = ConsentStatus::Granted;
+            // Encrypted CV document (same path as manual import).
+            let mut document_file: Option<(Document, std::path::PathBuf)> = None;
+            if let Some(cv_text) = &input.cv_text
+                && !cv_text.trim().is_empty()
+            {
+                let bytes = cv_text.as_bytes().to_vec();
+                if bytes.len() > 25 * 1024 * 1024 {
+                    return Err(AppError::Domain(DomainError::validation(
+                        "E_WEB_IMPORT",
+                        format!("CV in web application #{} exceeds 25 MB", index + 1),
+                    )));
+                }
+                let sha256 = hragents_core::audit::hex_sha256(&bytes);
+                let size_bytes = bytes.len() as i64;
+                let document_id = DocumentId::new();
+                let raw_name = input
+                    .cv_filename
+                    .clone()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| format!("CV-{}.txt", input.external_id));
+                let safe_name = std::path::Path::new(&raw_name)
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("cv.txt")
+                    .to_owned();
+                let extension = std::path::Path::new(&safe_name)
+                    .extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .map(|ext| format!(".{}", ext.to_lowercase()))
+                    .unwrap_or_default();
+                let path = self.documents_dir.join(format!("{document_id}{extension}"));
+                let on_disk = match &self.document_key {
+                    Some(key) => hragents_store::document_crypto::encrypt(key, &bytes)?,
+                    None => bytes.clone(),
+                };
+                hragents_store::security::write_blob_durably(&path, &on_disk)
+                    .map_err(AppError::Export)?;
+                let stored = Document {
+                    id: document_id,
+                    owner_type: DocumentOwnerType::Candidate,
+                    owner_id: candidate.id.to_string(),
+                    filename: safe_name,
+                    mime_type: "text/plain".to_owned(),
+                    sha256,
+                    size_bytes,
+                    status: DocumentStatus::Pending,
+                    expires_on: None,
+                    uploaded_at: now,
+                    verified_at: None,
+                    verified_by: None,
+                    rejection_reason: None,
+                    tags: Vec::new(),
+                };
+                candidate.document_ids.push(stored.id);
+                document_file = Some((stored, path));
+            }
+            let mut consent_record = ConsentRecord::new(
+                SubjectType::Candidate,
+                candidate.id.to_string(),
+                ConsentPurpose::Recruitment,
+                "web_import",
+                now,
+            );
+            consent_record.grant(now)?;
+            let application = hragents_core::hiring::Application::new(candidate.id, job.id, now);
+            let importer_operator_id = self.require_active_pub()?.operator_id;
+            let assessment = input.psikotes.as_ref().map(|psikotes| Assessment {
+                id: AssessmentId::new(),
+                application_id: application.id,
+                kind: AssessmentKind::Psikotes,
+                source: psikotes
+                    .source
+                    .clone()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| "web_simulation".to_owned()),
+                external_ref: psikotes.external_ref.clone(),
+                dominant_bucket: psikotes.dominant_bucket.clone(),
+                aptitude_bp: psikotes.aptitude_bp,
+                passed_standard: psikotes.passed_standard,
+                override_passed: false,
+                override_reason: None,
+                payload_json: None,
+                note: Some(format!("web application {}", input.external_id)),
+                recorded_by: Some(importer_operator_id),
+                created_at: now,
+            });
+            let fad_eligible = evaluate_fad(&job, &candidate).eligible;
+            let actor = self.require_active_pub()?.actor();
+            let candidate_for_tx = candidate.clone();
+            let application_for_tx = application.clone();
+            let assessment_for_tx = assessment.clone();
+            let external_id = input.external_id.clone();
+            let result = self.store_mut().transact(|tx| {
+                if let Some((stored, path)) = &document_file {
+                    tx.save_document(stored, &path.display().to_string())?;
+                }
+                tx.save_consent(&consent_record)?;
+                tx.append_audit(
+                    &actor,
+                    "consent.granted",
+                    "consent",
+                    &consent_record.id.to_string(),
+                    serde_json::json!({
+                        "subject_id": candidate_for_tx.id.to_string(),
+                        "purpose": "recruitment",
+                        "source": "web_import",
+                    }),
+                    now,
+                )?;
+                tx.save_candidate(&candidate_for_tx)?;
+                tx.save_application(&application_for_tx)?;
+                if let Some(item) = &assessment_for_tx {
+                    tx.save_assessment(item)?;
+                }
+                tx.append_audit(
+                    &actor,
+                    "candidate.web_imported",
+                    "candidate",
+                    &candidate_for_tx.id.to_string(),
+                    serde_json::json!({
+                        "external_id": external_id,
+                        "application_id": application_for_tx.id.to_string(),
+                        "job_id": job.id.to_string(),
+                        "fad_eligible": fad_eligible,
+                        "has_psikotes": assessment_for_tx.is_some(),
+                    }),
+                    now,
+                )?;
+                Ok(())
+            });
+            if let Err(error) = result {
+                if let Some((_, path)) = &document_file {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(error.into());
+            }
+            if assessment.is_some() {
+                outcome.assessments += 1;
+            }
+            outcome.imported += 1;
+            outcome.application_ids.push(application.id);
+        }
+        Ok(outcome)
+    }
+
+    /// Read + parse a career-web export file from a dialog-approved path.
+    pub fn import_web_applications_from_path(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> AppResult<WebImportOutcome> {
+        let bytes = std::fs::read(path.as_ref()).map_err(|e| AppError::Export(e.to_string()))?;
+        let file: WebApplicationImportFile = serde_json::from_slice(&bytes)
+            .map_err(|e| AppError::Export(format!("parse web applications: {e}")))?;
+        if file.format != "hragents-web-applications/1" {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_WEB_IMPORT",
+                "not a hragents-web-applications/1 export file",
+            )));
+        }
+        self.import_web_applications(file.applications)
     }
 }

@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Rizky Ramadhan
+Email: rizky.ramadhan08@example.com
+Telepon: 0812-6039-4892
+Alamat: Jl. Sudirman No. 10, Jakarta Barat
+Headline: Insinyur perangkat lunak untuk sistem skala besar
+
+Ringkasan
+Insinyur perangkat lunak untuk sistem skala besar
+
+Pendidikan
+Jurusan: Sistem Informasi
+Universitas: Universitas Brawijaya
+Akreditasi: Unggul
+IPK: 3.65
+S1 Sistem Informasi, Universitas Brawijaya (Akreditasi Unggul), IPK 3.65/4.00.
+
+Pengalaman
+Pengalaman: 48 bulan
+- Bekerja dalam tim pengembang selama 48 bulan pengalaman: membangun dan memelihara fitur aplikasi web, memperbaiki bug, menulis unit test, serta berkolaborasi menggunakan Git dan REST API.
+
+Keahlian
+- React, Linux, HTML/CSS, Git, Agile/Scrum, SQL

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Briefcase,
   CheckCircle2,
+  Download,
   FileSearch,
   Mail,
   MapPin,
@@ -15,7 +16,19 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { bytesToBase64, command, formatDate, formatDateTime, shortRef } from "../api";
 import { DocumentVault } from "./Documents";
 import { ConsentLine } from "./Compliance";
-import { FeedbackSection, MessageSection, OfferSection, ScheduleSection } from "./HireWorkflow";
+import {
+  DckSection,
+  FadSection,
+  FeedbackSection,
+  FinalReviewSection,
+  MessageSection,
+  OfferSection,
+  PendingApprovalsSection,
+  PsikotesSection,
+  RecommendationSection,
+  ScheduleSection,
+  TalentPoolControl,
+} from "./HireWorkflow";
 import { InterviewSection } from "./InterviewSection";
 import { usePersistedState } from "../usePersistedState";
 import type {
@@ -24,11 +37,13 @@ import type {
   Document,
   Evaluation,
   Job,
+  JobRequisitionInput,
   Rubric,
   SessionView,
   Page,
+  WebImportOutcome,
 } from "../types";
-import { ErrorBox, Field, Modal, QueryState, ScoreBar, StatusPill, PasswordField, errorMessage } from "../components/ui";
+import { ErrorBox, Field, Modal, QueryState, ReasonDialog, ScoreBar, StatusPill, PasswordField, errorMessage, useToast } from "../components/ui";
 import { useStatusLabel } from "../status";
 import { canMutate } from "../roles";
 import { useT } from "../i18n";
@@ -101,6 +116,7 @@ function stageTone(stage: Application["stage"]): "neutral" | "ok" | "warn" | "ba
 export function Hire({ session, focusId }: { session: SessionView; focusId?: string }) {
   const readOnly = !canMutate(session.role);
   const t = useT();
+  const toast = useToast();
   const statusLabel = useStatusLabel();
   const queryClient = useQueryClient();
   const [selectedApplication, setSelectedApplication] = usePersistedState<string | null>("hire:selected", null);
@@ -121,6 +137,17 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [jobLocation, setJobLocation] = useState("Jakarta");
   const [jobEmploymentType, setJobEmploymentType] = useState("full_time");
   const [jobOpenings, setJobOpenings] = useState("1");
+  const [requisitionNo, setRequisitionNo] = useState("");
+  const [requestedBy, setRequestedBy] = useState("");
+  const [justification, setJustification] = useState("");
+  const [jobDescription, setJobDescription] = useState("");
+  const [postingChannels, setPostingChannels] = useState<string[]>([]);
+  const [fadMinGpa, setFadMinGpa] = useState("");
+  const [fadMajors, setFadMajors] = useState("");
+  const [fadMinExperience, setFadMinExperience] = useState("");
+  const [fadMinAccreditation, setFadMinAccreditation] = useState("");
+  const [decideJob, setDecideJob] = useState<{ job: Job; approve: boolean } | null>(null);
+  const [webBusy, setWebBusy] = useState(false);
   const [stageBusy, setStageBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -259,6 +286,73 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
     }
   }
 
+  function fadSummary(job: Job): string | null {
+    const parts: string[] = [];
+    if (job.fad_min_gpa_centi != null) {
+      parts.push(t("hire_fad_summary_gpa", { gpa: (job.fad_min_gpa_centi / 100).toFixed(2) }));
+    }
+    if (job.fad_required_majors?.length) {
+      parts.push(t("hire_fad_summary_majors", { majors: job.fad_required_majors.join(", ") }));
+    }
+    if (job.fad_min_experience_months != null) {
+      parts.push(t("hire_fad_summary_experience", { months: job.fad_min_experience_months }));
+    }
+    if (job.fad_min_accreditation) {
+      parts.push(t("hire_fad_summary_accreditation", { acc: job.fad_min_accreditation }));
+    }
+    return parts.length > 0 ? parts.join(" · ") : null;
+  }
+
+  async function exportWebJobs() {
+    if (readOnly) return;
+    setWebBusy(true);
+    setError(null);
+    try {
+      const path = await command<string | null>("pick_save_file", {
+        default_name: "career-jobs.json",
+        filter_name: t("hire_export_web_jobs"),
+        extension: "json",
+      });
+      if (!path) return;
+      const bytes = await command<number>("export_career_jobs", { path });
+      toast.ok(t("hire_export_done", { bytes }));
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setWebBusy(false);
+    }
+  }
+
+  async function importWebApplications() {
+    if (readOnly) return;
+    setWebBusy(true);
+    setError(null);
+    try {
+      const path = await command<string | null>("pick_open_file", {
+        filter_name: t("hire_import_web"),
+        extension: "json",
+      });
+      if (!path) return;
+      const outcome = await command<WebImportOutcome>("import_web_applications", { path });
+      toast.ok(
+        t("hire_web_import_done", {
+          imported: outcome.imported,
+          skipped: outcome.skipped,
+          assessments: outcome.assessments,
+        }),
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+        queryClient.invalidateQueries({ queryKey: ["today"] }),
+      ]);
+      await refresh();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setWebBusy(false);
+    }
+  }
+
   return (
     <>
       <div className="page-head">
@@ -280,6 +374,12 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
           </button>
           <button className="btn" onClick={() => setBatchOpen(true)} disabled={readOnly || (jobs.data ?? []).length === 0}>
             {t("hire_batch_intake")}
+          </button>
+          <button className="btn" onClick={() => void exportWebJobs()} disabled={readOnly || webBusy} title={readOnly ? t("role_readonly_note") : undefined}>
+            <Download size={15} /> {t("hire_export_web_jobs")}
+          </button>
+          <button className="btn" onClick={() => void importWebApplications()} disabled={readOnly || webBusy} title={readOnly ? t("role_readonly_note") : undefined}>
+            <Upload size={15} /> {t("hire_import_web")}
           </button>
         </div>
       </div>
@@ -431,6 +531,41 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 </button>
               ))}
             </div>
+            {(jobs.data ?? [])
+              .filter((job) => job.status === "draft")
+              .map((job) => {
+                const summary = fadSummary(job);
+                return (
+                  <div key={job.id} style={{ marginTop: 10 }}>
+                    <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                      <StatusPill tone="info" label={t("hire_fppk_badge")} />
+                      <span className="small" style={{ fontWeight: 600 }}>
+                        {job.requisition_no ? t("hire_fppk_no", { no: job.requisition_no }) : job.title}
+                      </span>
+                      <span className="small faint">{job.title}</span>
+                      <button
+                        className="btn sm primary"
+                        type="button"
+                        disabled={readOnly}
+                        title={readOnly ? t("role_readonly_note") : undefined}
+                        onClick={() => setDecideJob({ job, approve: true })}
+                      >
+                        {t("hire_approve_publish")}
+                      </button>
+                      <button
+                        className="btn sm danger"
+                        type="button"
+                        disabled={readOnly}
+                        title={readOnly ? t("role_readonly_note") : undefined}
+                        onClick={() => setDecideJob({ job, approve: false })}
+                      >
+                        {t("common_reject")}
+                      </button>
+                    </div>
+                    {summary ? <div className="small faint" style={{ marginTop: 2 }}>{summary}</div> : null}
+                  </div>
+                );
+              })}
             {activeJob ? (
               <div className="row" style={{ marginTop: 8, gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 {activeRubricQuery.isLoading ? (
@@ -447,6 +582,9 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 ) : (
                   <span className="small faint">{t("hire_rubric_none")}</span>
                 )}
+                {fadSummary(activeJob) ? (
+                  <span className="small faint">{fadSummary(activeJob)}</span>
+                ) : null}
                 <RubricEditor readOnly={readOnly} job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
                 <label className="row small" style={{ gap: 6, marginLeft: "auto" }}>
                   {t("hire_job_status_label")}
@@ -563,6 +701,18 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 </div>
               </div>
 
+              <div className="card-pad grid" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
+                <div className="row" style={{ gap: 18, alignItems: "flex-start", flexWrap: "wrap" }}>
+                  <RecommendationSection application={activeApplication} />
+                  <TalentPoolControl application={activeApplication} readOnly={readOnly} onError={setError} />
+                </div>
+                <FadSection application={activeApplication} readOnly={readOnly} onError={setError} />
+                <DckSection application={activeApplication} />
+                <PsikotesSection application={activeApplication} readOnly={readOnly} onError={setError} />
+                <PendingApprovalsSection application={activeApplication} readOnly={readOnly} onError={setError} />
+                <FinalReviewSection application={activeApplication} readOnly={readOnly} onError={setError} />
+              </div>
+
               <div className="card-head" style={{ borderTop: "1px solid var(--line)" }}>
                 <h3>{t("hire_consent_provenance")}</h3>
               </div>
@@ -633,15 +783,40 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
               setBusy(true);
               setError(null);
               try {
-                await command("create_job", {
+                const input: JobRequisitionInput = {
                   title: jobTitle.trim(),
                   org_unit: jobUnit.trim() || "Company",
                   location: jobLocation.trim(),
                   employment_type: jobEmploymentType,
                   openings: Math.max(1, Number(jobOpenings) || 1),
-                });
+                  description: jobDescription.trim() || null,
+                  requisition_no: requisitionNo.trim() || null,
+                  requested_by: requestedBy.trim() || null,
+                  justification: justification.trim() || null,
+                  posting_channels: postingChannels,
+                  fad_required_majors: fadMajors
+                    .split(",")
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+                  fad_min_gpa_centi:
+                    fadMinGpa.trim() === "" ? null : Math.round(Number(fadMinGpa) * 100),
+                  fad_min_experience_months:
+                    fadMinExperience.trim() === "" ? null : Math.round(Number(fadMinExperience)),
+                  fad_min_accreditation: fadMinAccreditation || null,
+                };
+                await command("create_job_requisition", { input });
                 setJobOpen(false);
                 setJobTitle("");
+                setRequisitionNo("");
+                setRequestedBy("");
+                setJustification("");
+                setJobDescription("");
+                setPostingChannels([]);
+                setFadMinGpa("");
+                setFadMajors("");
+                setFadMinExperience("");
+                setFadMinAccreditation("");
+                toast.ok(t("hire_requisition_created"));
                 await queryClient.invalidateQueries({ queryKey: ["jobs"] });
               } catch (caught) {
                 setError(
@@ -671,6 +846,88 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
             </Field>
             <Field label={t("hire_job_openings")}>
               <input type="number" min="1" step="1" value={jobOpenings} onChange={(event) => setJobOpenings(event.target.value)} required />
+            </Field>
+            <div style={{ fontWeight: 620, marginTop: 6 }}>{t("hire_fppk_section")}</div>
+            <Field label={t("hire_req_no")}>
+              <input
+                value={requisitionNo}
+                onChange={(event) => setRequisitionNo(event.target.value)}
+                placeholder={t("hire_req_no_placeholder")}
+              />
+            </Field>
+            <Field label={t("hire_requested_by")}>
+              <input value={requestedBy} onChange={(event) => setRequestedBy(event.target.value)} />
+            </Field>
+            <Field label={t("hire_justification")}>
+              <textarea value={justification} onChange={(event) => setJustification(event.target.value)} rows={3} />
+            </Field>
+            <Field label={t("hire_job_description")}>
+              <textarea value={jobDescription} onChange={(event) => setJobDescription(event.target.value)} rows={3} />
+            </Field>
+            <Field label={t("hire_posting_channels")}>
+              <span className="row" style={{ gap: 12, flexWrap: "wrap" }}>
+                {(
+                  [
+                    ["web_career", t("hire_channel_web")],
+                    ["jobstreet", t("hire_channel_jobstreet")],
+                    ["linkedin", t("hire_channel_linkedin")],
+                  ] as const
+                ).map(([value, label]) => (
+                  <label className="row small" key={value} style={{ gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={postingChannels.includes(value)}
+                      onChange={(event) =>
+                        setPostingChannels((current) =>
+                          event.target.checked
+                            ? [...current, value]
+                            : current.filter((item) => item !== value),
+                        )
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+              </span>
+            </Field>
+            <div style={{ fontWeight: 620, marginTop: 6 }}>{t("hire_fad_criteria")}</div>
+            <Field label={t("hire_fad_min_gpa")}>
+              <input
+                type="number"
+                min="0"
+                max="4"
+                step="0.01"
+                value={fadMinGpa}
+                onChange={(event) => setFadMinGpa(event.target.value)}
+              />
+            </Field>
+            <Field label={t("hire_fad_majors")}>
+              <input
+                value={fadMajors}
+                onChange={(event) => setFadMajors(event.target.value)}
+                placeholder={t("hire_fad_majors_placeholder")}
+              />
+            </Field>
+            <Field label={t("hire_fad_min_experience")}>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={fadMinExperience}
+                onChange={(event) => setFadMinExperience(event.target.value)}
+              />
+            </Field>
+            <Field label={t("hire_fad_min_accreditation")}>
+              <select
+                value={fadMinAccreditation}
+                onChange={(event) => setFadMinAccreditation(event.target.value)}
+              >
+                <option value="">{t("common_not_set")}</option>
+                <option value="C">C</option>
+                <option value="B">B</option>
+                <option value="A">A</option>
+                <option value="Unggul">Unggul</option>
+              </select>
             </Field>
           </form>
         </Modal>
@@ -718,6 +975,30 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
           onRejected={async () => {
             setRejectOpen(false);
             await refresh();
+          }}
+        />
+      ) : null}
+
+      {decideJob ? (
+        <ReasonDialog
+          title={decideJob.approve ? t("hire_req_approve_title") : t("hire_req_reject_title")}
+          body={decideJob.approve ? t("hire_req_approve_body") : t("hire_req_reject_body")}
+          confirmLabel={decideJob.approve ? t("hire_approve_publish") : t("common_reject")}
+          danger={!decideJob.approve}
+          requirePassword
+          minLength={10}
+          onClose={() => setDecideJob(null)}
+          onSubmit={async (note, password) => {
+            if (readOnly) return;
+            await command("reauth", { password });
+            await command("decide_job_requisition", {
+              job_id: decideJob.job.id,
+              approve: decideJob.approve,
+              note,
+            });
+            setDecideJob(null);
+            toast.ok(t("ui_action_done"));
+            await queryClient.invalidateQueries({ queryKey: ["jobs"] });
           }}
         />
       ) : null}

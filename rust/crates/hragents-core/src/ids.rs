@@ -98,3 +98,4 @@ id_type!(ShiftId, "SH");
 id_type!(CheckinId, "CI");
 id_type!(InterviewSessionId, "IN");
 id_type!(InterviewScorecardId, "IS");
+id_type!(AssessmentId, "AS");

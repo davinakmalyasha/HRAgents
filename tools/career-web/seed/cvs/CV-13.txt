@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Nadia Kirana
+Email: nadia.kirana13@example.com
+Telepon: 0812-0199-0855
+Alamat: Jl. Diponegoro No. 146, Bogor
+Headline: Psikolog dengan fokus rekrutmen dan seleksi
+
+Ringkasan
+Psikolog dengan fokus rekrutmen dan seleksi
+
+Pendidikan
+Jurusan: Psikologi
+Universitas: Universitas Indonesia
+Akreditasi: A
+IPK: 3.70
+S1 Psikologi, Universitas Indonesia (Akreditasi A), IPK 3.70/4.00.
+
+Pengalaman
+Pengalaman: 36 bulan
+- Menangani rekrutmen dan seleksi selama 36 bulan pengalaman: menyusun kebutuhan posisi, menyaring CV, menjadwalkan wawancara, membantu onboarding karyawan baru, dan mengadministrasikan dokumen HR.
+
+Keahlian
+- Orientasi karyawan, Wawancara kerja, Onboarding, Dokumentasi SOP, BPJS Kesehatan dan Ketenagakerjaan, Rekrutmen

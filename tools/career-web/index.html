@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Karir — HRAgents (Halaman Uji)</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <h1>Karir di Perusahaan Contoh</h1>
+    <p class="notice">Halaman uji lokal untuk simulasi rekrutmen. Bukan situs karir produksi — data hanya disimpan di komputer ini (localhost).</p>
+  </header>
+
+  <main>
+    <section aria-labelledby="jobs-heading">
+      <h2 id="jobs-heading">Lowongan Terbuka</h2>
+      <p id="jobsStatus" role="status">Memuat lowongan…</p>
+      <div id="jobs" class="job-grid"></div>
+    </section>
+
+    <section aria-labelledby="apply-heading">
+      <h2 id="apply-heading">Formulir Lamaran</h2>
+      <form id="applyForm" novalidate>
+        <div class="field">
+          <label for="job_id">Posisi yang dilamar *</label>
+          <select id="job_id" name="job_id" required>
+            <option value="">— Pilih posisi —</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="full_name">Nama lengkap *</label>
+          <input id="full_name" name="full_name" type="text" autocomplete="name" required>
+        </div>
+
+        <div class="field">
+          <label for="email">Email *</label>
+          <input id="email" name="email" type="email" autocomplete="email" required>
+        </div>
+
+        <div class="field">
+          <label for="phone">Telepon</label>
+          <input id="phone" name="phone" type="tel" autocomplete="tel">
+        </div>
+
+        <div class="field">
+          <label for="major">Jurusan</label>
+          <input id="major" name="major" type="text" placeholder="mis. Informatika">
+        </div>
+
+        <div class="field">
+          <label for="university">Universitas</label>
+          <input id="university" name="university" type="text">
+        </div>
+
+        <div class="field">
+          <label for="accreditation">Akreditasi</label>
+          <select id="accreditation" name="accreditation">
+            <option value="">— Pilih akreditasi —</option>
+            <option value="Unggul">Unggul</option>
+            <option value="A">A</option>
+            <option value="B">B</option>
+            <option value="C">C</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="gpa">IPK</label>
+          <input id="gpa" name="gpa" type="number" step="0.01" min="0" max="4" placeholder="mis. 3.75">
+        </div>
+
+        <div class="field">
+          <label for="experience_months">Pengalaman (bulan)</label>
+          <input id="experience_months" name="experience_months" type="number" step="1" min="0" placeholder="mis. 24">
+        </div>
+
+        <div class="field">
+          <label for="address">Alamat</label>
+          <input id="address" name="address" type="text" autocomplete="street-address">
+        </div>
+
+        <div class="field">
+          <label for="headline">Headline singkat</label>
+          <input id="headline" name="headline" type="text" placeholder="mis. Insinyur perangkat lunak dengan fokus API web">
+        </div>
+
+        <div class="field">
+          <label for="source">Sumber</label>
+          <select id="source" name="source">
+            <option value="Web Karir">Web Karir</option>
+            <option value="Jobstreet">Jobstreet</option>
+            <option value="LinkedIn">LinkedIn</option>
+            <option value="Lainnya">Lainnya</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="cv_file">Unggah CV (.txt / .pdf) *</label>
+          <input id="cv_file" name="cv_file" type="file" accept=".txt,.pdf" required>
+          <p class="hint">Berkas dibaca sebagai teks di browser. Untuk PDF, teks yang terbaca bisa tidak sempurna — gunakan .txt untuk hasil terbaik pada harness uji ini.</p>
+          <p id="cvFileInfo" class="hint" role="status"></p>
+        </div>
+
+        <div class="field checkbox-field">
+          <input id="consent" name="consent" type="checkbox" required>
+          <label for="consent">Saya menyetujui data saya diproses untuk rekrutmen *</label>
+        </div>
+
+        <button type="submit" id="submitButton">Kirim Lamaran</button>
+        <p id="formMessage" class="message" role="alert" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section id="psikotesPanel" class="psikotes-panel" aria-labelledby="psikotes-heading" hidden>
+      <h2 id="psikotes-heading">Psikotes Simulasi</h2>
+      <p id="psikotesIntro" role="status"></p>
+
+      <form id="psikotesForm" novalidate>
+        <fieldset>
+          <legend>Bagian 1 — Gaya kerja (pilih satu pada setiap baris)</legend>
+          <p class="hint">Pilih kata yang paling menggambarkan diri Anda.</p>
+          <div id="discQuestions"></div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Bagian 2 — Deret angka (isi satu angka untuk setiap soal)</legend>
+          <div id="aptitudeQuestions"></div>
+        </fieldset>
+
+        <button type="submit" id="psikotesButton">Kirim Hasil Psikotes</button>
+        <p id="psikotesMessage" class="message" role="alert" aria-live="polite"></p>
+      </form>
+    </section>
+  </main>
+
+  <footer>
+    <p>Harness uji career-web — localhost saja, data sintetis/contoh, bukan aplikasi produksi.</p>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

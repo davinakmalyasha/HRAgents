@@ -2,10 +2,12 @@
 
 **Status:** draft · **Gates:** 5/6 candidate · **Date:** 2026-11-02 · **Related:** [`12-impact.md`](../../archive/desktop-plan/12-impact.md) (§8–9), [`13-implementation-status.md`](13-implementation-status.md) (gate table), [`14-release-drill.md`](14-release-drill.md)
 
-Gates G0–G4 pass on the dev slice only. G5 (no-Python cutover) and G6
-(installer + pilot) are open: the build is unsigned by design;
-certificates and has not happened. Nothing here claims G5 or G6 is passed.
-No pilot starts until the entry criteria in §1 are all green.
+G0 and G1 pass on the dev slice only; per `13-implementation-status.md` §4,
+G2 is Partial and G3/G4 are Closer. G5 (no-Python cutover) was executed on
+2026-11-04 (`parity/` is frozen). G6 (installer + pilot) remains open: the
+free-edition build is unsigned by design and no pilot has started. Nothing
+here claims G6 is passed. No pilot starts until the entry criteria in §1 are
+all green.
 
 ## 1. Entry criteria (all must be true before recruiting pilots)
 
@@ -126,8 +128,8 @@ output, payroll timestamps). A target with no recorded evidence counts as missed
   DB and the latest backup; (3) do not touch the live DB until both results
   are recorded.
 - **Rollback = reinstall + restore verified backup.** There is no in-place
-  downgrade. Steps: reinstall the previous build (cached installer in
-  `updates/cache/`, kept 7 days, or fresh download), restore the latest
+  downgrade. Steps: reinstall the previous release build (download it from
+  GitHub Releases — no installer cache is kept), restore the latest
   verified pre-update backup per `16-restore-drill.md`, re-run `verify`, resume.
   Rehearsed before the pilot counts as entry evidence (E2).
 

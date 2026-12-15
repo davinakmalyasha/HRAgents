@@ -12,7 +12,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 **Status:** desktop free edition — a local, single-company HR cockpit built with
-Tauri 2.12, Rust 2024, encrypted SQLite, and React. No server, no account, no
+Tauri 2.13, Rust 2024, encrypted SQLite, and React. No server, no account, no
 telemetry. The Python/FastAPI product was deleted at the Gate 5 cut; its frozen
 parity corpus is `parity/`.
 
@@ -37,21 +37,19 @@ One Windows laptop, no cloud key, no admin rights. Full guide:
    keeping seven. Create a manual set from **Settings → backup** and store it
    off the machine. Restore is available from the lock/recovery screen.
 
-Extraction works offline. The optional live model is DeepSeek V4.1 Flash through
-the OpenCode Go gateway; put the key in the shell environment, never in `.env`:
-
-```bash
-export OPENCODE_API_KEY='paste-key-here'
-```
-
-The desktop app never reads `.env` files. The offline keyword extractor is the
-default and the CI path.
+Extraction works offline. For the optional live model (for example DeepSeek
+V4.1 Flash through the OpenCode Go gateway), paste the key in
+**Settings → Provider**: the desktop app seals it on this PC (DPAPI-sealed on
+Windows) and never shows it again. Do not use a shell environment variable or
+a `.env` file for the desktop provider key — the app does not read either for
+provider configuration. The offline keyword extractor is the default and the
+CI path.
 
 ---
 
 ## What the cockpit actually does
 
-Eight flat surfaces, one window:
+Nine flat surfaces, one window:
 
 | Surface | Purpose |
 |---|---|
@@ -60,6 +58,7 @@ Eight flat surfaces, one window:
 | **People** | Directory, employee record, onboarding, leave, growth, offboarding, document vault |
 | **Pay** | Payroll runs, anomalies, sign-off, payslips, XLSX review packet, statutory rate tables |
 | **Attendance** | Shifts, daily check-ins, monthly summaries that feed overtime |
+| **Documents** | Global document vault: upload, search, inline preview, verify, expiry tracking |
 | **Reports** | Headcount, hiring funnel, leave recap, payroll cost, org tree |
 | **Ask** | Local policy answers with citations; optional DeepSeek paraphrase that cannot change citations |
 | **Settings** | Company, operators, audit chain, backup, recovery key, compliance, rate tables |
@@ -129,7 +128,7 @@ docs/               current docs, ADRs, archive, research
 parity/             frozen Python-oracle fixtures + FROZEN.md
 rust/
   crates/           hragents-core, store, ipc, agents, cli
-  apps/desktop/     Tauri 2.12 shell + React UI
+  apps/desktop/     Tauri 2.13 shell + React UI
 landing/            public Next.js marketing site
 skills/             HR runbook content (not loaded by the desktop runtime)
 ops/                future server-edition observability assets

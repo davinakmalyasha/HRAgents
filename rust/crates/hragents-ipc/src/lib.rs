@@ -65,7 +65,10 @@ pub use employee_retention::{
     AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
     EmployeeRetentionPreview, EmployeeRetentionResult,
 };
-pub use hiring_services::SaveMessageTemplateInput;
+pub use hiring_services::{
+    FinalReviewInput, JobRequisitionInput, RecommendationView, RecordAssessmentInput,
+    SaveMessageTemplateInput, WebApplicationImportFile, WebApplicationInput, WebImportOutcome,
+};
 pub use hragents_store::PayrollRunSummary;
 pub use interview_services::InterviewView;
 use rust_xlsxwriter::{Format, Workbook};
@@ -3938,6 +3941,17 @@ impl AppService {
             openings,
             rubric_id: None,
             created_at: now,
+            description: None,
+            requisition_no: None,
+            requested_by: None,
+            justification: None,
+            approved_by: None,
+            approved_at: None,
+            posting_channels: Vec::new(),
+            fad_required_majors: Vec::new(),
+            fad_min_gpa_centi: None,
+            fad_min_experience_months: None,
+            fad_min_accreditation: None,
         };
         let actor = self.actor()?;
         self.store.transact(|tx| {

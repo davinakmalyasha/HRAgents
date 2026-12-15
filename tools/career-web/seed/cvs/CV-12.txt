@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Putri Ayu Ningrum
+Email: putri.ayu.ningrum12@example.com
+Telepon: 0812-7607-9914
+Alamat: Jl. Ahmad Yani No. 127, Jakarta Utara
+Headline: Lulusan teknik komputer dan jaringan
+
+Ringkasan
+Lulusan teknik komputer dan jaringan
+
+Pendidikan
+Jurusan: S1 Teknik Komputer dan Jaringan
+Universitas: Universitas Telkom
+Akreditasi: A
+IPK: 3.20
+S1 S1 Teknik Komputer dan Jaringan, Universitas Telkom (Akreditasi A), IPK 3.20/4.00.
+
+Pengalaman
+Pengalaman: 20 bulan
+- Bekerja dalam tim pengembang selama 20 bulan pengalaman: membangun dan memelihara fitur aplikasi web, memperbaiki bug, menulis unit test, serta berkolaborasi menggunakan Git dan REST API.
+
+Keahlian
+- Linux, Unit testing, JavaScript, SQL, TypeScript, Node.js

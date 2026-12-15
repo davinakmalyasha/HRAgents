@@ -35,7 +35,10 @@ launch and every six hours, downloads in the background, and installs at the
 sign-in or lock screen. It never updates during an open HR session. The first
 updater-enabled build must be installed manually once. The archive contains the encrypted database, encrypted documents,
 the wrapped key vault, and a SHA-256 manifest. Create a manual set from
-**Settings → backup** and store it off the machine. Then run verify:
+**Settings → backup** and store it off the machine; a backup set is verified
+against its manifest at creation. To verify a database file — the live
+`hragents.db`, or a DB-only backup made with the CLI `backup` command (the
+`verify` subcommand does not open a `.hrbackup` set) — run:
 
 ```bash
 cd rust
@@ -79,17 +82,15 @@ cargo run -p hragents-cli --features sqlcipher -- verify <db> --key-file <key>
 
 ## 6. Live provider key (optional)
 
-Extraction works offline out of the box. To use DeepSeek V4.1 Flash through
-OpenCode Go, put the key in the **shell’s** environment — `.env` files are not
-read automatically:
+Extraction works offline out of the box. To use a live provider (for example
+DeepSeek V4.1 Flash through OpenCode Go), paste the key in
+**Settings → Provider** in the desktop app. The pasted key is sealed on this
+PC (DPAPI-sealed on Windows) and never shown again — do not put it in a shell
+environment variable or a `.env` file; the desktop app does not read either
+for provider configuration.
 
-```bash
-export OPENCODE_API_KEY='paste-key-here'
-```
-
-Get the key from the OpenCode console (Go page); enable the Global region for
-DeepSeek models. The desktop app and `cargo` never read `.env`, and the key is
-read at call time, never stored.
+Get the key from the provider console (for OpenCode Go, the Go page); enable
+the Global region for DeepSeek models.
 
 ## 7. Agent helpers
 

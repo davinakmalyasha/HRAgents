@@ -20,7 +20,8 @@ use hragents_core::growth::{
     AssignmentStatus, CycleStatus, Goal, GoalStatus, ReviewAnswer, ReviewAssignment, ReviewCycle,
 };
 use hragents_core::hiring::{
-    Application, ApplicationStage, Candidate, ConsentStatus, Evaluation, Job, JobStatus, Rubric,
+    Application, ApplicationStage, Assessment, AssessmentKind, Candidate, ConsentStatus,
+    Evaluation, Job, JobStatus, Rubric,
 };
 use hragents_core::ids::*;
 use hragents_core::leave::{LeaveBalance, LeaveRequest, LeaveStatus, LeaveType};
@@ -67,7 +68,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -818,6 +819,10 @@ impl StoreTx<'_> {
 
     pub fn save_evaluation(&mut self, evaluation: &Evaluation) -> StoreResult<()> {
         save_evaluation_on(self.conn, evaluation)
+    }
+
+    pub fn save_assessment(&mut self, assessment: &Assessment) -> StoreResult<()> {
+        save_assessment_on(self.conn, assessment)
     }
 
     pub fn save_onboarding_plan(&mut self, plan: &OnboardingPlan) -> StoreResult<()> {
@@ -2435,6 +2440,81 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 26)?;
+            tx.commit()?;
+        }
+        if version < 27 && target >= 27 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Hiring expansion (picture workflow): FPPK requisition +
+            // FAD criteria on jobs, structured DCK profile on
+            // candidates, talent-pool flag on applications, and the
+            // assessments table (psikotes results + final reviews).
+            for (table, column, ddl) in [
+                ("jobs", "description", "TEXT"),
+                ("jobs", "requisition_no", "TEXT"),
+                ("jobs", "requested_by", "TEXT"),
+                ("jobs", "justification", "TEXT"),
+                ("jobs", "approved_by", "TEXT"),
+                ("jobs", "approved_at", "INTEGER"),
+                ("jobs", "posting_channels_json", "TEXT"),
+                ("jobs", "fad_required_majors_json", "TEXT"),
+                ("jobs", "fad_min_gpa_centi", "INTEGER"),
+                ("jobs", "fad_min_experience_months", "INTEGER"),
+                ("jobs", "fad_min_accreditation", "TEXT"),
+                ("candidates", "major", "TEXT"),
+                ("candidates", "university", "TEXT"),
+                ("candidates", "accreditation", "TEXT"),
+                ("candidates", "gpa_centi", "INTEGER"),
+                ("candidates", "experience_months", "INTEGER"),
+                ("candidates", "address", "TEXT"),
+                ("applications", "talent_pool", "INTEGER NOT NULL DEFAULT 0"),
+            ] {
+                if !column_exists(&tx, table, column)? {
+                    tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ddl};"))?;
+                }
+            }
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS assessments (
+                     id TEXT PRIMARY KEY,
+                     application_id TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     source TEXT NOT NULL,
+                     external_ref TEXT,
+                     dominant_bucket TEXT,
+                     aptitude_bp INTEGER,
+                     passed_standard INTEGER,
+                     override_passed INTEGER NOT NULL DEFAULT 0,
+                     override_reason TEXT,
+                     payload_json TEXT,
+                     note TEXT,
+                     recorded_by TEXT,
+                     created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS assessments_application_idx
+                     ON assessments(application_id, created_at DESC);",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "27",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 27,
+                        "hiring_expansion": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (27, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 27)?;
             tx.commit()?;
         }
         Ok(())
@@ -4906,42 +4986,17 @@ impl Store {
         delete_policy_document_on(&self.conn, slug)
     }
 
-    fn decode_job_rubric_id(raw: Option<String>) -> Option<String> {
-        let raw = raw?;
-        // New rows store a JSON string ("\"backend-v1\""). Legacy rows may hold
-        // a bare id or a full Rubric object; only the id string maps back.
-        if let Ok(id) = serde_json::from_str::<String>(&raw) {
-            return Some(id);
-        }
-        if serde_json::from_str::<Rubric>(&raw).is_ok() {
-            return serde_json::from_str::<Rubric>(&raw).ok().map(|r| r.id);
-        }
-        // Bare legacy id without JSON quoting.
-        if !raw.trim().is_empty() && !raw.trim().starts_with('{') {
-            return Some(raw);
-        }
-        None
-    }
-
     pub fn job(&self, id: JobId) -> StoreResult<Job> {
         self.conn
             .query_row(
-                "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at
+                "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at,
+                    description, requisition_no, requested_by, justification, approved_by, approved_at,
+                    posting_channels_json, fad_required_majors_json, fad_min_gpa_centi,
+                    fad_min_experience_months, fad_min_accreditation
                  FROM jobs WHERE id = ?1",
                 params![id.to_string()],
                 |row| {
-                    let raw: Option<String> = row.get(7)?;
-                    Ok(Job {
-                        id: parse_id(&row.get::<_, String>(0)?, "job")?,
-                        title: row.get(1)?,
-                        org_unit: row.get(2)?,
-                        location: row.get(3)?,
-                        employment_type: row.get(4)?,
-                        status: parse_job_status(&row.get::<_, String>(5)?)?,
-                        openings: row.get::<_, i64>(6)? as u16,
-                        rubric_id: Self::decode_job_rubric_id(raw),
-                        created_at: instant(row.get(8)?)?,
-                    })
+                    job_row(row)
                 },
             )
             .optional()?
@@ -4950,23 +5005,13 @@ impl Store {
 
     pub fn list_jobs(&self) -> StoreResult<Vec<Job>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at
+            "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at,
+                    description, requisition_no, requested_by, justification, approved_by, approved_at,
+                    posting_channels_json, fad_required_majors_json, fad_min_gpa_centi,
+                    fad_min_experience_months, fad_min_accreditation
              FROM jobs ORDER BY created_at DESC",
         )?;
-        let rows = statement.query_map([], |row| {
-            let raw: Option<String> = row.get(7)?;
-            Ok(Job {
-                id: parse_id(&row.get::<_, String>(0)?, "job")?,
-                title: row.get(1)?,
-                org_unit: row.get(2)?,
-                location: row.get(3)?,
-                employment_type: row.get(4)?,
-                status: parse_job_status(&row.get::<_, String>(5)?)?,
-                openings: row.get::<_, i64>(6)? as u16,
-                rubric_id: Self::decode_job_rubric_id(raw),
-                created_at: instant(row.get(8)?)?,
-            })
-        })?;
+        let rows = statement.query_map([], job_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -4975,25 +5020,15 @@ impl Store {
     pub fn search_jobs(&self, query: &str, limit: usize) -> StoreResult<Vec<Job>> {
         let pattern = like_pattern(query);
         let mut statement = self.conn.prepare(
-            "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at
+            "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at,
+                    description, requisition_no, requested_by, justification, approved_by, approved_at,
+                    posting_channels_json, fad_required_majors_json, fad_min_gpa_centi,
+                    fad_min_experience_months, fad_min_accreditation
              FROM jobs
              WHERE lower(title) LIKE ?1 ESCAPE '\\' OR lower(org_unit) LIKE ?1 ESCAPE '\\'
              ORDER BY created_at DESC LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![pattern, sql_limit(limit)], |row| {
-            let raw: Option<String> = row.get(7)?;
-            Ok(Job {
-                id: parse_id(&row.get::<_, String>(0)?, "job")?,
-                title: row.get(1)?,
-                org_unit: row.get(2)?,
-                location: row.get(3)?,
-                employment_type: row.get(4)?,
-                status: parse_job_status(&row.get::<_, String>(5)?)?,
-                openings: row.get::<_, i64>(6)? as u16,
-                rubric_id: Self::decode_job_rubric_id(raw),
-                created_at: instant(row.get(8)?)?,
-            })
-        })?;
+        let rows = statement.query_map(params![pattern, sql_limit(limit)], job_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -5051,7 +5086,8 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT id, full_name, email, phone, source, headline, location, consent, created_at
+                "SELECT id, full_name, email, phone, source, headline, location, consent, created_at,
+                    major, university, accreditation, gpa_centi, experience_months, address
                  FROM candidates WHERE id = ?1",
                 params![id.to_string()],
                 |row| {
@@ -5065,6 +5101,12 @@ impl Store {
                         row.get::<_, Option<String>>(6)?,
                         row.get::<_, String>(7)?,
                         row.get::<_, i64>(8)?,
+                        row.get::<_, Option<String>>(9)?,
+                        row.get::<_, Option<String>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<i64>>(12)?,
+                        row.get::<_, Option<i64>>(13)?,
+                        row.get::<_, Option<String>>(14)?,
                     ))
                 },
             )
@@ -5089,6 +5131,12 @@ impl Store {
             headline: row.5,
             location: row.6,
             consent: parse_consent(&row.7)?,
+            major: row.9,
+            university: row.10,
+            accreditation: row.11,
+            gpa_centi: row.12,
+            experience_months: row.13,
+            address: row.14,
             document_ids,
             created_at: instant(row.8)?,
         })
@@ -5111,7 +5159,8 @@ impl Store {
             })?
             .max(0) as usize;
         let mut statement = self.conn.prepare(
-            "SELECT id, full_name, email, phone, source, headline, location, consent, created_at
+            "SELECT id, full_name, email, phone, source, headline, location, consent, created_at,
+                    major, university, accreditation, gpa_centi, experience_months, address
              FROM candidates ORDER BY created_at DESC LIMIT ?1 OFFSET ?2",
         )?;
         let rows = statement.query_map(
@@ -5130,6 +5179,12 @@ impl Store {
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, String>(7)?,
                     row.get::<_, i64>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
+                    row.get::<_, Option<String>>(11)?,
+                    row.get::<_, Option<i64>>(12)?,
+                    row.get::<_, Option<i64>>(13)?,
+                    row.get::<_, Option<String>>(14)?,
                 ))
             },
         )?;
@@ -5145,6 +5200,12 @@ impl Store {
                 headline: row.5,
                 location: row.6,
                 consent: parse_consent(&row.7)?,
+                major: row.9,
+                university: row.10,
+                accreditation: row.11,
+                gpa_centi: row.12,
+                experience_months: row.13,
+                address: row.14,
                 document_ids: Vec::new(),
                 created_at: instant(row.8)?,
             });
@@ -5193,7 +5254,8 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut statement = self.conn.prepare(
-            "SELECT c.id, c.full_name, c.email, c.phone, c.source, c.headline, c.location, c.consent, c.created_at
+            "SELECT c.id, c.full_name, c.email, c.phone, c.source, c.headline, c.location, c.consent, c.created_at,
+                    c.major, c.university, c.accreditation, c.gpa_centi, c.experience_months, c.address
              FROM candidates_fts f JOIN candidates c ON c.rowid = f.rowid
              WHERE candidates_fts MATCH ?1 ORDER BY bm25(candidates_fts) LIMIT ?2",
         )?;
@@ -5208,6 +5270,12 @@ impl Store {
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, i64>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<i64>>(12)?,
+                row.get::<_, Option<i64>>(13)?,
+                row.get::<_, Option<String>>(14)?,
             ))
         })?;
         let mut candidates = Vec::new();
@@ -5222,6 +5290,12 @@ impl Store {
                 headline: row.5,
                 location: row.6,
                 consent: parse_consent(&row.7)?,
+                major: row.9,
+                university: row.10,
+                accreditation: row.11,
+                gpa_centi: row.12,
+                experience_months: row.13,
+                address: row.14,
                 document_ids: Vec::new(),
                 created_at: instant(row.8)?,
             });
@@ -5236,7 +5310,7 @@ impl Store {
     pub fn application(&self, id: ApplicationId) -> StoreResult<Application> {
         self.conn
             .query_row(
-                "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by
+                "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by, talent_pool
                  FROM applications WHERE id = ?1",
                 params![id.to_string()],
                 application_row,
@@ -5258,7 +5332,7 @@ impl Store {
         candidate_id: CandidateId,
     ) -> StoreResult<Vec<Application>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by
+            "SELECT id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by, talent_pool
              FROM applications WHERE candidate_id = ?1 ORDER BY created_at DESC",
         )?;
         let rows = statement.query_map(params![candidate_id.to_string()], application_row)?;
@@ -5356,7 +5430,7 @@ impl Store {
         let offset_slot = values.len();
         let sql = format!(
             "SELECT a.id, a.candidate_id, a.job_id, a.stage, a.priority, a.created_at, a.updated_at,
-                    a.rejection_reason, a.rejected_by, c.full_name
+                    a.rejection_reason, a.rejected_by, c.full_name, a.talent_pool
              FROM applications a JOIN candidates c ON c.id = a.candidate_id
              {where_clause}ORDER BY {order} LIMIT ?{limit_slot} OFFSET ?{offset_slot}"
         );
@@ -5364,6 +5438,7 @@ impl Store {
         let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
             let mut application = application_row(row)?;
             application.candidate_name = row.get::<_, Option<String>>(9)?;
+            application.talent_pool = row.get::<_, i64>(10)? != 0;
             Ok(application)
         })?;
         let mut applications = Vec::new();
@@ -5403,6 +5478,45 @@ impl Store {
             )
             .optional()
             .map_err(StoreError::from)
+    }
+
+    pub fn save_assessment(&mut self, assessment: &Assessment) -> StoreResult<()> {
+        save_assessment_on(&self.conn, assessment)
+    }
+
+    pub fn assessments_for_application(
+        &self,
+        application_id: ApplicationId,
+    ) -> StoreResult<Vec<Assessment>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, application_id, kind, source, external_ref, dominant_bucket,
+                    aptitude_bp, passed_standard, override_passed, override_reason,
+                    payload_json, note, recorded_by, created_at
+             FROM assessments WHERE application_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = statement.query_map(params![application_id.to_string()], assessment_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn assessment(&self, id: AssessmentId) -> StoreResult<Assessment> {
+        self.conn
+            .query_row(
+                "SELECT id, application_id, kind, source, external_ref, dominant_bucket,
+                        aptitude_bp, passed_standard, override_passed, override_reason,
+                        payload_json, note, recorded_by, created_at
+                 FROM assessments WHERE id = ?1",
+                params![id.to_string()],
+                assessment_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound {
+                entity: "assessment",
+                id: id.to_string(),
+            })
     }
 
     // ------------------------------------------------------------------
@@ -8219,6 +8333,59 @@ fn employee_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     })
 }
 
+fn decode_job_rubric_id(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    // New rows store a JSON string ("\"backend-v1\""). Legacy rows may hold
+    // a bare id or a full Rubric object; only the id string maps back.
+    if let Ok(id) = serde_json::from_str::<String>(&raw) {
+        return Some(id);
+    }
+    if let Ok(rubric) = serde_json::from_str::<Rubric>(&raw) {
+        return Some(rubric.id);
+    }
+    if !raw.trim().is_empty() && !raw.trim().starts_with('{') {
+        return Some(raw);
+    }
+    None
+}
+
+fn json_string_vec(raw: Option<String>) -> Vec<String> {
+    raw.and_then(|value| serde_json::from_str(&value).ok())
+        .unwrap_or_default()
+}
+
+fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+    let raw: Option<String> = row.get(7)?;
+    Ok(Job {
+        id: parse_id(&row.get::<_, String>(0)?, "job")?,
+        title: row.get(1)?,
+        org_unit: row.get(2)?,
+        location: row.get(3)?,
+        employment_type: row.get(4)?,
+        status: parse_job_status(&row.get::<_, String>(5)?)?,
+        openings: row.get::<_, i64>(6)? as u16,
+        rubric_id: decode_job_rubric_id(raw),
+        created_at: instant(row.get(8)?)?,
+        description: row.get(9)?,
+        requisition_no: row.get(10)?,
+        requested_by: row.get(11)?,
+        justification: row.get(12)?,
+        approved_by: optional_id::<OperatorId>(
+            row.get::<_, Option<String>>(13)?.as_deref(),
+            "operator",
+        )?,
+        approved_at: row
+            .get::<_, Option<i64>>(14)?
+            .map(instant)
+            .transpose()?,
+        posting_channels: json_string_vec(row.get(15)?),
+        fad_required_majors: json_string_vec(row.get(16)?),
+        fad_min_gpa_centi: row.get(17)?,
+        fad_min_experience_months: row.get(18)?,
+        fad_min_accreditation: row.get(19)?,
+    })
+}
+
 fn application_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Application> {
     Ok(Application {
         id: parse_id(&row.get::<_, String>(0)?, "application")?,
@@ -8233,8 +8400,77 @@ fn application_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Application> {
             row.get::<_, Option<String>>(8)?.as_deref(),
             "operator",
         )?,
+        // Column 9 is talent_pool in the non-paged selects; the paged
+        // select puts the candidate name there and talent_pool at 10
+        // (patched by its caller after mapping).
+        talent_pool: row
+            .get::<_, Option<i64>>(9)
+            .ok()
+            .flatten()
+            .map(|value| value != 0)
+            .unwrap_or(false),
         candidate_name: None,
     })
+}
+
+fn assessment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Assessment> {
+    let kind_raw: String = row.get(2)?;
+    Ok(Assessment {
+        id: parse_id(&row.get::<_, String>(0)?, "assessment")?,
+        application_id: parse_id(&row.get::<_, String>(1)?, "application")?,
+        kind: match kind_raw.as_str() {
+            "final_review" => AssessmentKind::FinalReview,
+            _ => AssessmentKind::Psikotes,
+        },
+        source: row.get(3)?,
+        external_ref: row.get(4)?,
+        dominant_bucket: row.get(5)?,
+        aptitude_bp: row.get(6)?,
+        passed_standard: row.get::<_, Option<i64>>(7)?.map(|value| value != 0),
+        override_passed: row.get::<_, i64>(8)? != 0,
+        override_reason: row.get(9)?,
+        payload_json: row.get(10)?,
+        note: row.get(11)?,
+        recorded_by: optional_id::<OperatorId>(
+            row.get::<_, Option<String>>(12)?.as_deref(),
+            "operator",
+        )?,
+        created_at: instant(row.get(13)?)?,
+    })
+}
+
+fn save_assessment_on(conn: &Connection, assessment: &Assessment) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO assessments
+         (id, application_id, kind, source, external_ref, dominant_bucket, aptitude_bp,
+          passed_standard, override_passed, override_reason, payload_json, note,
+          recorded_by, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+         ON CONFLICT(id) DO UPDATE SET passed_standard=excluded.passed_standard,
+            override_passed=excluded.override_passed, override_reason=excluded.override_reason,
+            payload_json=excluded.payload_json, note=excluded.note,
+            dominant_bucket=excluded.dominant_bucket, aptitude_bp=excluded.aptitude_bp",
+        params![
+            assessment.id.to_string(),
+            assessment.application_id.to_string(),
+            match assessment.kind {
+                AssessmentKind::FinalReview => "final_review",
+                AssessmentKind::Psikotes => "psikotes",
+            },
+            assessment.source,
+            assessment.external_ref,
+            assessment.dominant_bucket,
+            assessment.aptitude_bp,
+            assessment.passed_standard.map(i64::from),
+            i64::from(assessment.override_passed),
+            assessment.override_reason,
+            assessment.payload_json,
+            assessment.note,
+            assessment.recorded_by.map(|id| id.to_string()),
+            assessment.created_at.millis(),
+        ],
+    )?;
+    Ok(())
 }
 
 fn leave_request_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LeaveRequest> {
@@ -8397,7 +8633,9 @@ enum_mapping!(approval_kind, parse_approval_kind, hragents_core::approvals::Appr
     hragents_core::approvals::ApprovalKind::OfferApproval => "offer_approval",
     hragents_core::approvals::ApprovalKind::Erasure => "erasure",
     hragents_core::approvals::ApprovalKind::Leave => "leave",
-    hragents_core::approvals::ApprovalKind::Document => "document");
+    hragents_core::approvals::ApprovalKind::Document => "document",
+    hragents_core::approvals::ApprovalKind::JobRequisition => "job_requisition",
+    hragents_core::approvals::ApprovalKind::UserInterview => "user_interview");
 enum_mapping!(approval_status, parse_approval_status, ApprovalStatus,
     ApprovalStatus::Open => "open", ApprovalStatus::Approved => "approved",
     ApprovalStatus::Rejected => "rejected", ApprovalStatus::Expired => "expired",
@@ -9493,11 +9731,22 @@ fn save_job_on(conn: &Connection, job: &Job) -> StoreResult<()> {
         .map(|id| serde_json::to_string(id).map_err(StoreError::from))
         .transpose()?;
     conn.execute(
-        "INSERT INTO jobs (id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+        "INSERT INTO jobs (id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at,
+            description, requisition_no, requested_by, justification, approved_by, approved_at,
+            posting_channels_json, fad_required_majors_json, fad_min_gpa_centi,
+            fad_min_experience_months, fad_min_accreditation)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, org_unit=excluded.org_unit,
             location=excluded.location, employment_type=excluded.employment_type,
-            status=excluded.status, openings=excluded.openings, rubric_json=excluded.rubric_json",
+            status=excluded.status, openings=excluded.openings, rubric_json=excluded.rubric_json,
+            description=excluded.description, requisition_no=excluded.requisition_no,
+            requested_by=excluded.requested_by, justification=excluded.justification,
+            approved_by=excluded.approved_by, approved_at=excluded.approved_at,
+            posting_channels_json=excluded.posting_channels_json,
+            fad_required_majors_json=excluded.fad_required_majors_json,
+            fad_min_gpa_centi=excluded.fad_min_gpa_centi,
+            fad_min_experience_months=excluded.fad_min_experience_months,
+            fad_min_accreditation=excluded.fad_min_accreditation",
         params![
             job.id.to_string(),
             job.title,
@@ -9508,6 +9757,17 @@ fn save_job_on(conn: &Connection, job: &Job) -> StoreResult<()> {
             job.openings,
             rubric_json,
             job.created_at.millis(),
+            job.description,
+            job.requisition_no,
+            job.requested_by,
+            job.justification,
+            job.approved_by.map(|id| id.to_string()),
+            job.approved_at.map(|instant| instant.millis()),
+            serde_json::to_string(&job.posting_channels)?,
+            serde_json::to_string(&job.fad_required_majors)?,
+            job.fad_min_gpa_centi,
+            job.fad_min_experience_months,
+            job.fad_min_accreditation,
         ],
     )?;
     Ok(())
@@ -9626,11 +9886,15 @@ fn save_onboarding_plan_on(conn: &Connection, plan: &OnboardingPlan) -> StoreRes
 
 fn save_candidate_on(conn: &Connection, candidate: &Candidate) -> StoreResult<()> {
     conn.execute(
-        "INSERT INTO candidates (id, full_name, email, phone, source, headline, location, consent, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+        "INSERT INTO candidates (id, full_name, email, phone, source, headline, location, consent, created_at,
+            major, university, accreditation, gpa_centi, experience_months, address)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
          ON CONFLICT(id) DO UPDATE SET full_name=excluded.full_name, email=excluded.email,
             phone=excluded.phone, source=excluded.source, headline=excluded.headline,
-            location=excluded.location, consent=excluded.consent",
+            location=excluded.location, consent=excluded.consent,
+            major=excluded.major, university=excluded.university,
+            accreditation=excluded.accreditation, gpa_centi=excluded.gpa_centi,
+            experience_months=excluded.experience_months, address=excluded.address",
         params![
             candidate.id.to_string(),
             candidate.full_name,
@@ -9641,6 +9905,12 @@ fn save_candidate_on(conn: &Connection, candidate: &Candidate) -> StoreResult<()
             candidate.location,
             consent_status(candidate.consent),
             candidate.created_at.millis(),
+            candidate.major,
+            candidate.university,
+            candidate.accreditation,
+            candidate.gpa_centi,
+            candidate.experience_months,
+            candidate.address,
         ],
     )?;
     conn.execute(
@@ -9683,11 +9953,11 @@ fn save_evaluation_on(conn: &Connection, evaluation: &Evaluation) -> StoreResult
 
 fn save_application_on(conn: &Connection, application: &Application) -> StoreResult<()> {
     conn.execute(
-        "INSERT INTO applications (id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+        "INSERT INTO applications (id, candidate_id, job_id, stage, priority, created_at, updated_at, rejection_reason, rejected_by, talent_pool)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
          ON CONFLICT(id) DO UPDATE SET stage=excluded.stage, priority=excluded.priority,
             updated_at=excluded.updated_at, rejection_reason=excluded.rejection_reason,
-            rejected_by=excluded.rejected_by",
+            rejected_by=excluded.rejected_by, talent_pool=excluded.talent_pool",
         params![
             application.id.to_string(),
             application.candidate_id.to_string(),
@@ -9698,6 +9968,7 @@ fn save_application_on(conn: &Connection, application: &Application) -> StoreRes
             application.updated_at.millis(),
             application.rejection_reason,
             application.rejected_by.map(|id| id.to_string()),
+            i64::from(application.talent_pool),
         ],
     )?;
     Ok(())
@@ -10661,9 +10932,10 @@ mod tests {
                 .unwrap();
             assert_eq!(found, 1, "index {index} must exist after v24");
         }
-        // v25 adds the message_templates table; v26 the payroll baseline column.
+        // v25 adds the message_templates table; v26 the payroll baseline
+        // column; v27 the hiring-expansion columns + assessments table.
         store.migrate_to(SCHEMA_VERSION).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 26);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let tables: i64 = store
             .conn
             .query_row(
@@ -10978,7 +11250,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 15);
+        assert_eq!(store.verify_audit().unwrap().entries, 16);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -11208,7 +11480,7 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
@@ -11985,6 +12257,17 @@ mod tests {
             openings: 1,
             rubric_id: None,
             created_at: now(),
+            description: None,
+            requisition_no: None,
+            requested_by: None,
+            justification: None,
+            approved_by: None,
+            approved_at: None,
+            posting_channels: Vec::new(),
+            fad_required_majors: Vec::new(),
+            fad_min_gpa_centi: None,
+            fad_min_experience_months: None,
+            fad_min_accreditation: None,
         };
         store.save_job(&job).unwrap();
         let mut make = |name: &str, stage: ApplicationStage, created_ms: i64| {
@@ -11997,6 +12280,12 @@ mod tests {
                 headline: None,
                 location: None,
                 consent: ConsentStatus::Granted,
+                major: None,
+                university: None,
+                accreditation: None,
+                gpa_centi: None,
+                experience_months: None,
+                address: None,
                 document_ids: Vec::new(),
                 created_at: UtcInstant::from_millis(created_ms).unwrap(),
             };
@@ -12011,6 +12300,7 @@ mod tests {
                 updated_at: UtcInstant::from_millis(created_ms).unwrap(),
                 rejection_reason: None,
                 rejected_by: None,
+                talent_pool: false,
                 candidate_name: None,
             };
             store.save_application(&application).unwrap();
@@ -12082,6 +12372,17 @@ mod tests {
             openings: 1,
             rubric_id: None,
             created_at: now(),
+            description: None,
+            requisition_no: None,
+            requested_by: None,
+            justification: None,
+            approved_by: None,
+            approved_at: None,
+            posting_channels: Vec::new(),
+            fad_required_majors: Vec::new(),
+            fad_min_gpa_centi: None,
+            fad_min_experience_months: None,
+            fad_min_accreditation: None,
         };
         store.save_job(&job).unwrap();
         let candidate = Candidate {
@@ -12093,6 +12394,12 @@ mod tests {
             headline: None,
             location: None,
             consent: ConsentStatus::Granted,
+            major: None,
+            university: None,
+            accreditation: None,
+            gpa_centi: None,
+            experience_months: None,
+            address: None,
             document_ids: Vec::new(),
             created_at: now(),
         };
@@ -12107,6 +12414,7 @@ mod tests {
             updated_at: now(),
             rejection_reason: None,
             rejected_by: None,
+            talent_pool: false,
             candidate_name: None,
         };
         store.save_application(&application).unwrap();
@@ -12395,6 +12703,17 @@ mod tests {
             openings: 1,
             rubric_id: None,
             created_at: now(),
+            description: None,
+            requisition_no: None,
+            requested_by: None,
+            justification: None,
+            approved_by: None,
+            approved_at: None,
+            posting_channels: Vec::new(),
+            fad_required_majors: Vec::new(),
+            fad_min_gpa_centi: None,
+            fad_min_experience_months: None,
+            fad_min_accreditation: None,
         };
         store.save_job(&job).unwrap();
         assert!(store.job_rubric(job.id).unwrap().is_none());

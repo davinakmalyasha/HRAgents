@@ -134,11 +134,13 @@ Follows `14-release-drill.md` §4; Tauri cannot downgrade in place:
    `verify`, hashes logged).
 2. Install build N; migration runs (backup first → migrate in one
    transaction → `quick_check` → audit verify).
-3. Simulate a failed migration; confirm automatic restore of the pre-update
-   backup and relaunch of the cached previous installer from `updates/cache/`
-   (kept 7 days).
-4. Manual rollback: reinstall cached N−1, restore the pre-update backup per
-   the §3 contract, re-verify audit.
+3. Simulate a failed migration; confirm login is blocked with the
+   pre-migration snapshot path (snapshots kept beside the DB, newest 5).
+   There is no automatic restore and no installer cache: recovery is manual
+   (the same path as `14-release-drill.md` §4).
+4. Manual rollback: reinstall the previous release build N−1 (downloaded
+   from GitHub Releases — no cached installer is kept), restore the
+   pre-update/pre-migration backup per the §3 contract, re-verify audit.
 5. Confirm a newer-schema DB refuses to open on the older binary (no silent
    downgrade); record the exact error.
 

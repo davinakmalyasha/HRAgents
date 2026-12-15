@@ -1,10 +1,11 @@
 use hragents_core::hiring::{ConsentStatus, Dimension, Evidence, Rubric, RunScores};
 use hragents_core::money::Money;
 use hragents_core::payroll::{PayrollInput, PayrollKind};
+use hragents_core::statutory::{ReviewScope, ReviewSubjectKind};
 use hragents_core::time::{BusinessDate, UtcInstant};
 use hragents_ipc::{
     AppService, CreateEmployeeInput, EvaluateInput, ImportCandidateInput, RecordLeaveInput,
-    SetupInput,
+    RecordStatutoryReviewInput, SetupInput,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -179,6 +180,8 @@ fn open_probe_store(
     }
 }
 
+const DEMO_PASSWORD: &str = "correct horse battery staple";
+
 fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let force = args.iter().any(|arg| arg == "--force");
     let path = args
@@ -204,7 +207,7 @@ fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         company_name: "Nusantara Labs".into(),
         operator_name: "Rina".into(),
         username: "rina".into(),
-        password: "correct horse battery staple".into(),
+        password: DEMO_PASSWORD.into(),
     })?;
     println!("login: {} ({})", session.display_name, session.role);
 
@@ -299,7 +302,29 @@ fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         evaluation.evaluation.sigma_bp as f64 / 100.0,
         evaluation.policy
     );
-    service.reject_candidate(application.id, "lacks the required on-call experience")?;
+    // The demo candidate scores above the merit floor, so the rejection
+    // must go through the signed override flow. This fixture has a single
+    // operator, so the service permits the sign-off and flags the
+    // self-sign-off in the audit payload instead of passing silently.
+    let rejection_reason = "lacks the required on-call experience";
+    service.reauth(DEMO_PASSWORD)?;
+    match service.request_rejection_override(application.id, rejection_reason)? {
+        Some(approval) => {
+            service.reauth(DEMO_PASSWORD)?;
+            service.decide_approval(
+                &approval.id,
+                true,
+                "demo: reviewed the evidence with the hiring manager",
+            )?;
+            println!(
+                "override: above-floor rejection approved through the signed override flow ({}); single-operator self-sign-off flagged in audit",
+                approval.id
+            );
+        }
+        None => println!("override: score is below the merit floor, so no override is needed"),
+    }
+    service.reauth(DEMO_PASSWORD)?;
+    service.reject_candidate(application.id, rejection_reason)?;
     println!("decision: rejected with a named reason and audit receipt");
 
     let leave_type = service.create_leave_type("Annual leave", 12)?;
@@ -322,6 +347,37 @@ fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     service.seed_demo_rate_tables(BusinessDate::parse("2026-01-01")?)?;
+    // Demo tables are seeded unverified by design. Verify them and record
+    // clearly-labelled fixture reviews through the real checker paths so
+    // the demo payroll exercises the same gates as production; the
+    // reviewer below is a fixture identity, never a real attestation.
+    service.reauth(DEMO_PASSWORD)?;
+    for table in service.rate_tables()? {
+        service.verify_rate_table(
+            table.id,
+            "demo fixture source: illustrative statutory tables from seed_demo_rate_tables",
+        )?;
+    }
+    service.reauth(DEMO_PASSWORD)?;
+    for table in service.rate_tables()? {
+        service.record_statutory_review(RecordStatutoryReviewInput {
+            subject_kind: ReviewSubjectKind::RateTable,
+            subject_id: table.id.to_string(),
+            scope: ReviewScope::RateTable,
+            reviewer_name: "Demo fixture — not a real attestation".into(),
+            reviewer_firm: Some("HRAgents CLI demo".into()),
+            reviewer_reference: "DEMO-STATUTORY-FIXTURE".into(),
+            reviewed_on: BusinessDate::today(),
+            note: Some(
+                "CLI demo fixture only; never a production approval. A named accountant must \
+                 review real tables."
+                    .into(),
+            ),
+        })?;
+    }
+    println!(
+        "payroll rates: demo tables verified; fixture statutory reviews recorded (not a real attestation)"
+    );
     let mut input = PayrollInput::new(
         employee.id,
         employee.full_name.clone(),
@@ -341,6 +397,7 @@ fn demo(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         payroll.run.totals.net,
         payroll.blocking
     );
+    service.reauth(DEMO_PASSWORD)?;
     let approved = service.approve_payroll(payroll.run.id)?;
     println!(
         "payroll sign-off: {} at {}",

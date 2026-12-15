@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Fajar Nugroho
+Email: fajar.nugroho06@example.com
+Telepon: 0812-4318-5452
+Alamat: Jl. Kenanga No. 21, Jakarta Barat
+Headline: Pengembang perangkat lunak junior
+
+Ringkasan
+Pengembang perangkat lunak junior
+
+Pendidikan
+Jurusan: Informatika
+Universitas: Universitas Sebelas Maret
+Akreditasi: B
+IPK: 3.40
+S1 Informatika, Universitas Sebelas Maret (Akreditasi B), IPK 3.40/4.00.
+
+Pengalaman
+Pengalaman: 6 bulan
+- Bekerja dalam tim pengembang selama 6 bulan pengalaman: membangun dan memelihara fitur aplikasi web, memperbaiki bug, menulis unit test, serta berkolaborasi menggunakan Git dan REST API.
+
+Keahlian
+- SQL, Python, JavaScript, React, Node.js, HTML/CSS

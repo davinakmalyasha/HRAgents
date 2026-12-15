@@ -3,6 +3,8 @@ import type {
   Document,
   Application,
   ApprovalRequest,
+  Assessment,
+  JobRequisitionInput,
   AuditEntry,
   AuditVerification,
   Candidate,
@@ -225,6 +227,17 @@ const state: MockState = {
       openings: 1,
       rubric_id: "backend-v1",
       created_at: now(),
+      description: null,
+      requisition_no: null,
+      requested_by: null,
+      justification: null,
+      approved_by: null,
+      approved_at: null,
+      posting_channels: [],
+      fad_required_majors: [],
+      fad_min_gpa_centi: null,
+      fad_min_experience_months: null,
+      fad_min_accreditation: null,
     },
   ],
   jobRubrics: {
@@ -257,6 +270,12 @@ const state: MockState = {
       source: "LinkedIn",
       headline: "Backend engineer · 6 years · Go and Rust",
       location: "Bandung",
+      major: null,
+      university: null,
+      accreditation: null,
+      gpa_centi: null,
+      experience_months: null,
+      address: null,
       consent: "granted",
       document_ids: [],
       created_at: now(),
@@ -273,6 +292,7 @@ const state: MockState = {
       updated_at: now(),
       rejection_reason: null,
       rejected_by: null,
+      talent_pool: false,
     },
   ],
   evaluations: [
@@ -1210,6 +1230,17 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         openings: args.openings ? Number(args.openings) : 1,
         rubric_id: null,
         created_at: now(),
+        description: null,
+        requisition_no: null,
+        requested_by: null,
+        justification: null,
+        approved_by: null,
+        approved_at: null,
+        posting_channels: [],
+        fad_required_majors: [],
+        fad_min_gpa_centi: null,
+        fad_min_experience_months: null,
+        fad_min_accreditation: null,
       };
       state.jobs.push(job);
       return job as T;
@@ -1217,6 +1248,221 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     case "list_jobs":
       requireSession();
       return [...state.jobs] as T;
+    case "create_job_requisition": {
+      requireSession();
+      const input = args.input as JobRequisitionInput;
+      const job: Job = {
+        id: uuid(),
+        title: String(input.title),
+        org_unit: String(input.org_unit),
+        location: String(input.location ?? "Jakarta"),
+        employment_type: String(input.employment_type ?? "full_time"),
+        status: "draft",
+        openings: Number(input.openings ?? 1),
+        rubric_id: null,
+        created_at: now(),
+        description: input.description ?? null,
+        requisition_no: input.requisition_no ?? null,
+        requested_by: input.requested_by ?? null,
+        justification: input.justification ?? null,
+        approved_by: null,
+        approved_at: null,
+        posting_channels: [...(input.posting_channels ?? [])],
+        fad_required_majors: [...(input.fad_required_majors ?? [])],
+        fad_min_gpa_centi: input.fad_min_gpa_centi ?? null,
+        fad_min_experience_months: input.fad_min_experience_months ?? null,
+        fad_min_accreditation: input.fad_min_accreditation ?? null,
+      };
+      state.jobs.push(job);
+      return job as T;
+    }
+    case "decide_job_requisition": {
+      requireSession();
+      const approve = Boolean(args.approve);
+      let job = state.jobs.find((item) => item.id === String(args.job_id));
+      if (!job) {
+        job = {
+          id: String(args.job_id),
+          title: "Job",
+          org_unit: "Company",
+          location: "Jakarta",
+          employment_type: "full_time",
+          status: approve ? "open" : "closed",
+          openings: 1,
+          rubric_id: null,
+          created_at: now(),
+          description: null,
+          requisition_no: null,
+          requested_by: null,
+          justification: null,
+          approved_by: approve ? "mock-operator" : null,
+          approved_at: approve ? now() : null,
+          posting_channels: [],
+          fad_required_majors: [],
+          fad_min_gpa_centi: null,
+          fad_min_experience_months: null,
+          fad_min_accreditation: null,
+        };
+        state.jobs.push(job);
+        return job as T;
+      }
+      job.status = approve ? "open" : "closed";
+      if (approve) {
+        job.approved_by = "mock-operator";
+        job.approved_at = now();
+      }
+      return job as T;
+    }
+    case "fad_report":
+      requireSession();
+      return { checks: [], eligible: true, complete: true, configured: false } as T;
+    case "dck_report":
+      requireSession();
+      return { fields: [], complete: false } as T;
+    case "confirm_fad_reject": {
+      requireSession();
+      const application = state.applications.find((item) => item.id === String(args.application_id));
+      if (!application) throw { code: "E_NOT_FOUND", message: "Application not found" };
+      application.stage = "rejected";
+      application.rejection_reason = String(args.reason ?? "");
+      application.rejected_by = "mock-operator";
+      application.updated_at = now();
+      return application as T;
+    }
+    case "record_assessment": {
+      requireSession();
+      const input = args.input as {
+        application_id: string;
+        kind: string;
+        source: string;
+        external_ref?: string | null;
+        dominant_bucket?: string | null;
+        aptitude_bp?: number | null;
+        passed_standard?: boolean | null;
+        note?: string | null;
+      };
+      const assessment: Assessment = {
+        id: uuid(),
+        application_id: String(input.application_id),
+        kind: input.kind === "final_review" ? "final_review" : "psikotes",
+        source: String(input.source),
+        external_ref: input.external_ref ?? null,
+        dominant_bucket: input.dominant_bucket ?? null,
+        aptitude_bp: input.aptitude_bp ?? null,
+        passed_standard: input.passed_standard ?? null,
+        override_passed: false,
+        override_reason: null,
+        payload_json: null,
+        note: input.note ?? null,
+        recorded_by: "mock-operator",
+        created_at: now(),
+      };
+      return assessment as T;
+    }
+    case "override_assessment": {
+      requireSession();
+      const assessment: Assessment = {
+        id: String(args.assessment_id),
+        application_id: applicationId,
+        kind: "psikotes",
+        source: "hr_manual",
+        external_ref: null,
+        dominant_bucket: null,
+        aptitude_bp: null,
+        passed_standard: false,
+        override_passed: true,
+        override_reason: String(args.reason ?? ""),
+        payload_json: null,
+        note: null,
+        recorded_by: "mock-operator",
+        created_at: now(),
+      };
+      return assessment as T;
+    }
+    case "assessments_for":
+      requireSession();
+      return [] as T;
+    case "set_talent_pool": {
+      requireSession();
+      const application = state.applications.find((item) => item.id === String(args.application_id));
+      if (!application) throw { code: "E_NOT_FOUND", message: "Application not found" };
+      application.talent_pool = Boolean(args.enabled);
+      application.updated_at = now();
+      return application as T;
+    }
+    case "request_user_interview": {
+      requireSession();
+      const approval: ApprovalRequest = {
+        id: `AP-${uuid().slice(0, 8)}`,
+        kind: "user_interview",
+        title: "DAA: user interview approval",
+        summary: String(args.note ?? ""),
+        subject_type: "application",
+        subject_id: String(args.application_id),
+        status: "open",
+        priority: "normal",
+        due_on: null,
+        requested_by: "mock-operator",
+        created_at: now(),
+        decided_by: null,
+        decided_at: null,
+        decision_note: null,
+      };
+      state.approvals.unshift(approval);
+      return approval as T;
+    }
+    case "pending_approvals_for_application":
+      requireSession();
+      return [] as T;
+    case "record_final_review": {
+      requireSession();
+      const input = args.input as {
+        application_id: string;
+        documents_verified: boolean;
+        evaluation_reviewed: boolean;
+        user_approved: boolean;
+        note?: string | null;
+      };
+      const assessment: Assessment = {
+        id: uuid(),
+        application_id: String(input.application_id),
+        kind: "final_review",
+        source: "hr_manual",
+        external_ref: null,
+        dominant_bucket: null,
+        aptitude_bp: null,
+        passed_standard: Boolean(input.documents_verified && input.evaluation_reviewed && input.user_approved),
+        override_passed: false,
+        override_reason: null,
+        payload_json: JSON.stringify({
+          documents_verified: Boolean(input.documents_verified),
+          evaluation_reviewed: Boolean(input.evaluation_reviewed),
+          user_approved: Boolean(input.user_approved),
+          note: input.note ?? null,
+        }),
+        note: input.note ?? null,
+        recorded_by: "mock-operator",
+        created_at: now(),
+      };
+      return assessment as T;
+    }
+    case "recommendation":
+      requireSession();
+      return {
+        band: "consider",
+        combined_bp: 6000,
+        reasons: [],
+        fad_eligible: true,
+        assessment_blocked: false,
+        evaluation_bp: 6000,
+        interview_weighted_centi: null,
+      } as T;
+    case "export_career_jobs":
+      requireSession();
+      return 4096 as T;
+    case "import_web_applications":
+      requireSession();
+      return { imported: 0, skipped: 0, assessments: 0, application_ids: [] } as T;
     case "job_rubric": {
       requireSession();
       const id = String(args.job_id);
@@ -1289,6 +1535,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         updated_at: now(),
         rejection_reason: null,
         rejected_by: null,
+        talent_pool: false,
       };
       const documentInput = input.document as
         | { filename?: string; mime_type?: string }

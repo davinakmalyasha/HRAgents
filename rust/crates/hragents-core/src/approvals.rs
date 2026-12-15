@@ -12,6 +12,11 @@ pub enum ApprovalKind {
     Erasure,
     Leave,
     Document,
+    /// FPPK: a manpower/hiring request awaiting approval before the
+    /// job may open (publish to sourcing channels).
+    JobRequisition,
+    /// DAA: the hiring user/manager approves interviewing this candidate.
+    UserInterview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

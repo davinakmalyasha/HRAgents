@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Rina Wulandari
+Email: rina.wulandari05@example.com
+Telepon: 0812-5203-8218
+Alamat: Jl. Merdeka No. 200, Tangerang
+Headline: Spesialis komunikasi dengan minat pada produk digital
+
+Ringkasan
+Spesialis komunikasi dengan minat pada produk digital
+
+Pendidikan
+Jurusan: Ilmu Komunikasi
+Universitas: Universitas Padjadjaran
+Akreditasi: A
+IPK: 3.60
+S1 Ilmu Komunikasi, Universitas Padjadjaran (Akreditasi A), IPK 3.60/4.00.
+
+Pengalaman
+Pengalaman: 24 bulan
+- Bekerja dalam tim pengembang selama 24 bulan pengalaman: membangun dan memelihara fitur aplikasi web, memperbaiki bug, menulis unit test, serta berkolaborasi menggunakan Git dan REST API.
+
+Keahlian
+- JavaScript, TypeScript, Linux, Docker, REST API, Debugging

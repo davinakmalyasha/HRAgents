@@ -1,0 +1,15 @@
+{
+  "name": "career-web-test-harness",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone localhost test harness simulating a web career page that exports applications for the HRAgents desktop app. Zero external dependencies.",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "seed": "node seed.mjs",
+    "eval": "node eval.mjs"
+  }
+}

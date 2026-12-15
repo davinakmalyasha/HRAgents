@@ -117,6 +117,17 @@ export interface Job {
   openings: number;
   rubric_id: string | null;
   created_at: string;
+  description?: string | null;
+  requisition_no?: string | null;
+  requested_by?: string | null;
+  justification?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  posting_channels: string[];
+  fad_required_majors: string[];
+  fad_min_gpa_centi?: number | null;
+  fad_min_experience_months?: number | null;
+  fad_min_accreditation?: string | null;
 }
 
 export type ConsentStatus = "pending" | "granted" | "withdrawn" | "expired";
@@ -129,6 +140,12 @@ export interface Candidate {
   source: string;
   headline: string | null;
   location: string | null;
+  major?: string | null;
+  university?: string | null;
+  accreditation?: string | null;
+  gpa_centi?: number | null;
+  experience_months?: number | null;
+  address?: string | null;
   consent: ConsentStatus;
   document_ids: string[];
   created_at: string;
@@ -154,7 +171,103 @@ export interface Application {
   updated_at: string;
   rejection_reason: string | null;
   rejected_by: string | null;
+  talent_pool: boolean;
   candidate_name?: string | null;
+}
+
+export interface FadCheck {
+  key: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface FadReport {
+  checks: FadCheck[];
+  eligible: boolean;
+  complete: boolean;
+  configured: boolean;
+}
+
+export interface DckField {
+  key: string;
+  label: string;
+  present: boolean;
+}
+
+export interface DckReport {
+  fields: DckField[];
+  complete: boolean;
+}
+
+export interface Assessment {
+  id: string;
+  application_id: string;
+  kind: "psikotes" | "final_review";
+  source: string;
+  external_ref?: string | null;
+  dominant_bucket?: string | null;
+  aptitude_bp?: number | null;
+  passed_standard?: boolean | null;
+  override_passed: boolean;
+  override_reason?: string | null;
+  payload_json?: string | null;
+  note?: string | null;
+  recorded_by?: string | null;
+  created_at: string;
+}
+
+export interface RecommendationView {
+  band: "recommend" | "consider" | "not_recommend";
+  combined_bp?: number | null;
+  reasons: string[];
+  fad_eligible: boolean;
+  assessment_blocked: boolean;
+  evaluation_bp?: number | null;
+  interview_weighted_centi?: number | null;
+}
+
+export interface JobRequisitionInput {
+  title: string;
+  org_unit: string;
+  location: string;
+  employment_type: string;
+  openings: number;
+  description?: string | null;
+  requisition_no?: string | null;
+  requested_by?: string | null;
+  justification?: string | null;
+  posting_channels: string[];
+  fad_required_majors: string[];
+  fad_min_gpa_centi?: number | null;
+  fad_min_experience_months?: number | null;
+  fad_min_accreditation?: string | null;
+}
+
+export interface RecordAssessmentInput {
+  application_id: string;
+  kind: string;
+  source: string;
+  external_ref?: string | null;
+  dominant_bucket?: string | null;
+  aptitude_bp?: number | null;
+  passed_standard?: boolean | null;
+  note?: string | null;
+}
+
+export interface FinalReviewInput {
+  application_id: string;
+  documents_verified: boolean;
+  evaluation_reviewed: boolean;
+  user_approved: boolean;
+  note?: string | null;
+}
+
+export interface WebImportOutcome {
+  imported: number;
+  skipped: number;
+  assessments: number;
+  application_ids: string[];
 }
 
 export interface Dimension {
@@ -209,7 +322,9 @@ export type ApprovalKind =
   | "offer_approval"
   | "erasure"
   | "leave"
-  | "document";
+  | "document"
+  | "job_requisition"
+  | "user_interview";
 
 export interface ApprovalRequest {
   id: string;

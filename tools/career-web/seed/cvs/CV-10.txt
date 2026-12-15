@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Intan Permatasari
+Email: intan.permatasari10@example.com
+Telepon: 0812-1693-6949
+Alamat: -
+Headline: Insinyur teknik komputer dengan fokus jaringan dan sistem
+
+Ringkasan
+Insinyur teknik komputer dengan fokus jaringan dan sistem
+
+Pendidikan
+Jurusan: Teknik Komputer
+Universitas: Institut Teknologi Sepuluh Nopember
+Akreditasi: B
+IPK: 3.30
+S1 Teknik Komputer, Institut Teknologi Sepuluh Nopember (Akreditasi B), IPK 3.30/4.00.
+
+Pengalaman
+Pengalaman: 18 bulan
+- Bekerja dalam tim pengembang selama 18 bulan pengalaman: membangun dan memelihara fitur aplikasi web, memperbaiki bug, menulis unit test, serta berkolaborasi menggunakan Git dan REST API.
+
+Keahlian
+- REST API, HTML/CSS, TypeScript, Python, Agile/Scrum, Debugging

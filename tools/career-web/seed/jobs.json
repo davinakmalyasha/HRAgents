@@ -1,0 +1,38 @@
+[
+  {
+    "id": "job-seed-001",
+    "title": "Software Engineer",
+    "org_unit": "Teknologi",
+    "location": "Jakarta",
+    "employment_type": "full_time",
+    "description": "Merancang, membangun, dan memelihara aplikasi web serta layanan backend. Bekerja sama dengan tim produk dan QA dalam siklus pengembangan perangkat lunak.",
+    "fad": {
+      "min_gpa_centi": 300,
+      "required_majors": [
+        "Informatika",
+        "Sistem Informasi",
+        "Teknik Komputer"
+      ],
+      "min_experience_months": 12,
+      "min_accreditation": "B"
+    }
+  },
+  {
+    "id": "job-seed-002",
+    "title": "HR Officer",
+    "org_unit": "Human Resources",
+    "location": "Jakarta",
+    "employment_type": "full_time",
+    "description": "Menangani rekrutmen, seleksi, onboarding, dan administrasi HR sehari-hari, termasuk dokumentasi karyawan dan koordinasi dengan unit terkait.",
+    "fad": {
+      "min_gpa_centi": 300,
+      "required_majors": [
+        "Psikologi",
+        "Manajemen",
+        "Hukum"
+      ],
+      "min_experience_months": 0,
+      "min_accreditation": "B"
+    }
+  }
+]

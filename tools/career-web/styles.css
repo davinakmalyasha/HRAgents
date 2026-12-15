@@ -1,0 +1,218 @@
+:root {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --ink: #1c2430;
+  --muted: #5b6774;
+  --accent: #165a9c;
+  --accent-ink: #ffffff;
+  --border: #cfd6de;
+  --ok-bg: #e7f4ec;
+  --err-bg: #fbe9e9;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+.site-header,
+main,
+footer {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1rem 1.25rem;
+}
+
+.site-header {
+  padding-top: 2rem;
+}
+
+.notice {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 6px;
+  color: var(--muted);
+  padding: 0.75rem 1rem;
+}
+
+.job-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+  margin: 1rem 0 2rem;
+}
+
+.job-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem 1.25rem;
+}
+
+.job-card h3 {
+  margin-top: 0;
+}
+
+.job-meta {
+  color: var(--muted);
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+}
+
+section {
+  margin-bottom: 2.5rem;
+}
+
+form {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1.25rem;
+  display: grid;
+  gap: 1rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.field label {
+  font-weight: 600;
+}
+
+.field input[type="text"],
+.field input[type="email"],
+.field input[type="tel"],
+.field input[type="number"],
+.field select {
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  width: 100%;
+}
+
+.checkbox-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+.checkbox-field input {
+  margin-top: 0.3rem;
+}
+
+button {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  padding: 0.65rem 1.2rem;
+  justify-self: start;
+}
+
+button:hover {
+  filter: brightness(1.08);
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin: 0;
+}
+
+.message {
+  margin: 0;
+}
+
+.message.ok {
+  background: var(--ok-bg);
+  border-radius: 6px;
+  padding: 0.65rem 0.9rem;
+}
+
+.message.error {
+  background: var(--err-bg);
+  border-radius: 6px;
+  padding: 0.65rem 0.9rem;
+}
+
+.psikotes-panel {
+  background: var(--panel);
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  padding: 1.25rem;
+}
+
+.psikotes-panel form {
+  border: 0;
+  padding: 0;
+}
+
+fieldset {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+}
+
+legend {
+  font-weight: 700;
+  padding: 0 0.4rem;
+}
+
+.disc-question,
+.aptitude-question {
+  border-top: 1px dashed var(--border);
+  padding-top: 0.75rem;
+}
+
+.disc-question p,
+.aptitude-question p {
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+}
+
+.disc-options {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.disc-options label {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 400;
+}
+
+.aptitude-question input {
+  max-width: 180px;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.sequence {
+  font-variant-numeric: tabular-nums;
+}
+
+footer {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
