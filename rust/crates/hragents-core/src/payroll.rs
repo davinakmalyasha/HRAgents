@@ -2005,8 +2005,20 @@ pub fn compute_adjustment_line(
         pph21: sub(corrected.pph21, baseline.pph21)?,
         other_deductions: sub(corrected.other_deductions, baseline.other_deductions)?,
         loan_deduction: Money::ZERO,
-        total_deductions: sub(corrected.total_deductions, baseline.total_deductions)?,
-        net: sub(corrected.net, baseline.net)?,
+        // Loans are excluded from BOTH sides: the baseline's comparable
+        // totals add its loan deduction back (its total drops it, its
+        // net regains it), so a baseline that collected a loan still
+        // reconciles against a loan-free corrected line.
+        total_deductions: sub(
+            corrected.total_deductions,
+            baseline
+                .total_deductions
+                .checked_sub(baseline.loan_deduction)?,
+        )?,
+        net: sub(
+            corrected.net,
+            baseline.net.checked_add(baseline.loan_deduction)?,
+        )?,
         bpjs_kesehatan_employer: sub(
             corrected.bpjs_kesehatan_employer,
             baseline.bpjs_kesehatan_employer,
@@ -3025,6 +3037,47 @@ mod tests {
                 .iter()
                 .all(|anomaly| anomaly.code != "adjustment_baseline_missing")
         );
+    }
+
+    #[test]
+    fn adjustment_reconciles_when_baseline_collected_a_loan() {
+        // Loans are excluded from adjustments on BOTH sides: a baseline
+        // that collected a loan deduction must still reconcile against
+        // the loan-free corrected line (delta totals zero out the loan
+        // instead of aborting on the delta invariant).
+        let mut baseline_input = input();
+        baseline_input.loan_deduction = Money::from_rupiah(500_000).unwrap();
+        let employees = BTreeMap::from([(baseline_input.employee_id, employee(&baseline_input))]);
+        let monthly = compute_run(
+            PayrollKind::Monthly,
+            day(),
+            std::slice::from_ref(&baseline_input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            monthly.lines[0].loan_deduction,
+            Money::from_rupiah(500_000).unwrap()
+        );
+        let baseline = BTreeMap::from([(baseline_input.employee_id, &monthly.lines[0])]);
+        let run = compute_run_with_baseline(
+            PayrollKind::Adjustment,
+            day(),
+            std::slice::from_ref(&baseline_input),
+            &employees,
+            &tables(),
+            &baseline,
+            Some(monthly.id),
+            now(),
+        )
+        .unwrap();
+        let delta = &run.lines[0];
+        assert_eq!(delta.loan_deduction, Money::ZERO);
+        assert_eq!(delta.gross, Money::ZERO);
+        assert_eq!(delta.total_deductions, Money::ZERO);
+        assert_eq!(delta.net, Money::ZERO);
     }
 
     #[test]

@@ -5969,6 +5969,29 @@ impl Store {
         Ok(runs)
     }
 
+    /// Every run that corrects `baseline_id` (any status), hydrated.
+    /// The supersede guard must see Computed adjustments too — an
+    /// approved-only lookup lets a baseline be superseded out from
+    /// under a computed delta that can still be approved.
+    pub fn payroll_runs_with_baseline(
+        &self,
+        baseline_id: PayrollRunId,
+    ) -> StoreResult<Vec<PayrollRun>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, kind, period, status, anomalies_json, totals_json, rate_table_ids_json,
+                    created_at, computed_at, approved_at, approved_by, supersede_reason,
+                    operator_inputs_json, computed_by, baseline_run_id
+             FROM payroll_runs WHERE baseline_run_id = ?1
+             ORDER BY period DESC, created_at DESC",
+        )?;
+        let rows = statement.query_map(params![baseline_id.to_string()], payroll_run_row)?;
+        let mut runs = Vec::new();
+        for row in rows {
+            runs.push(self.hydrate_run(row?)?);
+        }
+        Ok(runs)
+    }
+
     /// Runs containing one employee's line (payroll_lines employee index),
     /// hydrated — archive/anonymize paths must not hydrate every run ever.
     pub fn payroll_runs_for_employee(

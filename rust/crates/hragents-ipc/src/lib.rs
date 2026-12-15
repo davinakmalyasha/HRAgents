@@ -2011,8 +2011,11 @@ impl AppService {
     }
 
     /// Complete a rotation whose custody transfer (vault rewrap by the
-    /// command layer) has succeeded: delete the journal and pre-rotation
-    /// backup, then write the fresh audit anchor under the new key.
+    /// command layer) has succeeded: write the fresh audit anchor under
+    /// the new key FIRST, then delete the journal and pre-rotation
+    /// backup. The reverse order bricks recovery if power dies between
+    /// the two steps (no journal to resume from, no anchor to log in
+    /// against); anchor-first is idempotent on resume.
     #[cfg(feature = "sqlcipher")]
     pub fn finish_key_rotation(&mut self) -> AppResult<()> {
         self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
@@ -2023,10 +2026,13 @@ impl AppService {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
-        hragents_store::rotation::finish(&data_dir)?;
+        // Anchor BEFORE journal deletion: a crash after the anchor is
+        // written but before the journal goes leaves a resumable
+        // journal; the reverse leaves neither and bricks login.
         // Slots were deleted during rotation: the throttled refresh would
         // skip and leave the install anchorless (next login hard-fails).
         self.force_refresh_audit_anchor()?;
+        hragents_store::rotation::finish(&data_dir)?;
         Ok(())
     }
 
@@ -2847,6 +2853,15 @@ impl AppService {
                     "E_PAYROLL_KIND_INPUT",
                     format!(
                         "{}: bonus and additional allowance are not part of a THR run",
+                        line.input.employee_name
+                    ),
+                )));
+            }
+            if kind == PayrollKind::Adjustment && (loan_deduction > 0 || loan_id.is_some()) {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_KIND_INPUT",
+                    format!(
+                        "{}: loan repayments are excluded from adjustment runs; correct the loan through a new monthly run instead",
                         line.input.employee_name
                     ),
                 )));
@@ -6568,10 +6583,11 @@ impl AppService {
     }
 
     /// An approved run that would double-pay `kind`/`period` for these
-    /// employees. Monthly/THR compare by normalized period; Adjustment is
-    /// grouped with Monthly by calendar month (it prices a full monthly
-    /// line); Final is per-employee by calendar month — a second Final for
-    /// the same employee in one month must never approve, whatever the
+    /// employees. Monthly/THR compare by exact normalized period;
+    /// Adjustment coexists with its Monthly baseline only; Final
+    /// prices a full monthly wage plus severance, so it conflicts
+    /// CROSS-KIND with any approved Monthly/Adjustment/Final line for
+    /// the same employee in the same calendar month — whatever the
     /// exact period day stored on the run.
     fn approved_duplicate_conflict(
         &self,
@@ -6591,31 +6607,37 @@ impl AppService {
             {
                 return false;
             }
+            let same_month = other.period.start_of_month() == period.start_of_month();
+            let overlaps = other
+                .lines
+                .iter()
+                .any(|line| employee_ids.contains(&line.employee_id));
             match kind {
                 // An approved Adjustment COEXISTS with its Monthly
                 // baseline by design (it corrects it); only a second
-                // Monthly for the exact period conflicts.
+                // Monthly for the exact period conflicts — plus any
+                // Final settlement for the same employee-month, whose
+                // wage component would pay the month a second time.
                 PayrollKind::Monthly => {
-                    other.kind == PayrollKind::Monthly && other.period == period
+                    (other.kind == PayrollKind::Monthly && other.period == period)
+                        || (other.kind == PayrollKind::Final && same_month && overlaps)
                 }
                 PayrollKind::Thr => other.kind == PayrollKind::Thr && other.period == period,
                 // One Adjustment per employee per month: a second delta
-                // for the same employee would silently re-baseline.
+                // for the same employee would silently re-baseline. A
+                // Final settlement for the same employee-month also
+                // conflicts (its wage component already settled).
                 PayrollKind::Adjustment => {
-                    other.kind == PayrollKind::Adjustment
-                        && other.period.start_of_month() == period.start_of_month()
-                        && other
-                            .lines
-                            .iter()
-                            .any(|line| employee_ids.contains(&line.employee_id))
+                    (other.kind == PayrollKind::Adjustment || other.kind == PayrollKind::Final)
+                        && same_month
+                        && overlaps
                 }
                 PayrollKind::Final => {
-                    other.kind == PayrollKind::Final
-                        && other.period.start_of_month() == period.start_of_month()
-                        && other
-                            .lines
-                            .iter()
-                            .any(|line| employee_ids.contains(&line.employee_id))
+                    (other.kind == PayrollKind::Final
+                        || other.kind == PayrollKind::Monthly
+                        || other.kind == PayrollKind::Adjustment)
+                        && same_month
+                        && overlaps
                 }
             }
         }))
@@ -6982,6 +7004,40 @@ impl AppService {
                 ),
             )));
         }
+        // An Adjustment prices corrected-minus-baseline: its baseline
+        // must STILL be the approved Monthly at sign-off. The baseline
+        // may have been superseded after this adjustment was computed
+        // (legacy/imported state, or a supersede that raced the guard);
+        // approving the stale delta would pay it twice.
+        if run.kind == hragents_core::payroll::PayrollKind::Adjustment {
+            let baseline_ok = match run.baseline_run_id {
+                Some(baseline_id) => {
+                    let baseline = self.store.payroll_run(baseline_id)?;
+                    baseline.kind == hragents_core::payroll::PayrollKind::Monthly
+                        && baseline.status == hragents_core::payroll::RunStatus::Approved
+                }
+                None => false,
+            };
+            if !baseline_ok {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_ADJUSTMENT_BASELINE_NOT_APPROVED",
+                    "this adjustment's monthly baseline is no longer approved; supersede the adjustment and recompute it against the current approved monthly run",
+                )));
+            }
+            // Loans are excluded from adjustments: a stored operator
+            // loan on an adjustment would post a repayment with no
+            // matching payslip deduction (debt forgiven in the ledger).
+            if run
+                .operator_inputs
+                .iter()
+                .any(|input| !input.loan_deduction.is_zero())
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_PAYROLL_KIND_INPUT",
+                    "this adjustment run carries a loan repayment; loan repayments are excluded from adjustment runs — supersede it and recompute without the loan",
+                )));
+            }
+        }
         // Maker–checker separation of duties: the operator who computed a
         // run cannot also sign it off while a second APPROVER-CAPABLE
         // active operator exists. Counting any active account (a
@@ -7106,21 +7162,21 @@ impl AppService {
         let operator_id = self.require_reauth()?.operator_id;
         let actor = self.actor()?;
         let mut run = self.store.payroll_run(run_id)?;
-        // An approved Adjustment that corrects this run references it as
+        // Any live Adjustment that corrects this run references it as
         // its baseline: superseding the baseline would orphan the delta
         // (its corrected totals would silently re-base onto nothing).
-        if run.status == hragents_core::payroll::RunStatus::Approved {
-            let dependents = self.store.approved_payroll_runs_in_range(
-                run.period.start_of_month(),
-                run.period.end_of_month(),
-            )?;
-            if dependents
-                .iter()
-                .any(|other| other.baseline_run_id == Some(run_id))
-            {
+        // Computed adjustments count too — they can still be approved,
+        // which would pay the delta against a superseded baseline.
+        // Cancelled/superseded adjustments are abandoned and don't block.
+        {
+            let dependents = self.store.payroll_runs_with_baseline(run_id)?;
+            if dependents.iter().any(|other| {
+                other.status != hragents_core::payroll::RunStatus::Cancelled
+                    && other.status != hragents_core::payroll::RunStatus::Superseded
+            }) {
                 return Err(AppError::Domain(DomainError::conflict(
                     "E_BASELINE_IN_USE",
-                    "an approved adjustment run corrects this run; supersede the adjustment first",
+                    "an adjustment run corrects this run; supersede the adjustment first",
                 )));
             }
         }
@@ -13166,6 +13222,172 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code(), "E_ADJUSTMENT_NO_BASELINE");
+    }
+
+    #[test]
+    fn monthly_and_final_cannot_both_pay_the_same_employee_month() {
+        let input = |employee: &hragents_core::people::Employee| {
+            let mut input = PayrollInput::new(
+                employee.id,
+                employee.full_name.clone(),
+                Money::from_rupiah(10_000_000).unwrap(),
+            );
+            input.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+            input.service_months = 30;
+            input
+        };
+        // Approved Monthly first: a Final for the same employee-month
+        // must be refused (its wage component would pay twice).
+        let (mut service, employee) = payroll_fixture();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        let monthly = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(monthly.run.id).unwrap();
+        let error = service
+            .compute_payroll(
+                PayrollKind::Final,
+                BusinessDate::parse("2026-11-20").unwrap(),
+                vec![input(&employee)],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_ALREADY_APPROVED");
+
+        // Approved Final first: a Monthly for the same employee-month
+        // must be refused in the other direction too.
+        let (mut service, employee) = payroll_fixture();
+        let fin = service
+            .compute_payroll(
+                PayrollKind::Final,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![input(&employee)],
+            )
+            .unwrap();
+        review_final_run(&mut service, fin.run.id);
+        service.approve_payroll(fin.run.id).unwrap();
+        let error = service
+            .compute_payroll(
+                PayrollKind::Monthly,
+                BusinessDate::parse("2026-11-15").unwrap(),
+                vec![input(&employee)],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_ALREADY_APPROVED");
+    }
+
+    #[test]
+    fn computed_adjustment_blocks_baseline_supersede_and_stale_approval() {
+        let (mut service, employee) = payroll_fixture();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let preview = service.payroll_preview(period).unwrap();
+        let monthly = service
+            .compute_payroll_from_preview(PayrollKind::Monthly, period, confirm_zero(&preview))
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(monthly.run.id).unwrap();
+
+        let mut corrected = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(10_000_000).unwrap(),
+        );
+        corrected.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+        corrected.bonus = Money::from_rupiah(1_500_000).unwrap();
+        corrected.service_months = 30;
+        let adjustment = service
+            .compute_payroll(PayrollKind::Adjustment, period, vec![corrected])
+            .unwrap();
+        assert_eq!(adjustment.run.baseline_run_id, Some(monthly.run.id));
+
+        // A merely COMPUTED adjustment already pins its baseline.
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service
+            .supersede_payroll(monthly.run.id, "correction: recomputing November")
+            .unwrap_err();
+        assert_eq!(error.code(), "E_BASELINE_IN_USE");
+
+        // Defense in depth: even if the baseline ends up superseded
+        // (legacy/imported state), the stale delta cannot approve.
+        let mut baseline = service.store.payroll_run(monthly.run.id).unwrap();
+        baseline
+            .supersede("test tamper: baseline superseded externally")
+            .unwrap();
+        service.store_mut().save_payroll_run(&baseline).unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        let error = service.approve_payroll(adjustment.run.id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_BASELINE_NOT_APPROVED");
+    }
+
+    #[test]
+    fn adjustment_excludes_loans_on_both_sides() {
+        let (mut service, employee) = payroll_fixture();
+        let loan = service
+            .create_loan(CreateLoanInput {
+                employee_id: employee.id,
+                principal_sen: 3_000_000 * 100,
+                monthly_installment_sen: 500_000 * 100,
+                start_date: BusinessDate::parse("2026-11-01").unwrap(),
+                note: Some("advance for adjustment test".into()),
+            })
+            .unwrap();
+        let period = BusinessDate::parse("2026-11-01").unwrap();
+        let _preview = service.payroll_preview(period).unwrap();
+        let monthly = service
+            .compute_payroll_from_preview(
+                PayrollKind::Monthly,
+                period,
+                vec![PayrollDecision {
+                    employee_id: employee.id,
+                    loan_id: Some(loan.id),
+                    loan_deduction: 500_000 * 100,
+                    note: "November installment per the loan agreement".into(),
+                    ..PayrollDecision::default()
+                }],
+            )
+            .unwrap();
+        service.reauth("correct horse battery staple").unwrap();
+        service.approve_payroll(monthly.run.id).unwrap();
+
+        // The preview path refuses a loan repayment inside an
+        // Adjustment (it would post to the ledger with no deduction).
+        service.payroll_preview(period).unwrap();
+        let error = service
+            .compute_payroll_from_preview(
+                PayrollKind::Adjustment,
+                period,
+                vec![PayrollDecision {
+                    employee_id: employee.id,
+                    loan_id: Some(loan.id),
+                    loan_deduction: 500_000 * 100,
+                    note: "trying to repay through an adjustment".into(),
+                    ..PayrollDecision::default()
+                }],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "E_PAYROLL_KIND_INPUT");
+
+        // And a loan-free corrected input reconciles against the
+        // loan-collecting baseline instead of aborting.
+        let mut corrected = PayrollInput::new(
+            employee.id,
+            employee.full_name.clone(),
+            Money::from_rupiah(10_000_000).unwrap(),
+        );
+        corrected.fixed_allowances = Money::from_rupiah(2_000_000).unwrap();
+        corrected.bonus = Money::from_rupiah(1_500_000).unwrap();
+        corrected.service_months = 30;
+        let adjustment = service
+            .compute_payroll(PayrollKind::Adjustment, period, vec![corrected])
+            .unwrap();
+        let delta = &adjustment.run.lines[0];
+        assert_eq!(delta.loan_deduction, Money::ZERO);
+        assert_eq!(delta.bonus, Money::from_rupiah(1_500_000).unwrap());
+        assert_eq!(
+            delta.net,
+            delta.gross.checked_sub(delta.total_deductions).unwrap()
+        );
     }
 
     #[test]

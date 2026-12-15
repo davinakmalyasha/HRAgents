@@ -2393,14 +2393,14 @@ fn login(state: State<'_, AppState>, username: String, password: String) -> CmdR
                     &state.data_dir,
                 ));
             }
-            if resumed.is_some() {
-                hragents_store::rotation::finish(&state.data_dir)?;
-            }
             let mut service = AppService::open_encrypted(&state.db_path, &active_key)?;
             if resumed.is_some() {
                 // Rotation deleted the anchor slots; re-establish under the
-                // new key from the intact chain before the login gate.
+                // new key from the intact chain BEFORE finishing the
+                // journal — a crash between journal deletion and anchor
+                // write would leave neither and brick the next login.
                 service.force_refresh_audit_anchor()?;
+                hragents_store::rotation::finish(&state.data_dir)?;
             }
             state.remember_database_key(&active_key);
             service.login_verified(&unlocked.username)?;

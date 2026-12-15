@@ -2631,6 +2631,10 @@ const STRINGS = {
     en: "An approved adjustment run corrects this run; supersede the adjustment first.",
     id: "An approved adjustment run corrects this run; supersede the adjustment first.",
   },
+  error_E_ADJUSTMENT_BASELINE_NOT_APPROVED: {
+    en: "This adjustment's monthly baseline is no longer approved; supersede the adjustment and recompute it against the current approved monthly run.",
+    id: "This adjustment's monthly baseline is no longer approved; supersede the adjustment and recompute it against the current approved monthly run.",
+  },
   error_E_PREVIEW_DRAFTS: {
     en: "Preview drafts must be a JSON object keyed by employee id (max 1 MB).",
     id: "Preview drafts must be a JSON object keyed by employee id (max 1 MB).",
