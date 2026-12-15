@@ -8374,10 +8374,7 @@ fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
             row.get::<_, Option<String>>(13)?.as_deref(),
             "operator",
         )?,
-        approved_at: row
-            .get::<_, Option<i64>>(14)?
-            .map(instant)
-            .transpose()?,
+        approved_at: row.get::<_, Option<i64>>(14)?.map(instant).transpose()?,
         posting_channels: json_string_vec(row.get(15)?),
         fad_required_majors: json_string_vec(row.get(16)?),
         fad_min_gpa_centi: row.get(17)?,

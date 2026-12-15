@@ -159,6 +159,14 @@ fn picture_workflow_end_to_end_with_seeded_web_applications() {
     let again = service.import_web_applications(file.applications).unwrap();
     assert_eq!(again.imported, 0);
     assert_eq!(again.skipped, 20);
+    // The raw seed file (placeholder job ids) also parses and resolves
+    // by job title — everything dedups against the first import.
+    let raw_seed: WebApplicationImportFile = serde_json::from_str(SEED_APPLICATIONS).unwrap();
+    let raw_again = service
+        .import_web_applications(raw_seed.applications)
+        .unwrap();
+    assert_eq!(raw_again.imported, 0);
+    assert_eq!(raw_again.skipped, 20);
 
     let mut by_external: BTreeMap<String, hragents_core::ids::ApplicationId> = BTreeMap::new();
     for (external_id, application_id) in external_order.iter().zip(outcome.application_ids.iter()) {

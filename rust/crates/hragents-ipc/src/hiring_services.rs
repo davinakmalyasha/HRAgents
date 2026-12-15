@@ -1433,8 +1433,10 @@ pub struct WebPsikotesInput {
 pub struct WebApplicationInput {
     #[serde(default)]
     pub external_id: String,
+    /// UUID string when the job came from a desktop career export;
+    /// placeholder ids (e.g. seed "job-seed-001") fall back to title.
     #[serde(default)]
-    pub job_id: Option<JobId>,
+    pub job_id: Option<String>,
     #[serde(default)]
     pub job_title: Option<String>,
     #[serde(default)]
@@ -2155,10 +2157,14 @@ impl AppService {
                     ),
                 )));
             }
-            let job = match input.job_id {
+            let resolved_by_id = input
+                .job_id
+                .as_deref()
+                .and_then(|raw| raw.trim().parse::<JobId>().ok());
+            let job = match resolved_by_id {
                 Some(job_id) => self.store().job(job_id)?,
                 None => {
-                    let title = input.job_title.unwrap_or_default();
+                    let title = input.job_title.clone().unwrap_or_default();
                     self.store()
                         .list_jobs()?
                         .into_iter()
