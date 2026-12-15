@@ -2327,7 +2327,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>280 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
+<td>300 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2882,7 +2882,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,440 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,578 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -4119,18 +4119,99 @@ statutory reviews; new <code>cli_demo</code> test) and the docs-truthfulness
 batch landed (16 rollback rewrite, quickstart/README provider-key +
 verify-tool fixes, §7 item 6/8 + §2 offer-row corrections, 15 header).
 Gate now: <strong>280 commands</strong> (parity 280/280/280), schema <strong>v27</strong>, 405
-error codes, 2,440 i18n keys. Real external integrations in the
+error codes, 2,578 i18n keys. Real external integrations in the
 picture (job boards, WhatsApp/SMS gateway, psych-test provider,
 candidate-facing AI interviewer, hiring-manager accounts) remain
 server-edition scope — the career web is explicitly a local test
 harness. Human gates unchanged: accountant attestation, native
 Bahasa review, optional Authenticode, real-company pilot.</p>
+<p><strong>§6x DCK auto-fill + packaged-e2e loop (2026-12-15).</strong> Closed the
+"Auto-Fill DCK via CV parsing" gap: <code>parse_cv_profile</code> (core,
+deterministic offline) extracts email/phone/major/university/
+accreditation/GPA/experience/address from CV text; service
+<code>autofill_candidate_profile</code> fills ONLY missing candidate fields
+(never overwrites operator-entered data; consent + verified-bytes
+gated) and <code>draft_dck_reminder</code> drafts a completeness message listing
+missing DCK fields (manual send stays with HR). UI buttons on the DCK
+card; 8 new tests (core parser + service). Testing loop hardened:
+<code>e2e_hiring_edges</code> (27 adversarial tests: FPPK/FAD/psikotes/
+recommendation boundaries/DAA/final review/web import/consent
+withdrawal) exposed and fixed a real bug — <code>confirm_fad_reject</code>
+accepted a 1-char operator reason because the ≥10-char rule measured
+the composed prefix; career-web eval grown to 62 assertions and fixed
+3 server bugs (unknown job_id accepted, <code>gpa_centi</code> bypass, non-object
+JSON 500); <code>packaged.spec.ts</code> statically realigned and driven green
+step-by-step against the real Tauri window (tabs, confirm dialogs,
+demo-shape confirm, entitlement ordering, picker, provider-less Ask,
+Settings tabs, verified minimum-wage table, human-recorded
+<code>below_minimum_wage</code> exception), which also exposed and fixed a real
+UI bug: resolving a payroll anomaly did not invalidate
+<code>payroll-run-detail</code>, leaving the stale blocker and a disabled
+Sign-off button on screen. Packaged harness gets an env-gated
+<code>pick_save_file</code> bypass (<code>HRAGENTS_E2E_DATA_DIR</code> only; inert in
+production) since native file dialogs are outside CDP. The real-app
+journey now also clicks through the picture workflow: FPPK
+"Approve &amp; publish" (note + password), the FAD/DCK/psikotes/
+recommendation/talent-pool cards, DCK completeness reminder draft,
+DAA request + in-app approval decide, and D4E final review
+(checklist → password → recorded) — all passing against the packaged
+WebView2 app. Gate now:
+<strong>282 commands</strong>, 407 error codes, 2,578 i18n keys.</p>
+<p><strong>§6y attendance portal + complaints + Resend email (2026-12-15).</strong>
+Schema <strong>v28</strong>: <code>portal_punches</code>, <code>employee_portal_credentials</code>,
+<code>complaints</code>, <code>complaint_messages</code>, <code>email_outbox</code>, plus the
+<code>attendance_checkins</code> table rebuilt so <code>source</code> accepts <code>portal</code>.
+<strong>Geofenced employee attendance portal</strong>: the desktop app embeds a
+LAN HTTP server (<code>hragents-ipc</code> <code>portal.rs</code>, tiny_http, bound
+<code>0.0.0.0:&lt;port&gt;</code> while the app is open &amp; unlocked; managed by a 2 s
+reconciler over <code>attendance.portal</code> config). Settings (Attendance
+screen "Employee attendance portal (geofence)" card): enable/port,
+multiple geofence locations (name, lat/lng, radius 10-10000 m),
+server status + LAN URLs, employee PIN issuance (4-8 digits, Argon2
+hash, shown once) / revoke, and the punch review inbox. Employees
+open the self-contained mobile page (<code>src/assets/portal.html</code>):
+employee_no + PIN login (lockout after 5 failures), <strong>slide-to-confirm
+check-in / check-out</strong> with browser geolocation; the server computes
+the haversine distance to the nearest office location and refuses
+outside the radius (<code>E_OUTSIDE_GEOFENCE</code> with distance/radius text).
+Punches are pending until a named HR operator approves or rejects
+(reason ≥5 chars). Approving both an In and Out for the same business
+date materializes the day's check-in (source <code>portal</code>, order-checked
+<code>E_PUNCH_ORDER</code>, never overwriting manual/imported check-ins) so
+attendance summaries and payroll see it. Audit actions under
+<code>portal.*</code> / <code>attendance_portal.*</code>.
+<strong>Complaints (pengaduan)</strong>: portal-side filing (category, title,
+body, optional <strong>anonymous</strong> — HR views and audit payloads never
+expose the employee; HR list shows "Anonim"), two-way thread (employee
+messages + HR replies with <code>operator_id</code>), status flow open →
+in_review → resolved/rejected with closed-thread guards; HR UI is a
+new "Complaints" surface in the primary nav; Today-adjacent counts
+not added. <strong>Resend email</strong>: Settings → Email (Resend) tab (admin/
+operator save with reauth; API key DPAPI-sealed via <code>resend.key</code>,
+never in settings/audit), test email, outbox list + retry; explicit
+"Send via email" on draft/queued candidate messages marks the message
+sent and audits (<code>message.sent_email</code>); automated lifecycle emails
+when <code>automation_enabled</code>: <code>application.received</code>,
+<code>application.dck_incomplete</code> (lists missing DCK fields),
+<code>candidate.rejected</code>, <code>offer.sent</code>, <code>attendance.punch_decided</code>,
+<code>complaint.reply</code> (non-anonymous only). Transport is Resend HTTP
+<code>POST /emails</code> (blocking reqwest, 15 s timeout; <code>HRAGENTS_RESEND_BASE_URL</code>
+override for tests). <strong>Hiring follow-up</strong>: DCK auto-fill from CV
+(<code>autofill_candidate_profile</code> + 4 core parser tests + 4 service tests)
+and <code>confirm_fad_reject</code> operator-reason gate fixed (≥10 chars on the
+operator's own reason; discovered by adversarial test). Tests:
+<code>e2e_portal_email</code> (4 integration tests incl. a real tiny_http server
+round-trip with reqwest and a local Resend stub), UI parity <strong>300
+commands</strong>, 436 error codes, 2,578 i18n keys. Real external
+integrations the picture implies (WhatsApp/SMS gateway, certified
+psych-test provider, job boards) remain server-edition scope; email
+uses Resend.</p>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,440-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,578-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
