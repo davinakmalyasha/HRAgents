@@ -2882,7 +2882,7 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>i18n / dark theme</td>
-<td><strong>Yes</strong> — 2,348 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
+<td><strong>Yes</strong> — 2,349 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered</td>
 <td><code>i18n.tsx</code>, <code>i18n-tools.mjs</code>, <code>status.ts</code>, Settings</td>
 </tr>
 <tr>
@@ -4041,12 +4041,52 @@ on Provider/Data-tools tabs whose sections are all left-column.</p>
   in the renderer. Gate now: 265 commands, 400 error codes,
   2,348 i18n keys.</li>
 </ul>
+<p><strong>§6v swarm critic audit (2026-12-15) — "all code closed" was wrong.</strong>
+Five independent read-only critics (architecture, journeys/UX, security/
+durability, payroll correctness, release/docs) re-audited the tree at
+<code>bd7403d</code>. Foundations verified strong (layering, deterministic-decides,
+sen-exact money, vault, path discipline, verify-before-publish releases),
+but confirmed P0 code defects were found and fixed in this round:
+cross-kind Monthly+Final double-pay (duplicate guard now conflicts across
+kinds per employee-month); a Computed Adjustment surviving baseline
+supersede (supersede guard now pins baselines for live adjustments via
+<code>payroll_runs_with_baseline</code>, and <code>approve_payroll</code> re-validates the
+baseline is still the approved Monthly — <code>E_ADJUSTMENT_BASELINE_NOT_APPROVED</code>);
+adjustment×loan breakage (delta totals now loan-neutral on BOTH sides in
+<code>compute_adjustment_line</code>; preview rejects loan repayments inside
+Adjustment runs; approval refuses adjustment runs carrying stored loan
+repayments); key-rotation finish ordering (audit anchor is now written
+BEFORE the rotation journal is deleted in both <code>finish_key_rotation</code> and
+the desktop login-resume path — the reverse order could brick
+recovery-key login after a crash). Regression tests added for each
+(core + IPC). Gate now: 401 error codes, 2,349 i18n keys, 265 commands.
+<strong>Still-open agent-fixable backlog from the swarm (not human gates):</strong>
+maker–checker decision surfaces (Today queue → Hire has no decide
+control; <code>computed_by</code> never displayed; self-approval discovered only
+after password entry); missing-PTKP fail-open to TER category A;
+statutory-anomaly waiver allowlist + missing minimum-wage table is
+warning-only; Final wage component excluded from 1721-A1 contrary to
+the documented scope; separation-of-duties "another operator" counting
+read-only auditors on leave/offer/erasure paths; derived-sibling
+overwrite (statutory XLSX beside the approved JSON); recovery-key
+anchor heal after rotation-finish crash; CLI <code>demo</code> harness broken by
+the gates it predates (executed: exits 1 at the merit-floor override);
+Rust↔TS DTO shape-contract test; release hardening (manual-dispatch
+gate, draft-first publish, conditional Authenticode release notes);
+docs truthfulness batch (false rollback in <code>16</code>, quickstart provider-key
+env instructions, §7 item 6/8 contradiction — delete done, replace does
+not exist). <strong>Human gates unchanged:</strong> accountant attestation (incl.
+§6u semantics), native-speaker Bahasa review, optional Authenticode
+procurement (not pilot-blocking), real-company pilot + signed restore
+drill (E2–E5 still red). Big-company deployment remains out of the
+locked product boundary (one install, ≤3 operators, no sync/logins) —
+a design limit, not a defect list.</p>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,348-key Bahasa catalog using the exported
+<li>Native-speaker review of the 2,349-key Bahasa catalog using the exported
    CSV and hash-bound review record; unknown server text falls back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
