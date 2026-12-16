@@ -136,6 +136,36 @@ test("provider setup then assistant bubble answers from any surface", async ({ p
   await expect(page.locator(".ask-dock")).toContainText("Leave recorded", { timeout: 15000 });
 });
 
+test("external-gates settings cards save provider config", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Settings" }).click();
+  await page.getByRole("tab", { name: /Email/ }).click();
+  await expect(page.getByRole("heading", { name: "WhatsApp/SMS gateway" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Psych-test provider" })).toBeVisible();
+
+  // Messaging gateway: Twilio config with a sealed token saves through the mock.
+  await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("twilio");
+  await page.getByLabel("Twilio account SID").fill("ACpreviewfixture0000000000000001");
+  await page.getByLabel("SMS sender number").fill("+628123456789");
+  await page.getByLabel("WhatsApp sender number").fill("+628123456789");
+  await page.getByLabel("Twilio auth token (sealed)").fill("preview-twilio-token");
+  await page.getByRole("button", { name: "Save messaging settings" }).click();
+  await expect(page.getByText("Messaging settings saved.")).toBeVisible();
+  await expect(page.getByText("Twilio token configured").first()).toBeVisible();
+
+  // Psych-test provider: id + cutoffs + sealed secret save through the mock.
+  await page.getByLabel("Provider ID").fill("psikotes-preview");
+  await page.getByLabel("Minimum aptitude (basis points, optional)").fill("6500");
+  await page.getByLabel("Provider secret (sealed)").fill("preview-shared-secret");
+  await page.getByRole("button", { name: "Save psych-test settings" }).click();
+  await expect(page.getByText("Psych-test provider settings saved.")).toBeVisible();
+  await expect(page.getByText("Provider secret configured").first()).toBeVisible();
+
+  const results = await new AxeBuilder({ page }).analyze();
+  const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+  expect(serious).toEqual([]);
+});
+
 test("dark theme loads and has zero serious axe issues @a11y", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("hragents.theme", "dark"));
   await page.goto("/");
