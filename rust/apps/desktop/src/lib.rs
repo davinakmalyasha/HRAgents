@@ -5325,6 +5325,9 @@ async fn upload_document(
     })?
 }
 
+// Tauri command args are the IPC contract with the renderer; grouping them
+// into a struct only to satisfy the lint would change the JS call shape.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(rename_all = "snake_case")]
 async fn replace_document(
     state: State<'_, AppState>,
