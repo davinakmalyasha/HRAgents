@@ -8,8 +8,8 @@ use hragents_core::Role;
 use hragents_core::approvals::ApprovalStatus;
 use hragents_core::compliance::{ConsentPurpose, SubjectType};
 use hragents_core::hiring::{
-    Application, AssessmentKind, Candidate, ConsentStatus, FadReport, Job, JobStatus,
-    RecommendationBand, evaluate_fad, recommendation_band,
+    Application, ApplicationStage, AssessmentKind, Candidate, ConsentStatus, FadReport, Job,
+    JobStatus, RecommendationBand, evaluate_fad, recommendation_band,
 };
 use hragents_core::ids::{ApplicationId, JobId};
 use hragents_core::time::UtcInstant;
@@ -910,7 +910,8 @@ fn psikotes_latest_record_wins_in_recommendation() {
 #[test]
 fn psikotes_undecided_latest_standard_blocks_recommendation() {
     // Pin: a latest psikotes with passed_standard=None is treated as
-    // not effectively passed, so it blocks (fail-closed).
+    // not effectively passed, so it blocks (fail-closed) — but the reason
+    // distinguishes pending (no standard recorded) from failed.
     let mut service = service_with_second();
     let job = plain_job(&mut service, "Backend Engineer");
     let (_, application) = manual_candidate(
@@ -925,7 +926,8 @@ fn psikotes_undecided_latest_standard_blocks_recommendation() {
         .unwrap();
     let rec = service.recommendation(application.id).unwrap();
     assert!(rec.assessment_blocked);
-    assert!(rec.reasons.contains(&"psikotes_failed".to_owned()));
+    assert!(rec.reasons.contains(&"psikotes_pending".to_owned()));
+    assert!(!rec.reasons.contains(&"psikotes_failed".to_owned()));
 }
 
 // ---------------------------------------------------------------------
@@ -1527,4 +1529,112 @@ fn consent_withdrawal_midflow_blocks_assessment_daa_and_fad_reject() {
     service
         .record_assessment(psikotes_input(application.id, Some(true), Some(7000)))
         .unwrap();
+}
+
+// ---------------------------------------------------------------------
+// 10. Candidate withdrawal (administrative closure)
+// ---------------------------------------------------------------------
+
+#[test]
+fn withdraw_application_succeeds_short_reason_terminal_and_consent_states() {
+    let mut service = service_with_second();
+    let job = plain_job(&mut service, "Backend Engineer");
+
+    // Granted consent: short reasons are refused with no state change.
+    let (_, application) = manual_candidate(
+        &mut service,
+        job.id,
+        "Kandidat Mundur",
+        "withdrawok@example.com",
+        ConsentStatus::Granted,
+    );
+    for short in ["pendek", "123456789", "  pendek  "] {
+        let err = service
+            .withdraw_application(application.id, short)
+            .unwrap_err();
+        assert_eq!(err.code(), "E_REJECT_REASON", "reason {short:?}");
+    }
+    assert_eq!(
+        service.application(application.id).unwrap().stage,
+        ApplicationStage::Imported,
+        "a refused withdrawal must not close the application"
+    );
+
+    // A sufficient reason withdraws silently: stage + stored reason,
+    // persisted, and audited as application.withdrawn.
+    let withdrawn = service
+        .withdraw_application(application.id, "kandidat mengundurkan diri dari proses")
+        .unwrap();
+    assert_eq!(withdrawn.stage, ApplicationStage::Withdrawn);
+    assert_eq!(
+        withdrawn.rejection_reason.as_deref(),
+        Some("kandidat mengundurkan diri dari proses")
+    );
+    assert_eq!(
+        service.application(application.id).unwrap().stage,
+        ApplicationStage::Withdrawn
+    );
+    assert!(
+        service
+            .audit_recent(100)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.action == "application.withdrawn"
+                && entry.subject_id == application.id.to_string()),
+        "withdrawal writes an application.withdrawn audit entry"
+    );
+
+    // Withdrawn is terminal: a second withdrawal is refused.
+    let err = service
+        .withdraw_application(application.id, "penarikan kedua yang cukup panjang")
+        .unwrap_err();
+    assert_eq!(err.code(), "E_APPLICATION_CLOSED");
+
+    // An already-rejected (terminal) application cannot be withdrawn.
+    let (_, rejected) = manual_candidate(
+        &mut service,
+        job.id,
+        "Sudah Ditolak",
+        "withdrawrejected@example.com",
+        ConsentStatus::Granted,
+    );
+    service.reauth(PW).unwrap();
+    service
+        .reject_candidate(rejected.id, "kandidat tidak memenuhi kualifikasi lowongan")
+        .unwrap();
+    let err = service
+        .withdraw_application(rejected.id, "coba tarik yang sudah ditolak")
+        .unwrap_err();
+    assert_eq!(err.code(), "E_APPLICATION_CLOSED");
+    assert_eq!(
+        service.application(rejected.id).unwrap().stage,
+        ApplicationStage::Rejected
+    );
+
+    // Withdrawal is silent administrative closure, so consent state
+    // must not block it: Pending and Withdrawn both withdraw (no
+    // E_CONSENT_REQUIRED, unlike processing operations).
+    for (name, email, consent) in [
+        (
+            "Persetujuan Pending",
+            "withdrawpending@example.com",
+            ConsentStatus::Pending,
+        ),
+        (
+            "Persetujuan Ditarik",
+            "withdrawnconsent@example.com",
+            ConsentStatus::Withdrawn,
+        ),
+    ] {
+        let (_, app) = manual_candidate(&mut service, job.id, name, email, consent);
+        let withdrawn = service
+            .withdraw_application(app.id, "tutup administratif tanpa persetujuan")
+            .unwrap();
+        assert_eq!(withdrawn.stage, ApplicationStage::Withdrawn, "{name}");
+        assert_eq!(
+            service.application(app.id).unwrap().stage,
+            ApplicationStage::Withdrawn,
+            "{name} persisted"
+        );
+    }
 }

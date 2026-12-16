@@ -1,6 +1,6 @@
 # 13 — Implementation status
 
-**Snapshot:** 2026-12-10 · **Edition:** free desktop (unsigned, no account, no telemetry)
+**Snapshot:** 2026-12-16 · **Edition:** free desktop (unsigned, no account, no telemetry)
 
 This file is evidence, not a plan. It records what the UI can actually reach,
 what the tests can prove, and what is deliberately still missing. The
@@ -16,9 +16,9 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Item | Value |
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
-| Database schema | **v26** — v26 payroll `baseline_run_id` (adjustment deltas), v25 message templates, v24 offer `created_by` (approval SoD) + scale indexes, v23 rolling Ask summary columns (`summary_text`, `summary_through_id`), v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` (maker–checker), v17 AI-interview sessions/scorecards |
-| Tauri commands | 300 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered) |
-| UI surfaces | 9 — Today, Hire, People, Pay, Attendance, Documents, Reports, Ask, Settings |
+| Database schema | **v29** — v29 `email_outbox.message_id` (candidate-message send/retry reconciliation), v28 attendance portal + complaints + Resend outbox (`portal_punches`, `employee_portal_credentials`, `complaints`, `complaint_messages`, `email_outbox`; check-in `source` gains `portal`), v27 hiring expansion (FPPK/FAD/DCK/assessments), v26 payroll `baseline_run_id`, v25 message templates, v24 offer `created_by`, v23 rolling Ask summary, v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` |
+| Tauri commands | 298 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered; the legacy `create_job` bypass and the Ask policy-library commands were removed as dead surface in §6z) |
+| UI surfaces | 10 — Today, Hire, People, Pay, Attendance, Complaints, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
 
 ---
@@ -1457,6 +1457,98 @@ commands**, 436 error codes, 2,578 i18n keys. Real external
 integrations the picture implies (WhatsApp/SMS gateway, certified
 psych-test provider, job boards) remain server-edition scope; email
 uses Resend.
+
+**§6z swarm-audit hardening round (2026-12-16).** Four adversarial audits
+(portal/complaints/email backend, hiring/AI/payroll backend, UI/UX, tests/docs)
+plus two hiring deep-dives; fixes landed across the stack:
+
+- **Attendance portal goes HTTPS.** The embedded portal now serves HTTPS
+  (rustls) with a per-install self-signed certificate persisted under
+  `portal-tls/` (operator-replaceable with a company-CA cert) — browsers only
+  expose device geolocation in secure contexts, so the LAN-HTTP portal could
+  never punch from a phone and leaked PINs/tokens in cleartext. LAN addresses
+  are enumerated from interfaces (no internet-route dependency), config
+  requires ≥1 geofence with unique ids, punches refuse accuracy > 500 m, and
+  the server adds security headers + JSON content-type enforcement. Employee
+  sessions re-validate credential/employee/config state on every request
+  (revoke/PIN-reset/exit/disable invalidate tokens immediately), login errors
+  are uniform with a dummy-hash timing burn and audited failures/lockout,
+  PIN issue/revoke are audited as the named operator, and all portal/complaint/
+  email mutations require the HR seat (`require_hr_active_pub`). Lock/sign-out
+  stops the listener and clears sessions; `/api/health` reports availability.
+- **Complaints + email hardening.** Owned-complaint lookup (detail no longer
+  depends on the 100-row list), HR transition guard (no reopen to `open`),
+  control-character validation. Resend automated mail is now a real queue:
+  hooks insert `queued` outbox rows inside the business action (no network I/O
+  under the service mutex); a background drain (snapshot → send with the lock
+  released → record, stable `Idempotency-Key` = outbox id) delivers them.
+  Explicit sends/candidate-message sends require HR + re-auth, email-channel +
+  outbound + consent checks, caps at 5 attempts, and retry reconciles the
+  linked candidate message to sent in the same transaction (schema v29
+  `message_id`). Config save validates before any key mutation; the
+  `HRAGENTS_RESEND_BASE_URL` override is loopback-only in release builds.
+- **Erasure completeness.** Candidate erasure now deletes `assessments` and
+  message-linked/address-matched `email_outbox` rows; employee anonymization
+  deletes portal credentials, portal punches (coordinates), complaint threads,
+  and email addressed to the old address. `residual_pii()` discloses the
+  remaining audit-chain entries honestly.
+- **Payroll correctness.** Missing PTKP status is now a blocking
+  `ptkp_status_missing` anomaly (TER category and PTKP exemption can no
+  longer diverge); annual 1721-A1 includes Final runs' regular-wage
+  component (severance/leave payout still excluded); the read-only auditor
+  may perform the audited annual-reconciliation read. Pending portal punches
+  in a run's period block payroll readiness, and punch approval that would
+  materialize a check-in into an already-approved payroll period is refused
+  (`E_PAYROLL_APPROVED`). Complaint/punch HR lists batch their employee/count
+  lookups (no N+1).
+- **Hiring picture gates now bind.** Draft→Open exists only through the FPPK
+  decision (`decide_job_requisition`); the generic approval decider routes
+  JobRequisition approvals through it atomically and every approval creation
+  is normalized server-side (Open, requester = actor, 7-day due date).
+  Intake (manual/batch/web) and offer paths require an Open job; duplicate
+  active offers are refused; offer letters generate only while Approved
+  (consent checked first); signing decrements openings and auto-closes at
+  zero; FAD-reject/assessments/DAA/final-review refuse terminal applications;
+  `record_assessment` no longer accepts `final_review` (D4E has its own
+  re-authenticated path); a passing DAA approval is required before interview
+  sessions and a passing D4E final review before drafting an offer;
+  `withdraw_application` gives candidate withdrawal a real, audited path
+  (works for pending/withdrawn consent); web import pre-validates the whole
+  batch (ranges, Open job, unambiguous title resolution), stores CVs as
+  `.txt`, and caps import files at 32 MB; career export honours
+  `posting_channels`. All hiring/interview mutations require the HR seat.
+  Separation-of-duties counterparts count only operators who can actually
+  decide (HR lane vs payroll checker lane).
+- **Agent coverage.** New consent/role-filtered read tools: `complaints`,
+  `portal_punches`, `email_outbox` (HR-seat, no bodies/addresses),
+  `fad_report`, `dck_report`, `assessments`, `recommendation`. CV parser
+  handles glued labels (`Email:…`, `Telepon:+62…`), trailing punctuation in
+  GPA, and a leading `Universitas:` label.
+- **UI/UX polish (no theme/font/colour changes).** Page headers wrap instead
+  of squeezing subtitles (the Hire title/subtitle no longer stack vertically;
+  Hire's five header actions stay but the subtitle keeps its measure);
+  bare toolbar inputs/selects/checkboxes share the designed control shape;
+  working-day checkboxes became labeled toggle chips (Attendance portal
+  enable + port now sit on one aligned row); Reports rows are wrapping text
+  links (no sideways overflow); Pay run actions wrap with the readiness line
+  on its own row; the Ask page drops its heading block, Suggested-questions
+  and Company-policies cards (History-only sidebar, markdown stripped from
+  previews, one-line header); the dead `create_job` command and Ask
+  policy-library commands were removed from the desktop shell + mock
+  (298-command parity). Employee portal page: token survives transient
+  network/503 failures with a retry state, 12 s fetch timeouts, `today`
+  freshness from attendance responses + day-rollover refresh, keyboard
+  sliders require the armed threshold and keep `aria-valuetext` in sync,
+  complaints gain refresh + unread-HR-reply markers, login errors route to
+  the right field. Agent answers render tables properly (`remark-gfm` +
+  scrollable wrapper + a conservative normalizer for the model's compact
+  one-line table shape).
+
+External gates unchanged: accountant attestation, native-speaker Bahasa
+review (catalog now 2,595 keys; generated error-catalog Indonesian mirrors
+English by design until review), Authenticode certificate, and the
+real-company pilot. Document replace and chained payroll adjustments remain
+documented non-features (see §7).
 
 ## 7. Next, in order
 

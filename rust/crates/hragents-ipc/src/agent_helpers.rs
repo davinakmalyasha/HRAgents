@@ -437,6 +437,32 @@ impl AppService {
                 }
             }
         }
+        // Pending attendance-portal punches in this run's period are not
+        // payroll yet: approving them materializes check-ins, so they must
+        // be reviewed before sign-off (same review-before-payroll rule as
+        // manual check-ins).
+        let run_employee_ids: std::collections::HashSet<EmployeeId> =
+            run.lines.iter().map(|line| line.employee_id).collect();
+        let pending_punches = self
+            .store()
+            .list_portal_punches(
+                Some(hragents_core::attendance::PunchStatus::Pending),
+                None,
+                1000,
+            )?
+            .into_iter()
+            .filter(|punch| {
+                punch.work_date.year() == run.period.year()
+                    && punch.work_date.month() == run.period.month()
+                    && run_employee_ids.contains(&punch.employee_id)
+            })
+            .count();
+        if pending_punches > 0 {
+            blocking += pending_punches;
+            sentences.push(format!(
+                "Must fix: {pending_punches} attendance portal punch(es) in this period still await HR review (Attendance > portal inbox) before sign-off."
+            ));
+        }
         sentences.push(format!(
             "{} people, net {}.",
             run.totals.employees, run.totals.net

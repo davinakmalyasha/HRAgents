@@ -29,6 +29,7 @@ const STATUS_KEYS: Record<string, StringKey> = {
   verified: "status_verified",
   unverified: "status_unverified",
   open: "status_open",
+  paused: "status_paused",
   closed: "status_closed",
   contained: "status_contained",
   notified: "status_notified",

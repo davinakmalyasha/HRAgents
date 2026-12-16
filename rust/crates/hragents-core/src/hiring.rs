@@ -884,8 +884,23 @@ pub struct CvProfile {
     pub address: Option<String>,
 }
 
+fn ascii_lower(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_uppercase() {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 fn strip_label<'a>(line: &'a str, labels: &[&str]) -> Option<&'a str> {
-    let lower = line.to_lowercase();
+    // ASCII-only lowercasing preserves byte indexes into the original line
+    // (Unicode lowercase can change byte lengths, e.g. İ).
+    let lower = ascii_lower(line);
     for label in labels {
         for needle in [
             format!("{label}:"),
@@ -925,6 +940,11 @@ fn parse_decimal_centi(token: &str) -> Option<i64> {
     } else {
         cleaned.replacen(',', "", 1)
     };
+    // Trailing sentence punctuation ("IPK 3.75.") is not part of the number.
+    let normalized = normalized.trim_end_matches(['.', ',']);
+    if normalized.is_empty() {
+        return None;
+    }
     let value: f64 = normalized.parse().ok()?;
     if !(0.0..=4.0).contains(&value) {
         return None;
@@ -934,6 +954,14 @@ fn parse_decimal_centi(token: &str) -> Option<i64> {
 
 fn extract_email_token(text: &str) -> Option<String> {
     text.split_whitespace()
+        .flat_map(|raw| {
+            raw.split(|character: char| {
+                matches!(
+                    character,
+                    ':' | ',' | ';' | '<' | '>' | '(' | ')' | '[' | ']' | '"' | '|' | '/'
+                )
+            })
+        })
         .map(|token| {
             token.trim_matches(|character: char| {
                 !character.is_ascii_alphanumeric()
@@ -957,7 +985,7 @@ fn extract_email_token(text: &str) -> Option<String> {
 
 fn extract_phone_token(text: &str) -> Option<String> {
     let is_phone_char = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | '.');
-    let check = |run: &Vec<&str>| -> Option<String> {
+    let check = |run: &[String]| -> Option<String> {
         if run.is_empty() {
             return None;
         }
@@ -973,17 +1001,31 @@ fn extract_phone_token(text: &str) -> Option<String> {
         indonesian.then_some(joined)
     };
     for line in text.lines() {
-        let mut run: Vec<&str> = Vec::new();
-        for token in line.split_whitespace() {
-            let phone_like =
-                token.chars().all(is_phone_char) && token.chars().any(|c| c.is_ascii_digit());
-            if phone_like {
-                run.push(token);
-            } else {
-                if let Some(found) = check(&run) {
-                    return Some(found);
+        let mut run: Vec<String> = Vec::new();
+        for raw_token in line.split_whitespace() {
+            // Labels may be glued to the number ("Telepon:+62812…"); keep
+            // only the phone-character segment inside each whitespace token.
+            let segment = raw_token
+                .split(|c: char| !is_phone_char(c))
+                .find(|part| part.chars().any(|c| c.is_ascii_digit()));
+            match segment {
+                Some(part) => {
+                    if raw_token
+                        .chars()
+                        .any(|c| c.is_ascii_alphabetic() || c == ':' || c == ',')
+                        && !run.is_empty()
+                        && let Some(found) = check(&run)
+                    {
+                        return Some(found);
+                    }
+                    run.push(part.to_owned());
                 }
-                run.clear();
+                None => {
+                    if let Some(found) = check(&run) {
+                        return Some(found);
+                    }
+                    run.clear();
+                }
             }
         }
         if let Some(found) = check(&run) {
@@ -1030,7 +1072,7 @@ pub fn parse_cv_profile(text: &str) -> CvProfile {
         if line.is_empty() {
             continue;
         }
-        let lower_line = line.to_lowercase();
+        let lower_line = ascii_lower(line);
         if profile.gpa_centi.is_none() && (lower_line.contains("ipk") || lower_line.contains("gpa"))
         {
             for token in line.split_whitespace() {
@@ -1082,11 +1124,31 @@ pub fn parse_cv_profile(text: &str) -> CvProfile {
                 || lower_line.contains("sekolah tinggi")
                 || lower_line.contains("politeknik"))
         {
+            // "Universitas: Universitas Indonesia" — strip a leading label
+            // before locating the campus name, without mangling
+            // "S1 Informatika - Universitas Indonesia".
+            let mut campus_line = *line;
+            for prefix in [
+                "universitas:",
+                "universitas :",
+                "institut:",
+                "institut :",
+                "sekolah tinggi:",
+                "sekolah tinggi :",
+                "politeknik:",
+                "politeknik :",
+            ] {
+                if lower_line.starts_with(prefix) {
+                    campus_line = line[prefix.len()..].trim();
+                    break;
+                }
+            }
+            let campus_lower = ascii_lower(campus_line);
             let marker = ["universitas", "institut", "sekolah tinggi", "politeknik"]
                 .iter()
-                .find_map(|needle| lower_line.find(needle));
+                .find_map(|needle| campus_lower.find(needle));
             if let Some(index) = marker {
-                let rest = &line[index..];
+                let rest = &campus_line[index..];
                 let university = rest
                     .split(['|', ',', ';', '\n', '('])
                     .next()
@@ -1096,7 +1158,7 @@ pub fn parse_cv_profile(text: &str) -> CvProfile {
                     profile.university = Some(university.to_owned());
                 }
                 if profile.major.is_none() {
-                    let before = line[..index].trim();
+                    let before = campus_line[..index].trim();
                     let candidate = before
                         .trim_start_matches(['-', '—', ',', ' '])
                         .trim_end_matches(['-', '—', ',', ' ']);

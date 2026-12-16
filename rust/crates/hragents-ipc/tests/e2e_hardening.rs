@@ -477,6 +477,16 @@ fn expired_offer_cannot_be_sent() {
         service.advance_application(application_id, stage).unwrap();
     }
     let expired = BusinessDate::today().add_days(-1);
+    service.reauth(PW).unwrap();
+    service
+        .record_final_review(hragents_ipc::FinalReviewInput {
+            application_id,
+            documents_verified: true,
+            evaluation_reviewed: true,
+            user_approved: true,
+            note: Some("final review lengkap untuk tawaran".into()),
+        })
+        .unwrap();
     let offer = service
         .create_offer(
             application_id,
@@ -502,6 +512,16 @@ fn offer_drafter_cannot_self_approve_with_second_operator() {
     for stage in ["screening", "review", "interview", "offer"] {
         service.advance_application(application_id, stage).unwrap();
     }
+    service.reauth(PW).unwrap();
+    service
+        .record_final_review(hragents_ipc::FinalReviewInput {
+            application_id,
+            documents_verified: true,
+            evaluation_reviewed: true,
+            user_approved: true,
+            note: Some("final review lengkap untuk tawaran".into()),
+        })
+        .unwrap();
     let offer = service
         .create_offer(
             application_id,
@@ -611,6 +631,16 @@ fn onboarding_refuses_a_colliding_employee_number() {
     stranger.email = Some("stranger@example.com".into());
     service.create_employee(stranger).unwrap();
 
+    service.reauth(PW).unwrap();
+    service
+        .record_final_review(hragents_ipc::FinalReviewInput {
+            application_id,
+            documents_verified: true,
+            evaluation_reviewed: true,
+            user_approved: true,
+            note: Some("final review lengkap untuk tawaran".into()),
+        })
+        .unwrap();
     let offer = service
         .create_offer(
             application_id,
@@ -975,6 +1005,16 @@ fn consent_withdrawal_blocks_offer_approval_letter_and_onboarding() {
     for stage in ["screening", "review", "interview", "offer"] {
         service.advance_application(application_id, stage).unwrap();
     }
+    service.reauth(PW).unwrap();
+    service
+        .record_final_review(hragents_ipc::FinalReviewInput {
+            application_id,
+            documents_verified: true,
+            evaluation_reviewed: true,
+            user_approved: true,
+            note: Some("final review lengkap untuk tawaran".into()),
+        })
+        .unwrap();
     let offer = service
         .create_offer(
             application_id,

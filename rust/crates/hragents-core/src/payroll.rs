@@ -906,9 +906,11 @@ impl AnnualTaxReconciliation {
     }
 }
 
-/// Annual 1721-A1 reconciliation for regular income (monthly + THR runs).
-/// Final-settlement severance is deliberately excluded: it follows a separate
-/// final-tax treatment. All rates come from verified operator tables.
+/// Annual 1721-A1 reconciliation for regular income (monthly + THR +
+/// adjustment runs, plus the regular-wage component of final-settlement
+/// runs). Severance and leave payout are deliberately excluded: they follow
+/// a separate final-tax treatment. All rates come from verified operator
+/// tables.
 pub fn reconcile_annual_pph21(
     year: i32,
     lines: &[PayrollLine],
@@ -1301,17 +1303,26 @@ fn ptkp_status_anomalies(
     employee_id: crate::ids::EmployeeId,
 ) -> Vec<PayrollAnomaly> {
     let mut anomalies = Vec::new();
-    if let Some(status) = employee.and_then(|e| e.ptkp_status.as_deref()) {
-        let normalized = status.replace(' ', "").to_uppercase();
-        let recognized = ["TK/0", "TK/1", "TK/2", "TK/3", "K/0", "K/1", "K/2", "K/3"];
-        if !recognized.contains(&normalized.as_str()) {
-            anomalies.push(PayrollAnomaly::error(
-                "ptkp_status_invalid",
+    if let Some(employee) = employee {
+        match employee.ptkp_status.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            None => anomalies.push(PayrollAnomaly::error(
+                "ptkp_status_missing",
                 Some(employee_id),
-                format!(
-                    "PTKP status {status:?} is not a recognized TK/K status; correct the employee record before paying"
-                ),
-            ));
+                "PTKP status is not set; TER withholding and annual PTKP exemption cannot diverge — set the employee's TK/K status before paying",
+            )),
+            Some(status) => {
+                let normalized = status.replace(' ', "").to_uppercase();
+                let recognized = ["TK/0", "TK/1", "TK/2", "TK/3", "K/0", "K/1", "K/2", "K/3"];
+                if !recognized.contains(&normalized.as_str()) {
+                    anomalies.push(PayrollAnomaly::error(
+                        "ptkp_status_invalid",
+                        Some(employee_id),
+                        format!(
+                            "PTKP status {status:?} is not a recognized TK/K status; correct the employee record before paying"
+                        ),
+                    ));
+                }
+            }
         }
     }
     if let Some(ptkp) = usable_on(tables.get(RateTableKind::Pph21Ptkp), on)

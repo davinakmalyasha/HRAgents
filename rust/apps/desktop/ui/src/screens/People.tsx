@@ -158,16 +158,16 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
             <h2>{t("people_directory")}</h2>
             <span className="sub">{t("hire_showing_count", { shown: filteredEmployees.length, total: (employees.data ?? []).length })}</span>
           </div>
-          <div className="row" style={{ gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)" }}>
+          <div className="grid" style={{ gap: 8, padding: "12px 14px", borderBottom: "1px solid var(--line)" }}>
             <input
               type="search"
               value={dirQuery}
               onChange={(event) => setDirQuery(event.target.value)}
               placeholder={t("people_search_placeholder")}
               aria-label={t("people_search_aria")}
-              style={{ flex: 1, minWidth: 120 }}
+              style={{ width: "100%" }}
             />
-            <select value={dirStatus} onChange={(event) => setDirStatus(event.target.value)} aria-label={t("people_filter_status")}>
+            <select value={dirStatus} onChange={(event) => setDirStatus(event.target.value)} aria-label={t("people_filter_status")} style={{ width: "100%" }}>
               <option value="">{t("people_filter_all_status")}</option>
               <option value="active">{t("status_active")}</option>
               <option value="probation">{t("status_probation")}</option>

@@ -54,7 +54,7 @@ impl AppService {
         slots: Vec<InterviewSlot>,
     ) -> AppResult<ScheduleProposal> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let application = self.store().application(application_id)?;
         if !self
             .store()
@@ -105,7 +105,7 @@ impl AppService {
         index: usize,
     ) -> AppResult<ScheduleProposal> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut proposal = self.schedule_proposal(id)?;
         let application = self.store().application(proposal.application_id)?;
         if !self
@@ -140,7 +140,7 @@ impl AppService {
         reason: &str,
     ) -> AppResult<ScheduleProposal> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut proposal = self.schedule_proposal(id)?;
         proposal.decline(reason, now)?;
         let subject_id = proposal.id.to_string();
@@ -197,12 +197,37 @@ impl AppService {
         note: Option<String>,
     ) -> AppResult<Offer> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let application = self.store().application(application_id)?;
         if application.stage != hragents_core::hiring::ApplicationStage::Offer {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_OFFER_STAGE",
                 "move the application to the offer stage before drafting an offer",
+            )));
+        }
+        let job = self.store().job(application.job_id)?;
+        if job.status != hragents_core::hiring::JobStatus::Open {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_JOB_CLOSED",
+                "the job for this application is not open; reopen the job before offering",
+            )));
+        }
+        if self
+            .store()
+            .list_offers(Some(application_id))?
+            .iter()
+            .any(|existing| {
+                matches!(
+                    existing.status,
+                    hragents_core::hiring_comms::OfferStatus::Draft
+                        | hragents_core::hiring_comms::OfferStatus::Approved
+                        | hragents_core::hiring_comms::OfferStatus::Sent
+                )
+            })
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_STATE",
+                "this application already has an active draft/approved/sent offer; continue or decline that offer first",
             )));
         }
         if !self
@@ -216,6 +241,21 @@ impl AppService {
                 "consent is not granted; offers are blocked",
             )));
         }
+        // D4E gate: a passing final review (documents verified, evaluation
+        // reviewed, user approved) is required before drafting an offer.
+        let final_review_passed = self
+            .store()
+            .assessments_for_application(application_id)?
+            .into_iter()
+            .find(|item| item.kind == AssessmentKind::FinalReview)
+            .and_then(|item| item.passed_standard)
+            .unwrap_or(false);
+        if !final_review_passed {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_FINAL_REVIEW",
+                "record a passing D4E final review (documents verified, evaluation reviewed, user approved) before drafting an offer",
+            )));
+        }
         let mut offer = Offer::draft(
             application_id,
             position_title,
@@ -225,7 +265,7 @@ impl AppService {
             note,
             now,
         )?;
-        offer.created_by = Some(self.require_active_pub()?.operator_id);
+        offer.created_by = Some(self.require_hr_active_pub()?.operator_id);
         let subject_id = offer.id.to_string();
         let title = offer.position_title.clone();
         let has_note = offer.note.is_some();
@@ -262,29 +302,34 @@ impl AppService {
     /// Offer approval is a named-human gate: fresh re-auth required.
     pub fn approve_offer(&mut self, id: OfferId) -> AppResult<Offer> {
         let now = UtcInstant::now();
-        let approver_id = self.require_reauth_pub()?.operator_id;
+        let approver_id = self.require_hr_reauth_pub()?.operator_id;
         let mut offer = self.offer(id)?;
         // Separation of duties (mirrors decide_approval/decide_leave):
         // the operator who drafted the offer may not approve it while a
         // second active operator account exists. Single-operator installs
         // stay usable (the reauth + audit receipt still name the actor).
-        if offer.created_by == Some(approver_id) {
-            let another_active = self
-                .store()
-                .list_operators()?
-                .iter()
-                .any(|operator| operator.active && operator.id != approver_id);
-            if another_active {
-                return Err(AppError::Domain(DomainError::conflict(
-                    "E_SELF_APPROVAL",
-                    "the operator who drafted this offer cannot approve it while another operator account exists; sign in as a second operator to approve",
-                )));
-            }
+        if offer.created_by == Some(approver_id) && self.another_hr_operator_exists(approver_id)? {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_SELF_APPROVAL",
+                "the operator who drafted this offer cannot approve it while another operator account exists; sign in as a second operator to approve",
+            )));
         }
         // Consent withdrawn after drafting must stop approval too:
         // `send_offer` already refuses, and approval must not be the
         // ungated step in between.
         let application = self.store().application(offer.application_id)?;
+        if application.stage != hragents_core::hiring::ApplicationStage::Offer {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_STAGE",
+                "the application is no longer in the offer stage",
+            )));
+        }
+        if self.store().job(application.job_id)?.status != hragents_core::hiring::JobStatus::Open {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_JOB_CLOSED",
+                "the job for this offer is not open; reopen the job before approving",
+            )));
+        }
         if !self
             .store()
             .candidate(application.candidate_id)?
@@ -314,9 +359,21 @@ impl AppService {
 
     pub fn send_offer(&mut self, id: OfferId) -> AppResult<Offer> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut offer = self.offer(id)?;
         let application = self.store().application(offer.application_id)?;
+        if application.stage != hragents_core::hiring::ApplicationStage::Offer {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_STAGE",
+                "the application is no longer in the offer stage",
+            )));
+        }
+        if self.store().job(application.job_id)?.status != hragents_core::hiring::JobStatus::Open {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_JOB_CLOSED",
+                "the job for this offer is not open; reopen the job before sending",
+            )));
+        }
         if !self
             .store()
             .candidate(application.candidate_id)?
@@ -375,24 +432,22 @@ impl AppService {
     /// Draft offers cannot produce a letter; approval is the named gate.
     pub fn generate_offer_letter(&mut self, id: OfferId) -> AppResult<Document> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut offer = self.offer(id)?;
-        if !matches!(
-            offer.status,
-            hragents_core::hiring_comms::OfferStatus::Approved
-                | hragents_core::hiring_comms::OfferStatus::Sent
-        ) {
-            return Err(AppError::Domain(DomainError::conflict(
-                "E_OFFER_LETTER_STATE",
-                "approve the offer before generating its letter",
-            )));
-        }
         let application = self.store().application(offer.application_id)?;
         let candidate = self.store().candidate(application.candidate_id)?;
+        // Consent first: withdrawn consent blocks letter work outright,
+        // whatever the offer state.
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_CONSENT_REQUIRED",
                 "consent is not granted; generating an offer letter is blocked",
+            )));
+        }
+        if offer.status != hragents_core::hiring_comms::OfferStatus::Approved {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_OFFER_LETTER_STATE",
+                "the offer letter can only be generated while the offer is approved (before it is sent)",
             )));
         }
         let company = self
@@ -445,14 +500,14 @@ impl AppService {
         consent: bool,
     ) -> AppResult<Offer> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         if !consent {
             return Err(AppError::Domain(DomainError::validation(
                 "E_SIGNATURE_CONSENT",
                 "the candidate must confirm that they accept the offer",
             )));
         }
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         let mut offer = self.offer(id)?;
         if offer.status != hragents_core::hiring_comms::OfferStatus::Sent {
             return Err(AppError::Domain(DomainError::conflict(
@@ -515,11 +570,25 @@ impl AppService {
         offer.accept(now)?;
         application.stage = hragents_core::hiring::ApplicationStage::Hired;
         application.updated_at = now;
+        let mut job = self.store().job(application.job_id)?;
+        let openings_before = job.openings;
+        if job.openings > 0 {
+            job.openings -= 1;
+            if job.openings == 0 {
+                job.status = hragents_core::hiring::JobStatus::Closed;
+            }
+        }
+        let openings_remaining = job.openings;
+        let job_closed = job.status == hragents_core::hiring::JobStatus::Closed;
+        let job_for_tx = job.clone();
         let subject_id = offer.id.to_string();
         let application_id = offer.application_id.to_string();
         self.store_mut().transact(|tx| {
             tx.save_offer(&offer)?;
             tx.save_application(&application)?;
+            if openings_before != openings_remaining || job_closed {
+                tx.save_job(&job_for_tx)?;
+            }
             tx.append_audit(
                 &actor,
                 "offer.signed_accepted",
@@ -530,6 +599,8 @@ impl AppService {
                     "document_id": document_id.to_string(),
                     "signature_hash": hash,
                     "method": "local_typed_attestation",
+                    "job_openings_remaining": openings_remaining,
+                    "job_closed": job_closed,
                 }),
                 now,
             )?;
@@ -546,7 +617,7 @@ impl AppService {
         id: OfferId,
     ) -> AppResult<hragents_core::people::Employee> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let offer = self.offer(id)?;
         if offer.status != hragents_core::hiring_comms::OfferStatus::Accepted {
             return Err(AppError::Domain(DomainError::conflict(
@@ -600,8 +671,11 @@ impl AppService {
                 && match (&existing.email, &candidate.email) {
                     (Some(a), Some(b)) => a.trim().eq_ignore_ascii_case(b.trim()),
                     (None, None) => {
-                        existing.hire_date == offer.start_date.unwrap_or_else(BusinessDate::today)
-                            && existing.job_title == job_title
+                        existing.job_title == job_title
+                            && match offer.start_date {
+                                Some(start) => existing.hire_date == start,
+                                None => existing.email.is_none(),
+                            }
                     }
                     _ => false,
                 };
@@ -632,8 +706,8 @@ impl AppService {
             super::default_onboarding_steps("Standard onboarding"),
             now,
         )?;
-        let operator_name = self.require_active_pub()?.operator_name.clone();
-        let actor = self.require_active_pub()?.actor();
+        let operator_name = self.require_hr_active_pub()?.operator_name.clone();
+        let actor = self.require_hr_active_pub()?.actor();
         let compensation = offer
             .salary_sen
             .map(|salary| {
@@ -704,7 +778,7 @@ impl AppService {
 
     pub fn decline_offer(&mut self, id: OfferId, reason: &str) -> AppResult<Offer> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut offer = self.offer(id)?;
         offer.decline(reason, now)?;
         let subject_id = offer.id.to_string();
@@ -734,7 +808,7 @@ impl AppService {
         actor: &hragents_core::audit::AuditActor,
     ) -> AppResult<usize> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut expired = 0;
         for mut offer in self.store().list_offers(None)? {
             if offer.expire_if_past(today, now) {
@@ -798,7 +872,7 @@ impl AppService {
         input: SaveMessageTemplateInput,
     ) -> AppResult<MessageTemplate> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let kind = match input.kind.trim().to_lowercase().as_str() {
             "rejection" => MessageKind::Rejection,
             "offer" => MessageKind::Offer,
@@ -872,7 +946,7 @@ impl AppService {
 
     pub fn delete_message_template(&mut self, id: MessageTemplateId) -> AppResult<()> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let subject_id = id.to_string();
         self.transact_audit(
             "message_template.deleted",
@@ -902,7 +976,7 @@ impl AppService {
         body: &str,
     ) -> AppResult<CandidateMessage> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         if !self
             .store()
             .candidate(candidate_id)?
@@ -960,7 +1034,7 @@ impl AppService {
     /// candidate-facing act.
     pub fn queue_message(&mut self, id: MessageId) -> AppResult<CandidateMessage> {
         let now = UtcInstant::now();
-        self.require_reauth_pub()?;
+        self.require_hr_reauth_pub()?;
         let mut message = self.message(id)?;
         if !self
             .store()
@@ -991,8 +1065,15 @@ impl AppService {
 
     pub fn mark_message_sent(&mut self, id: MessageId) -> AppResult<CandidateMessage> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut message = self.message(id)?;
+        let candidate = self.store().candidate(message.candidate_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; sending this message is blocked",
+            )));
+        }
         message.mark_sent(now)?;
         let subject_id = message.id.to_string();
         let payload = serde_json::json!({
@@ -1007,7 +1088,7 @@ impl AppService {
 
     pub fn cancel_message(&mut self, id: MessageId, reason: &str) -> AppResult<CandidateMessage> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut message = self.message(id)?;
         message.cancel(reason)?;
         let subject_id = message.id.to_string();
@@ -1031,7 +1112,7 @@ impl AppService {
         body: &str,
     ) -> AppResult<CandidateMessage> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         if !self
             .store()
             .candidate(candidate_id)?
@@ -1076,7 +1157,7 @@ impl AppService {
         application_id: ApplicationId,
     ) -> AppResult<FeedbackReport> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let application = self.store().application(application_id)?;
         let candidate = self.store().candidate(application.candidate_id)?;
         if !candidate.consent.permits_processing() {
@@ -1129,7 +1210,7 @@ impl AppService {
         rubric: Rubric,
     ) -> AppResult<EvaluationView> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         if document_text.trim().is_empty() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_DOCUMENT_EMPTY",
@@ -1200,7 +1281,7 @@ impl AppService {
             now,
         )?;
         let policy = evaluate_policy(candidate.consent, Some(&evaluation), &rubric);
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         let candidate_for_save = candidate.clone();
         let stored_path = path.display().to_string();
         let result = self.store_mut().transact(|tx| {
@@ -1275,7 +1356,7 @@ impl AppService {
         rubric: Rubric,
     ) -> AppResult<EvaluationView> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let application = self.store().application(application_id)?;
         let candidate = self.store().candidate(application.candidate_id)?;
         if !candidate.consent.permits_processing() {
@@ -1314,7 +1395,7 @@ impl AppService {
             now,
         )?;
         let policy = evaluate_policy(candidate.consent, Some(&evaluation), &rubric);
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         self.store_mut().transact(|tx| {
             tx.save_evaluation(&evaluation)?;
             tx.append_audit(
@@ -1511,7 +1592,7 @@ impl AppService {
     /// applications as a published opening until approved (decide).
     pub fn create_job_requisition(&mut self, input: JobRequisitionInput) -> AppResult<Job> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         if input.title.trim().is_empty()
             || input.org_unit.trim().is_empty()
             || input.location.trim().is_empty()
@@ -1527,12 +1608,53 @@ impl AppService {
                 "a job needs at least one opening",
             )));
         }
+        if input.employment_type.trim().is_empty() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_JOB_TERMS",
+                "employment type is required (e.g. permanent, contract, internship)",
+            )));
+        }
+        if let Some(months) = input.fad_min_experience_months
+            && !(0..=1200).contains(&months)
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_JOB_TERMS",
+                "FAD minimum experience must be between 0 and 1200 months",
+            )));
+        }
+        if let Some(accreditation) = input.fad_min_accreditation.as_deref() {
+            let normalized = accreditation.trim().to_ascii_lowercase();
+            if !matches!(
+                normalized.as_str(),
+                "unggul" | "a" | "baik sekali" | "b" | "baik" | "c"
+            ) {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_JOB_TERMS",
+                    "FAD minimum accreditation must be unggul, baik sekali, or baik (or A/B/C)",
+                )));
+            }
+        }
         if let Some(gpa) = input.fad_min_gpa_centi
             && !(0..=400).contains(&gpa)
         {
             return Err(AppError::Domain(DomainError::validation(
                 "E_JOB_TERMS",
                 "FAD minimum GPA must be between 0.00 and 4.00",
+            )));
+        }
+        if let Some(requisition_no) = input.requisition_no.as_deref()
+            && !requisition_no.trim().is_empty()
+            && self.store().list_jobs()?.iter().any(|job| {
+                job.status != JobStatus::Closed
+                    && job
+                        .requisition_no
+                        .as_deref()
+                        .is_some_and(|no| no.trim().eq_ignore_ascii_case(requisition_no.trim()))
+            })
+        {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_JOB_TERMS",
+                "another active requisition already uses this requisition number",
             )));
         }
         let mut job = Job {
@@ -1557,8 +1679,8 @@ impl AppService {
             fad_min_experience_months: input.fad_min_experience_months,
             fad_min_accreditation: input.fad_min_accreditation,
         };
-        let actor = self.require_active_pub()?.actor();
-        let operator_id = self.require_active_pub()?.operator_id;
+        let actor = self.require_hr_active_pub()?.actor();
+        let operator_id = self.require_hr_active_pub()?.operator_id;
         let mut approval = ApprovalRequest::new(
             ApprovalKind::JobRequisition,
             format!(
@@ -1576,6 +1698,7 @@ impl AppService {
             now,
         );
         approval.priority = Priority::High;
+        approval.due_on = Some(now.business_date().add_days(7));
         approval.requested_by = Some(operator_id);
         let subject_id = job.id.to_string();
         let job_for_tx = job.clone();
@@ -1610,7 +1733,7 @@ impl AppService {
         note: &str,
     ) -> AppResult<Job> {
         let now = UtcInstant::now();
-        let operator_id = self.require_reauth_pub()?.operator_id;
+        let operator_id = self.require_hr_reauth_pub()?.operator_id;
         let mut job = self.store().job(job_id)?;
         if job.status != JobStatus::Draft {
             return Err(AppError::Domain(DomainError::conflict(
@@ -1636,7 +1759,7 @@ impl AppService {
             })?;
         if approve
             && approval.requested_by == Some(operator_id)
-            && self.another_checker_exists(operator_id)?
+            && self.another_hr_operator_exists(operator_id)?
         {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_SELF_APPROVAL",
@@ -1652,7 +1775,7 @@ impl AppService {
             approval.reject(operator_id, note, now)?;
             job.status = JobStatus::Closed;
         }
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         let subject_id = job.id.to_string();
         let job_for_tx = job.clone();
         self.store_mut().transact(|tx| {
@@ -1706,12 +1829,18 @@ impl AppService {
         reason: &str,
     ) -> AppResult<hragents_core::hiring::Application> {
         let now = UtcInstant::now();
-        let operator_id = self.require_reauth_pub()?.operator_id;
+        let operator_id = self.require_hr_reauth_pub()?.operator_id;
         let (mut application, candidate, job) = self.fad_and_candidate(application_id)?;
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_CONSENT_REQUIRED",
                 "consent is not granted; the record cannot be processed",
+            )));
+        }
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
             )));
         }
         let report = evaluate_fad(&job, &candidate);
@@ -1741,7 +1870,7 @@ impl AppService {
             reason.trim()
         );
         application.reject(operator_id, &full_reason, now)?;
-        let _actor = self.require_active_pub()?.actor();
+        let _actor = self.require_hr_active_pub()?.actor();
         let subject_id = application.id.to_string();
         let to_save = application.clone();
         self.transact_audit(
@@ -1772,8 +1901,14 @@ impl AppService {
     /// Record a psikotes result (or another assessment) for an application.
     pub fn record_assessment(&mut self, input: RecordAssessmentInput) -> AppResult<Assessment> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
-        let (_, candidate, _) = self.fad_and_candidate(input.application_id)?;
+        self.require_hr_active_pub()?;
+        let (application, candidate, _) = self.fad_and_candidate(input.application_id)?;
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_CONSENT_REQUIRED",
@@ -1782,11 +1917,10 @@ impl AppService {
         }
         let kind = match input.kind.trim().to_ascii_lowercase().as_str() {
             "psikotes" => AssessmentKind::Psikotes,
-            "final_review" => AssessmentKind::FinalReview,
             _ => {
                 return Err(AppError::Domain(DomainError::validation(
                     "E_ASSESSMENT_KIND",
-                    "assessment kind must be psikotes or final_review",
+                    "assessment kind must be psikotes (final reviews use record_final_review)",
                 )));
             }
         };
@@ -1798,7 +1932,7 @@ impl AppService {
                 "aptitude score must be between 0 and 10000 bp",
             )));
         }
-        let operator_id = self.require_active_pub()?.operator_id;
+        let operator_id = self.require_hr_active_pub()?.operator_id;
         let assessment = Assessment {
             id: AssessmentId::new(),
             application_id: input.application_id,
@@ -1815,7 +1949,7 @@ impl AppService {
             recorded_by: Some(operator_id),
             created_at: now,
         };
-        let _actor = self.require_active_pub()?.actor();
+        let _actor = self.require_hr_active_pub()?.actor();
         let subject_id = assessment.id.to_string();
         let to_save = assessment.clone();
         self.transact_audit(
@@ -1845,7 +1979,7 @@ impl AppService {
         reason: &str,
     ) -> AppResult<Assessment> {
         let now = UtcInstant::now();
-        let operator_id = self.require_reauth_pub()?.operator_id;
+        let operator_id = self.require_hr_reauth_pub()?.operator_id;
         if reason.trim().chars().count() < 10 {
             return Err(AppError::Domain(DomainError::validation(
                 "E_ASSESSMENT_OVERRIDE",
@@ -1853,6 +1987,19 @@ impl AppService {
             )));
         }
         let mut assessment = self.store().assessment(assessment_id)?;
+        let (application, candidate, _) = self.fad_and_candidate(assessment.application_id)?;
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; assessment override is blocked",
+            )));
+        }
         if assessment.kind != AssessmentKind::Psikotes {
             return Err(AppError::Domain(DomainError::validation(
                 "E_ASSESSMENT_KIND",
@@ -1861,7 +2008,7 @@ impl AppService {
         }
         assessment.override_passed = true;
         assessment.override_reason = Some(reason.trim().to_owned());
-        let _actor = self.require_active_pub()?.actor();
+        let _actor = self.require_hr_active_pub()?.actor();
         let subject_id = assessment.id.to_string();
         let to_save = assessment.clone();
         self.transact_audit(
@@ -1895,11 +2042,11 @@ impl AppService {
         note: &str,
     ) -> AppResult<hragents_core::hiring::Application> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut application = self.store().application(application_id)?;
         application.talent_pool = enabled;
         application.updated_at = now;
-        let _actor = self.require_active_pub()?.actor();
+        let _actor = self.require_hr_active_pub()?.actor();
         let subject_id = application.id.to_string();
         let to_save = application.clone();
         self.transact_audit(
@@ -1929,8 +2076,14 @@ impl AppService {
         note: &str,
     ) -> AppResult<ApprovalRequest> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
-        let (_, candidate, _) = self.fad_and_candidate(application_id)?;
+        self.require_hr_active_pub()?;
+        let (application, candidate, _) = self.fad_and_candidate(application_id)?;
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_CONSENT_REQUIRED",
@@ -1969,8 +2122,9 @@ impl AppService {
             application_id.to_string(),
             now,
         );
-        approval.requested_by = Some(self.require_active_pub()?.operator_id);
-        let _actor = self.require_active_pub()?.actor();
+        approval.requested_by = Some(self.require_hr_active_pub()?.operator_id);
+        approval.due_on = Some(now.business_date().add_days(7));
+        let _actor = self.require_hr_active_pub()?.actor();
         let subject_id = application_id.to_string();
         let to_save = approval.clone();
         self.transact_audit(
@@ -2008,8 +2162,14 @@ impl AppService {
     /// D4E: record the final review checklist (reauthenticated).
     pub fn record_final_review(&mut self, input: FinalReviewInput) -> AppResult<Assessment> {
         let now = UtcInstant::now();
-        let operator_id = self.require_reauth_pub()?.operator_id;
-        let (_, candidate, _) = self.fad_and_candidate(input.application_id)?;
+        let operator_id = self.require_hr_reauth_pub()?.operator_id;
+        let (application, candidate, _) = self.fad_and_candidate(input.application_id)?;
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_CONSENT_REQUIRED",
@@ -2040,7 +2200,7 @@ impl AppService {
             recorded_by: Some(operator_id),
             created_at: now,
         };
-        let _actor = self.require_active_pub()?.actor();
+        let _actor = self.require_hr_active_pub()?.actor();
         let subject_id = assessment.id.to_string();
         let to_save = assessment.clone();
         self.transact_audit(
@@ -2072,24 +2232,36 @@ impl AppService {
         let latest_psikotes = assessments
             .iter()
             .find(|item| item.kind == AssessmentKind::Psikotes);
+        // Fail-closed: an undecided (None) or failed latest psikotes blocks.
         let assessment_blocked = latest_psikotes.is_some_and(|item| !item.effectively_passed());
         let evaluation_bp = self
             .store()
             .evaluation_for(application_id)?
             .map(|evaluation| evaluation.overall_bp);
+        // Sessions are newest-first: the first scored round is the latest.
         let mut interview_centi: Option<i64> = None;
         for session in self.store().list_interview_sessions(application_id)? {
             let view = self.interview_session_view(session.id)?;
             if let Some(centi) = view.aggregate.weighted_average_centi {
                 interview_centi = Some(centi);
+                break;
             }
         }
-        let rec: Recommendation = recommendation_band(
+        let mut rec: Recommendation = recommendation_band(
             evaluation_bp,
             interview_centi,
             fad_eligible,
             assessment_blocked,
         );
+        // Distinguish "no pass/fail recorded yet" from an actual failure so
+        // the UI can say the standard is pending instead of failed.
+        if latest_psikotes.is_some_and(|item| item.passed_standard.is_none()) {
+            for reason in &mut rec.reasons {
+                if reason == "psikotes_failed" {
+                    *reason = "psikotes_pending".to_owned();
+                }
+            }
+        }
         Ok(RecommendationView {
             band: rec.band,
             combined_bp: rec.combined_bp,
@@ -2104,13 +2276,19 @@ impl AppService {
     /// Export open jobs for the test career web to a dialog-approved path.
     pub fn export_career_jobs(&mut self, path: impl AsRef<std::path::Path>) -> AppResult<u64> {
         use std::io::Write;
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let path = path.as_ref();
         let jobs: Vec<_> = self
             .store()
             .list_jobs()?
             .into_iter()
-            .filter(|job| job.status == JobStatus::Open)
+            .filter(|job| {
+                job.status == JobStatus::Open
+                    && (job.posting_channels.is_empty()
+                        || job.posting_channels.iter().any(|channel| {
+                            matches!(channel.as_str(), "web_career" | "web_karir_test")
+                        }))
+            })
             .map(|job| {
                 serde_json::json!({
                     "id": job.id.to_string(),
@@ -2149,7 +2327,7 @@ impl AppService {
             .map_err(|e| AppError::Export(e.to_string()))?
             .len();
         let now = UtcInstant::now();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         if let Err(error) = self.store_mut().transact(|tx| {
             tx.append_audit(
                 &actor,
@@ -2175,13 +2353,12 @@ impl AppService {
         applications: Vec<WebApplicationInput>,
     ) -> AppResult<WebImportOutcome> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
-        let mut outcome = WebImportOutcome {
-            imported: 0,
-            skipped: 0,
-            assessments: 0,
-            application_ids: Vec::new(),
-        };
+        self.require_hr_active_pub()?;
+        // Validate and resolve every row first: a bad row must reject the
+        // whole batch before any candidate/document/email is committed.
+        let mut prepared: Vec<(usize, WebApplicationInput, Job)> =
+            Vec::with_capacity(applications.len());
+        let jobs = self.store().list_jobs()?;
         for (index, input) in applications.into_iter().enumerate() {
             if input.external_id.trim().is_empty()
                 || input.full_name.trim().is_empty()
@@ -2195,6 +2372,39 @@ impl AppService {
                     ),
                 )));
             }
+            if let Some(gpa) = input.gpa_centi
+                && !(0..=400).contains(&gpa)
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_WEB_IMPORT",
+                    format!("application #{} has a GPA outside 0.00..4.00", index + 1),
+                )));
+            }
+            if let Some(months) = input.experience_months
+                && !(0..=1200).contains(&months)
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_WEB_IMPORT",
+                    format!(
+                        "application #{} has an out-of-range experience duration",
+                        index + 1
+                    ),
+                )));
+            }
+            if let Some(aptitude) = input
+                .psikotes
+                .as_ref()
+                .and_then(|psikotes| psikotes.aptitude_bp)
+                && !(0..=10_000).contains(&aptitude)
+            {
+                return Err(AppError::Domain(DomainError::validation(
+                    "E_WEB_IMPORT",
+                    format!(
+                        "application #{} has an aptitude score outside 0..10000 bp",
+                        index + 1
+                    ),
+                )));
+            }
             let resolved_by_id = input
                 .job_id
                 .as_deref()
@@ -2203,24 +2413,41 @@ impl AppService {
                 Some(job_id) => self.store().job(job_id)?,
                 None => {
                     let title = input.job_title.clone().unwrap_or_default();
-                    self.store()
-                        .list_jobs()?
-                        .into_iter()
-                        .find(|job| job.title.eq_ignore_ascii_case(title.trim()))
-                        .ok_or_else(|| {
-                            AppError::Domain(DomainError::validation(
-                                "E_WEB_IMPORT",
-                                format!("unknown job '{title}' in web application #{}", index + 1),
-                            ))
-                        })?
+                    let matches: Vec<&Job> = jobs
+                        .iter()
+                        .filter(|job| job.title.trim().eq_ignore_ascii_case(title.trim()))
+                        .collect();
+                    if matches.is_empty() {
+                        return Err(AppError::Domain(DomainError::validation(
+                            "E_WEB_IMPORT",
+                            format!("unknown job '{title}' in web application #{}", index + 1),
+                        )));
+                    }
+                    if let Some(open) = matches.iter().find(|job| job.status == JobStatus::Open) {
+                        (*open).clone()
+                    } else {
+                        return Err(AppError::Domain(DomainError::validation(
+                            "E_WEB_IMPORT",
+                            format!("job '{}' is not open", matches[0].title),
+                        )));
+                    }
                 }
             };
-            if job.status == JobStatus::Closed {
+            if job.status != JobStatus::Open {
                 return Err(AppError::Domain(DomainError::validation(
                     "E_WEB_IMPORT",
-                    format!("job '{}' is closed", job.title),
+                    format!("job '{}' is not open", job.title),
                 )));
             }
+            prepared.push((index, input, job));
+        }
+        let mut outcome = WebImportOutcome {
+            imported: 0,
+            skipped: 0,
+            assessments: 0,
+            application_ids: Vec::new(),
+        };
+        for (index, input, job) in prepared {
             // Dedup: same email already applied to this job → skip.
             let mut duplicate = false;
             if let Some(email) = &input.email
@@ -2283,18 +2510,15 @@ impl AppService {
                     .clone()
                     .filter(|value| !value.trim().is_empty())
                     .unwrap_or_else(|| format!("CV-{}.txt", input.external_id));
-                let safe_name = std::path::Path::new(&raw_name)
-                    .file_name()
+                // Web intake transports plain CV text; always store a .txt
+                // file so document text extraction and DCK auto-fill work.
+                let stem = std::path::Path::new(&raw_name)
+                    .file_stem()
                     .and_then(std::ffi::OsStr::to_str)
                     .filter(|name| !name.is_empty())
-                    .unwrap_or("cv.txt")
-                    .to_owned();
-                let extension = std::path::Path::new(&safe_name)
-                    .extension()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .map(|ext| format!(".{}", ext.to_lowercase()))
-                    .unwrap_or_default();
-                let path = self.documents_dir.join(format!("{document_id}{extension}"));
+                    .unwrap_or("cv");
+                let safe_name = format!("{stem}.txt");
+                let path = self.documents_dir.join(format!("{document_id}.txt"));
                 let on_disk = match &self.document_key {
                     Some(key) => hragents_store::document_crypto::encrypt(key, &bytes)?,
                     None => bytes.clone(),
@@ -2329,7 +2553,7 @@ impl AppService {
             );
             consent_record.grant(now)?;
             let application = hragents_core::hiring::Application::new(candidate.id, job.id, now);
-            let importer_operator_id = self.require_active_pub()?.operator_id;
+            let importer_operator_id = self.require_hr_active_pub()?.operator_id;
             let assessment = input.psikotes.as_ref().map(|psikotes| Assessment {
                 id: AssessmentId::new(),
                 application_id: application.id,
@@ -2351,7 +2575,7 @@ impl AppService {
                 created_at: now,
             });
             let fad_eligible = evaluate_fad(&job, &candidate).eligible;
-            let actor = self.require_active_pub()?.actor();
+            let actor = self.require_hr_active_pub()?.actor();
             let candidate_for_tx = candidate.clone();
             let application_for_tx = application.clone();
             let assessment_for_tx = assessment.clone();
@@ -2446,7 +2670,7 @@ impl AppService {
         application_id: ApplicationId,
     ) -> AppResult<Candidate> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let (_, mut candidate, _) = self.fad_and_candidate(application_id)?;
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
@@ -2500,7 +2724,7 @@ impl AppService {
             candidate.experience_months = Some(value);
             filled.push("experience");
         }
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         let candidate_for_tx = candidate.clone();
         let filled_log = filled.clone();
         let subject_id = candidate.id.to_string();
@@ -2532,7 +2756,7 @@ impl AppService {
         application_id: ApplicationId,
         channel: MessageChannel,
     ) -> AppResult<CandidateMessage> {
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let (application, candidate, _) = self.fad_and_candidate(application_id)?;
         let report = dck_completeness(&candidate, !candidate.document_ids.is_empty());
         if report.complete {
@@ -2567,6 +2791,14 @@ impl AppService {
         &mut self,
         path: impl AsRef<std::path::Path>,
     ) -> AppResult<WebImportOutcome> {
+        let metadata =
+            std::fs::metadata(path.as_ref()).map_err(|e| AppError::Export(e.to_string()))?;
+        if metadata.len() > 32 * 1024 * 1024 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_WEB_IMPORT",
+                "the web application file exceeds 32 MB",
+            )));
+        }
         let bytes = std::fs::read(path.as_ref()).map_err(|e| AppError::Export(e.to_string()))?;
         let file: WebApplicationImportFile = serde_json::from_slice(&bytes)
             .map_err(|e| AppError::Export(format!("parse web applications: {e}")))?;

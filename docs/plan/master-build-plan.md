@@ -25,24 +25,24 @@ only when scope or gates change.
 | Persona | Solo HR (1–3 people) at an Indonesian SME doing everything |
 | Product | A virtual HR team behind one HR person; hiring is the deep build |
 | Deployment | Free per-user install, one company per install, no accounts, no telemetry |
-| Stack | Rust + Tauri 2.12 + SQLite (SQLCipher) + React 19 + Vite + TypeScript |
+| Stack | Rust + Tauri 2.13 + SQLite (SQLCipher) + React 19 + Vite + TypeScript |
 | Design | Cool-gray tokens, Inter + JetBrains Mono, attention-first Today, icon+label status |
 | Backend rule | Agents extract + communicate only; deterministic code decides; humans gate consequential outcomes |
 | Audit | SHA-256 hash-chained append-only log; every decision reconstructible |
 | Tools | Typed, least-privilege; no shell/`run_command` tools in product code |
-| Models | Offline keyword extractor default; recorded replay in CI; DeepSeek V4.1 Flash via provider key only, never stored |
+| Models | Offline keyword extractor default; recorded replay in CI; DeepSeek V4.1 Flash via provider key sealed on this PC (DPAPI), never shown again |
 | Payroll | Prepare/verify/export only — never executes payments, never writes transfer files |
-| Messaging | Human sends via own app (`mailto:`/`ics`); `mark_sent` records the act |
+| Messaging | Resend email (operator-configured API key, queued outbox with retry + automated lifecycle mail); `mailto:`/`ics` fallbacks for manual sends |
 | Language | English + Bahasa Indonesia where it matters (Ask library accepts both) |
 
 ---
 
-## Status summary (2026-12-12)
+## Status summary (2026-12-16)
 
 | Track | Status |
 |---|---|
 | Shell + encrypted DB + login | Pass on the dev slice — per-user install, password-bound vault (ADR 0017), real lock, recovery, audit after restart |
-| Hiring case file | Mostly built — FPPK requisition approval, one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override, AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract; reusable message templates (schema v25) with {name} substitution at draft time. Schema v28 (hiring expansion, attendance portal, complaints, Resend email); 300 Tauri commands |
+| Hiring case file | Mostly built — FPPK requisition approval, one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override, AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract; reusable message templates (schema v25) with {name} substitution at draft time. Schema v29 (email outbox message links); 298 Tauri commands |
 | Ask HR | **Yes** — full-LLM agent with 54 read tools and 60 server-validated proposal kinds behind operator Confirm (reauth kinds collect a fresh password locally); persisted 90-day history hydrated into a shared thread on every surface; proposals themselves persist (schema v25, incl. rolling conversation summaries and message templates) and survive restarts with executed/cancelled state; turns run lock-free around provider calls; policy library with citations; deterministic code still decides |
 | People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance (geofenced employee portal w/ slide punch + HR review) / Documents / Reports / Complaints | Partial — payroll maker–checker + supersede corrections now exist; employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, offer→employee, employee/attendance CSV import, a month attendance register with audited check-in correction, a company-wide document vault with full-text search, report CSV exports with drill-through, and payroll preview editing at scale exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa review remains |
 | Agent helpers | Done — rank, readiness, findings, health, briefing; all read-only |

@@ -28,6 +28,7 @@ hragents-core = { path = "../../crates/hragents-core" }
 hragents-agents = { path = "../../crates/hragents-agents" }
 hragents-store = { path = "../../crates/hragents-store", features = ["sqlcipher"] }
 hragents-ipc = { path = "../../crates/hragents-ipc", features = ["sqlcipher"] }
+if-addrs = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

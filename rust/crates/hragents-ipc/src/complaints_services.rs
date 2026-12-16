@@ -59,14 +59,18 @@ pub struct ComplaintReplyInput {
 }
 
 impl AppService {
-    fn complaint_view(&self, complaint: Complaint) -> AppResult<ComplaintView> {
-        let messages = self.store().list_complaint_messages(complaint.id)?;
+    fn complaint_view(
+        &self,
+        complaint: Complaint,
+        message_count: usize,
+        employee: Option<&(String, String)>,
+    ) -> AppResult<ComplaintView> {
         let (employee_name, employee_no) = if complaint.anonymous {
             ("Anonim".to_owned(), None)
         } else {
-            match self.store().employee(complaint.employee_id) {
-                Ok(employee) => (employee.full_name, Some(employee.employee_no)),
-                Err(_) => ("Karyawan tidak ditemukan".to_owned(), None),
+            match employee {
+                Some((employee_no, full_name)) => (full_name.clone(), Some(employee_no.clone())),
+                None => ("Karyawan tidak ditemukan".to_owned(), None),
             }
         };
         Ok(ComplaintView {
@@ -80,8 +84,24 @@ impl AppService {
             updated_at: complaint.updated_at,
             employee_name,
             employee_no,
-            message_count: messages.len(),
+            message_count,
         })
+    }
+
+    /// Batch view projection: one grouped count query + one chunked
+    /// employee lookup for the whole list (no per-row queries).
+    fn complaint_views(&self, complaints: Vec<Complaint>) -> AppResult<Vec<ComplaintView>> {
+        let counts = self.store().complaint_message_counts()?;
+        let ids: Vec<EmployeeId> = complaints.iter().map(|item| item.employee_id).collect();
+        let employees = self.store().employee_no_names_for_ids(&ids)?;
+        complaints
+            .into_iter()
+            .map(|complaint| {
+                let count = counts.get(&complaint.id).copied().unwrap_or(0);
+                let employee_id = complaint.employee_id;
+                self.complaint_view(complaint, count, employees.get(&employee_id))
+            })
+            .collect()
     }
 
     // ------------------------------------------------------------------
@@ -139,14 +159,16 @@ impl AppService {
     }
 
     pub fn portal_list_complaints(&self, employee_id: EmployeeId) -> AppResult<Vec<Complaint>> {
-        Ok(self.store().list_complaints(None, Some(employee_id), 100)?)
+        Ok(self.store().list_complaints(None, Some(employee_id), 500)?)
     }
 
-    pub fn portal_complaint_messages(
+    /// Direct owned lookup so complaint detail works even when the
+    /// employee has more complaints than the portal list limit.
+    pub fn portal_owned_complaint(
         &self,
         employee_id: EmployeeId,
         complaint_id: ComplaintId,
-    ) -> AppResult<Vec<ComplaintMessage>> {
+    ) -> AppResult<Complaint> {
         let complaint = self.store().complaint(complaint_id)?;
         if complaint.employee_id != employee_id {
             return Err(AppError::Domain(DomainError::NotFound {
@@ -154,6 +176,15 @@ impl AppService {
                 id: complaint_id.to_string(),
             }));
         }
+        Ok(complaint)
+    }
+
+    pub fn portal_complaint_messages(
+        &self,
+        employee_id: EmployeeId,
+        complaint_id: ComplaintId,
+    ) -> AppResult<Vec<ComplaintMessage>> {
+        let _ = self.portal_owned_complaint(employee_id, complaint_id)?;
         Ok(self.store().list_complaint_messages(complaint_id)?)
     }
 
@@ -222,16 +253,19 @@ impl AppService {
             })?),
         };
         let rows = self.store().list_complaints(status, None, 500)?;
-        rows.into_iter()
-            .map(|complaint| self.complaint_view(complaint))
-            .collect()
+        self.complaint_views(rows)
     }
 
     pub fn complaint_detail(&self, complaint_id: ComplaintId) -> AppResult<ComplaintDetailView> {
         self.require_session_pub()?;
         let complaint = self.store().complaint(complaint_id)?;
         let messages = self.store().list_complaint_messages(complaint_id)?;
-        let view = self.complaint_view(complaint)?;
+        let count = messages.len();
+        let employees = self
+            .store()
+            .employee_no_names_for_ids(&[complaint.employee_id])?;
+        let employee_id = complaint.employee_id;
+        let view = self.complaint_view(complaint, count, employees.get(&employee_id))?;
         Ok(ComplaintDetailView {
             complaint: view,
             messages,
@@ -245,6 +279,7 @@ impl AppService {
         input: ComplaintReplyInput,
     ) -> AppResult<ComplaintDetailView> {
         let now = UtcInstant::now();
+        self.require_hr_active_pub()?;
         let operator_id = self.require_active_pub()?.operator_id;
         let mut complaint = self.store().complaint(input.complaint_id)?;
         if complaint.status.is_closed() {
@@ -284,6 +319,12 @@ impl AppService {
             });
         }
         if let Some(status) = new_status {
+            if status == ComplaintStatus::Open && complaint.status != ComplaintStatus::Open {
+                return Err(validation(
+                    "E_COMPLAINT_STATUS",
+                    "pengaduan yang sudah ditinjau tidak dapat dikembalikan ke terbuka",
+                ));
+            }
             complaint.status = status;
         } else if complaint.status == ComplaintStatus::Open {
             complaint.status = ComplaintStatus::InReview;

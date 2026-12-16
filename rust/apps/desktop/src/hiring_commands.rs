@@ -1,6 +1,7 @@
 //! Tauri commands for hiring workflows: scheduling, offers, messaging, feedback.
 
 use super::{AppState, CmdResult, parse_id, with_service};
+use hragents_core::hiring::Application;
 use hragents_core::hiring_comms::{
     CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, MessageTemplate,
     Offer, ScheduleProposal,
@@ -289,4 +290,16 @@ pub fn feedback_for(
 ) -> CmdResult<Option<FeedbackReport>> {
     let application_id: ApplicationId = parse_id(&application_id)?;
     with_service(&state, |service| service.feedback_for(application_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn withdraw_application(
+    state: State<'_, AppState>,
+    application_id: String,
+    reason: String,
+) -> CmdResult<Application> {
+    let application_id: ApplicationId = parse_id(&application_id)?;
+    with_service(&state, |service| {
+        service.withdraw_application(application_id, &reason)
+    })
 }

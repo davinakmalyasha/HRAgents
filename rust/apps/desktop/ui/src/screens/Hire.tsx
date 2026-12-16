@@ -123,6 +123,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [importOpen, setImportOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [extractOpen, setExtractOpen] = useState(false);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [jobFilter, setJobFilter] = usePersistedState("hire:job", "");
@@ -273,19 +274,6 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
     }
   }
 
-  async function createDefaultJob() {
-    if (readOnly) return;
-    setBusy(true);
-    try {
-      await command("create_job", { title: "General application", org_unit: "Company" });
-      await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   function fadSummary(job: Job): string | null {
     const parts: string[] = [];
     if (job.fad_min_gpa_centi != null) {
@@ -361,11 +349,6 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
           <p>{t("hire_subtitle")}</p>
         </div>
         <div className="page-actions">
-          {!jobs.isError && (jobs.data ?? []).length === 0 ? (
-            <button className="btn" onClick={createDefaultJob} disabled={busy}>
-              <Briefcase size={15} /> {t("hire_create_first_job")}
-            </button>
-          ) : null}
           <button className="btn" onClick={() => setJobOpen(true)} disabled={readOnly} title={readOnly ? t("role_readonly_note") : undefined}>
             <Briefcase size={15} /> {t("hire_new_job")}
           </button>
@@ -400,44 +383,47 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
             <h2>{t("hire_pipeline")}</h2>
             <span className="sub">{t("hire_showing_count", { shown: pipeline.length, total: totalApplications })}</span>
           </div>
-          <div className="row" style={{ gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
-            <input
-              type="search"
-              value={textFilter}
-              onChange={(event) => setTextFilter(event.target.value)}
-              placeholder={t("hire_search_placeholder")}
-              aria-label={t("hire_search_aria")}
-              style={{ flex: "1 1 160px", minWidth: 140 }}
-            />
-            <select
-              value={stageFilter}
-              onChange={(event) => setStageFilter(event.target.value)}
-              aria-label={t("hire_filter_stage")}
-            >
-              <option value="">{t("hire_filter_all_stages")}</option>
-              {["imported", "screening", "review", "interview", "offer", "hired", "rejected", "withdrawn"].map((stage) => (
-                <option key={stage} value={stage}>{statusLabel(stage)}</option>
-              ))}
-            </select>
-            <select
-              value={sortMode}
-              onChange={(event) => setSortMode(event.target.value)}
-              aria-label={t("hire_sort_label")}
-            >
-              <option value="newest">{t("hire_sort_newest")}</option>
-              <option value="oldest">{t("hire_sort_oldest")}</option>
-              <option value="name">{t("hire_sort_name")}</option>
-              <option value="stage">{t("hire_filter_stage")}</option>
-            </select>
-            {textFilter || stageFilter || jobFilter ? (
-              <button
-                className="btn ghost sm"
-                type="button"
-                onClick={() => { setTextFilter(""); setStageFilter(""); setJobFilter(""); }}
+          <div className="hire-filters">
+            <div className="hire-filter-search">
+              <input
+                type="search"
+                value={textFilter}
+                onChange={(event) => setTextFilter(event.target.value)}
+                placeholder={t("hire_search_placeholder")}
+                aria-label={t("hire_search_aria")}
+              />
+            </div>
+            <div className="hire-filter-row">
+              <select
+                value={stageFilter}
+                onChange={(event) => setStageFilter(event.target.value)}
+                aria-label={t("hire_filter_stage")}
               >
-                {t("hire_filter_clear")}
-              </button>
-            ) : null}
+                <option value="">{t("hire_filter_all_stages")}</option>
+                {["imported", "screening", "review", "interview", "offer", "hired", "rejected", "withdrawn"].map((stage) => (
+                  <option key={stage} value={stage}>{statusLabel(stage)}</option>
+                ))}
+              </select>
+              <select
+                value={sortMode}
+                onChange={(event) => setSortMode(event.target.value)}
+                aria-label={t("hire_sort_label")}
+              >
+                <option value="newest">{t("hire_sort_newest")}</option>
+                <option value="oldest">{t("hire_sort_oldest")}</option>
+                <option value="name">{t("hire_sort_name")}</option>
+                <option value="stage">{t("hire_sort_stage")}</option>
+              </select>
+              {textFilter || stageFilter || jobFilter ? (
+                <button
+                  className="btn ghost sm"
+                  type="button"
+                  onClick={() => { setTextFilter(""); setStageFilter(""); setJobFilter(""); }}
+                >
+                  {t("hire_filter_clear")}
+                </button>
+              ) : null}
+            </div>
           </div>
           <div className="scroll-list" ref={listRef} style={{ maxHeight: 520, overflow: "auto" }}>
             <QueryState
@@ -510,9 +496,13 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
               </button>
             </div>
           ) : null}
-          <div style={{ padding: 12, borderTop: "1px solid var(--line)" }}>
-            <div className="small faint">{t("hire_open_jobs")}</div>
-            <div className="row" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+          <div className="hire-jobs-panel">
+            <div className="hire-jobs-head">
+              <span className="small faint" style={{ fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                {t("hire_open_jobs")}
+              </span>
+            </div>
+            <div className="hire-job-pills">
               <button
                 className={`btn sm ${jobFilter ? "" : "primary"}`}
                 type="button"
@@ -536,13 +526,18 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
               .map((job) => {
                 const summary = fadSummary(job);
                 return (
-                  <div key={job.id} style={{ marginTop: 10 }}>
-                    <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                      <StatusPill tone="info" label={t("hire_fppk_badge")} />
-                      <span className="small" style={{ fontWeight: 600 }}>
-                        {job.requisition_no ? t("hire_fppk_no", { no: job.requisition_no }) : job.title}
-                      </span>
-                      <span className="small faint">{job.title}</span>
+                  <div key={job.id} className="hire-requisition-row">
+                    <div className="grow" style={{ minWidth: 0 }}>
+                      <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                        <StatusPill tone="info" label={t("hire_fppk_badge")} />
+                        <span className="small" style={{ fontWeight: 600 }}>
+                          {job.requisition_no ? t("hire_fppk_no", { no: job.requisition_no }) : job.title}
+                        </span>
+                        {job.requisition_no ? <span className="small faint">{job.title}</span> : null}
+                      </div>
+                      {summary ? <div className="small faint" style={{ marginTop: 3 }}>{summary}</div> : null}
+                    </div>
+                    <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                       <button
                         className="btn sm primary"
                         type="button"
@@ -562,55 +557,62 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                         {t("common_reject")}
                       </button>
                     </div>
-                    {summary ? <div className="small faint" style={{ marginTop: 2 }}>{summary}</div> : null}
                   </div>
                 );
               })}
             {activeJob ? (
-              <div className="row" style={{ marginTop: 8, gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                {activeRubricQuery.isLoading ? (
-                  <span className="small faint">{t("common_loading")}</span>
-                ) : activeRubricQuery.isError ? (
-                  <span className="row small" style={{ gap: 6 }}>
-                    <span style={{ color: "var(--danger)" }}>{errorMessage(activeRubricQuery.error)}</span>
-                    <button className="btn ghost sm" type="button" onClick={() => void activeRubricQuery.refetch()}>
-                      {t("retry")}
-                    </button>
-                  </span>
-                ) : activeRubricQuery.hasSavedRubric && activeRubric ? (
-                  <span className="small faint">{t("hire_rubric_summary", { name: activeRubric.name, floor: (activeRubric.merit_floor_bp / 100).toFixed(0) })}</span>
-                ) : (
-                  <span className="small faint">{t("hire_rubric_none")}</span>
-                )}
-                {fadSummary(activeJob) ? (
-                  <span className="small faint">{fadSummary(activeJob)}</span>
-                ) : null}
-                <RubricEditor readOnly={readOnly} job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
-                <label className="row small" style={{ gap: 6, marginLeft: "auto" }}>
-                  {t("hire_job_status_label")}
-                  <select
-                    value={activeJob.status}
-                    aria-label={t("hire_job_status_label")}
-                    disabled={busy}
-                    onChange={async (event) => {
-                      const status = event.target.value;
-                      setBusy(true);
-                      setError(null);
-                      try {
-                        await command("set_job_status", { job_id: activeJob.id, status });
-                        await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-                      } catch (caught) {
-                        setError(errorMessage(caught));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    {(["draft", "open", "paused", "closed"] as const).map((status) => (
-                      <option key={status} value={status}>{status}</option>
-                    ))}
-                  </select>
-                </label>
+              <div className="hire-job-meta">
+                <div className="hire-job-meta-row">
+                  <div className="grow small" style={{ minWidth: 0 }}>
+                    {activeRubricQuery.isLoading ? (
+                      <span className="faint">{t("common_loading")}</span>
+                    ) : activeRubricQuery.isError ? (
+                      <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <span style={{ color: "var(--danger)" }}>{errorMessage(activeRubricQuery.error)}</span>
+                        <button className="btn ghost sm" type="button" onClick={() => void activeRubricQuery.refetch()}>
+                          {t("retry")}
+                        </button>
+                      </span>
+                    ) : activeRubricQuery.hasSavedRubric && activeRubric ? (
+                      <span className="faint">{t("hire_rubric_summary", { name: activeRubric.name, floor: (activeRubric.merit_floor_bp / 100).toFixed(0) })}</span>
+                    ) : (
+                      <span className="faint">{t("hire_rubric_none")}</span>
+                    )}
+                    {fadSummary(activeJob) ? (
+                      <div className="faint" style={{ marginTop: 3 }}>{fadSummary(activeJob)}</div>
+                    ) : null}
+                  </div>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                    <RubricEditor readOnly={readOnly} job={activeJob} onSaved={async () => { await queryClient.invalidateQueries({ queryKey: ["job-rubric"] }); }} />
+                    {activeJob.status !== "draft" ? (
+                      <label className="hire-status-field">
+                        {t("hire_job_status_label")}
+                        <select
+                          value={activeJob.status}
+                          aria-label={t("hire_job_status_label")}
+                          disabled={busy || readOnly}
+                          onChange={async (event) => {
+                            const status = event.target.value;
+                            setBusy(true);
+                            setError(null);
+                            try {
+                              await command("set_job_status", { job_id: activeJob.id, status });
+                              await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+                            } catch (caught) {
+                              setError(errorMessage(caught));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          {(["open", "paused", "closed"] as const).map((status) => (
+                            <option key={status} value={status}>{statusLabel(status)}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+                  </div>
+                </div>
               </div>
             ) : null}
             {compareIds.length >= 2 ? <ComparePanel applicationIds={compareIds} onClear={() => setCompareIds([])} /> : null}
@@ -652,7 +654,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                         const index = stages.indexOf(activeApplication.stage);
                         const options = index >= 0 ? stages.slice(index, index + 2) : [activeApplication.stage];
                         return options.map((stage) => (
-                          <option key={stage} value={stage}>{stage}</option>
+                          <option key={stage} value={stage}>{statusLabel(stage)}</option>
                         ));
                       })()}
                     </select>
@@ -689,6 +691,16 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                   >
                     <ShieldAlert size={15} /> {t("hire_reject")}
                   </button>
+                  {activeApplication.stage !== "rejected" && activeApplication.stage !== "hired" && activeApplication.stage !== "withdrawn" ? (
+                    <button
+                      className="btn"
+                      onClick={() => setWithdrawOpen(true)}
+                      disabled={readOnly}
+                      title={readOnly ? t("role_readonly_note") : undefined}
+                    >
+                      {t("hire_withdraw")}
+                    </button>
+                  ) : null}
                   <button className="btn" onClick={() => { setScheduleSignal((value) => value + 1); document.getElementById("hire-schedule")?.scrollIntoView({ behavior: "smooth" }); }}>
                     {t("hire_schedule")}
                   </button>
@@ -975,6 +987,28 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
           onRejected={async () => {
             setRejectOpen(false);
             await refresh();
+          }}
+        />
+      ) : null}
+
+      {withdrawOpen && activeApplication ? (
+        <ReasonDialog
+          title={t("hire_withdraw_title", { name: candidate?.full_name ?? t("hire_candidate_fallback") })}
+          body={t("hire_withdraw_body")}
+          confirmLabel={t("hire_withdraw_confirm")}
+          danger
+          minLength={10}
+          onClose={() => setWithdrawOpen(false)}
+          onSubmit={async (reason) => {
+            if (readOnly) return;
+            try {
+              await command("withdraw_application", { application_id: activeApplication.id, reason });
+              setWithdrawOpen(false);
+              await refresh();
+            } catch (caught) {
+              setError(errorMessage(caught));
+              throw caught;
+            }
           }}
         />
       ) : null}

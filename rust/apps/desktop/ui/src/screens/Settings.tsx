@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Building2,
+  Check,
   CheckCircle2,
   Database,
   HardDriveDownload,
@@ -987,29 +988,36 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
               <div className="small muted" style={{ marginTop: 4 }}>
                 {t("settings_workweek_hint")}
               </div>
-              <form onSubmit={saveWorkweek} className="row" style={{ marginTop: 8, gap: 8, alignItems: "end", flexWrap: "wrap" }}>
-                <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
-                  {WEEKDAY_OPTIONS.map((day) => (
-                    <label className="row small" style={{ gap: 5 }} key={day.key}>
-                      <input
-                        type="checkbox"
-                        checked={workweekMask != null && (workweekMask & (1 << day.bit)) !== 0}
+              <form onSubmit={saveWorkweek} className="grid" style={{ marginTop: 10, gap: 10 }}>
+                <div className="weekday-picker" role="group" aria-label={t("settings_workweek")}>
+                  {WEEKDAY_OPTIONS.map((day) => {
+                    const active = workweekMask != null && (workweekMask & (1 << day.bit)) !== 0;
+                    return (
+                      <button
+                        key={day.key}
+                        type="button"
+                        className={`weekday-toggle ${active ? "active" : ""}`}
+                        aria-pressed={active}
                         disabled={workweekBusy || readOnly || workweekMask == null}
-                        onChange={() => {
+                        onClick={() => {
                           setWorkweekMask((current) => (current == null ? current : current ^ (1 << day.bit)));
                           setWorkweekSaved(false);
                         }}
-                      />
-                      {t(day.key)}
-                    </label>
-                  ))}
+                      >
+                        <Check size={12} aria-hidden="true" style={{ opacity: active ? 1 : 0.25 }} />
+                        {t(day.key)}
+                      </button>
+                    );
+                  })}
                 </div>
-                <Field label={t("offboarding_confirm_password")}>
-                  <PasswordField value={workweekPassword} onChange={setWorkweekPassword} autoComplete="current-password" />
-                </Field>
-                <button className="btn sm" type="submit" disabled={workweekBusy || readOnly || !workweekPassword || workweekMask == null || workweekMask === 0}>
-                  <Lock size={13} /> {t("common_save")}
-                </button>
+                <div className="row" style={{ gap: 8, alignItems: "end", flexWrap: "wrap" }}>
+                  <Field label={t("offboarding_confirm_password")}>
+                    <PasswordField value={workweekPassword} onChange={setWorkweekPassword} autoComplete="current-password" />
+                  </Field>
+                  <button className="btn sm" type="submit" disabled={workweekBusy || readOnly || !workweekPassword || workweekMask == null || workweekMask === 0}>
+                    <Lock size={13} /> {t("common_save")}
+                  </button>
+                </div>
               </form>
               {workweekError ? <ErrorBox>{workweekError}</ErrorBox> : null}
               {workweekSaved ? <div className="small muted" style={{ marginTop: 6 }}>{t("ui_saved")}</div> : null}
@@ -2264,6 +2272,7 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
   const [testError, setTestError] = useState<string | null>(null);
   const [outboxBusyId, setOutboxBusyId] = useState<string | null>(null);
   const [outboxError, setOutboxError] = useState<string | null>(null);
+  const [dispatchBusy, setDispatchBusy] = useState(false);
   const adopted = useRef(false);
 
   const emailConfig = useQuery({
@@ -2353,6 +2362,21 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
     } finally {
       setOutboxBusyId(null);
       await queryClient.invalidateQueries({ queryKey: ["email-outbox"] });
+    }
+  }
+
+  async function dispatchOutbox() {
+    if (readOnly) return;
+    setDispatchBusy(true);
+    setOutboxError(null);
+    try {
+      const delivered = await command<number>("dispatch_email_outbox");
+      toast.ok(t("email_dispatch_done", { count: delivered }));
+      await queryClient.invalidateQueries({ queryKey: ["email-outbox"] });
+    } catch (caught) {
+      setOutboxError(errorMessage(caught));
+    } finally {
+      setDispatchBusy(false);
     }
   }
 
@@ -2500,6 +2524,27 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
         <div className="card-head">
           <Mail size={15} />
           <h2>{t("email_outbox_title")}</h2>
+          <button
+            className="btn sm"
+            type="button"
+            style={{ marginLeft: "auto" }}
+            disabled={
+              readOnly ||
+              dispatchBusy ||
+              !configured ||
+              !(emailConfig.data?.config.enabled ?? false)
+            }
+            title={
+              readOnly
+                ? t("role_readonly_note")
+                : !configured
+                  ? t("email_not_configured")
+                  : undefined
+            }
+            onClick={() => void dispatchOutbox()}
+          >
+            {dispatchBusy ? t("email_dispatch_sending") : t("email_dispatch")}
+          </button>
         </div>
         {outboxError ? (
           <div className="card-pad">

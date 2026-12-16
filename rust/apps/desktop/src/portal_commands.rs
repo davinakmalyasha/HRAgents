@@ -13,6 +13,7 @@ use hragents_ipc::{
     ComplaintDetailView, ComplaintReplyInput, ComplaintView, EmailConfigInput, EmailConfigView,
     PortalCredentialView, PortalPinIssued, PortalPunchView,
 };
+use std::path::Path;
 use std::sync::Arc;
 use tauri::State;
 
@@ -22,6 +23,7 @@ pub(crate) struct PortalManagerState {
     last_error: Option<String>,
     enabled: bool,
     configured_port: u16,
+    cert_path: Option<String>,
 }
 
 impl PortalManagerState {
@@ -32,7 +34,16 @@ impl PortalManagerState {
             last_error: None,
             enabled: false,
             configured_port: 17_890,
+            cert_path: None,
         }
+    }
+
+    /// Stop the listener and drop every employee session (lock/sign-out).
+    pub(crate) fn stop(&mut self) {
+        self.handle = None;
+        self.runtime.clear();
+        self.last_error = None;
+        self.cert_path = None;
     }
 }
 
@@ -44,19 +55,94 @@ pub struct PortalServerStatus {
     pub running: bool,
     pub port: u16,
     pub urls: Vec<String>,
+    pub tls_cert_path: Option<String>,
     pub error: Option<String>,
 }
 
-fn local_ipv4() -> Option<String> {
-    // UDP connect() sends no packets; it only asks the OS which source
-    // address would route to the internet (the LAN address).
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("8.8.8.8:80").ok()?;
-    socket
-        .local_addr()
-        .ok()
-        .map(|address| address.ip().to_string())
-        .filter(|ip| ip != "0.0.0.0")
+/// Every non-loopback IPv4 address of this machine (LAN/office Wi-Fi even
+/// without an internet default route), private ranges first.
+fn local_ipv4s() -> Vec<String> {
+    let mut addresses = Vec::new();
+    if let Ok(interfaces) = if_addrs::get_if_addrs() {
+        for interface in interfaces {
+            if let if_addrs::IfAddr::V4(v4) = interface.addr {
+                let ip = v4.ip;
+                if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+                    continue;
+                }
+                let text = ip.to_string();
+                if !addresses.contains(&text) {
+                    addresses.push(text);
+                }
+            }
+        }
+    }
+    if addresses.is_empty()
+        && let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0")
+        && socket.connect("8.8.8.8:80").is_ok()
+        && let Ok(local) = socket.local_addr()
+        && !local.ip().is_loopback()
+        && let std::net::IpAddr::V4(v4) = local.ip()
+    {
+        addresses.push(v4.to_string());
+    }
+    addresses.sort_by_key(|ip| {
+        let private = ip.starts_with("10.")
+            || ip.starts_with("192.168.")
+            || ip
+                .strip_prefix("172.")
+                .and_then(|rest| rest.split('.').next())
+                .and_then(|octet| octet.parse::<u8>().ok())
+                .is_some_and(|octet| (16..=31).contains(&octet));
+        (!private, ip.clone())
+    });
+    addresses
+}
+
+struct PortalTlsFiles {
+    tls: hragents_ipc::portal::PortalTls,
+    cert_path: Option<String>,
+}
+
+/// Load the persisted self-signed certificate for the current SAN list, or
+/// generate a fresh one and store it in `<data_dir>/portal-tls/`. Operators
+/// can replace the PEM files there with a company-CA-issued certificate for
+/// that hostname/IP to remove the browser warning.
+fn load_or_generate_portal_tls(data_dir: &Path, names: &[String]) -> PortalTlsFiles {
+    let dir = data_dir.join("portal-tls");
+    let cert_path = dir.join("cert.pem");
+    let key_path = dir.join("key.pem");
+    let meta_path = dir.join("meta.json");
+    let current_meta = serde_json::to_string(names).unwrap_or_default();
+    if cert_path.is_file()
+        && key_path.is_file()
+        && std::fs::read_to_string(&meta_path).ok().as_deref() == Some(current_meta.as_str())
+        && let (Ok(cert_pem), Ok(key_pem)) = (std::fs::read(&cert_path), std::fs::read(&key_path))
+    {
+        return PortalTlsFiles {
+            tls: hragents_ipc::portal::PortalTls { cert_pem, key_pem },
+            cert_path: Some(cert_path.display().to_string()),
+        };
+    }
+    match hragents_ipc::portal::generate_self_signed_tls(names) {
+        Ok(tls) => {
+            let persisted = std::fs::create_dir_all(&dir).is_ok()
+                && std::fs::write(&cert_path, &tls.cert_pem).is_ok()
+                && std::fs::write(&key_path, &tls.key_pem).is_ok()
+                && std::fs::write(&meta_path, &current_meta).is_ok();
+            PortalTlsFiles {
+                tls,
+                cert_path: persisted.then(|| cert_path.display().to_string()),
+            }
+        }
+        Err(error) => PortalTlsFiles {
+            tls: hragents_ipc::portal::PortalTls {
+                cert_pem: error.into_bytes(),
+                key_pem: Vec::new(),
+            },
+            cert_path: None,
+        },
+    }
 }
 
 impl AppStateInner {
@@ -79,34 +165,91 @@ impl AppStateInner {
                 // Dropping joins the old listener thread so the port is
                 // released before rebinding.
                 state.handle = None;
+                state.runtime.clear();
                 state.last_error = None;
+                state.cert_path = None;
                 if let Some(port) = desired {
-                    match hragents_ipc::portal::start_portal_server(
-                        Arc::clone(&self.service),
-                        Arc::clone(&state.runtime),
-                        port,
-                    ) {
-                        Ok(handle) => state.handle = Some(handle),
-                        Err(error) => state.last_error = Some(error),
+                    let addresses = local_ipv4s();
+                    let mut names = vec!["localhost".to_owned(), "127.0.0.1".to_owned()];
+                    names.extend(addresses.iter().cloned());
+                    let files = load_or_generate_portal_tls(&self.data_dir, &names);
+                    if files.tls.key_pem.is_empty() {
+                        state.last_error =
+                            Some(String::from_utf8_lossy(&files.tls.cert_pem).into_owned());
+                    } else {
+                        match hragents_ipc::portal::start_portal_server(
+                            Arc::clone(&self.service),
+                            Arc::clone(&state.runtime),
+                            port,
+                            Some(files.tls),
+                        ) {
+                            Ok(handle) => {
+                                state.handle = Some(handle);
+                                state.cert_path = files.cert_path;
+                            }
+                            Err(error) => state.last_error = Some(error),
+                        }
                     }
                 }
+            } else if desired.is_none() {
+                state.last_error = None;
+                state.cert_path = None;
             }
         }
         let running_port = state.handle.as_ref().map(|handle| handle.port);
         let port = running_port.unwrap_or(state.configured_port);
         let mut urls = Vec::new();
         if let Some(running_port) = running_port {
-            if let Some(ip) = local_ipv4() {
-                urls.push(format!("http://{ip}:{running_port}"));
+            for ip in local_ipv4s() {
+                urls.push(format!("https://{ip}:{running_port}"));
             }
-            urls.push(format!("http://127.0.0.1:{running_port}"));
+            urls.push(format!("https://127.0.0.1:{running_port}"));
         }
         PortalServerStatus {
             enabled: state.enabled,
             running: running_port.is_some(),
             port,
             urls,
+            tls_cert_path: state.cert_path.clone(),
             error: state.last_error.clone(),
+        }
+    }
+
+    /// Deliver queued automated/test emails without holding the service
+    /// mutex during network I/O: snapshot jobs under the lock, send over
+    /// HTTP with the lock released, then reacquire to record outcomes.
+    pub(crate) fn drain_email_outbox_once(&self) {
+        let jobs = match self.service.lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(service) => match service.prepare_email_dispatch(20) {
+                    Ok(jobs) => jobs,
+                    Err(_) => return,
+                },
+                None => return,
+            },
+            Err(_) => return,
+        };
+        if jobs.is_empty() {
+            return;
+        }
+        let outcomes: Vec<_> = jobs
+            .into_iter()
+            .map(|job| {
+                let outcome = hragents_ipc::deliver_email_job(&job);
+                (job, outcome)
+            })
+            .collect();
+        if let Ok(mut guard) = self.service.lock()
+            && let Some(service) = guard.as_mut()
+        {
+            for (job, outcome) in outcomes {
+                if let Err(error) = service.apply_email_dispatch(&job, outcome) {
+                    hragents_core::logging::warn(
+                        "email",
+                        &format!("record email dispatch failed: {error}"),
+                    );
+                }
+            }
         }
     }
 
@@ -297,4 +440,9 @@ pub async fn retry_email_outbox(
 ) -> CmdResult<hragents_core::email::EmailOutboxEntry> {
     let id: EmailId = parse_id(&id)?;
     with_service_blocking(&state, move |service| service.retry_email_outbox(id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dispatch_email_outbox(state: State<'_, AppState>) -> CmdResult<usize> {
+    with_service_blocking(&state, move |service| service.dispatch_queued_emails(20)).await
 }

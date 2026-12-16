@@ -104,6 +104,16 @@ fn encrypted_hr_journey_builds_an_employee_and_pays_them() {
     for stage in ["screening", "review", "interview", "offer"] {
         service.advance_application(application_id, stage).unwrap();
     }
+    service.reauth(PASSWORD).unwrap();
+    service
+        .record_final_review(hragents_ipc::FinalReviewInput {
+            application_id: application_id,
+            documents_verified: true,
+            evaluation_reviewed: true,
+            user_approved: true,
+            note: Some("final review lengkap untuk tawaran".into()),
+        })
+        .unwrap();
     let offer = service
         .create_offer(
             application_id,
@@ -115,8 +125,8 @@ fn encrypted_hr_journey_builds_an_employee_and_pays_them() {
         .unwrap();
     service.reauth(PASSWORD).unwrap();
     service.approve_offer(offer.id).unwrap();
-    service.send_offer(offer.id).unwrap();
     let letter = service.generate_offer_letter(offer.id).unwrap();
+    service.send_offer(offer.id).unwrap();
     let (_, pdf) = service.read_document(letter.id).unwrap();
     assert!(pdf.starts_with(b"%PDF"), "offer letter is a real PDF");
     assert!(

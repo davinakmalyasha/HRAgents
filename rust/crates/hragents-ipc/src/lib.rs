@@ -66,7 +66,7 @@ pub mod scheduler;
 pub use complaints_services::{ComplaintDetailView, ComplaintReplyInput, ComplaintView};
 pub use compliance_services::{DeadLetterEffectView, EffectStatusView};
 pub use compliance_services::{RetentionDueItem, RetentionPolicyInput};
-pub use email_services::{EmailConfigInput, EmailConfigView};
+pub use email_services::{EmailConfigInput, EmailConfigView, EmailDispatchJob, deliver_email_job};
 pub use employee_retention::{
     AnonymizeEmployeeInput, ArchiveEmployeeInput, EmployeeArchiveVerification,
     EmployeeRetentionPreview, EmployeeRetentionResult,
@@ -2118,6 +2118,29 @@ impl AppService {
         self.require_active()
     }
 
+    /// Full HR seat (operator/admin) with an active unlocked session.
+    /// Payroll-preparer/approver/auditor seats are refused on HR-only
+    /// surfaces (portal config & credentials, complaints, email sends,
+    /// hiring/interview workflow mutations).
+    pub(crate) fn require_hr_active_pub(&mut self) -> AppResult<&mut Session> {
+        let session = self.require_active_pub()?;
+        if matches!(session.role, Role::HrOperator | Role::HrAdmin) {
+            Ok(session)
+        } else {
+            Err(AppError::Domain(DomainError::Forbidden))
+        }
+    }
+
+    /// Full HR seat with a fresh re-authentication window.
+    pub(crate) fn require_hr_reauth_pub(&mut self) -> AppResult<&Session> {
+        let session = self.require_reauth_pub()?;
+        if matches!(session.role, Role::HrOperator | Role::HrAdmin) {
+            Ok(session)
+        } else {
+            Err(AppError::Domain(DomainError::Forbidden))
+        }
+    }
+
     pub(crate) fn require_reauth_pub(&mut self) -> AppResult<&Session> {
         self.require_mutation_role()?;
         self.require_reauth()
@@ -2197,6 +2220,7 @@ impl AppService {
                 | "compensation.list_viewed"
                 | "payroll.preview_viewed"
                 | "payroll.run_viewed"
+                | "payroll.annual_reconciliation_viewed"
                 | "payslip.viewed"
                 | "document.viewed"
                 | "audit.exported"
@@ -3930,6 +3954,7 @@ impl AppService {
         openings: u16,
     ) -> AppResult<Job> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         if title.trim().is_empty() || org_unit.trim().is_empty() || location.trim().is_empty() {
             return Err(AppError::Domain(DomainError::validation(
@@ -4067,12 +4092,19 @@ impl AppService {
         input: ImportCandidateInput,
     ) -> AppResult<(Candidate, Application)> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
+        if input.full_name.trim().is_empty() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_IMPORT",
+                "a candidate needs a full name",
+            )));
+        }
         let job = self.store.job(input.job_id)?;
-        if job.status == hragents_core::hiring::JobStatus::Closed {
+        if job.status != hragents_core::hiring::JobStatus::Open {
             return Err(AppError::Domain(DomainError::conflict(
                 "E_JOB_CLOSED",
-                "that job is closed; reopen it or choose another job",
+                "that job is not open; publish/approve it first (or reopen it) and choose another job",
             )));
         }
         let mut candidate = Candidate::new(input.full_name, input.source, now);
@@ -4507,6 +4539,54 @@ impl AppService {
         })
     }
 
+    /// Candidate-initiated withdrawal recorded by a named HR operator.
+    /// Withdrawal is administrative closure (no candidate outreach/data
+    /// processing) so it also works for pending/withdrawn consent and
+    /// closes records that can never be processed again.
+    pub fn withdraw_application(
+        &mut self,
+        application_id: ApplicationId,
+        reason: &str,
+    ) -> AppResult<Application> {
+        let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        let operator_id = self.require_active()?.operator_id;
+        if reason.trim().chars().count() < 10 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_REJECT_REASON",
+                "recording a withdrawal needs a reason of at least 10 characters",
+            )));
+        }
+        let mut application = self.store.application(application_id)?;
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
+        application.stage = hragents_core::hiring::ApplicationStage::Withdrawn;
+        application.rejection_reason = Some(reason.trim().to_owned());
+        application.updated_at = now;
+        let actor = self.actor()?;
+        let subject_id = application.id.to_string();
+        self.store.transact(|tx| {
+            tx.save_application(&application)?;
+            tx.append_audit(
+                &actor,
+                "application.withdrawn",
+                "application",
+                &subject_id,
+                serde_json::json!({
+                    "reason": reason.trim(),
+                    "operator_id": operator_id.to_string(),
+                }),
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(application)
+    }
+
     /// Create the override request for an above-floor rejection. Returns None
     /// when the candidate is below the floor, has no evaluation, or already has
     /// an open/approved request.
@@ -4516,8 +4596,15 @@ impl AppService {
         reason: &str,
     ) -> AppResult<Option<ApprovalRequest>> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
         let application = self.store.application(application_id)?;
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
         let candidate = self.store.candidate(application.candidate_id)?;
         let Some(evaluation) = self.store.evaluation_for(application_id)? else {
             return Ok(None);
@@ -4556,6 +4643,7 @@ impl AppService {
             now,
         );
         approval.priority = hragents_core::approvals::Priority::High;
+        approval.due_on = Some(now.business_date().add_days(7));
         let actor = self.actor()?;
         // Record who requested the override so decide_approval can enforce
         // separation of duties (the requester cannot also sign off when a
@@ -4588,8 +4676,15 @@ impl AppService {
         reason: &str,
     ) -> AppResult<Application> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         let operator_id = self.require_reauth()?.operator_id;
         let mut application = self.store.application(application_id)?;
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
         let candidate = self.store.candidate(application.candidate_id)?;
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
@@ -5515,15 +5610,10 @@ impl AppService {
         // usable, but the self-sign-off is flagged in the audit payload.
         let mut self_sign_off_single_operator = false;
         if approve && request.recorded_by == operator_id {
-            let another_active = self
-                .store
-                .list_operators()?
-                .iter()
-                .any(|operator| operator.active && operator.id != operator_id);
-            if another_active {
+            if self.another_hr_operator_exists(operator_id)? {
                 return Err(AppError::Domain(DomainError::conflict(
                     "E_SELF_APPROVAL",
-                    "the operator who recorded this leave cannot also approve it while another operator account exists; sign in as a second operator to approve",
+                    "the operator who recorded this leave cannot also approve it while another HR operator account exists; sign in as a second HR operator to approve",
                 )));
             }
             self_sign_off_single_operator = true;
@@ -7053,6 +7143,18 @@ impl AppService {
         }))
     }
 
+    /// Whether another ACTIVE operator holds a full HR seat (operator/
+    /// admin). HR-lane maker–checker binds only against someone who could
+    /// actually decide HR actions — auditors and payroll-only seats must
+    /// not deadlock leave/offer/erasure/FPPK approvals.
+    pub(crate) fn another_hr_operator_exists(&self, operator_id: OperatorId) -> AppResult<bool> {
+        Ok(self.store.list_operators()?.iter().any(|operator| {
+            operator.active
+                && operator.id != operator_id
+                && matches!(operator.role, Role::HrOperator | Role::HrAdmin)
+        }))
+    }
+
     pub fn approve_payroll(&mut self, run_id: PayrollRunId) -> AppResult<PayrollRun> {
         self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollApprover])?;
         let now = UtcInstant::now();
@@ -7434,7 +7536,22 @@ impl AppService {
         )?;
         for run in year_runs {
             // Adjustment deltas are corrected-minus-baseline components:
-            // Monthly + Adjustment sums to the corrected tax year.
+            // Monthly + Adjustment sums to the corrected tax year. Final
+            // settlement contributes its regular-wage component and
+            // withholding; severance/leave payout follow final-tax treatment.
+            if run.kind == PayrollKind::Final {
+                for mut line in run.lines {
+                    let regular_gross = line
+                        .gross
+                        .checked_sub(line.severance_pay)?
+                        .checked_sub(line.leave_payout)?;
+                    line.gross = regular_gross;
+                    line.severance_pay = hragents_core::money::Money::ZERO;
+                    line.leave_payout = hragents_core::money::Money::ZERO;
+                    lines.push(line);
+                }
+                continue;
+            }
             if !matches!(
                 run.kind,
                 PayrollKind::Monthly | PayrollKind::Thr | PayrollKind::Adjustment
@@ -9157,7 +9274,24 @@ impl AppService {
 
     pub fn create_approval(&mut self, approval: ApprovalRequest) -> AppResult<ApprovalRequest> {
         let now = UtcInstant::now();
+        self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
         self.require_active()?;
+        // Never trust caller-supplied lifecycle fields: a fresh approval is
+        // always open, requested by the signed-in operator, with a due date.
+        let mut approval = approval;
+        if approval.status != hragents_core::approvals::ApprovalStatus::Open
+            || approval.decided_by.is_some()
+            || approval.decided_at.is_some()
+        {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_APPROVAL_STATE",
+                "new approvals must be open and undecided",
+            )));
+        }
+        approval.requested_by = Some(self.require_active()?.operator_id);
+        if approval.due_on.is_none() {
+            approval.due_on = Some(now.business_date().add_days(7));
+        }
         let actor = self.actor()?;
         self.store.transact(|tx| {
             tx.save_approval(&approval)?;
@@ -9234,6 +9368,14 @@ impl AppService {
                     id: approval_id.to_owned(),
                 })
             })?;
+        // Lane gate by kind: payroll sign-offs belong to the checker lane;
+        // every other approval (leave, erasure, rejection override, user
+        // interview, documents, FPPK) is an HR-seat decision.
+        if approval.kind == hragents_core::approvals::ApprovalKind::PayrollSignOff {
+            self.require_role(&[Role::HrOperator, Role::HrAdmin, Role::PayrollApprover])?;
+        } else {
+            self.require_role(&[Role::HrOperator, Role::HrAdmin])?;
+        }
         // An approval past its due date is dead: expire it on touch so a
         // stale queue item can never be decided (the scheduler sweep does
         // the bulk version; this keeps the direct-decide path honest).
@@ -9257,21 +9399,53 @@ impl AppService {
                 "this approval passed its due date and has expired; request it again instead of deciding the stale item",
             )));
         }
-        // Separation of duties: when a second active operator exists, the
-        // requester may not sign off their own request. Single-operator
-        // installs remain usable, but the self-sign-off is flagged in the
-        // audit payload instead of passing silently.
+        // FPPK approval must execute its domain side effect (publish/close
+        // the draft job) atomically with the approval record; route it
+        // through the dedicated decider instead of flipping only the row.
+        if approval.kind == hragents_core::approvals::ApprovalKind::JobRequisition
+            && approval.subject_type == "job"
+        {
+            if approval.status != hragents_core::approvals::ApprovalStatus::Open {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_APPROVAL_CLOSED",
+                    "this request has already been decided",
+                )));
+            }
+            let job_id: hragents_core::ids::JobId = approval.subject_id.parse().map_err(|_| {
+                AppError::Domain(DomainError::validation(
+                    "E_APPROVAL_STATE",
+                    "the requisition approval has an invalid job id",
+                ))
+            })?;
+            self.decide_job_requisition(job_id, approve, note)?;
+            return self
+                .store
+                .list_approvals(false)?
+                .into_iter()
+                .find(|item| item.id == approval_id)
+                .ok_or_else(|| {
+                    AppError::Domain(DomainError::NotFound {
+                        entity: "approval",
+                        id: approval_id.to_owned(),
+                    })
+                });
+        }
+        // Separation of duties: when a second approver-capable operator
+        // exists, the requester may not sign off their own request.
+        // Read-only auditors and payroll-only seats cannot approve, so
+        // they must not deadlock the gate.
         let mut self_sign_off = false;
         if approve && approval.requested_by == Some(operator_id) {
-            let another_active = self
-                .store
-                .list_operators()?
-                .iter()
-                .any(|operator| operator.active && operator.id != operator_id);
-            if another_active {
+            let another_decider =
+                if approval.kind == hragents_core::approvals::ApprovalKind::PayrollSignOff {
+                    self.another_checker_exists(operator_id)?
+                } else {
+                    self.another_hr_operator_exists(operator_id)?
+                };
+            if another_decider {
                 return Err(AppError::Domain(DomainError::conflict(
                     "E_SELF_APPROVAL",
-                    "the requester cannot sign off their own request while another operator account exists; sign in as a second operator to approve",
+                    "the requester cannot sign off their own request while another operator who can decide it exists; sign in as a second operator to approve",
                 )));
             }
             self_sign_off = true;
@@ -9390,7 +9564,20 @@ impl AppService {
             Some(purpose) => self
                 .store
                 .consent_for_purpose(subject, subject_id, purpose)?,
-            None => self.store.consent_for(subject, subject_id)?,
+            None => {
+                // The generic "withdraw consent" action must always stop
+                // recruitment processing even when a later AI-purpose
+                // consent row is more recent.
+                let recruitment = self.store.consent_for_purpose(
+                    subject,
+                    subject_id,
+                    ConsentPurpose::Recruitment,
+                )?;
+                match recruitment {
+                    Some(record) => Some(record),
+                    None => self.store.consent_for(subject, subject_id)?,
+                }
+            }
         }
         .ok_or_else(|| {
             AppError::Domain(DomainError::NotFound {
@@ -12068,6 +12255,16 @@ mod tests {
         for stage in ["screening", "review", "interview", "offer"] {
             service.advance_application(application.id, stage).unwrap();
         }
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .record_final_review(FinalReviewInput {
+                application_id: application.id,
+                documents_verified: true,
+                evaluation_reviewed: true,
+                user_approved: true,
+                note: Some("final review lengkap untuk tawaran".into()),
+            })
+            .unwrap();
         let offer = service
             .create_offer(application.id, "Backend Engineer", None, None, None)
             .unwrap();
@@ -15512,6 +15709,16 @@ mod tests {
         for stage in ["screening", "review", "interview", "offer"] {
             service.advance_application(application.id, stage).unwrap();
         }
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .record_final_review(FinalReviewInput {
+                application_id: application.id,
+                documents_verified: true,
+                evaluation_reviewed: true,
+                user_approved: true,
+                note: Some("final review lengkap untuk tawaran".into()),
+            })
+            .unwrap();
         let offer = service
             .create_offer(
                 application.id,
@@ -15671,6 +15878,16 @@ mod tests {
         for stage in ["screening", "review", "interview", "offer"] {
             service.advance_application(application.id, stage).unwrap();
         }
+        service.reauth("correct horse battery staple").unwrap();
+        service
+            .record_final_review(FinalReviewInput {
+                application_id: application.id,
+                documents_verified: true,
+                evaluation_reviewed: true,
+                user_approved: true,
+                note: Some("final review lengkap untuk tawaran".into()),
+            })
+            .unwrap();
         let offer = service
             .create_offer(
                 application.id,

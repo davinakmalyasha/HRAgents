@@ -66,6 +66,14 @@ fn to_interview(service: &mut AppService, application_id: hragents_core::ids::Ap
     for stage in ["screening", "review", "interview"] {
         service.advance_application(application_id, stage).unwrap();
     }
+    // DAA gate: user-interview approval must be approved before sessions.
+    let daa = service
+        .request_user_interview(application_id, "mohon review user")
+        .unwrap();
+    service.reauth(PW).unwrap();
+    service
+        .decide_approval(&daa.id, true, "disetujui untuk wawancara")
+        .unwrap();
 }
 
 fn rating(dimension: &str, value: u8, quote: &str) -> ScorecardRating {

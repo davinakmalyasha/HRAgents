@@ -12,8 +12,8 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 **Status:** desktop free edition — a local, single-company HR cockpit built with
-Tauri 2.13, Rust 2024, encrypted SQLite, and React. No server, no account, no
-telemetry. The Python/FastAPI product was deleted at the Gate 5 cut; its frozen
+Tauri 2.13, Rust 2024, encrypted SQLite, and React. No cloud server, no account, no
+telemetry (an embedded HTTPS employee portal runs on the office LAN while the app is open). The Python/FastAPI product was deleted at the Gate 5 cut; its frozen
 parity corpus is `parity/`.
 
 The honest, current inventory is
@@ -28,7 +28,7 @@ the UI reaches it and the tests prove it.
 One Windows laptop, no cloud key, no admin rights. Full guide:
 [docs/quickstart.md](docs/quickstart.md).
 
-1. Run the per-user installer (`HRAgents_0.1.0_x64-setup.exe`).
+1. Run the per-user installer (`HRAgents_<version>_x64-setup.exe` from the latest release).
 2. First run: company name, HR operator, password + confirmation.
 3. File the 64-hex recovery key shown once at setup. Losing both the password
    and this key means the database cannot be opened; Settings can reveal it
@@ -49,7 +49,7 @@ CI path.
 
 ## What the cockpit actually does
 
-Nine flat surfaces, one window:
+Ten flat surfaces, one window:
 
 | Surface | Purpose |
 |---|---|
@@ -58,6 +58,7 @@ Nine flat surfaces, one window:
 | **People** | Directory, employee record, onboarding, leave, growth, offboarding, document vault |
 | **Pay** | Payroll runs, anomalies, sign-off, payslips, XLSX review packet, statutory rate tables |
 | **Attendance** | Shifts, daily check-ins, monthly summaries that feed overtime |
+| **Complaints** | Employee complaints from the portal, answered by HR (anonymous complaints stay masked) |
 | **Documents** | Global document vault: upload, search, inline preview, verify, expiry tracking |
 | **Reports** | Headcount, hiring funnel, leave recap, payroll cost, org tree |
 | **Ask** | Local policy answers with citations; optional DeepSeek paraphrase that cannot change citations |
@@ -99,7 +100,7 @@ At a glance:
   1721-A1 review, leave calendar, notifications,
   audit anchoring, and the core hiring/leave/payroll receipts are covered by
   tests.
-- **Absent by design:** employee/manager logins, candidate portal, SMTP auto-send,
+- **Absent by design:** manager logins, candidate portal, bank-file payment execution,
   bank files, qualified/third-party e-sign, and any phone-home. Signed automatic
   updates are delivered from GitHub Releases; the app never uploads company data.
   The offer acceptance is a local typed attestation, not a qualified e-signature.

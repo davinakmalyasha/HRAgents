@@ -227,6 +227,63 @@ describe("MarkdownText (agent reply rendering)", () => {
     const anchor = container.querySelector("a");
     expect(anchor?.getAttribute("href") ?? "").not.toContain("javascript:");
   });
+
+  it("renders a GFM table as a real table in a scrollable wrapper, not pipe text", () => {
+    const text = [
+      "| Employee | Dec status | Issue |",
+      "| --- | --- | --- |",
+      "| Andi | Unpaid | Slip belum terbit |",
+      "| Budi | Paid | None |",
+    ].join("\n");
+    const { container } = wrap(<MarkdownText text={text} />);
+    const table = container.querySelector(".md-table-wrap table");
+    expect(table).not.toBeNull();
+    expect([...container.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual([
+      "Employee",
+      "Dec status",
+      "Issue",
+    ]);
+    const cells = [...container.querySelectorAll("td")].map((cell) => cell.textContent);
+    expect(cells).toContain("Andi");
+    expect(cells).toContain("Unpaid");
+    expect(cells).toContain("Slip belum terbit");
+    expect(cells).toContain("Budi");
+    expect(container.textContent).not.toContain("|");
+    expect(container.textContent).not.toContain("---");
+  });
+
+  it("renders the compact one-line glued table variant as a table", () => {
+    const { container } = wrap(
+      <MarkdownText
+        text="| Employee | Dec status | Issue | |---|---|---| | Andi | Unpaid | Slip belum terbit | | Budi | Paid | None |"
+      />,
+    );
+    expect(container.querySelector(".md-table-wrap table")).not.toBeNull();
+    expect([...container.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual([
+      "Employee",
+      "Dec status",
+      "Issue",
+    ]);
+    const cells = [...container.querySelectorAll("td")].map((cell) => cell.textContent);
+    expect(cells).toEqual(["Andi", "Unpaid", "Slip belum terbit", "Budi", "Paid", "None"]);
+    expect(container.textContent).not.toContain("|");
+    expect(container.textContent).not.toContain("---");
+  });
+
+  it("still drops script and sanitises javascript: links next to a table", () => {
+    const text = [
+      "| Employee | Dec status |",
+      "| --- | --- |",
+      "| Andi | Unpaid |",
+      "",
+      "<script>alert(1)</script> [click](javascript:alert(1))",
+    ].join("\n");
+    const { container } = wrap(<MarkdownText text={text} />);
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector(".md-table-wrap table")).not.toBeNull();
+    const anchor = container.querySelector("a");
+    expect(anchor?.getAttribute("href") ?? "").not.toContain("javascript:");
+  });
 });
 
 describe("useAgent confirm", () => {

@@ -11,6 +11,15 @@ users, tenancy and a different security model. The desktop app has no public URL
 one company. `11-risks.md` §4 lists the triggers that justify a separate edition rather than
 stretching this one.
 
+
+> **Amendment (2026-12-16, §6z):** the desktop edition now embeds a LAN-only
+> employee attendance portal (HTTPS, per-employee PIN, served only while the
+> app is open and unlocked; no public URL, no candidate/manager login, no
+> webhooks). This is a deliberate, bounded exception for office-LAN
+> self-service punches/complaints; the no-public-API / no-SSO / no-multi-company
+> scope rule above otherwise stands, and a future server edition remains the
+> place for always-on, multi-user operation.
+
 ## Decision
 
 - The desktop edition adds no multi-user webhooks, no portals, no public API, no SSO, no

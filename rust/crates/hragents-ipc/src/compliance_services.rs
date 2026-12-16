@@ -581,15 +581,12 @@ impl AppService {
     // Erasure
     // ------------------------------------------------------------------
 
-    /// True when an operator other than `current` is active — the
-    /// condition under which separation-of-duties checks bind (mirrors
-    /// payroll maker–checker and leave approval).
+    /// True when another ACTIVE full-HR operator exists — the condition
+    /// under which erasure separation-of-duties checks bind. Auditors and
+    /// payroll-only seats cannot approve/execute erasures, so counting
+    /// them would deadlock a one-HR-operator install.
     fn another_active_operator(&self, current: hragents_core::ids::OperatorId) -> AppResult<bool> {
-        Ok(self
-            .store()
-            .list_operators()?
-            .iter()
-            .any(|operator| operator.active && operator.id != current))
+        self.another_hr_operator_exists(current)
     }
 
     pub fn create_erasure_request(

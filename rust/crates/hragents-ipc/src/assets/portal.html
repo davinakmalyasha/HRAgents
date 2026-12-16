@@ -17,7 +17,7 @@
       --ink: #14263b;
       --slate-700: #33485f;
       --slate-600: #4b6078;
-      --slate-500: #66798e;
+      --slate-500: #5b6d82;
       --slate-400: #8a9bae;
       --line: #dbe4ec;
       --line-soft: #e8eef3;
@@ -174,6 +174,7 @@
     .boot-spinner { margin-top: 14px; color: var(--teal-600); }
     .boot-title { margin: 4px 0 0; font-size: 1.06rem; font-weight: 800; color: var(--navy-900); }
     .boot-text { margin: 0; font-size: 0.84rem; color: var(--slate-600); }
+    .boot-error { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 38ch; }
 
     /* ---------- Shared surfaces & cards ---------- */
     .app-view, .login-view {
@@ -1239,6 +1240,9 @@
     .anon-flag .icon { width: 14px; height: 14px; }
     .complaint-chevron { display: inline-flex; margin-left: auto; color: var(--slate-400); }
     .complaint-chevron .icon { width: 17px; height: 17px; }
+    .complaint-unread { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; color: var(--teal-700); }
+    .complaint-unread-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--teal-600); }
+    .complaint-refresh-btn { align-self: flex-end; }
 
     .category-chip {
       display: inline-flex;
@@ -1526,9 +1530,16 @@
       <span class="brand-mark brand-mark-lg" aria-hidden="true">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-logo"></use></svg>
       </span>
-      <span class="spinner boot-spinner" aria-hidden="true"></span>
+      <span class="spinner boot-spinner" id="boot-spinner" aria-hidden="true"></span>
       <p class="boot-title">Portal Karyawan</p>
-      <p class="boot-text">Menyiapkan portal…</p>
+      <p class="boot-text" id="boot-text">Menyiapkan portal…</p>
+      <div class="boot-error" id="boot-error" hidden>
+        <p class="boot-text" id="boot-error-text">Tidak dapat terhubung ke server. Periksa koneksi Anda, lalu coba lagi.</p>
+        <button type="button" class="btn btn-primary" id="boot-retry" data-action="retry-boot">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg>
+          <span>Coba lagi</span>
+        </button>
+      </div>
     </div>
   </div>
 
@@ -1629,6 +1640,8 @@
 
       /* ---------- Constants ---------- */
       const TOKEN_KEY = 'hr_portal_token';
+      const COMPLAINT_SEEN_KEY = 'hr_portal_complaint_seen';
+      const API_TIMEOUT_MS = 12000;
       const ATTENDANCE_URL = '/api/attendance?days=14';
       const KIND_LABEL = { in: 'Check-in', out: 'Check-out' };
       const SLIDER_LABEL = { in: 'Geser untuk Check-in', out: 'Geser untuk Check-out' };
@@ -1722,6 +1735,7 @@
           sendingReply: false,
           creating: false,
           refocusListHeading: false,
+          focusRefresh: false,
         },
         focusTarget: null,
       };
@@ -1776,6 +1790,103 @@
         } catch (error) {
           /* sessionStorage can be blocked in hardened browsers; the in-memory token still works. */
         }
+      }
+
+      /* Complaint "seen" markers live next to the token in sessionStorage:
+         { [complaintId]: { hr: <last-seen HR message count|null>, updated_at: <complaint updated_at at last view> } } */
+      function readComplaintSeen() {
+        try {
+          const raw = window.sessionStorage.getItem(COMPLAINT_SEEN_KEY);
+          const parsed = raw ? JSON.parse(raw) : null;
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch (error) {
+          return {};
+        }
+      }
+
+      function writeComplaintSeen(seen) {
+        try {
+          window.sessionStorage.setItem(COMPLAINT_SEEN_KEY, JSON.stringify(seen || {}));
+        } catch (error) {
+          /* sessionStorage can be blocked in hardened browsers; unread markers are best-effort. */
+        }
+      }
+
+      function clearComplaintSeen() {
+        try {
+          window.sessionStorage.removeItem(COMPLAINT_SEEN_KEY);
+        } catch (error) {
+          /* best-effort, mirrors writeToken */
+        }
+      }
+
+      function hrMessageCount(messages) {
+        return (Array.isArray(messages) ? messages : []).filter(
+          (message) => message && String(message.author || '').toLowerCase() === 'hr'
+        ).length;
+      }
+
+      function complaintHrCount(complaint) {
+        if (!complaint) return null;
+        const fields = ['hr_message_count', 'hr_reply_count', 'unread_hr_count', 'hr_unread_count'];
+        for (const field of fields) {
+          const value = Number(complaint[field]);
+          if (Number.isFinite(value) && complaint[field] !== null && complaint[field] !== undefined && complaint[field] !== '') {
+            return Math.max(0, Math.trunc(value));
+          }
+        }
+        return null;
+      }
+
+      function markComplaintSeen(id, hrCount, updatedAt) {
+        if (!id) return;
+        const seen = readComplaintSeen();
+        const previous = seen[id] && typeof seen[id] === 'object' ? seen[id] : {};
+        seen[id] = {
+          hr: hrCount === null || hrCount === undefined ? (previous.hr === undefined ? null : previous.hr) : hrCount,
+          updated_at: updatedAt || previous.updated_at || '',
+        };
+        writeComplaintSeen(seen);
+      }
+
+      function ensureComplaintSeenBaselines(items) {
+        const seen = readComplaintSeen();
+        let changed = false;
+        (Array.isArray(items) ? items : []).forEach((item) => {
+          if (!item || !item.id || seen[item.id]) return;
+          seen[item.id] = { hr: complaintHrCount(item), updated_at: item.updated_at || item.created_at || '' };
+          changed = true;
+        });
+        if (changed) writeComplaintSeen(seen);
+      }
+
+      function hasUnreadHrReply(complaint) {
+        if (!complaint || !complaint.id) return false;
+        const entry = readComplaintSeen()[complaint.id];
+        if (!entry || typeof entry !== 'object') return false;
+        const hrCount = complaintHrCount(complaint);
+        if (hrCount !== null) {
+          const seenHr = Number(entry.hr);
+          return hrCount > (Number.isFinite(seenHr) ? seenHr : 0);
+        }
+        /* The list payload carries no HR count, so a changed updated_at since
+           the thread was last opened (or first sighted this session) is the
+           only frontend signal that HR activity arrived. */
+        return Boolean(entry.updated_at && complaint.updated_at && complaint.updated_at !== entry.updated_at);
+      }
+
+      function jakartaTodayYmd() {
+        const parts = jakartaParts(new Date());
+        if (!parts) return '';
+        return parts.year + '-' + pad2(parts.month + 1) + '-' + pad2(parts.day);
+      }
+
+      function updateToday(value) {
+        if (typeof value !== 'string' || !parseYmd(value)) return false;
+        if (state.today === value) return false;
+        state.today = value;
+        if (state.token && state.employee) renderHeader();
+        return true;
       }
 
       function initialsOf(name) {
@@ -1943,10 +2054,16 @@
           headers['Content-Type'] = 'application/json';
           init.body = JSON.stringify(opts.body);
         }
+        const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : API_TIMEOUT_MS;
+        const controller = !opts.signal && typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : 0;
+        if (controller) init.signal = controller.signal;
+        else if (opts.signal) init.signal = opts.signal;
         let response;
         try {
           response = await fetch(path, init);
         } catch (cause) {
+          if (timer) window.clearTimeout(timer);
           const error = new Error('Tidak dapat terhubung ke server. Periksa koneksi Anda lalu coba lagi.');
           error.code = 'E_NETWORK';
           throw error;
@@ -1956,6 +2073,8 @@
           raw = await response.text();
         } catch (cause) {
           raw = '';
+        } finally {
+          if (timer) window.clearTimeout(timer);
         }
         let data = null;
         if (raw) {
@@ -2042,6 +2161,7 @@
 
       function clearSession() {
         writeToken('');
+        clearComplaintSeen();
         state.employee = null;
         state.today = '';
         state.tab = 'attendance';
@@ -2072,6 +2192,7 @@
         state.complaints.sendingReply = false;
         state.complaints.creating = false;
         state.complaints.refocusListHeading = false;
+        state.complaints.focusRefresh = false;
         state.focusTarget = null;
         if (els.appHeader) els.appHeader.innerHTML = '';
         if (els.panelAttendance) els.panelAttendance.innerHTML = '';
@@ -2182,13 +2303,37 @@
           state.loggingIn = false;
           setButtonBusy(els.loginSubmit, false);
           setLoginAlert((error && error.message) || 'Gagal masuk. Silakan coba lagi.', 'error');
-          els.loginPin.setAttribute('aria-invalid', 'true');
-          els.loginPin.setAttribute('aria-describedby', 'login-error');
-          els.loginPin.focus({ preventScroll: true });
-          try {
-            els.loginPin.select();
-          } catch (selectError) {
-            /* select is a convenience only */
+          const code = (error && error.code) || '';
+          const status = error && error.status;
+          const message = String((error && error.message) || '').toLowerCase();
+          const employeeCodes = ['E_PORTAL_EMPLOYEE_NOT_FOUND', 'E_PORTAL_EMPLOYEE_NO', 'E_PORTAL_UNKNOWN_EMPLOYEE', 'E_EMPLOYEE_NOT_FOUND', 'E_NOT_FOUND'];
+          const isNetworkOrServer = code === 'E_NETWORK' || code === 'E_TIMEOUT' || code === 'PORTAL_UNAVAILABLE' || (typeof status === 'number' && status >= 500);
+          let field = els.loginPin;
+          if (isNetworkOrServer || code === 'E_PORTAL_DISABLED') {
+            field = null;
+          } else if (employeeCodes.includes(code)) {
+            field = els.loginEmployee;
+          } else if (code === 'E_PORTAL_LOGIN') {
+            /* The backend deliberately returns one generic code for an unknown
+               employee number and a wrong PIN, so only an unambiguous
+               employee-only message may steal focus to the number field. */
+            const mentionsEmployee = /nomor karyawan|employee/.test(message);
+            const mentionsPin = /\bpin\b/.test(message);
+            const notFoundish = /tidak ditemukan|tidak terdaftar|belum terdaftar|not found|unknown/.test(message);
+            if (mentionsEmployee && notFoundish && !mentionsPin) field = els.loginEmployee;
+          }
+          /* E_PORTAL_LOCKED and the generic E_PORTAL_LOGIN keep PIN focus. */
+          if (field) {
+            field.setAttribute('aria-invalid', 'true');
+            field.setAttribute('aria-describedby', 'login-error');
+            field.focus({ preventScroll: true });
+            if (field === els.loginPin) {
+              try {
+                els.loginPin.select();
+              } catch (selectError) {
+                /* select is a convenience only */
+              }
+            }
           }
         }
       }
@@ -2264,7 +2409,32 @@
       }
 
       /* ---------- App boot & navigation ---------- */
+      function showBootChecking() {
+        if (els.bootScreen) els.bootScreen.hidden = false;
+        if (els.bootError) els.bootError.hidden = true;
+        if (els.bootSpinner) els.bootSpinner.hidden = false;
+        if (els.bootText) {
+          els.bootText.hidden = false;
+          els.bootText.textContent = 'Menyiapkan portal…';
+        }
+      }
+
+      function showBootError(error) {
+        if (els.bootScreen) els.bootScreen.hidden = false;
+        if (els.bootSpinner) els.bootSpinner.hidden = true;
+        if (els.bootText) els.bootText.hidden = true;
+        if (els.bootErrorText) {
+          const message = (error && error.message) || 'Tidak dapat terhubung ke server. Periksa koneksi Anda, lalu coba lagi.';
+          els.bootErrorText.textContent = message + ' Sesi Anda tetap tersimpan — coba lagi sebentar lagi.';
+        }
+        if (els.bootError) els.bootError.hidden = false;
+        window.requestAnimationFrame(() => {
+          if (els.bootRetry && els.bootScreen && !els.bootScreen.hidden) els.bootRetry.focus({ preventScroll: true });
+        });
+      }
+
       async function boot() {
+        showBootChecking();
         renderHealth();
         checkHealth();
         const stored = readToken();
@@ -2280,15 +2450,22 @@
             return;
           }
           if (!data || !data.employee) {
-            throw new Error('Data sesi dari server tidak lengkap. Silakan masuk kembali.');
+            throw new Error('Data sesi dari server tidak lengkap. Silakan coba lagi.');
           }
+          updateToday(data.today || '');
           enterApp(data.employee, data.today || '');
         } catch (error) {
+          /* 401s are handled inside api() (session cleared, login shown). */
           if (!state.token) return;
-          writeToken('');
-          hideBootScreen();
-          showLogin({ focus: false });
-          setLoginAlert((error && error.message) || 'Sesi tidak dapat dipulihkan. Silakan masuk kembali.', 'error');
+          if (error && (error.status === 401 || error.status === 403)) {
+            writeToken('');
+            hideBootScreen();
+            showLogin({ focus: false });
+            setLoginAlert((error && error.message) || 'Sesi berakhir. Silakan masuk kembali.', 'error');
+            return;
+          }
+          /* Network errors, 503 and 5xx must not log the employee out. */
+          showBootError(error);
         }
       }
 
@@ -2493,7 +2670,7 @@
         const labelInner = info.busy
           ? '<span class="spinner spinner-sm" aria-hidden="true"></span><span>Mengambil lokasi…</span>'
           : '<span>' + esc(info.text) + '</span>';
-        const valueText = info.disabled ? info.text : ariaLabel + '. Tekan Enter atau Spasi untuk konfirmasi.';
+        const valueText = info.disabled ? info.text : ariaLabel + '. Belum cukup digeser. Geser atau tekan tombol panah kanan hingga siap, lalu tekan Enter atau Spasi untuk konfirmasi.';
         return '<div class="' + classes.join(' ') + '" id="slider-' + kind + '" data-slider="' + kind + '" data-state="' + info.state + '">' +
           '<div class="slider-track" aria-hidden="true">' +
             '<div class="slider-fill"></div>' +
@@ -2639,6 +2816,7 @@
           const data = await api(ATTENDANCE_URL);
           if (requestId !== state.attendance.seq) return;
           state.attendance.punches = Array.isArray(data && data.punches) ? data.punches.filter(Boolean) : [];
+          updateToday(data && data.today);
           state.attendance.loaded = true;
           state.attendance.error = null;
         } catch (error) {
@@ -2704,6 +2882,7 @@
               accuracy_m: Number.isFinite(coords.accuracy) ? coords.accuracy : null,
             };
             const data = await api('/api/punch', { method: 'POST', body: payload });
+            updateToday(data && data.today);
             const label = KIND_LABEL[kind];
             const locationName = data && data.location_name ? String(data.location_name) : 'lokasi kantor';
             const distance = formatMeters(data && data.distance_m);
@@ -2773,6 +2952,13 @@
 
           const getMaxTravel = () => Math.max(0, slider.clientWidth - SLIDER_TRAVEL_PADDING);
 
+          const sliderValueText = (ratio) => {
+            const sliderLabel = SLIDER_LABEL[kind];
+            return ratio >= PUNCH_TRIGGER_RATIO
+              ? sliderLabel + '. Siap dikonfirmasi. Tekan Enter atau Spasi untuk konfirmasi.'
+              : sliderLabel + '. Belum cukup digeser. Geser atau tekan tombol panah kanan hingga siap, lalu tekan Enter atau Spasi untuk konfirmasi.';
+          };
+
           const setDrag = (distance) => {
             const max = getMaxTravel();
             const ratio = max > 0 ? Math.max(0, Math.min(1, distance / max)) : 0;
@@ -2780,6 +2966,7 @@
             if (fill) fill.style.width = (SLIDER_REST_FILL + distance) + 'px';
             if (label) label.style.opacity = String(Math.max(0, 1 - ratio * 1.4));
             thumb.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+            thumb.setAttribute('aria-valuetext', sliderValueText(ratio));
             return ratio;
           };
 
@@ -2789,6 +2976,8 @@
             if (fill) fill.style.width = SLIDER_REST_FILL + 'px';
             if (label) label.style.opacity = '';
             thumb.setAttribute('aria-valuenow', '0');
+            thumb.setAttribute('aria-valuetext', sliderValueText(0));
+            slider.classList.remove('is-armed');
           };
 
           const releasePointer = (id) => {
@@ -2800,7 +2989,15 @@
             }
           };
 
+          const nudgeNotReady = () => {
+            announce(SLIDER_LABEL[kind] + ' belum cukup digeser. Geser hingga siap dikonfirmasi.');
+          };
+
           const confirm = () => {
+            if (keyboardRatio < PUNCH_TRIGGER_RATIO) {
+              nudgeNotReady();
+              return;
+            }
             if (isSliderLocked(kind)) return;
             releasePointer(pointerId);
             dragging = false;
@@ -2877,20 +3074,23 @@
               event.preventDefault();
             } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
               event.preventDefault();
-              keyboardRatio = Math.min(0.9, Math.round((keyboardRatio + 0.1) * 10) / 10);
+              keyboardRatio = Math.min(1, Math.round((keyboardRatio + 0.1) * 10) / 10);
               setDrag(keyboardRatio * getMaxTravel());
+              slider.classList.toggle('is-armed', keyboardRatio >= PUNCH_TRIGGER_RATIO);
             } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
               event.preventDefault();
               keyboardRatio = Math.max(0, Math.round((keyboardRatio - 0.1) * 10) / 10);
               setDrag(keyboardRatio * getMaxTravel());
+              slider.classList.toggle('is-armed', keyboardRatio >= PUNCH_TRIGGER_RATIO);
             } else if (event.key === 'Home') {
               event.preventDefault();
               keyboardRatio = 0;
               resetVisual();
             } else if (event.key === 'End') {
               event.preventDefault();
-              keyboardRatio = 0.9;
+              keyboardRatio = 1;
               setDrag(keyboardRatio * getMaxTravel());
+              slider.classList.toggle('is-armed', keyboardRatio >= PUNCH_TRIGGER_RATIO);
             }
           });
 
@@ -2928,6 +3128,9 @@
         const status = normalizeComplaintStatus(complaint.status);
         const category = categoryMeta(complaint.category);
         const updatedLabel = formatInstant(complaint.updated_at || complaint.created_at, { withTime: false });
+        const unreadHtml = hasUnreadHrReply(complaint)
+          ? '<span class="complaint-unread"><span class="complaint-unread-dot" aria-hidden="true"></span><span>Balasan HR baru</span></span>'
+          : '';
         return '<li class="complaint-card">' +
           '<button type="button" class="complaint-card-btn" data-action="open-complaint" data-id="' + esc(complaint.id) + '">' +
             '<span class="complaint-card-top">' +
@@ -2937,6 +3140,7 @@
             '<span class="complaint-card-title">' + esc(complaint.title || 'Pengaduan') + '</span>' +
             '<span class="complaint-card-foot">' +
               '<span class="complaint-date">' + icon('i-clock') + '<span>Diperbarui ' + esc(updatedLabel) + '</span></span>' +
+              unreadHtml +
               (complaint.anonymous ? '<span class="anon-flag">' + icon('i-eye-off') + '<span>Anonim</span></span>' : '') +
               '<span class="complaint-chevron" aria-hidden="true">' + icon('i-chevron-right') + '</span>' +
             '</span>' +
@@ -2966,6 +3170,11 @@
         const listHtml = sorted.length
           ? '<ul class="complaint-list" role="list">' + sorted.map(complaintCardHtml).join('') + '</ul>'
           : emptyStateHtml('i-chat', 'Belum ada pengaduan.', 'Pengaduan yang Anda kirimkan beserta balasan HR akan tampil di sini.');
+        const loading = state.complaints.loading;
+        const refreshButton = '<button type="button" class="ghost-btn complaint-refresh-btn" data-action="refresh-complaints" aria-label="Muat ulang daftar pengaduan"' + (loading ? ' disabled aria-busy="true"' : '') + '>' +
+          icon('i-refresh', loading ? 'spin' : '') +
+          '<span>' + (loading ? 'Memuat…' : 'Perbarui') + '</span>' +
+          '</button>';
         root.innerHTML =
           '<section class="card page-card" aria-labelledby="complaints-title">' +
             '<div>' +
@@ -2974,9 +3183,15 @@
               '<p class="page-sub">Sampaikan kendala Anda kepada HR secara terbuka atau anonim. Setiap pengaduan ditindaklanjuti di ruang percakapan ini.</p>' +
             '</div>' +
             '<button type="button" class="btn btn-primary btn-create" data-action="new-complaint">' + icon('i-plus') + '<span>Buat Pengaduan</span></button>' +
+            refreshButton +
           '</section>' +
           banner +
           listHtml;
+        if (state.complaints.focusRefresh && !loading) {
+          state.complaints.focusRefresh = false;
+          const button = root.querySelector('[data-action="refresh-complaints"]');
+          if (button) button.focus({ preventScroll: true });
+        }
       }
 
       /* ---------- Complaints: create ---------- */
@@ -3328,6 +3543,7 @@
           const sameDetail = state.complaints.view === 'detail' && state.complaints.activeId === complaintId;
           if (!sameDetail) return;
           if (message) state.complaints.messages = (state.complaints.messages || []).filter(Boolean).concat([message]);
+          markComplaintSeen(complaintId, hrMessageCount(state.complaints.messages), nowIso);
           state.complaints.active = Object.assign({}, state.complaints.active, { updated_at: nowIso });
           state.complaints.detailActionError = null;
           if (!message) {
@@ -3371,6 +3587,7 @@
           if (data && data.complaint) state.complaints.active = data.complaint;
           state.complaints.messages = Array.isArray(data && data.messages) ? data.messages.filter(Boolean) : [];
           state.complaints.detailError = null;
+          markComplaintSeen(id, hrMessageCount(state.complaints.messages), state.complaints.active && state.complaints.active.updated_at);
           if (state.complaints.active) {
             const current = state.complaints.active;
             state.complaints.items = (state.complaints.items || []).map((item) => item && item.id === id ? Object.assign({}, item, current) : item);
@@ -3397,6 +3614,7 @@
           const data = await api('/api/complaints');
           if (requestId !== state.complaints.seq) return;
           state.complaints.items = Array.isArray(data && data.complaints) ? data.complaints.filter(Boolean) : [];
+          ensureComplaintSeenBaselines(state.complaints.items);
           state.complaints.loaded = true;
           state.complaints.error = null;
         } catch (error) {
@@ -3487,6 +3705,9 @@
           case 'retry-health':
             checkHealth();
             break;
+          case 'retry-boot':
+            boot();
+            break;
           case 'logout':
             handleLogout();
             break;
@@ -3513,6 +3734,12 @@
           case 'complaints-back':
             goComplaintsList();
             break;
+          case 'refresh-complaints':
+            if (!state.complaints.loading) {
+              state.complaints.focusRefresh = true;
+              loadComplaints();
+            }
+            break;
           case 'retry-complaints':
             state.complaints.refocusListHeading = true;
             loadComplaints();
@@ -3523,6 +3750,12 @@
           default:
             break;
         }
+      }
+
+      function refreshTodayIfDayChanged() {
+        if (!state.token || !state.employee) return;
+        const localToday = jakartaTodayYmd();
+        if (!state.today || (localToday && localToday !== state.today)) loadAttendance();
       }
 
       function bindStaticEvents() {
@@ -3555,6 +3788,11 @@
           });
         });
 
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) refreshTodayIfDayChanged();
+        });
+        window.addEventListener('focus', refreshTodayIfDayChanged);
+
         document.addEventListener('click', (event) => {
           if (!(event.target instanceof Element)) return;
           const target = event.target.closest('[data-action]');
@@ -3565,6 +3803,11 @@
 
       function cacheElements() {
         els.bootScreen = el('boot-screen');
+        els.bootSpinner = el('boot-spinner');
+        els.bootText = el('boot-text');
+        els.bootError = el('boot-error');
+        els.bootErrorText = el('boot-error-text');
+        els.bootRetry = el('boot-retry');
         els.loginView = el('login-view');
         els.loginForm = el('login-form');
         els.loginEmployee = el('login-employee-no');

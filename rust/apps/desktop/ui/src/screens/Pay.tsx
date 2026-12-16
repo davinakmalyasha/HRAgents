@@ -555,9 +555,9 @@ function RunDetail({
   return (
     <>
       <div className="card-pad" style={{ borderBottom: "1px solid var(--line)" }}>
-        <div className="row" style={{ alignItems: "flex-start" }}>
-          <div>
-            <div className="row" style={{ gap: 8 }}>
+        <div className="row" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
+          <div style={{ minWidth: 0, flex: "1 1 240px" }}>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
               <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.03em" }}>
                 {statusLabel(run.kind)} · {run.period.slice(0, 7)}
               </h2>
@@ -577,7 +577,7 @@ function RunDetail({
           <MiniStat label={t("pay_employee_deductions")} value={formatIdr(run.totals.employee_deductions)} />
           <MiniStat label={t("pay_employer_cost")} value={formatIdr(run.totals.employer_cost)} />
         </div>
-        <div className="row" style={{ marginTop: 15, gap: 8 }}>
+        <div className="row" style={{ marginTop: 15, gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           <button className="btn primary" onClick={onApprove} disabled={busy || !canApprove || run.status !== "computed" || blocking > 0 || readiness.isLoading || readiness.isError || (readiness.data?.reviews.length ?? 0) > 0} title={!canApprove ? t("role_payroll_lane_note") : undefined}>
             <LockKeyhole size={14} /> {t("pay_sign_off")}
           </button>
@@ -597,17 +597,17 @@ function RunDetail({
           <button className="btn" onClick={() => void exportAllPayslips()} disabled={bulkBusy || run.lines.length === 0 || run.status !== "approved"} title={run.status !== "approved" ? t("pay_export_approved_only") : undefined}>
             <Download size={13} /> {bulkBusy ? t("pay_payslips_working", { done: bulkDone, total: run.lines.length }) : t("pay_payslips_all")}
           </button>
-          <span className="small faint" style={{ marginLeft: "auto" }}>
-            {readiness.isError
-              ? t("pay_readiness_failed")
-              : readiness.isLoading
-                ? t("pay_checking_readiness")
-                : readiness.data
-                  ? readiness.data.ready
-                    ? t("pay_ready")
-                    : t("pay_must_fix", { count: readiness.data.blocking })
-                  : blocking > 0 ? t("pay_blocking", { count: blocking }) : t("pay_no_blocking")}
-          </span>
+        </div>
+        <div className="small faint" style={{ marginTop: 9 }}>
+          {readiness.isError
+            ? t("pay_readiness_failed")
+            : readiness.isLoading
+              ? t("pay_checking_readiness")
+              : readiness.data
+                ? readiness.data.ready
+                  ? t("pay_ready")
+                  : t("pay_must_fix", { count: readiness.data.blocking })
+                : blocking > 0 ? t("pay_blocking", { count: blocking }) : t("pay_no_blocking")}
         </div>
       </div>
 

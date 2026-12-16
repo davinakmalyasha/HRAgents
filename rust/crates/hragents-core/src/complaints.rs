@@ -84,6 +84,12 @@ pub fn validate_complaint_title(title: &str) -> DomainResult<String> {
             "a complaint title must be 3-120 characters",
         ));
     }
+    if trimmed.chars().any(char::is_control) {
+        return Err(DomainError::validation(
+            "E_COMPLAINT",
+            "a complaint title cannot contain control characters or line breaks",
+        ));
+    }
     Ok(trimmed.to_owned())
 }
 
@@ -96,6 +102,15 @@ pub fn validate_complaint_body(body: &str) -> DomainResult<String> {
             "a complaint message must be 10-4000 characters",
         ));
     }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+    {
+        return Err(DomainError::validation(
+            "E_COMPLAINT",
+            "a complaint message contains unsupported control characters",
+        ));
+    }
     Ok(trimmed.to_owned())
 }
 
@@ -106,6 +121,15 @@ pub fn validate_complaint_message(body: &str) -> DomainResult<String> {
         return Err(DomainError::validation(
             "E_COMPLAINT",
             "a complaint reply must be 1-2000 characters",
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+    {
+        return Err(DomainError::validation(
+            "E_COMPLAINT",
+            "a complaint reply contains unsupported control characters",
         ));
     }
     Ok(trimmed.to_owned())

@@ -1077,13 +1077,15 @@ impl AppService {
         status: &str,
     ) -> AppResult<hragents_core::hiring::Job> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let next = job_status_from_str(status)?;
         let mut job = self.store().job(job_id)?;
         let allowed = match (&job.status, &next) {
             (current, next) if current == next => true,
-            (JobStatus::Closed, _) => false,
-            (JobStatus::Draft, JobStatus::Open) => true,
+            // Draft requisitions are published only through the FPPK
+            // approval decision (decide_job_requisition), never here.
+            (JobStatus::Draft, _) => false,
+            (JobStatus::Closed, JobStatus::Open) => true,
             (JobStatus::Open, JobStatus::Paused) => true,
             (JobStatus::Open, JobStatus::Closed) => true,
             (JobStatus::Paused, JobStatus::Open) => true,
@@ -1119,18 +1121,33 @@ impl AppService {
         stage: &str,
     ) -> AppResult<hragents_core::hiring::Application> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let to = stage_from_str(stage)?;
         let mut application = self.store().application(application_id)?;
         // Withdrawing consent stops processing, offers included: advancing a
         // withdrawn candidate (the agent path included) is refused here so
         // every surface enforces the same rule.
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
         let candidate = self.store().candidate(application.candidate_id)?;
         if !candidate.consent.permits_processing() {
             return Err(AppError::Domain(DomainError::validation(
                 "E_CONSENT_REQUIRED",
                 "consent is not granted; this application cannot be processed",
             )));
+        }
+        if to == hragents_core::hiring::ApplicationStage::Offer {
+            let job = self.store().job(application.job_id)?;
+            if job.status != hragents_core::hiring::JobStatus::Open {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_JOB_CLOSED",
+                    "the job for this application is not open; reopen the job before moving to offer",
+                )));
+            }
         }
         application.advance(to, now)?;
         let subject_id = application.id.to_string();

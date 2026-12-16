@@ -209,6 +209,9 @@ impl AppStateInner {
     }
 
     pub(crate) fn lock_now(&self, reason: &str) -> Result<(), String> {
+        if let Ok(mut portal) = self.portal.lock() {
+            portal.stop();
+        }
         let mut guard = self
             .service
             .lock()
@@ -2604,6 +2607,9 @@ fn try_remembered_sign_in(state: &AppState) {
 
 #[tauri::command(rename_all = "snake_case")]
 fn logout(state: State<'_, AppState>) -> CmdResult<()> {
+    if let Ok(mut portal) = state.portal.lock() {
+        portal.stop();
+    }
     let mut guard = state.service.lock().map_err(|_| CommandError {
         code: "E_STATE".into(),
         message: "state is poisoned".into(),
@@ -2960,26 +2966,6 @@ fn terminate_contract(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn create_job(
-    state: State<'_, AppState>,
-    title: String,
-    org_unit: String,
-    location: Option<String>,
-    employment_type: Option<String>,
-    openings: Option<u16>,
-) -> CmdResult<hragents_core::hiring::Job> {
-    with_service(&state, |service| {
-        service.create_job_detailed(
-            &title,
-            &org_unit,
-            location.as_deref().unwrap_or("Jakarta"),
-            employment_type.as_deref().unwrap_or("full_time"),
-            openings.unwrap_or(1),
-        )
-    })
-}
-
-#[tauri::command(rename_all = "snake_case")]
 fn create_job_requisition(
     state: State<'_, AppState>,
     input: hragents_ipc::JobRequisitionInput,
@@ -3152,26 +3138,6 @@ fn save_job_rubric(
 ) -> CmdResult<hragents_core::hiring::Rubric> {
     let job_id: JobId = parse_id(&job_id)?;
     with_service(&state, |service| service.save_job_rubric(job_id, rubric))
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn list_policy_documents(
-    state: State<'_, AppState>,
-) -> CmdResult<Vec<hragents_core::policy::PolicyDocument>> {
-    with_service(&state, |service| service.list_policy_documents())
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn save_policy_document(
-    state: State<'_, AppState>,
-    doc: hragents_core::policy::PolicyDocument,
-) -> CmdResult<hragents_core::policy::PolicyDocument> {
-    with_service(&state, |service| service.save_policy_document(doc))
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn delete_policy_document(state: State<'_, AppState>, slug: String) -> CmdResult<()> {
-    with_service(&state, |service| service.delete_policy_document(&slug))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -5816,9 +5782,14 @@ pub fn run() {
             // server with the saved `attendance.portal` config shortly
             // after login/unlock or a config change.
             std::thread::spawn(move || {
+                let mut tick = 0_u32;
                 loop {
                     std::thread::sleep(Duration::from_secs(2));
                     portal_state.maybe_sync_portal_server();
+                    tick = tick.wrapping_add(1);
+                    if tick.is_multiple_of(4) {
+                        portal_state.drain_email_outbox_once();
+                    }
                 }
             });
             // Background jobs: retention sweep, offer-expiry sweep, daily
@@ -5877,7 +5848,6 @@ pub fn run() {
             onboarding_for,
             complete_onboarding_step,
             skip_onboarding_step,
-            create_job,
             create_job_requisition,
             decide_job_requisition,
             fad_report,
@@ -5899,9 +5869,6 @@ pub fn run() {
             list_jobs,
             job_rubric,
             save_job_rubric,
-            list_policy_documents,
-            save_policy_document,
-            delete_policy_document,
             list_applications_page,
             candidate,
             application,
@@ -5953,6 +5920,7 @@ pub fn run() {
             request_rejection_override,
             decide_approval,
             reject_candidate,
+            withdraw_application,
             create_leave_type,
             list_leave_types,
             public_holidays,
@@ -6009,6 +5977,7 @@ pub fn run() {
             send_candidate_message_email,
             list_email_outbox,
             retry_email_outbox,
+            dispatch_email_outbox,
             list_message_templates,
             save_message_template,
             delete_message_template,

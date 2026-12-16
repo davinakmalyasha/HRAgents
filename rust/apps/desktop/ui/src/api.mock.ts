@@ -132,6 +132,7 @@ interface MockState {
   loans: EmployeeLoan[];
   shifts: Shift[];
   rateTables: RateTable[];
+  emailOutbox: EmailOutboxEntry[];
 }
 
 const ayuId = uuid();
@@ -565,6 +566,36 @@ const state: MockState = {
   loans: [],
   shifts: [{ id: "shift-1", name: "Pagi", start_minute: 480, end_minute: 1020, grace_minutes: 10, workdays_mask: 31 }],
   rateTables: [],
+  emailOutbox: [
+    {
+      id: "email-queued-1",
+      event: "interview_invitation",
+      to_address: "dimas@example.com",
+      subject: "Next steps for your application",
+      body: "Hi Dimas Pratama, we would like to invite you to the next step.",
+      status: "queued",
+      provider: "resend",
+      provider_id: null,
+      error: null,
+      attempts: 0,
+      created_at: now(),
+      sent_at: null,
+    },
+    {
+      id: "email-queued-2",
+      event: "test",
+      to_address: "hr@example.com",
+      subject: "Test email",
+      body: "HRAgents email delivery check.",
+      status: "queued",
+      provider: "resend",
+      provider_id: null,
+      error: null,
+      attempts: 0,
+      created_at: now(),
+      sent_at: null,
+    },
+  ],
   documentRequests: [
     {
       id: "docreq-1",
@@ -1227,33 +1258,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       );
       return plan as T;
     }
-    case "create_job": {
-      requireSession();
-      const job: Job = {
-        id: uuid(),
-        title: String(args.title),
-        org_unit: String(args.org_unit),
-        location: args.location ? String(args.location) : "Jakarta",
-        employment_type: args.employment_type ? String(args.employment_type) : "full_time",
-        status: "open",
-        openings: args.openings ? Number(args.openings) : 1,
-        rubric_id: null,
-        created_at: now(),
-        description: null,
-        requisition_no: null,
-        requested_by: null,
-        justification: null,
-        approved_by: null,
-        approved_at: null,
-        posting_channels: [],
-        fad_required_majors: [],
-        fad_min_gpa_centi: null,
-        fad_min_experience_months: null,
-        fad_min_accreditation: null,
-      };
-      state.jobs.push(job);
-      return job as T;
-    }
     case "list_jobs":
       requireSession();
       return [...state.jobs] as T;
@@ -1496,29 +1500,6 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       if (job) job.rubric_id = rubric.id;
       return rubric as T;
     }
-    case "list_policy_documents":
-      requireSession();
-      return [...state.policyDocs] as T;
-    case "save_policy_document": {
-      requireSession();
-      const doc = args.doc as PolicyDocument;
-      if (!doc || doc.slug.trim().length < 2) throw { code: "E_POLICY_SLUG", message: "Policy slug must be at least 2 characters" };
-      if (!doc.title.trim()) throw { code: "E_POLICY_TITLE", message: "Policy title is required" };
-      if (doc.body.trim().length < 10) throw { code: "E_POLICY_BODY", message: "Policy body needs at least 10 characters" };
-      const normalised = { ...doc, slug: doc.slug.trim().toLowerCase() };
-      const idx = state.policyDocs.findIndex((d) => d.slug === normalised.slug);
-      if (idx >= 0) state.policyDocs[idx] = normalised;
-      else state.policyDocs.push(normalised);
-      return normalised as T;
-    }
-    case "delete_policy_document": {
-      requireSession();
-      const slug = String(args.slug ?? "").trim().toLowerCase();
-      const idx = state.policyDocs.findIndex((d) => d.slug === slug);
-      if (idx < 0) throw { code: "E_NOT_FOUND", message: "Policy document not found" };
-      state.policyDocs.splice(idx, 1);
-      return undefined as T;
-    }
     case "import_candidate": {
       requireSession();
       const input = args.input as Record<string, unknown>;
@@ -1610,6 +1591,26 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       const candidate = state.candidates.find((item) => item.id === application.candidate_id);
       state.audit.push(
         makeAudit(state.audit.length, "candidate.rejected", "application", candidate?.full_name ?? ""),
+      );
+      return application as T;
+    }
+    case "withdraw_application": {
+      requireSession();
+      const reason = String(args.reason ?? "").trim();
+      if (reason.length < 10) {
+        throw { code: "E_REJECT_REASON", message: "recording a withdrawal needs a reason of at least 10 characters" };
+      }
+      const application = state.applications.find((item) => item.id === String(args.application_id));
+      if (!application) throw { code: "E_NOT_FOUND", message: "Application not found" };
+      if (application.stage === "rejected" || application.stage === "hired" || application.stage === "withdrawn") {
+        throw { code: "E_APPLICATION_CLOSED", message: "this application is already closed (rejected/hired/withdrawn)" };
+      }
+      application.stage = "withdrawn";
+      application.rejection_reason = reason;
+      application.updated_at = now();
+      const candidate = state.candidates.find((item) => item.id === application.candidate_id);
+      state.audit.push(
+        makeAudit(state.audit.length, "application.withdrawn", "application", candidate?.full_name ?? ""),
       );
       return application as T;
     }
@@ -4316,8 +4317,34 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       } satisfies EmailConfigView as T;
     }
     case "send_test_email":
-    case "send_candidate_message_email":
-    case "retry_email_outbox":
+    case "send_candidate_message_email": {
+      const entry: EmailOutboxEntry = {
+        id: uuid(),
+        event: "test",
+        to_address: "test@example.com",
+        subject: "Test",
+        body: "Test",
+        status: "sent",
+        provider: "resend",
+        provider_id: "mock",
+        error: null,
+        attempts: 1,
+        created_at: now(),
+        sent_at: now(),
+      };
+      state.emailOutbox.unshift(entry);
+      return entry as T;
+    }
+    case "retry_email_outbox": {
+      const existing = state.emailOutbox.find((item) => item.id === String(args.id));
+      if (existing) {
+        existing.status = "sent";
+        existing.provider_id = existing.provider_id ?? "mock";
+        existing.error = null;
+        existing.attempts += 1;
+        existing.sent_at = now();
+        return { ...existing } as T;
+      }
       return {
         id: uuid(),
         event: "test",
@@ -4332,8 +4359,24 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         created_at: now(),
         sent_at: now(),
       } satisfies EmailOutboxEntry as T;
+    }
+    case "dispatch_email_outbox": {
+      requireSession();
+      let delivered = 0;
+      for (const entry of state.emailOutbox) {
+        if (delivered >= 20) break;
+        if (entry.status !== "queued") continue;
+        entry.status = "sent";
+        entry.provider_id = entry.provider_id ?? "mock";
+        entry.error = null;
+        entry.attempts += 1;
+        entry.sent_at = now();
+        delivered += 1;
+      }
+      return delivered as T;
+    }
     case "list_email_outbox":
-      return [] as T;
+      return state.emailOutbox.slice(0, Number(args.limit ?? 25)) as T;
     default:
       if (name === "repair_interrupted_restore") return [] as T;
       if (name === "stay_signed_in") {

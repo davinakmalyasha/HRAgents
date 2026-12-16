@@ -692,7 +692,11 @@ fn seed_company(
 ) {
     let ayu = add_employee(service, "E-001", "Ayu Lestari");
     let leave_type = leave_ready(service, ayu.id);
-    let job = service.create_job("Backend Engineer", "Product").unwrap();
+    // Five openings: the journey hires through this job (auto-close at zero
+    // openings) and still imports candidates afterwards.
+    let job = service
+        .create_job_detailed("Backend Engineer", "Product", "Jakarta", "full_time", 5)
+        .unwrap();
     (ayu, leave_type, job)
 }
 
@@ -732,6 +736,13 @@ fn every_read_tool_runs_on_a_seeded_service() {
     for stage in ["screening", "review", "interview"] {
         service.advance_application(application.id, stage).unwrap();
     }
+    let daa = service
+        .request_user_interview(application.id, "mohon review user")
+        .unwrap();
+    service.reauth(PW).unwrap();
+    service
+        .decide_approval(&daa.id, true, "disetujui untuk wawancara")
+        .unwrap();
     let interview = service
         .create_interview_session(application.id, None)
         .unwrap();
@@ -854,6 +865,25 @@ fn every_read_tool_runs_on_a_seeded_service() {
             "documents_by_owner",
             serde_json::json!({"owner_type": "candidate", "owner_id": candidate.id.to_string()}),
         ),
+        ("complaints", serde_json::json!({})),
+        ("portal_punches", serde_json::json!({})),
+        ("email_outbox", serde_json::json!({})),
+        (
+            "fad_report",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        (
+            "dck_report",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        (
+            "assessments",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
+        (
+            "recommendation",
+            serde_json::json!({"application_id": application.id.to_string()}),
+        ),
     ];
     assert_eq!(
         cases.len(),
@@ -931,6 +961,13 @@ fn sensitive_fields_never_reach_tool_outputs_or_prompts() {
     for stage in ["screening", "review", "interview"] {
         service.advance_application(application.id, stage).unwrap();
     }
+    let daa = service
+        .request_user_interview(application.id, "mohon review user")
+        .unwrap();
+    service.reauth(PW).unwrap();
+    service
+        .decide_approval(&daa.id, true, "disetujui untuk wawancara")
+        .unwrap();
     let interview = service
         .create_interview_session(application.id, None)
         .unwrap();
@@ -1522,6 +1559,16 @@ fn full_agent_journey_executes_and_audits() {
         serde_json::json!({"application_id": application.id.to_string(), "stage": "offer"}),
     )
     .unwrap();
+    service.reauth(PW).unwrap();
+    service
+        .record_final_review(hragents_ipc::FinalReviewInput {
+            application_id: application.id,
+            documents_verified: true,
+            evaluation_reviewed: true,
+            user_approved: true,
+            note: Some("final review lengkap untuk tawaran".into()),
+        })
+        .unwrap();
     run_with_pw(
         &mut service,
         "create_offer",

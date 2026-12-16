@@ -3,27 +3,56 @@
 //! slide-to-punch check-in/check-out with device location, personal
 //! attendance history, and complaints with a two-way HR thread.
 //!
-//! The HTTP transport lives here (tiny_http, 0.0.0.0 on the configured
-//! port) so the full server can be integration-tested without Tauri; the
-//! desktop shell only starts/stops it from `attendance.portal` settings.
+//! The transport lives here (HTTPS via rustls with a self-signed
+//! certificate, 0.0.0.0 on the configured port; plain HTTP is kept as an
+//! explicit fallback for loopback tests) so the full server can be
+//! integration-tested without Tauri; the desktop shell starts/stops it
+//! from `attendance.portal` settings. HTTPS is required for browsers to
+//! expose device geolocation on phones, and protects PINs/tokens on the
+//! office LAN.
 
 use super::{AppError, AppService};
 use hragents_core::attendance::PunchKind;
-use hragents_core::complaints::ComplaintCategory;
+use hragents_core::complaints::{Complaint, ComplaintCategory, ComplaintMessage};
 use hragents_core::ids::{ComplaintId, EmployeeId};
 use hragents_core::time::BusinessDate;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PORTAL_HTML: &str = include_str!("assets/portal.html");
 const SESSION_TTL_SECS: u64 = 12 * 3600;
 const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_TLS_CONNECTIONS: usize = 64;
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type SharedService = Arc<Mutex<Option<AppService>>>;
+
+/// PEM certificate + private key material for the embedded portal HTTPS
+/// server. Generated self-signed per install (or supplied by the operator
+/// through the persisted `portal-tls` directory).
+#[derive(Debug, Clone)]
+pub struct PortalTls {
+    pub cert_pem: Vec<u8>,
+    pub key_pem: Vec<u8>,
+}
+
+/// Generate a self-signed ECDSA P-256 certificate valid for the given DNS
+/// names / IP literals (cache them in the caller so phones only have to
+/// accept the warning once per install/LAN address).
+pub fn generate_self_signed_tls(names: &[String]) -> Result<PortalTls, String> {
+    let certified = rcgen::generate_simple_self_signed(names.to_vec())
+        .map_err(|error| format!("portal certificate generation: {error}"))?;
+    Ok(PortalTls {
+        cert_pem: certified.cert.pem().into_bytes(),
+        key_pem: certified.key_pair.serialize_pem().into_bytes(),
+    })
+}
 
 struct PortalSession {
     employee_id: EmployeeId,
@@ -73,6 +102,13 @@ impl PortalRuntime {
             sessions.remove(token);
         }
     }
+
+    /// Drop every live employee session (app lock, sign-out, portal stop).
+    pub fn clear(&self) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.clear();
+        }
+    }
 }
 
 /// Simple HTTP response produced by the portal dispatcher.
@@ -105,23 +141,42 @@ impl PortalResponse {
 
     fn from_app_error(error: &AppError) -> Self {
         let code = error.code().to_owned();
-        let message = match error {
-            AppError::Domain(domain) => domain.to_string(),
-            other => other.to_string(),
-        };
-        let status = match error {
-            AppError::Domain(domain) => match domain {
-                hragents_core::error::DomainError::Validation { .. } => 422,
-                hragents_core::error::DomainError::Conflict { .. } => 409,
-                hragents_core::error::DomainError::Forbidden => 403,
-                hragents_core::error::DomainError::NotFound { .. } => 404,
-                _ => 400,
-            },
-            AppError::Unauthenticated => 401,
-            _ => 500,
+        let (status, message) = match error {
+            AppError::Domain(domain) => {
+                let status = match domain {
+                    hragents_core::error::DomainError::Validation { .. } => 422,
+                    hragents_core::error::DomainError::Conflict { .. } => 409,
+                    hragents_core::error::DomainError::Forbidden => 403,
+                    hragents_core::error::DomainError::NotFound { .. } => 404,
+                    _ => 400,
+                };
+                (status, domain.to_string())
+            }
+            AppError::Unauthenticated => (401, "silakan masuk terlebih dahulu".to_owned()),
+            // Never leak store paths/SQL or other internals to portal clients.
+            _ => (
+                500,
+                "terjadi kesalahan pada server portal; coba lagi".to_owned(),
+            ),
         };
         Self::error(status, &code, &message)
     }
+}
+
+fn security_headers() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
+        ("X-Content-Type-Options", "nosniff"),
+        ("X-Frame-Options", "DENY"),
+        ("Referrer-Policy", "no-referrer"),
+        (
+            "Permissions-Policy",
+            "geolocation=(self), camera=(), microphone=()",
+        ),
+    ]
 }
 
 fn parse_body(body: &[u8]) -> Result<Value, PortalResponse> {
@@ -142,6 +197,54 @@ fn token_from_auth(auth: Option<&str>) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
+fn punch_json(punch: &hragents_core::attendance::PortalPunch) -> Value {
+    json!({
+        "id": punch.id,
+        "work_date": punch.work_date,
+        "kind": punch.kind.as_str(),
+        "at": punch.at,
+        "minute": punch.minute,
+        "distance_m": punch.distance_m,
+        "accuracy_m": punch.accuracy_m,
+        "location_name": punch.location_name,
+        "radius_m": punch.radius_m,
+        "status": punch.status.as_str(),
+        "review_note": punch.review_note,
+        "reviewed_at": punch.reviewed_at,
+        "created_at": punch.created_at,
+    })
+}
+
+fn complaint_json(complaint: &Complaint) -> Value {
+    json!({
+        "id": complaint.id,
+        "anonymous": complaint.anonymous,
+        "category": complaint.category.as_str(),
+        "title": complaint.title,
+        "body": complaint.body,
+        "status": complaint.status.as_str(),
+        "created_at": complaint.created_at,
+        "updated_at": complaint.updated_at,
+    })
+}
+
+fn message_json(message: &ComplaintMessage) -> Value {
+    json!({
+        "id": message.id,
+        "complaint_id": message.complaint_id,
+        "author": message.author.as_str(),
+        "body": message.body,
+        "created_at": message.created_at,
+    })
+}
+
+fn health_response(available: bool) -> PortalResponse {
+    PortalResponse::json(
+        200,
+        json!({"ok": true, "available": available, "portal": "attendance"}),
+    )
+}
+
 /// Pure request dispatcher, also used directly by integration tests.
 #[allow(clippy::too_many_arguments)]
 pub fn dispatch_portal(
@@ -158,7 +261,7 @@ pub fn dispatch_portal(
         return PortalResponse::html(PORTAL_HTML);
     }
     if method == "GET" && path == "/api/health" {
-        return PortalResponse::json(200, json!({"ok": true, "portal": "attendance"}));
+        return health_response(service.is_some());
     }
     let Some(service) = service else {
         return PortalResponse::error(
@@ -211,11 +314,25 @@ pub fn dispatch_portal(
             );
         }
     };
-    match (method.as_str(), path) {
-        ("POST", "/api/logout") => {
+    if method == "POST" && path == "/api/logout" {
+        runtime.revoke(&token);
+        return PortalResponse::json(200, json!({"ok": true}));
+    }
+    // Credential revocation, PIN reset, employee exit, and portal disable
+    // invalidate existing bearer tokens immediately (not after 12 hours).
+    match service.portal_session_allowed(employee_id) {
+        Ok(true) => {}
+        Ok(false) => {
             runtime.revoke(&token);
-            PortalResponse::json(200, json!({"ok": true}))
+            return PortalResponse::error(
+                401,
+                "E_PORTAL_AUTH",
+                "sesi berakhir; silakan masuk kembali",
+            );
         }
+        Err(error) => return PortalResponse::from_app_error(&error),
+    }
+    match (method.as_str(), path) {
         ("GET", "/api/me") => match service.portal_employee(employee_id) {
             Ok(employee) => PortalResponse::json(
                 200,
@@ -231,7 +348,13 @@ pub fn dispatch_portal(
                 .and_then(|(_, value)| value.parse::<u32>().ok())
                 .unwrap_or(14);
             match service.portal_attendance(employee_id, days) {
-                Ok(punches) => PortalResponse::json(200, json!({"punches": punches})),
+                Ok(punches) => PortalResponse::json(
+                    200,
+                    json!({
+                        "punches": punches.iter().map(punch_json).collect::<Vec<_>>(),
+                        "today": BusinessDate::today().to_string(),
+                    }),
+                ),
                 Err(error) => PortalResponse::from_app_error(&error),
             }
         }
@@ -241,7 +364,7 @@ pub fn dispatch_portal(
                 .and_then(Value::as_str)
                 .and_then(PunchKind::parse)
             else {
-                return PortalResponse::error(422, "E_PORTAL_GEO", "jenis absensi tidak dikenal");
+                return PortalResponse::error(422, "E_PORTAL_KIND", "jenis absensi tidak dikenal");
             };
             let (Some(latitude), Some(longitude)) = (
                 value.get("latitude").and_then(Value::as_f64),
@@ -255,12 +378,25 @@ pub fn dispatch_portal(
             };
             let accuracy_m = value.get("accuracy_m").and_then(Value::as_f64);
             match service.portal_punch(employee_id, kind, latitude, longitude, accuracy_m) {
-                Ok(result) => PortalResponse::json(201, json!(result)),
+                Ok(result) => {
+                    let mut payload = json!(result);
+                    if let Some(map) = payload.as_object_mut()
+                        && let Some(punch) = map.get_mut("punch")
+                    {
+                        *punch = punch_json(&result.punch);
+                    }
+                    PortalResponse::json(201, payload)
+                }
                 Err(error) => PortalResponse::from_app_error(&error),
             }
         }
         ("GET", "/api/complaints") => match service.portal_list_complaints(employee_id) {
-            Ok(complaints) => PortalResponse::json(200, json!({"complaints": complaints})),
+            Ok(complaints) => PortalResponse::json(
+                200,
+                json!({
+                    "complaints": complaints.iter().map(complaint_json).collect::<Vec<_>>(),
+                }),
+            ),
             Err(error) => PortalResponse::from_app_error(&error),
         },
         ("POST", "/api/complaints") => {
@@ -288,7 +424,9 @@ pub fn dispatch_portal(
                 body_text,
                 anonymous,
             ) {
-                Ok(complaint) => PortalResponse::json(201, json!({"complaint": complaint})),
+                Ok(complaint) => {
+                    PortalResponse::json(201, json!({"complaint": complaint_json(&complaint)}))
+                }
                 Err(error) => PortalResponse::from_app_error(&error),
             }
         }
@@ -302,22 +440,18 @@ pub fn dispatch_portal(
                     return PortalResponse::error(404, "E_NOT_FOUND", "pengaduan tidak ditemukan");
                 };
                 if method_now == "GET" && suffix.is_none() {
-                    let list = match service.portal_list_complaints(employee_id) {
-                        Ok(list) => list,
+                    let complaint = match service.portal_owned_complaint(employee_id, complaint_id)
+                    {
+                        Ok(complaint) => complaint,
                         Err(error) => return PortalResponse::from_app_error(&error),
-                    };
-                    let Some(complaint) = list.into_iter().find(|item| item.id == complaint_id)
-                    else {
-                        return PortalResponse::error(
-                            404,
-                            "E_NOT_FOUND",
-                            "pengaduan tidak ditemukan",
-                        );
                     };
                     return match service.portal_complaint_messages(employee_id, complaint_id) {
                         Ok(messages) => PortalResponse::json(
                             200,
-                            json!({"complaint": complaint, "messages": messages}),
+                            json!({
+                                "complaint": complaint_json(&complaint),
+                                "messages": messages.iter().map(message_json).collect::<Vec<_>>(),
+                            }),
                         ),
                         Err(error) => PortalResponse::from_app_error(&error),
                     };
@@ -329,7 +463,9 @@ pub fn dispatch_portal(
                         complaint_id,
                         body_text,
                     ) {
-                        Ok(message) => PortalResponse::json(201, json!({"message": message})),
+                        Ok(message) => {
+                            PortalResponse::json(201, json!({"message": message_json(&message)}))
+                        }
                         Err(error) => PortalResponse::from_app_error(&error),
                     };
                 }
@@ -339,8 +475,8 @@ pub fn dispatch_portal(
     }
 }
 
-/// Running portal HTTP server; dropping the handle stops it and waits
-/// for the listener to be released (so a restart can rebind the port).
+/// Running portal server; dropping the handle stops it and waits for the
+/// listener to be released (so a restart can rebind the port).
 pub struct PortalServerHandle {
     pub port: u16,
     shutdown: Arc<AtomicBool>,
@@ -356,13 +492,77 @@ impl Drop for PortalServerHandle {
     }
 }
 
-/// Start the portal HTTP server on `0.0.0.0:<port>` (LAN-reachable while
-/// the HR app is open and unlocked).
+#[allow(clippy::too_many_arguments)]
+fn process_request(
+    service: &SharedService,
+    runtime: &PortalRuntime,
+    method: &str,
+    url: &str,
+    auth: Option<&str>,
+    content_type: Option<&str>,
+    body_len: usize,
+    body: &[u8],
+) -> PortalResponse {
+    let (path, _) = url.split_once('?').unwrap_or((url, ""));
+    let method_upper = method.to_ascii_uppercase();
+    if method_upper == "GET" && (path == "/" || path == "/index.html") {
+        return PortalResponse::html(PORTAL_HTML);
+    }
+    if method_upper == "GET" && path == "/api/health" {
+        // Health answers without waiting on a busy service mutex: a busy
+        // mutex means the unlocked service exists.
+        let available = match service.try_lock() {
+            Ok(guard) => guard.is_some(),
+            Err(_) => true,
+        };
+        return health_response(available);
+    }
+    if body_len > MAX_BODY_BYTES {
+        return PortalResponse::error(413, "E_PORTAL_BODY", "permintaan terlalu besar");
+    }
+    if method_upper == "POST" {
+        let json_type = content_type.is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        });
+        if !json_type {
+            return PortalResponse::error(
+                415,
+                "E_PORTAL_BODY",
+                "permintaan harus berformat application/json",
+            );
+        }
+    }
+    let mut guard = match service.lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            return PortalResponse::error(
+                503,
+                "PORTAL_UNAVAILABLE",
+                "Portal sementara tidak tersedia.",
+            );
+        }
+    };
+    dispatch_portal(guard.as_mut(), runtime, method, url, auth, body)
+}
+
+/// Start the portal server on `0.0.0.0:<port>` (LAN-reachable while the
+/// HR app is open and unlocked). With [`PortalTls`] the socket speaks
+/// HTTPS (required for mobile browser geolocation); `None` keeps the
+/// plain-HTTP transport used by local tests.
 pub fn start_portal_server(
     service: SharedService,
     runtime: Arc<PortalRuntime>,
     port: u16,
+    tls: Option<PortalTls>,
 ) -> Result<PortalServerHandle, String> {
+    if let Some(tls) = tls {
+        return start_https_server(service, runtime, port, tls);
+    }
     let server = tiny_http::Server::http(("0.0.0.0", port))
         .map_err(|error| format!("portal bind 0.0.0.0:{port}: {error}"))?;
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -393,17 +593,17 @@ fn handle_request(
 ) {
     let method = request.method().as_str().to_owned();
     let url = request.url().to_owned();
-    let auth = request
-        .headers()
-        .iter()
-        .find(|header| {
-            header
-                .field
-                .as_str()
-                .as_str()
-                .eq_ignore_ascii_case("authorization")
-        })
-        .map(|header| header.value.as_str().to_owned());
+    let mut auth = None;
+    let mut content_type = None;
+    for header in request.headers() {
+        let name = header.field.as_str().as_str().to_ascii_lowercase();
+        let value = header.value.as_str().to_owned();
+        if name == "authorization" {
+            auth = Some(value);
+        } else if name == "content-type" {
+            content_type = Some(value);
+        }
+    }
     let mut body = Vec::new();
     let read_result = request
         .as_reader()
@@ -411,27 +611,15 @@ fn handle_request(
         .read_to_end(&mut body);
     let response = if read_result.is_err() {
         PortalResponse::error(400, "E_PORTAL_BODY", "permintaan tidak terbaca")
-    } else if body.len() > MAX_BODY_BYTES {
-        PortalResponse::error(413, "E_PORTAL_BODY", "permintaan terlalu besar")
     } else {
-        let mut guard = match service.lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                let response = PortalResponse::error(
-                    503,
-                    "PORTAL_UNAVAILABLE",
-                    "Portal sementara tidak tersedia.",
-                );
-                let _ = respond(request, response);
-                return;
-            }
-        };
-        dispatch_portal(
-            guard.as_mut(),
+        process_request(
+            service,
             runtime,
             &method,
             &url,
             auth.as_deref(),
+            content_type.as_deref(),
+            body.len(),
             &body,
         )
     };
@@ -445,10 +633,235 @@ fn respond(request: tiny_http::Request, response: PortalResponse) -> std::io::Re
         tiny_http::Header::from_bytes("Cache-Control", "no-store").expect("static header");
     let header_conn = tiny_http::Header::from_bytes("Connection", "close").expect("static header");
     let status = tiny_http::StatusCode(response.status);
-    let http_response = tiny_http::Response::from_string(response.body)
+    let mut http_response = tiny_http::Response::from_string(response.body)
         .with_status_code(status)
         .with_header(header_content)
         .with_header(header_cache)
         .with_header(header_conn);
+    for (name, value) in security_headers() {
+        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            http_response = http_response.with_header(header);
+        }
+    }
     request.respond(http_response)
+}
+
+fn status_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Entity",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "Status",
+    }
+}
+
+fn write_http_response(
+    stream: &mut (impl Write + Read),
+    response: PortalResponse,
+) -> std::io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        response.status,
+        status_reason(response.status),
+        response.content_type,
+        response.body.len()
+    );
+    for (name, value) in security_headers() {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(response.body.as_bytes())?;
+    stream.flush()
+}
+
+fn start_https_server(
+    service: SharedService,
+    runtime: Arc<PortalRuntime>,
+    port: u16,
+    tls: PortalTls,
+) -> Result<PortalServerHandle, String> {
+    let mut cert_reader = std::io::Cursor::new(tls.cert_pem.as_slice());
+    let certs = rustls_pemfile::certs(&mut cert_reader)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("portal certificate: {error}"))?;
+    if certs.is_empty() {
+        return Err("portal certificate contains no certificates".to_owned());
+    }
+    let mut key_reader = std::io::Cursor::new(tls.key_pem.as_slice());
+    let key = rustls_pemfile::private_key(&mut key_reader)
+        .map_err(|error| format!("portal private key: {error}"))?
+        .ok_or_else(|| "portal private key is missing".to_owned())?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| format!("portal TLS versions: {error}"))?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|error| format!("portal TLS certificate/key: {error}"))?;
+    let config = Arc::new(config);
+    let listener = TcpListener::bind(("0.0.0.0", port))
+        .map_err(|error| format!("portal bind 0.0.0.0:{port}: {error}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("portal listener: {error}"))?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_flag = Arc::clone(&shutdown);
+    let active = Arc::new(AtomicUsize::new(0));
+    let join = std::thread::Builder::new()
+        .name(format!("hragents-portal-tls-{port}"))
+        .spawn(move || {
+            while !shutdown_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _peer)) => {
+                        if active.load(Ordering::Relaxed) >= MAX_TLS_CONNECTIONS {
+                            drop(stream);
+                            continue;
+                        }
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(HEADER_READ_TIMEOUT));
+                        let _ = stream.set_write_timeout(Some(HEADER_READ_TIMEOUT));
+                        let _ = stream.set_nodelay(true);
+                        active.fetch_add(1, Ordering::Relaxed);
+                        let service = Arc::clone(&service);
+                        let runtime = Arc::clone(&runtime);
+                        let config = Arc::clone(&config);
+                        let active = Arc::clone(&active);
+                        let _ = std::thread::Builder::new()
+                            .name("hragents-portal-conn".to_owned())
+                            .spawn(move || {
+                                handle_tls_connection(stream, config, &service, &runtime);
+                                active.fetch_sub(1, Ordering::Relaxed);
+                            });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        })
+        .map_err(|error| format!("portal thread: {error}"))?;
+    Ok(PortalServerHandle {
+        port,
+        shutdown,
+        join: Some(join),
+    })
+}
+
+fn handle_tls_connection(
+    tcp: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    service: &SharedService,
+    runtime: &PortalRuntime,
+) {
+    let Ok(connection) = rustls::ServerConnection::new(config) else {
+        return;
+    };
+    let mut stream = rustls::StreamOwned::new(connection, tcp);
+    // Read the request head (bounded) up to the blank line.
+    let mut buffer = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 1024];
+    let mut header_end = None;
+    while header_end.is_none() {
+        if buffer.len() > MAX_HEADER_BYTES {
+            let _ = write_http_response(
+                &mut stream,
+                PortalResponse::error(431, "E_PORTAL_BODY", "header permintaan terlalu besar"),
+            );
+            return;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                if let Some(index) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                    header_end = Some(index);
+                }
+            }
+            Err(_) => return,
+        }
+    }
+    let Some(header_end) = header_end else {
+        return;
+    };
+    let head_text = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+    let mut lines = head_text.split("\r\n");
+    let Some(request_line) = lines.next() else {
+        return;
+    };
+    let mut parts = request_line.split_whitespace();
+    let (Some(method), Some(target), Some(_version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        let _ = write_http_response(
+            &mut stream,
+            PortalResponse::error(400, "E_PORTAL_BODY", "permintaan tidak valid"),
+        );
+        return;
+    };
+    if !target.starts_with('/') {
+        let _ = write_http_response(
+            &mut stream,
+            PortalResponse::error(400, "E_PORTAL_BODY", "permintaan tidak valid"),
+        );
+        return;
+    }
+    let mut auth = None;
+    let mut content_type = None;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().to_owned();
+        match name.as_str() {
+            "authorization" => auth = Some(value.clone()),
+            "content-type" => content_type = Some(value.clone()),
+            "content-length" => content_length = value.parse::<usize>().ok(),
+            _ => {}
+        }
+    }
+    let declared_length = content_length.unwrap_or(0);
+    if declared_length > MAX_BODY_BYTES {
+        let _ = write_http_response(
+            &mut stream,
+            PortalResponse::error(413, "E_PORTAL_BODY", "permintaan terlalu besar"),
+        );
+        return;
+    }
+    let mut body = vec![0u8; declared_length];
+    let body_start = header_end + 4;
+    let already = buffer.len().saturating_sub(body_start);
+    let copy_len = already.min(declared_length);
+    if copy_len > 0 {
+        body[..copy_len].copy_from_slice(&buffer[body_start..body_start + copy_len]);
+    }
+    if copy_len < declared_length && stream.read_exact(&mut body[copy_len..]).is_err() {
+        return;
+    }
+    let response = process_request(
+        service,
+        runtime,
+        method,
+        target,
+        auth.as_deref(),
+        content_type.as_deref(),
+        declared_length,
+        &body,
+    );
+    let _ = write_http_response(&mut stream, response);
 }

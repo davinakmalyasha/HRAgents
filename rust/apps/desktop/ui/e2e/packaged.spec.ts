@@ -1,4 +1,5 @@
 import { test, expect, chromium, type Page } from "@playwright/test";
+import https from "node:https";
 
 const PASSWORD = "correct horse battery staple";
 
@@ -283,12 +284,14 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await approveOffer.getByLabel("Confirm your password").fill(PASSWORD);
   await approveOffer.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(approveOffer).toBeHidden();
+  // The letter is generated while the offer is Approved (before sending);
+  // signing later hashes exactly this stored letter.
+  await page.getByRole("button", { name: "Generate letter" }).click();
   await page.getByRole("button", { name: "Mark sent" }).click();
   const sendOffer = page.getByRole("dialog", { name: "Mark offer as sent" });
   await expect(sendOffer).toBeVisible();
   await sendOffer.getByRole("button", { name: "Mark sent" }).click();
   await expect(sendOffer).toBeHidden();
-  await page.getByRole("button", { name: "Generate letter" }).click();
   await page.getByRole("button", { name: "Sign & accept" }).click();
   const signOffer = page.getByRole("dialog", { name: "Record signed acceptance" });
   await signOffer.getByLabel("Candidate's full legal name").fill("Ayu Lestari");
@@ -409,10 +412,43 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
     portalSection.getByText("PIN for Citra Dewi (E-1003): 246810"),
   ).toBeVisible();
 
-  // The employee portal is a real HTTP server: log in, try a punch outside
-  // the geofence (refused), then check in/out inside the office radius.
-  const portalBase = "http://127.0.0.1:17890";
-  const portalLoginResponse = await fetch(`${portalBase}/api/login`, {
+  // The employee portal is a real HTTPS server (self-signed install cert):
+  // log in, try a punch outside the geofence (refused), then check in/out
+  // inside the office radius. Test-only client tolerates the self-signed cert.
+  function portalFetch(
+    path: string,
+    init: { method?: string; headers?: Record<string, string>; body?: string } = {},
+  ): Promise<{ status: number; json: () => Promise<unknown> }> {
+    return new Promise((resolve, reject) => {
+      const req = https.request(
+        `https://127.0.0.1:17890${path}`,
+        {
+          method: init.method ?? "GET",
+          headers: {
+            ...init.headers,
+            // The portal's TLS parser reads Content-Length bodies (no
+            // chunked decoding), matching what browsers send for fetch.
+            ...(init.body ? { "Content-Length": String(Buffer.byteLength(init.body)) } : {}),
+          },
+          rejectUnauthorized: false,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk) => chunks.push(chunk as Buffer));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              json: async () => JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      if (init.body) req.write(init.body);
+      req.end();
+    });
+  }
+  const portalLoginResponse = await portalFetch("/api/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ employee_no: "E-1003", pin: "246810" }),
@@ -427,9 +463,9 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
     "Content-Type": "application/json",
     Authorization: `Bearer ${portalLogin.token}`,
   };
-  const portalMe = await fetch(`${portalBase}/api/me`, { headers: portalAuth });
+  const portalMe = await portalFetch("/api/me", { headers: portalAuth });
   expect(portalMe.status).toBe(200);
-  const outsidePunch = await fetch(`${portalBase}/api/punch`, {
+  const outsidePunch = await portalFetch("/api/punch", {
     method: "POST",
     headers: portalAuth,
     body: JSON.stringify({ kind: "in", latitude: -6.3, longitude: 106.827153 }),
@@ -438,7 +474,7 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   expect(((await outsidePunch.json()) as { code: string }).code).toBe(
     "E_OUTSIDE_GEOFENCE",
   );
-  const insidePunchIn = await fetch(`${portalBase}/api/punch`, {
+  const insidePunchIn = await portalFetch("/api/punch", {
     method: "POST",
     headers: portalAuth,
     body: JSON.stringify({
@@ -449,7 +485,7 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
     }),
   });
   expect(insidePunchIn.status).toBe(201);
-  const insidePunchOut = await fetch(`${portalBase}/api/punch`, {
+  const insidePunchOut = await portalFetch("/api/punch", {
     method: "POST",
     headers: portalAuth,
     body: JSON.stringify({
@@ -487,7 +523,7 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await expect(portalOutCard.getByText("rejected", { exact: true })).toBeVisible();
 
   step("complaints: employee files via portal, HR replies and resolves");
-  const complaintCreate = await fetch(`${portalBase}/api/complaints`, {
+  const complaintCreate = await portalFetch("/api/complaints", {
     method: "POST",
     headers: portalAuth,
     body: JSON.stringify({
@@ -520,8 +556,8 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await page.getByRole("button", { name: "Send reply" }).click();
   await expect(complaintRow.getByText("Resolved", { exact: true })).toBeVisible();
   // The employee sees the HR reply and the resolved status on their portal.
-  const portalComplaintResponse = await fetch(
-    `${portalBase}/api/complaints/${complaintId}`,
+  const portalComplaintResponse = await portalFetch(
+    `/api/complaints/${complaintId}`,
     { headers: portalAuth },
   );
   expect(portalComplaintResponse.status).toBe(200);
@@ -592,19 +628,15 @@ test("packaged app: a real HR day from setup to signed payroll", async () => {
   await expect(page.getByRole("heading", { name: "Payroll cost" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Hiring funnel" })).toBeVisible();
 
-  await openSurface(page, "Ask");
-  await page.getByLabel("Slug").fill("cuti-tahunan");
-  await page.getByLabel("Title").fill("Cuti tahunan");
-  await page.getByLabel("Body").fill(
-    "Karyawan tetap mendapat 12 hari cuti tahunan berbayar per tahun. Cuti harus disetujui HR sebelum diambil.",
-  );
-  await page.getByRole("button", { name: "Save policy" }).click();
-  await expect(page.getByText(/cuti-tahunan/)).toBeVisible();
+  // The Ask surface has no page heading by design (chat-first layout);
+  // navigate by the rail button and assert the composer is present.
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByLabel("Ask a policy question")).toBeVisible();
   await page.getByLabel("Ask a policy question").fill("Berapa hari cuti tahunan?");
   await page.locator("main").getByRole("button", { name: "Ask", exact: true }).click();
   // A fresh packaged install has no provider configured and this run must
   // not spend a real LLM call, so Ask fails closed with Settings guidance
-  // instead of answering from the saved policy.
+  // A policy library card is no longer part of the Ask surface.
   await expect(page.getByRole("button", { name: "Open Settings → Provider" })).toBeVisible();
 
   step("email (Resend) settings save with reauth");

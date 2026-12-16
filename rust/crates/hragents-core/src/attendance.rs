@@ -303,6 +303,10 @@ impl Default for AttendancePortalConfig {
     }
 }
 
+/// Punches reporting a worse (larger) GPS accuracy radius are refused: a
+/// coarse network fix cannot prove presence inside a small office geofence.
+pub const PORTAL_MAX_ACCURACY_M: f64 = 500.0;
+
 impl AttendancePortalConfig {
     pub fn validate(&self) -> DomainResult<()> {
         if self.port < 1024 {
@@ -311,13 +315,26 @@ impl AttendancePortalConfig {
                 "the portal port must be between 1024 and 65535",
             ));
         }
+        if self.enabled && self.locations.is_empty() {
+            return Err(DomainError::validation(
+                "E_PORTAL_GEOFENCE",
+                "add at least one office location before enabling the attendance portal",
+            ));
+        }
         let mut names = std::collections::BTreeSet::new();
+        let mut ids = std::collections::BTreeSet::new();
         for location in &self.locations {
             location.validate()?;
             if !names.insert(location.name.trim().to_lowercase()) {
                 return Err(DomainError::validation(
                     "E_GEOFENCE",
                     "geofence location names must be unique",
+                ));
+            }
+            if !ids.insert(location.id.trim().to_owned()) {
+                return Err(DomainError::validation(
+                    "E_GEOFENCE",
+                    "geofence location ids must be unique",
                 ));
             }
         }
@@ -553,8 +570,27 @@ mod tests {
             ..portal.clone()
         };
         assert!(duplicate.validate().is_err());
-        let low_port = AttendancePortalConfig { port: 80, ..portal };
+        let low_port = AttendancePortalConfig {
+            port: 80,
+            ..portal.clone()
+        };
         assert!(low_port.validate().is_err());
+        let empty_enabled = AttendancePortalConfig {
+            enabled: true,
+            port: 17890,
+            locations: Vec::new(),
+        };
+        assert!(empty_enabled.validate().is_err());
+        let duplicate_id = GeofenceLocation {
+            id: portal.locations[0].id.clone(),
+            name: "Cabang".into(),
+            ..portal.locations[0].clone()
+        };
+        let duplicate_ids = AttendancePortalConfig {
+            locations: vec![portal.locations[0].clone(), duplicate_id],
+            ..portal
+        };
+        assert!(duplicate_ids.validate().is_err());
     }
 
     #[test]

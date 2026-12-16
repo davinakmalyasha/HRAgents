@@ -12,6 +12,7 @@
 
 use super::{AppError, AppResult, AppService};
 use hragents_agents::provider::LlmClient;
+use hragents_core::approvals::{ApprovalKind, ApprovalStatus};
 use hragents_core::compliance::{ConsentPurpose, SubjectType};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::ApplicationStage;
@@ -103,7 +104,7 @@ impl AppService {
         schedule_proposal_id: Option<hragents_core::ids::ScheduleId>,
     ) -> AppResult<InterviewSession> {
         let now = UtcInstant::now();
-        let session_actor = self.require_active_pub()?;
+        let session_actor = self.require_hr_active_pub()?;
         let created_by = session_actor.operator_id;
         let application = self.store().application(application_id)?;
         if !matches!(
@@ -116,6 +117,20 @@ impl AppService {
             )));
         }
         self.require_recruitment_consent(application_id)?;
+        // DAA gate: the hiring user's approval to interview this candidate
+        // must exist before an interview session can start.
+        let daa_approved = self.store().list_approvals(false)?.iter().any(|approval| {
+            approval.kind == ApprovalKind::UserInterview
+                && approval.subject_type == "application"
+                && approval.subject_id == application_id.to_string()
+                && approval.status == ApprovalStatus::Approved
+        });
+        if !daa_approved {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPROVAL_REQUIRED",
+                "request and approve the DAA user-interview approval for this candidate before starting an interview",
+            )));
+        }
         if let Some(schedule_id) = schedule_proposal_id {
             let proposals = self.store().list_schedule_proposals(Some(application_id))?;
             let proposal = proposals.iter().find(|proposal| proposal.id == schedule_id);
@@ -275,7 +290,7 @@ impl AppService {
         session_id: InterviewSessionId,
     ) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut session = self.interview_session(session_id)?;
         self.require_recruitment_consent(session.application_id)?;
         if matches!(
@@ -360,7 +375,7 @@ impl AppService {
         let count = questions.len();
         let ai_backed = self.stored_provider_config()?.is_some();
         let session_for_tx = session.clone();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         self.store_mut().transact(|tx| {
             tx.save_interview_session(&session_for_tx)?;
             tx.append_audit(
@@ -395,7 +410,7 @@ impl AppService {
         mut questions: Vec<InterviewQuestion>,
     ) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut session = self.interview_session(session_id)?;
         self.require_recruitment_consent(session.application_id)?;
         if matches!(
@@ -480,7 +495,7 @@ impl AppService {
         let subject_id = session.id.to_string();
         let count = questions.len();
         let session_for_tx = session.clone();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         self.store_mut().transact(|tx| {
             tx.save_interview_session(&session_for_tx)?;
             tx.append_audit(
@@ -506,7 +521,7 @@ impl AppService {
         consent_attested: bool,
     ) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         if !consent_attested {
             return Err(AppError::Domain(DomainError::validation(
                 "E_INTERVIEW_RECORDING_CONSENT",
@@ -586,7 +601,7 @@ impl AppService {
         let session_for_tx = session.clone();
         let candidate_for_tx = candidate.clone();
         let stored_path = path.display().to_string();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         let result = self.store_mut().transact(|tx| {
             tx.save_document(&document, &stored_path)?;
             if let Some(previous_id) = previous_document_id {
@@ -705,7 +720,7 @@ impl AppService {
         session_id: InterviewSessionId,
     ) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut session = self.interview_session(session_id)?;
         self.require_recruitment_consent(session.application_id)?;
         self.require_interview_ai_consent(session.application_id)?;
@@ -829,7 +844,7 @@ impl AppService {
         let count = evidence.len();
         let transcript_sha = session.transcript_sha256.clone().unwrap_or_default();
         let session_for_tx = session.clone();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         self.store_mut().transact(|tx| {
             tx.save_interview_session(&session_for_tx)?;
             tx.append_audit(
@@ -868,7 +883,7 @@ impl AppService {
         submit: bool,
     ) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
-        let session_actor = self.require_active_pub()?;
+        let session_actor = self.require_hr_active_pub()?;
         let operator_id = session_actor.operator_id;
         let mut session = self.interview_session(session_id)?;
         self.require_recruitment_consent(session.application_id)?;
@@ -941,7 +956,7 @@ impl AppService {
         let subject_id = session.id.to_string();
         let card_id = card.id.to_string();
         let card_for_tx = card.clone();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         let existing = self.store().list_interview_scorecards(session_id)?;
         self.store_mut().transact(|tx| {
             {
@@ -987,7 +1002,7 @@ impl AppService {
     /// drafted/confirmed.
     pub fn submit_interview(&mut self, session_id: InterviewSessionId) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut session = self.interview_session(session_id)?;
         self.require_recruitment_consent(session.application_id)?;
         if session.status != InterviewStatus::AwaitingRatings {
@@ -1005,7 +1020,7 @@ impl AppService {
             .into_iter()
             .filter(|card| card.status == ScorecardStatus::Submitted)
             .count();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         self.store_mut().transact(|tx| {
             tx.save_interview_session(&session_for_tx)?;
             tx.append_audit(
@@ -1058,7 +1073,7 @@ impl AppService {
         session_id: InterviewSessionId,
     ) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let mut session = self.interview_session(session_id)?;
         if session.status != InterviewStatus::Submitted {
             return Err(AppError::Domain(DomainError::conflict(
@@ -1099,7 +1114,7 @@ impl AppService {
         session.summary_ai = Some(summary.clone());
         let subject_id = session.id.to_string();
         let session_for_tx = session.clone();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         self.store_mut().transact(|tx| {
             tx.save_interview_session(&session_for_tx)?;
             tx.append_audit(
@@ -1241,7 +1256,7 @@ impl AppService {
         final_text: &str,
     ) -> AppResult<InterviewView> {
         let now = UtcInstant::now();
-        let session_actor = self.require_active_pub()?;
+        let session_actor = self.require_hr_active_pub()?;
         let operator_id = session_actor.operator_id;
         let text = final_text.trim();
         if text.chars().count() < 20 || text.chars().count() > 4_000 {
@@ -1271,7 +1286,7 @@ impl AppService {
         let subject_id = session.id.to_string();
         let edited = session.summary_ai.as_deref() != Some(text);
         let session_for_tx = session.clone();
-        let actor = self.require_active_pub()?.actor();
+        let actor = self.require_hr_active_pub()?.actor();
         self.store_mut().transact(|tx| {
             tx.save_interview_session(&session_for_tx)?;
             tx.append_audit(

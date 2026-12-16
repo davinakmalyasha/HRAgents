@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Clock, Copy, Download, MapPin, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Clock, Copy, Download, MapPin, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { businessToday, command, csvCell, downloadText, isDesktop } from "../api";
 import type {
   AttendanceCsvOutcome,
@@ -453,7 +453,6 @@ export function Attendance({ session }: { session?: SessionView }) {
       <div className="grid two-col">
         <section className="card card-pad">
           <h2><Clock size={15} /> {t("attendance_shifts")}</h2>
-          <div className="small muted" style={{ marginBottom: 10 }}>{t("attendance_no_shifts")}</div>
           <QueryState isLoading={shifts.isLoading} isError={shifts.isError} error={shifts.error} onRetry={() => void shifts.refetch()} empty={(shifts.data ?? []).length === 0} emptyTitle={t("attendance_no_shift_hint")}>
             <div className="row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
               {(shifts.data ?? []).map((shift) => (
@@ -476,18 +475,20 @@ export function Attendance({ session }: { session?: SessionView }) {
             <label className="small">{t("attendance_shift_end")}<input type="time" value={shiftEnd} onChange={(event) => setShiftEnd(event.target.value)} required /></label>
             <div className="span-2">
               <span className="small faint">{t("attendance_workdays_label")}</span>
-              <div className="row" style={{ gap: 10, marginTop: 4, flexWrap: "wrap" }}>
+              <div className="weekday-picker" role="group" aria-label={t("attendance_workdays_label")}>
                 {WEEKDAY_KEYS.map((key, index) => (
-                  <label key={key} className="row small" style={{ gap: 4 }}>
-                    <input
-                      type="checkbox"
-                      checked={weekdays[index]}
-                      onChange={(event) =>
-                        setWeekdays((current) => current.map((on, i) => (i === index ? event.target.checked : on)))
-                      }
-                    />
+                  <button
+                    key={key}
+                    type="button"
+                    className={`weekday-toggle ${weekdays[index] ? "active" : ""}`}
+                    aria-pressed={weekdays[index]}
+                    onClick={() =>
+                      setWeekdays((current) => current.map((on, i) => (i === index ? !on : on)))
+                    }
+                  >
+                    <Check size={12} aria-hidden="true" style={{ opacity: weekdays[index] ? 1 : 0.25 }} />
                     {t(key)}
-                  </label>
+                  </button>
                 ))}
               </div>
             </div>
@@ -689,26 +690,28 @@ export function Attendance({ session }: { session?: SessionView }) {
               error={portalConfig.error}
               onRetry={() => void portalConfig.refetch()}
             >
-              <form onSubmit={savePortalConfig} className="grid" style={{ gap: 10 }}>
-                <label className="row small" style={{ gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    checked={portalEnabled}
-                    onChange={(event) => setPortalEnabled(event.target.checked)}
-                  />
-                  {t("portal_enable")}
-                </label>
-                <label className="small" style={{ maxWidth: 180 }}>
-                  {t("portal_port")}
-                  <input
-                    type="number"
-                    min="1024"
-                    max="65535"
-                    value={portalPort}
-                    onChange={(event) => setPortalPort(event.target.value)}
-                    required
-                  />
-                </label>
+              <form onSubmit={savePortalConfig} className="grid" style={{ gap: 12 }}>
+                <div className="row" style={{ gap: 18, flexWrap: "wrap", alignItems: "flex-end" }}>
+                  <label className="portal-toggle" style={{ height: 35 }}>
+                    <input
+                      type="checkbox"
+                      checked={portalEnabled}
+                      onChange={(event) => setPortalEnabled(event.target.checked)}
+                    />
+                    <span>{t("portal_enable")}</span>
+                  </label>
+                  <label className="small" style={{ width: 150 }}>
+                    {t("portal_port")}
+                    <input
+                      type="number"
+                      min="1024"
+                      max="65535"
+                      value={portalPort}
+                      onChange={(event) => setPortalPort(event.target.value)}
+                      required
+                    />
+                  </label>
+                </div>
                 <div className="grid" style={{ gap: 8 }}>
                   <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                     <span className="small" style={{ fontWeight: 620 }}>{t("portal_locations")}</span>

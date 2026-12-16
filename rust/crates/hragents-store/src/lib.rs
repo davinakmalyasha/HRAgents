@@ -68,7 +68,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -763,7 +763,16 @@ impl StoreTx<'_> {
         employee_id: EmployeeId,
         now: UtcInstant,
     ) -> StoreResult<()> {
-        anonymize_employee_on(self.conn, employee_id, now)
+        let email: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT email FROM employees WHERE id = ?1",
+                params![employee_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        anonymize_employee_on(self.conn, employee_id, email.as_deref(), now)
     }
 
     pub fn set_setting(
@@ -2679,6 +2688,45 @@ impl Store {
                 params![now.millis()],
             )?;
             tx.pragma_update(None, "user_version", 28)?;
+            tx.commit()?;
+        }
+        if version < 29 && target >= 29 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Link explicit candidate-message emails to their message so
+            // retries reconcile the message state and consent checks.
+            // Guarded: a rewound user_version over a physically-newer
+            // schema (backup restore / repair paths) must not re-add it.
+            let has_message_id: i64 = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('email_outbox') WHERE name = 'message_id')",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_message_id == 0 {
+                tx.execute_batch("ALTER TABLE email_outbox ADD COLUMN message_id TEXT;")?;
+            }
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "29",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 29,
+                        "email_outbox_message_link": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (29, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 29)?;
             tx.commit()?;
         }
         Ok(())
@@ -5823,6 +5871,76 @@ impl Store {
         save_complaint_message_on(&self.conn, message)
     }
 
+    /// (employee_no, full_name) for the given ids in chunked IN queries —
+    /// one round-trip per 500 ids instead of one query per row (HR lists).
+    pub fn employee_no_names_for_ids(
+        &self,
+        ids: &[EmployeeId],
+    ) -> StoreResult<HashMap<EmployeeId, (String, String)>> {
+        let mut unique: Vec<EmployeeId> = Vec::new();
+        for id in ids {
+            if !unique.contains(id) {
+                unique.push(*id);
+            }
+        }
+        let mut out = HashMap::new();
+        for chunk in unique.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let placeholders = chunk
+                .iter()
+                .enumerate()
+                .map(|(index, _)| format!("?{}", index + 1))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT id, employee_no, full_name FROM employees WHERE id IN ({placeholders})"
+            );
+            let mut statement = self.conn.prepare(&sql)?;
+            let params: Vec<rusqlite::types::Value> = chunk
+                .iter()
+                .map(|id| rusqlite::types::Value::Text(id.to_string()))
+                .collect();
+            let rows = statement.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                Ok((
+                    parse_id::<EmployeeId>(&row.get::<_, String>(0)?, "employee")?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, employee_no, full_name) = row?;
+                out.insert(id, (employee_no, full_name));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Message counts for all complaints in one grouped query.
+    pub fn complaint_message_counts(
+        &self,
+    ) -> StoreResult<HashMap<hragents_core::ids::ComplaintId, usize>> {
+        let mut statement = self.conn.prepare(
+            "SELECT complaint_id, COUNT(*) FROM complaint_messages GROUP BY complaint_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                parse_id::<hragents_core::ids::ComplaintId>(
+                    &row.get::<_, String>(0)?,
+                    "complaint",
+                )?,
+                row.get::<_, i64>(1)?,
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (id, count) = row?;
+            out.insert(id, usize::try_from(count).unwrap_or(0));
+        }
+        Ok(out)
+    }
+
     pub fn list_complaint_messages(
         &self,
         complaint_id: ComplaintId,
@@ -5851,7 +5969,7 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT id, event, to_address, subject, body, status, provider, provider_id,
-                        error, attempts, created_at, sent_at
+                        error, attempts, created_at, sent_at, message_id
                  FROM email_outbox WHERE id = ?1",
                 params![id.to_string()],
                 email_outbox_row,
@@ -5869,7 +5987,7 @@ impl Store {
     ) -> StoreResult<Vec<hragents_core::email::EmailOutboxEntry>> {
         let mut statement = self.conn.prepare(
             "SELECT id, event, to_address, subject, body, status, provider, provider_id,
-                    error, attempts, created_at, sent_at
+                    error, attempts, created_at, sent_at, message_id
              FROM email_outbox ORDER BY created_at DESC LIMIT ?1",
         )?;
         let rows = statement.query_map(params![sql_limit(limit)], email_outbox_row)?;
@@ -9043,6 +9161,10 @@ fn email_outbox_row(
     let status_raw: String = row.get(5)?;
     Ok(hragents_core::email::EmailOutboxEntry {
         id: parse_id(&row.get::<_, String>(0)?, "email")?,
+        message_id: optional_id::<hragents_core::ids::MessageId>(
+            row.get::<_, Option<String>>(12)?.as_deref(),
+            "message",
+        )?,
         event: row.get(1)?,
         to_address: row.get(2)?,
         subject: row.get(3)?,
@@ -9065,10 +9187,11 @@ fn save_email_outbox_on(
     conn.execute(
         "INSERT INTO email_outbox
          (id, event, to_address, subject, body, status, provider, provider_id, error, attempts,
-          created_at, sent_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+          created_at, sent_at, message_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status, provider_id=excluded.provider_id,
-            error=excluded.error, attempts=excluded.attempts, sent_at=excluded.sent_at",
+            error=excluded.error, attempts=excluded.attempts, sent_at=excluded.sent_at,
+            message_id=excluded.message_id",
         params![
             entry.id.to_string(),
             entry.event,
@@ -9082,6 +9205,7 @@ fn save_email_outbox_on(
             i64::from(entry.attempts),
             entry.created_at.millis(),
             entry.sent_at.map(|value| value.millis()),
+            entry.message_id.map(|id| id.to_string()),
         ],
     )?;
     Ok(())
@@ -9972,6 +10096,26 @@ fn execute_erasure_on(
             .ok()
             .flatten(),
     };
+    let subject_email: Option<String> = match request.subject_type {
+        SubjectType::Candidate => conn
+            .query_row(
+                "SELECT email FROM candidates WHERE id = ?1",
+                params![request.subject_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten(),
+        SubjectType::Employee => conn
+            .query_row(
+                "SELECT email FROM employees WHERE id = ?1",
+                params![request.subject_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten(),
+    };
     let subject_applications: Vec<String> = match request.subject_type {
         SubjectType::Candidate => {
             let mut statement =
@@ -10047,6 +10191,31 @@ fn execute_erasure_on(
                  (SELECT id FROM applications WHERE candidate_id = ?1)",
                 params![request.subject_id],
             )?;
+            // Psychotes/final-review assessments carry candidate notes and
+            // payloads keyed by application id (no FK cascade).
+            conn.execute(
+                "DELETE FROM assessments WHERE application_id IN
+                 (SELECT id FROM applications WHERE candidate_id = ?1)",
+                params![request.subject_id],
+            )?;
+            // Outbox rows hold recipient addresses + full bodies: sweep rows
+            // addressed to the candidate and rows linked to their messages
+            // (messages are deleted just above).
+            conn.execute(
+                "DELETE FROM email_outbox WHERE message_id IN
+                 (SELECT id FROM candidate_communications WHERE candidate_id = ?1)",
+                params![request.subject_id],
+            )?;
+            if let Some(email) = subject_email
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                conn.execute(
+                    "DELETE FROM email_outbox WHERE lower(to_address) = lower(?1)",
+                    params![email],
+                )?;
+            }
             conn.execute(
                 "DELETE FROM applications WHERE candidate_id = ?1",
                 params![request.subject_id],
@@ -10063,7 +10232,7 @@ fn execute_erasure_on(
                 .subject_id
                 .parse()
                 .map_err(|_| StoreError::Corrupt("invalid employee id".into()))?;
-            anonymize_employee_on(conn, employee_id, now)?;
+            anonymize_employee_on(conn, employee_id, subject_email.as_deref(), now)?;
         }
     }
     // Approvals naming the subject die with it (rejection-override titles
@@ -10197,6 +10366,7 @@ fn save_offboarding_plan_on(conn: &Connection, plan: &OffboardingPlan) -> StoreR
 fn anonymize_employee_on(
     conn: &Connection,
     employee_id: EmployeeId,
+    old_email: Option<&str>,
     now: UtcInstant,
 ) -> StoreResult<()> {
     let changed = conn.execute(
@@ -10228,6 +10398,34 @@ fn anonymize_employee_on(
         "DELETE FROM documents WHERE owner_type = 'employee' AND owner_id = ?1",
         params![employee_id.to_string()],
     )?;
+    // Portal/complaint/email PII linked to the anonymized employee: PIN
+    // hashes, geolocation punches, complaint threads (including anonymous
+    // ones, still linked by employee_id), and outbound email rows addressed
+    // to the old address.
+    let employee_raw = employee_id.to_string();
+    conn.execute(
+        "DELETE FROM employee_portal_credentials WHERE employee_id = ?1",
+        params![employee_raw],
+    )?;
+    conn.execute(
+        "DELETE FROM portal_punches WHERE employee_id = ?1",
+        params![employee_raw],
+    )?;
+    conn.execute(
+        "DELETE FROM complaint_messages WHERE complaint_id IN
+         (SELECT id FROM complaints WHERE employee_id = ?1)",
+        params![employee_raw],
+    )?;
+    conn.execute(
+        "DELETE FROM complaints WHERE employee_id = ?1",
+        params![employee_raw],
+    )?;
+    if let Some(email) = old_email.map(str::trim).filter(|value| !value.is_empty()) {
+        conn.execute(
+            "DELETE FROM email_outbox WHERE lower(to_address) = lower(?1)",
+            params![email],
+        )?;
+    }
     Ok(())
 }
 
@@ -11864,7 +12062,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 17);
+        assert_eq!(store.verify_audit().unwrap().entries, 18);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -12094,7 +12292,7 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29);
                  PRAGMA user_version = 1;",
             )
             .unwrap();

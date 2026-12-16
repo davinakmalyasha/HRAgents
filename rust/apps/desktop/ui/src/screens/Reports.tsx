@@ -143,8 +143,7 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
                   {data.payroll_cost.map((row) => (
                     <li key={`${row.year}-${row.month}`}>
                       <button
-                        className="btn ghost sm"
-                        style={{ padding: 0, height: "auto" }}
+                        className="report-link"
                         onClick={() => onNavigate?.("pay")}
                         title={t("reports_open_payroll")}
                       >
@@ -162,8 +161,7 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
                   {data.hiring_funnel.map((row) => (
                     <li key={row.job_id}>
                       <button
-                        className="btn ghost sm"
-                        style={{ padding: 0, height: "auto" }}
+                        className="report-link"
                         onClick={() => onNavigate?.("hire", row.job_id)}
                       >
                         {t("reports_funnel_row", { title: row.title, applied: row.applied, interviewed: row.interviewed, offered: row.offered, hired: row.hired })}
@@ -174,17 +172,18 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
               </section>
               <section className="card card-pad">
                 <h2 className="section-title">{t("reports_ranked_shortlist")}</h2>
-                <label className="small" style={{ marginBottom: 8 }}>{t("reports_job")}
-                  <select value={jobId} onChange={(e) => setJobId(e.target.value)}>
+                <label className="small" style={{ marginBottom: 8, width: "100%" }}>{t("reports_job")}
+                  <select value={jobId} onChange={(e) => setJobId(e.target.value)} style={{ width: "100%" }}>
                     <option value="">{t("common_select")}</option>
                     {(jobs.data ?? []).map((job) => (
                       <option key={job.id} value={job.id}>{job.title}</option>
                     ))}
                   </select>
-                  {jobId && (shortlist.data ?? []).length > 0 ? (
+                </label>
+                {jobId && (shortlist.data ?? []).length > 0 ? (
+                  <div style={{ marginBottom: 8 }}>
                     <button
                       className="btn sm"
-                      style={{ marginLeft: 8 }}
                       onClick={() =>
                         exportCsv(
                           "ranked-shortlist.csv",
@@ -201,8 +200,8 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
                     >
                       <Download size={13} /> {t("reports_export_shortlist")}
                     </button>
-                  ) : null}
-                </label>
+                  </div>
+                ) : null}
                 <QueryState
                   isLoading={Boolean(jobId) && shortlist.isLoading}
                   isError={shortlist.isError}
@@ -215,8 +214,7 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
                     {(shortlist.data ?? []).map((row, index) => (
                       <li key={row.application_id}>
                         <button
-                          className="btn ghost sm"
-                          style={{ padding: 0, height: "auto" }}
+                          className="report-link"
                           onClick={() => onNavigate?.("hire", row.application_id)}
                         >
                           #{index + 1} {row.candidate_name} · {row.stage.replaceAll("_", " ")}
@@ -234,8 +232,7 @@ export function Reports({ onNavigate }: { onNavigate?: (surface: Surface, id?: s
                   {data.leave_recap.map((row) => (
                     <li key={row.employee_id}>
                       <button
-                        className="btn ghost sm"
-                        style={{ padding: 0, height: "auto" }}
+                        className="report-link"
                         onClick={() => onNavigate?.("people", row.employee_id)}
                       >
                         {t("reports_leave_row", { name: row.full_name, approved: row.approved, pending: row.pending })}

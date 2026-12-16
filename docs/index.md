@@ -19,8 +19,10 @@ compliance from a single local application — no server, no account, no telemet
   needs a named operator, a fresh password, and a reason. The rubric’s merit
   floor is the sign-off boundary.
 - **Keeps one company on one machine.** A desktop install is a single-company
-  SQLite database, encrypted with SQLCipher under a per-install key. There are
-  no employee, manager, or candidate logins in this edition.
+  SQLite database, encrypted with SQLCipher under a per-install key. Employees
+  sign in only to the embedded LAN attendance portal (per-employee PIN, HTTPS,
+  while the app is open); there are no manager or candidate logins in this
+  edition.
 - **Keeps a real record.** Every consequential action is an entry in a SHA-256
   hash-chained audit log, verifiable after every restart.
 - **Prepares payroll, never pays it.** Monthly, THR, and final runs with BPJS,

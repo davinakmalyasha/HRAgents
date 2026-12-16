@@ -266,6 +266,25 @@ fn picture_workflow_end_to_end_with_seeded_web_applications() {
     let unblocked = service.recommendation(psikotes_app).unwrap();
     assert!(!unblocked.assessment_blocked);
 
+    // Fase 4 — DAA: requester cannot self-decide while dika exists.
+    let daa = service
+        .request_user_interview(first_app, "mohon review")
+        .unwrap();
+    service.reauth(PW).unwrap();
+    let self_decide = service
+        .decide_approval(&daa.id, true, "setuju")
+        .unwrap_err();
+    assert_eq!(self_decide.code(), "E_SELF_APPROVAL");
+    service.logout().ok();
+    service.login("dika", PW2).unwrap();
+    service.reauth(PW2).unwrap();
+    let decided = service
+        .decide_approval(&daa.id, true, "user menyetujui wawancara")
+        .unwrap();
+    assert_eq!(format!("{:?}", decided.status), "Approved");
+    service.logout().ok();
+    service.login("rina", PW).unwrap();
+
     // Interview (Fase 3) for WEB-0001: human ratings → aggregate.
     for stage in ["screening", "review", "interview"] {
         service.advance_application(first_app, stage).unwrap();
@@ -306,25 +325,6 @@ fn picture_workflow_end_to_end_with_seeded_web_applications() {
         "strong candidate must not be NotRecommend: {:?}",
         rec.band
     );
-
-    // Fase 4 — DAA: requester cannot self-decide while dika exists.
-    let daa = service
-        .request_user_interview(first_app, "mohon review")
-        .unwrap();
-    service.reauth(PW).unwrap();
-    let self_decide = service
-        .decide_approval(&daa.id, true, "setuju")
-        .unwrap_err();
-    assert_eq!(self_decide.code(), "E_SELF_APPROVAL");
-    service.logout().ok();
-    service.login("dika", PW2).unwrap();
-    service.reauth(PW2).unwrap();
-    let decided = service
-        .decide_approval(&daa.id, true, "user menyetujui wawancara")
-        .unwrap();
-    assert_eq!(format!("{:?}", decided.status), "Approved");
-    service.logout().ok();
-    service.login("rina", PW).unwrap();
 
     // D4E final review (reauth), then offer → approval by dika →
     // typed acceptance → onboarding employee record.

@@ -112,9 +112,13 @@ fn e2e_hr_journey() {
         service.set_job_status(job.id, "open").unwrap().status,
         hragents_core::hiring::JobStatus::Open
     );
-    // Closed is terminal: reopening is refused.
+    // Closed jobs reopen explicitly (audited): a mistaken close is not
+    // permanent, but Draft requisitions still cannot publish this way.
     service.set_job_status(job.id, "closed").unwrap();
-    assert!(service.set_job_status(job.id, "open").is_err());
+    assert_eq!(
+        service.set_job_status(job.id, "open").unwrap().status,
+        hragents_core::hiring::JobStatus::Open
+    );
 
     let job2 = service.create_job("Designer", "Design").unwrap();
     let (candidate, application) = service

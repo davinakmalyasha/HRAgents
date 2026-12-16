@@ -63,6 +63,51 @@ textarea {
   color: inherit;
 }
 
+/* Bare toolbar/filter controls outside a .field wrapper still need the same
+   control shape as form fields, otherwise native OS widgets appear mixed
+   with the designed controls on the same row. Specific classes (.search
+   input, .field input, label.small > select) override these later. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="color"]):not([type="hidden"]),
+select,
+textarea {
+  height: 35px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 0 10px;
+  outline: none;
+}
+
+textarea {
+  height: auto;
+  min-height: 84px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="color"]):not([type="hidden"]):focus,
+select:focus,
+textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--faint);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: 0 0 auto;
+}
+
 a {
   color: inherit;
 }
@@ -343,29 +388,59 @@ a {
 
 .page-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 18px;
+  justify-content: space-between;
+  gap: 14px 24px;
   margin-bottom: 22px;
+}
+
+/* Keep the title/subtitle a readable column: action buttons wrap onto a
+   second row instead of squeezing the description into a word stack. */
+.page-head > div:first-child {
+  flex: 1 1 340px;
+  min-width: 0;
+  max-width: 760px;
 }
 
 .page-head h1 {
   font-size: 24px;
   letter-spacing: -0.03em;
-  margin: 0 0 4px;
+  margin: 0 0 5px;
   font-weight: 650;
 }
 
 .page-head p {
   margin: 0;
   color: var(--muted);
-  max-width: 720px;
+  max-width: 68ch;
+  line-height: 1.5;
 }
 
 .page-actions {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   align-items: center;
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+.page-actions > * {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 720px) {
+  .content {
+    padding: 20px 16px 48px;
+  }
+  .page-actions {
+    width: 100%;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
 }
 
 .btn {
@@ -833,15 +908,15 @@ main h3 {
    Reports filters) carry their own control instead of a Field wrapper. They
    still need the caption above and the same control shape; a bare browser
    input here renders ~19px tall with no border. */
-label.small {
+label.small:not(.row) {
   display: grid;
   gap: 5px;
   align-content: start;
 }
 
-label.small > input,
-label.small > select,
-label.small > textarea {
+label.small:not(.row) > input:not([type="checkbox"]):not([type="radio"]),
+label.small:not(.row) > select,
+label.small:not(.row) > textarea {
   height: 35px;
   min-width: 0;
   width: 100%;
@@ -852,11 +927,123 @@ label.small > textarea {
   outline: none;
 }
 
-label.small > input:focus,
-label.small > select:focus,
-label.small > textarea:focus {
+label.small:not(.row) > input:focus,
+label.small:not(.row) > select:focus,
+label.small:not(.row) > textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Inline filter captions in a page header (Reports year, Complaints status)
+   sit beside a compact control instead of stacking a full-width field. */
+.page-actions label.small:not(.row) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.page-actions label.small:not(.row) > select,
+.page-actions label.small:not(.row) > input {
+  width: auto;
+  min-width: 104px;
+  height: 32px;
+}
+
+label.row.small {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+input[type="checkbox"],
+input[type="radio"],
+label.small > input[type="checkbox"],
+label.small > input[type="radio"],
+.field input[type="checkbox"],
+.field input[type="radio"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  flex: 0 0 auto;
+}
+
+.weekday-picker {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.weekday-toggle {
+  height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-weight: 550;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.weekday-toggle:hover {
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+.weekday-toggle.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.weekday-toggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.portal-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: fit-content;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.report-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  height: auto;
+  color: var(--ink-soft);
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.report-link:hover {
+  color: var(--ink);
+  text-decoration: underline;
 }
 
 /* File inputs appear on import, documents, backup, and restore surfaces. The
@@ -964,7 +1151,9 @@ input[type="file"]::file-selector-button:hover {
 .update-toast {
   position: fixed;
   right: 20px;
-  bottom: 20px;
+  /* Above the Ask FAB (right/bottom 22px, 52px tall) so its actions stay
+     clickable; the open Ask dock renders above it (z-index 60). */
+  bottom: 86px;
   z-index: 55;
   width: min(390px, calc(100vw - 40px));
   padding: 14px;
@@ -1137,6 +1326,114 @@ input[type="file"]::file-selector-button:hover {
    "330px" column into the detail column and cover its buttons. */
 .split > * {
   min-width: 0;
+}
+
+/* Hire pipeline: filters stack so search/selects keep their labels inside
+   the narrow pipeline column; job tools and rubric/status form tidy groups. */
+.hire-filters {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hire-filter-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hire-filter-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.hire-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hire-filter-row select {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.hire-filter-row .btn {
+  flex: 0 0 auto;
+}
+
+.hire-jobs-panel {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.hire-jobs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hire-jobs-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hire-job-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hire-requisition-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+
+.hire-job-meta {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+
+.hire-job-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hire-status-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.hire-status-field select {
+  width: auto;
+  min-width: 108px;
+  height: 32px;
 }
 
 .scroll-list {
@@ -1446,6 +1743,33 @@ input[type="file"]::file-selector-button:hover {
   text-align: left;
 }
 
+/* GFM tables: the wrapper (not the table) scrolls horizontally, so a
+   wide table keeps its natural column layout inside the chat bubble
+   instead of stretching it. `display: table` here overrides the
+   `display: block` above, which would break column alignment. */
+.md-table-wrap {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.md-table-wrap table {
+  display: table;
+  width: max-content;
+  max-width: 100%;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.markdown .md-table-wrap th {
+  background: var(--surface-muted);
+}
+
+.markdown .md-table-wrap th,
+.markdown .md-table-wrap td {
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
 .markdown hr {
   border: 0;
   border-top: 1px solid var(--line);
@@ -1749,4 +2073,126 @@ input[type="file"]::file-selector-button:hover {
   border-radius: 8px;
   padding: 8px 10px;
   font: inherit;
+}
+
+/* Ask page: chat-first layout. The page title and the suggested/policy
+   sidebar cards are gone, so the chat takes the freed width/height and the
+   history card is the only, narrower sidebar column. */
+.ask-layout {
+  grid-template-columns: minmax(0, 1fr) 360px;
+  align-items: start;
+}
+
+.ask-chat {
+  height: calc(100vh - 158px);
+  max-height: calc(100vh - 158px);
+}
+
+.ask-aside {
+  min-width: 0;
+  position: sticky;
+  top: 76px;
+}
+
+.ask-history-card {
+  min-width: 0;
+}
+
+.ask-history-head {
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.ask-history-head h2 {
+  flex: 0 0 auto;
+}
+
+.ask-history-count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ask-history-clear {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.ask-history-list {
+  max-height: calc(100vh - 300px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.ask-history-row {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ask-history-row:last-child {
+  border-bottom: 0;
+}
+
+.ask-history-row:hover {
+  background: var(--surface-muted);
+}
+
+.ask-history-question {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+
+.ask-history-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: break-word;
+}
+
+.ask-history-when {
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+@media (max-width: 1100px) {
+  .ask-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ask-chat {
+    height: min(680px, calc(100vh - 158px));
+    max-height: calc(100vh - 158px);
+  }
+
+  .ask-aside {
+    position: static;
+  }
+
+  .ask-history-list {
+    max-height: 420px;
+  }
 }

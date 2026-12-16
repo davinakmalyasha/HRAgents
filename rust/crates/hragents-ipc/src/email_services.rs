@@ -1,22 +1,32 @@
 //! Outbound email through Resend: configuration (API key sealed via
 //! DPAPI like the provider key), explicit sends (candidate messages,
-//! test email), retrying the outbox, and best-effort automated lifecycle
-//! emails when automation is enabled.
+//! test email), outbox dispatch/retry, and automated lifecycle emails.
+//!
+//! Automated emails are inserted as `queued` outbox rows inside the
+//! business action (no network I/O under the service lock); a background
+//! worker or `dispatch_queued_emails` delivers them later with a stable
+//! Resend `Idempotency-Key`, then records sent/failed plus audit.
 //!
 //! The HTTP base URL defaults to `https://api.resend.com`; tests point
-//! `HRAGENTS_RESEND_BASE_URL` at a local stub server.
+//! `HRAGENTS_RESEND_BASE_URL` at a loopback stub server (release builds
+//! only honor loopback overrides so a sealed API key can never be
+//! redirected to an arbitrary host).
 
 use super::{AppError, AppResult, AppService};
 use hragents_core::Role;
+use hragents_core::audit::AuditActor;
 use hragents_core::email::{EmailOutboxEntry, EmailStatus, EmailTransportConfig, is_valid_email};
 use hragents_core::error::DomainError;
-use hragents_core::hiring_comms::{CandidateMessage, MessageKind, MessageStatus};
+use hragents_core::hiring_comms::{
+    CandidateMessage, MessageChannel, MessageDirection, MessageKind, MessageStatus,
+};
 use hragents_core::ids::{EmailId, MessageId};
 use hragents_core::time::UtcInstant;
 use serde::{Deserialize, Serialize};
 
 pub const EMAIL_CONFIG_KEY: &str = "email.resend.config";
 const RESEND_KEY_FILE: &str = "resend.key";
+const MAX_EMAIL_ATTEMPTS: u32 = 5;
 
 fn validation(code: &'static str, message: impl Into<String>) -> AppError {
     AppError::Domain(DomainError::validation(code, message))
@@ -49,11 +59,104 @@ pub struct EmailConfigInput {
     pub clear_key: bool,
 }
 
+/// One queued outbox row plus the transport snapshot needed to deliver
+/// it without holding the service mutex during network I/O.
+#[derive(Debug, Clone)]
+pub struct EmailDispatchJob {
+    pub entry: EmailOutboxEntry,
+    pub config: EmailTransportConfig,
+    pub api_key: Option<String>,
+}
+
+fn is_loopback_http(url: &str) -> bool {
+    ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
+        .iter()
+        .any(|prefix| url.starts_with(prefix))
+}
+
 fn resend_base_url() -> String {
-    std::env::var("HRAGENTS_RESEND_BASE_URL")
+    let default = "https://api.resend.com".to_owned();
+    let Ok(raw) = std::env::var("HRAGENTS_RESEND_BASE_URL") else {
+        return default;
+    };
+    let trimmed = raw.trim().trim_end_matches('/').to_owned();
+    if trimmed.is_empty() {
+        return default;
+    }
+    // Debug builds honor any override; release builds only loopback HTTP
+    // (local stub servers) so environment pollution cannot exfiltrate the
+    // sealed key to a remote host.
+    if cfg!(debug_assertions) || is_loopback_http(&trimmed) {
+        trimmed
+    } else {
+        default
+    }
+}
+
+fn send_via_resend(
+    config: &EmailTransportConfig,
+    api_key: &str,
+    to: &str,
+    subject: &str,
+    body: &str,
+    idempotency_key: &str,
+) -> Result<String, String> {
+    let url = format!("{}/emails", resend_base_url());
+    let mut payload = serde_json::json!({
+        "from": config.formatted_from(),
+        "to": [to],
+        "subject": subject,
+        "text": body,
+    });
+    if let Some(reply_to) = &config.reply_to
+        && !reply_to.trim().is_empty()
+    {
+        payload["reply_to"] = serde_json::json!(reply_to.trim());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|error| format!("http client: {error}"))?;
+    let response = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", idempotency_key)
+        .json(&payload)
+        .send()
+        .map_err(|error| format!("request failed: {error}"))?;
+    let status = response.status();
+    let text = response.text().unwrap_or_default();
+    if !status.is_success() {
+        let snippet: String = text.chars().take(300).collect();
+        return Err(format!("Resend HTTP {}: {}", status.as_u16(), snippet));
+    }
+    let id = serde_json::from_str::<serde_json::Value>(&text)
         .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "https://api.resend.com".to_owned())
+        .and_then(|value| {
+            value
+                .get("id")
+                .and_then(|id| id.as_str())
+                .map(str::to_owned)
+        })
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| "Resend response contained no email id".to_owned())?;
+    Ok(id)
+}
+
+/// Deliver one prepared job (pure network call; no service lock held).
+pub fn deliver_email_job(job: &EmailDispatchJob) -> Result<String, String> {
+    match &job.api_key {
+        Some(key) => send_via_resend(
+            &job.config,
+            key,
+            &job.entry.to_address,
+            &job.entry.subject,
+            &job.entry.body,
+            &job.entry.id.to_string(),
+        ),
+        None => Err("Resend API key belum diatur".to_owned()),
+    }
 }
 
 impl AppService {
@@ -99,10 +202,29 @@ impl AppService {
         Ok(())
     }
 
-    fn clear_resend_key(&mut self) {
+    fn clear_resend_key(&mut self) -> AppResult<()> {
         self.resend_key_memory = None;
         if let Some(dir) = self.data_dir.clone() {
-            let _ = std::fs::remove_file(dir.join(RESEND_KEY_FILE));
+            match std::fs::remove_file(dir.join(RESEND_KEY_FILE)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(validation(
+                        "E_EMAIL_KEY",
+                        format!("could not remove the sealed API key: {error}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn require_email_reauth(&mut self) -> AppResult<()> {
+        let session = self.require_reauth_pub()?;
+        if matches!(session.role, Role::HrOperator | Role::HrAdmin) {
+            Ok(())
+        } else {
+            Err(AppError::Domain(DomainError::Forbidden))
         }
     }
 
@@ -115,13 +237,11 @@ impl AppService {
 
     /// Save the Resend configuration: admin/operator seat with fresh
     /// re-auth; the API key is sealed and never written to settings or
-    /// audit payloads.
+    /// audit payloads. All validation/key-precondition checks run before
+    /// any key material changes so a failed save cannot strand the key.
     pub fn save_email_config(&mut self, input: EmailConfigInput) -> AppResult<EmailConfigView> {
         let now = UtcInstant::now();
-        let session = self.require_reauth_pub()?;
-        if !matches!(session.role, Role::HrOperator | Role::HrAdmin) {
-            return Err(AppError::Domain(DomainError::Forbidden));
-        }
+        self.require_email_reauth()?;
         let config = EmailTransportConfig {
             from_name: input.from_name.trim().to_owned(),
             from_email: input.from_email.trim().to_owned(),
@@ -133,26 +253,21 @@ impl AppService {
             automation_enabled: input.automation_enabled,
         };
         config.validate()?;
-        let mut key_changed = false;
-        if input.clear_key {
-            self.clear_resend_key();
-            key_changed = true;
-        }
-        if let Some(key) = input
+        let new_key = input
             .api_key
             .as_deref()
             .map(str::trim)
-            .filter(|k| !k.is_empty())
-        {
-            self.persist_resend_key(key)?;
-            key_changed = true;
-        }
-        if config.enabled && self.resend_api_key().is_none() {
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned);
+        let clear_key = input.clear_key;
+        let key_will_exist = new_key.is_some() || (!clear_key && self.resend_api_key().is_some());
+        if config.enabled && !key_will_exist {
             return Err(validation(
                 "E_EMAIL_KEY",
                 "atur API key Resend sebelum mengaktifkan email",
             ));
         }
+        let key_changed = clear_key || new_key.is_some();
         let value =
             serde_json::to_value(&config).map_err(|error| AppError::Export(error.to_string()))?;
         self.transact_audit(
@@ -171,117 +286,216 @@ impl AppService {
                 Ok(())
             },
         )?;
+        if clear_key {
+            self.clear_resend_key()?;
+        }
+        if let Some(key) = new_key {
+            self.persist_resend_key(&key)?;
+        }
         let configured = self.resend_api_key().is_some();
         Ok(EmailConfigView { config, configured })
     }
 
-    fn send_via_resend(
-        config: &EmailTransportConfig,
-        api_key: &str,
-        to: &str,
-        subject: &str,
-        body: &str,
-    ) -> Result<String, String> {
-        let url = format!("{}/emails", resend_base_url().trim_end_matches('/'));
-        let mut payload = serde_json::json!({
-            "from": config.formatted_from(),
-            "to": [to],
-            "subject": subject,
-            "text": body,
-        });
-        if let Some(reply_to) = &config.reply_to
-            && !reply_to.trim().is_empty()
-        {
-            payload["reply_to"] = serde_json::json!(reply_to.trim());
+    fn validate_send_config(&self) -> AppResult<(EmailTransportConfig, String)> {
+        let config = self.email_transport_config()?;
+        if !config.enabled {
+            return Err(validation(
+                "E_EMAIL_DISABLED",
+                "email Resend belum diaktifkan",
+            ));
         }
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .map_err(|error| format!("http client: {error}"))?;
-        let response = client
-            .post(&url)
-            .header("Authorization", format!("Bearer {api_key}"))
-            .header("Content-Type", "application/json")
-            .json(&payload)
-            .send()
-            .map_err(|error| format!("request failed: {error}"))?;
-        let status = response.status();
-        let text = response.text().unwrap_or_default();
-        if !status.is_success() {
-            let snippet: String = text.chars().take(300).collect();
-            return Err(format!("Resend HTTP {}: {}", status.as_u16(), snippet));
-        }
-        let id = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("id")
-                    .and_then(|id| id.as_str())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default();
-        Ok(id)
+        config.validate()?;
+        let key = self
+            .resend_api_key()
+            .ok_or_else(|| validation("E_EMAIL_KEY", "Resend API key belum diatur"))?;
+        Ok((config, key))
     }
 
-    /// Persist the outbox row for an attempt and return whether the send
-    /// succeeded; the row is always saved (sent or failed).
-    fn record_email_attempt(
-        &mut self,
-        actor: hragents_core::audit::AuditActor,
-        mut entry: EmailOutboxEntry,
-        config: &EmailTransportConfig,
-        api_key: Option<String>,
-    ) -> EmailOutboxEntry {
-        let now = UtcInstant::now();
-        entry.attempts += 1;
-        let outcome = match api_key {
-            Some(key) => {
-                Self::send_via_resend(config, &key, &entry.to_address, &entry.subject, &entry.body)
+    /// Validate the recipient policy for an outbox row: linked candidate
+    /// messages must still exist, be email outbound, not terminal, and the
+    /// candidate must still consent; other candidate-targeted events check
+    /// consent by recipient address.
+    fn validate_email_target(
+        &self,
+        entry: &EmailOutboxEntry,
+    ) -> AppResult<Option<CandidateMessage>> {
+        if let Some(message_id) = entry.message_id {
+            let message = self
+                .store()
+                .list_messages(None)?
+                .into_iter()
+                .find(|item| item.id == message_id)
+                .ok_or_else(|| {
+                    AppError::Domain(DomainError::NotFound {
+                        entity: "message",
+                        id: message_id.to_string(),
+                    })
+                })?;
+            if message.channel != MessageChannel::Email
+                || message.direction != MessageDirection::Outbound
+            {
+                return Err(validation(
+                    "E_MESSAGE_CHANNEL",
+                    "hanya pesan email keluar yang dapat dikirim lewat Resend",
+                ));
             }
-            None => Err("Resend API key belum diatur".to_owned()),
-        };
-        match outcome {
+            match message.status {
+                MessageStatus::Sent => {
+                    return Err(conflict(
+                        "E_MESSAGE_SENT",
+                        "pesan ini sudah ditandai terkirim",
+                    ));
+                }
+                MessageStatus::Cancelled => {
+                    return Err(conflict(
+                        "E_MESSAGE_CANCELLED",
+                        "pesan ini sudah dibatalkan",
+                    ));
+                }
+                _ => {}
+            }
+            let candidate = self.store().candidate(message.candidate_id)?;
+            if !candidate.consent.permits_processing() {
+                return Err(validation(
+                    "E_CONSENT_REQUIRED",
+                    "consent is not granted; messaging is blocked",
+                ));
+            }
+            return Ok(Some(message));
+        }
+        if entry.event != "test"
+            && let Some(candidate) = self
+                .store()
+                .list_candidates()?
+                .into_iter()
+                .find(|candidate| {
+                    candidate
+                        .email
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|email| email.eq_ignore_ascii_case(entry.to_address.trim()))
+                })
+            && !candidate.consent.permits_processing()
+        {
+            return Err(validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; messaging is blocked",
+            ));
+        }
+        Ok(None)
+    }
+
+    fn finalize_email_attempt(
+        &mut self,
+        mut entry: EmailOutboxEntry,
+        outcome: Result<String, String>,
+        actor: AuditActor,
+        now: UtcInstant,
+    ) -> AppResult<EmailOutboxEntry> {
+        entry.attempts += 1;
+        let sent = outcome.is_ok();
+        let provider_id = match outcome {
             Ok(provider_id) => {
                 entry.status = EmailStatus::Sent;
-                entry.provider_id = Some(provider_id);
+                entry.provider_id = Some(provider_id.clone());
                 entry.error = None;
                 entry.sent_at = Some(now);
+                Some(provider_id)
             }
             Err(error) => {
                 entry.status = EmailStatus::Failed;
                 entry.error = Some(error);
+                None
             }
-        }
+        };
         let saved = entry.clone();
+        let mut linked_message = None;
+        if sent && let Some(message_id) = saved.message_id {
+            let mut message = self
+                .store()
+                .list_messages(None)?
+                .into_iter()
+                .find(|item| item.id == message_id)
+                .ok_or_else(|| {
+                    AppError::Domain(DomainError::NotFound {
+                        entity: "message",
+                        id: message_id.to_string(),
+                    })
+                })?;
+            if message.status == MessageStatus::Draft {
+                message.queue()?;
+            }
+            if message.status == MessageStatus::Queued {
+                message.mark_sent(now)?;
+            }
+            linked_message = Some(message);
+        }
         let audit_payload = serde_json::json!({
             "event": saved.event,
-            "to": saved.to_address,
             "status": saved.status.as_str(),
             "attempts": saved.attempts,
             "provider_id": saved.provider_id,
             "error": saved.error,
         });
-        let _ = self.store_mut().transact(|tx| {
+        self.store_mut().transact(|tx| {
             tx.save_email_outbox_entry(&saved)?;
+            if let Some(message) = &linked_message {
+                tx.save_message(message)?;
+                tx.append_audit(
+                    &actor,
+                    "message.sent_email",
+                    "message",
+                    &message.id.to_string(),
+                    serde_json::json!({
+                        "candidate_id": message.candidate_id.to_string(),
+                        "provider": "resend",
+                        "provider_id": provider_id,
+                        "outbox_id": saved.id.to_string(),
+                    }),
+                    now,
+                )?;
+            }
             tx.append_audit(
                 &actor,
-                if saved.status == EmailStatus::Sent {
-                    "email.sent"
-                } else {
-                    "email.failed"
-                },
+                if sent { "email.sent" } else { "email.failed" },
                 "email_outbox",
                 &saved.id.to_string(),
                 audit_payload,
                 now,
             )?;
             Ok(())
-        });
-        saved
+        })?;
+        Ok(saved)
+    }
+
+    fn attempt_queued_entry(
+        &mut self,
+        entry: EmailOutboxEntry,
+        config: &EmailTransportConfig,
+        key: &str,
+        actor: AuditActor,
+    ) -> AppResult<EmailOutboxEntry> {
+        if entry.status == EmailStatus::Sent {
+            return Err(conflict("E_EMAIL_SENT", "email ini sudah terkirim"));
+        }
+        let _ = self.validate_email_target(&entry)?;
+        let now = UtcInstant::now();
+        let outcome = send_via_resend(
+            config,
+            key,
+            &entry.to_address,
+            &entry.subject,
+            &entry.body,
+            &entry.id.to_string(),
+        );
+        self.finalize_email_attempt(entry, outcome, actor, now)
     }
 
     /// Automated lifecycle email: no-op unless email is enabled AND
-    /// automation is on. Best effort (never fails the business action).
+    /// automation is on. Inserts a queued outbox row (no network I/O under
+    /// the service lock); background dispatch delivers it with the row id
+    /// as a stable idempotency key. Best effort (never fails the business
+    /// action).
     pub(crate) fn queue_automated_email(
         &mut self,
         event: &str,
@@ -301,9 +515,9 @@ impl AppService {
         if !is_valid_email(&to) {
             return;
         }
-        let now = UtcInstant::now();
         let entry = EmailOutboxEntry {
             id: EmailId::new(),
+            message_id: None,
             event: event.to_owned(),
             to_address: to,
             subject: subject.to_owned(),
@@ -313,33 +527,23 @@ impl AppService {
             provider_id: None,
             error: None,
             attempts: 0,
-            created_at: now,
+            created_at: UtcInstant::now(),
             sent_at: None,
         };
-        let key = self.resend_api_key();
-        let actor = hragents_core::audit::AuditActor::system("email_automation");
-        let _ = self.record_email_attempt(actor, entry, &config, key);
+        let _ = self.store_mut().save_email_outbox_entry(&entry);
     }
 
     pub fn send_test_email(&mut self, to: &str) -> AppResult<EmailOutboxEntry> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let to = to.trim();
         if !is_valid_email(to) {
             return Err(validation("E_EMAIL_TO", "alamat email tujuan tidak valid"));
         }
-        let config = self.email_transport_config()?;
-        if !config.enabled {
-            return Err(validation(
-                "E_EMAIL_DISABLED",
-                "email Resend belum diaktifkan",
-            ));
-        }
-        let key = self
-            .resend_api_key()
-            .ok_or_else(|| validation("E_EMAIL_KEY", "Resend API key belum diatur"))?;
+        let (config, key) = self.validate_send_config()?;
         let entry = EmailOutboxEntry {
             id: EmailId::new(),
+            message_id: None,
             event: "test".to_owned(),
             to_address: to.to_owned(),
             subject: "Tes email HRAgents".to_owned(),
@@ -353,8 +557,9 @@ impl AppService {
             created_at: now,
             sent_at: None,
         };
+        self.store_mut().save_email_outbox_entry(&entry)?;
         let actor = self.actor()?;
-        let saved = self.record_email_attempt(actor, entry, &config, Some(key));
+        let saved = self.attempt_queued_entry(entry, &config, &key, actor)?;
         if saved.status != EmailStatus::Sent {
             return Err(validation(
                 "E_EMAIL_SEND",
@@ -366,15 +571,15 @@ impl AppService {
         Ok(saved)
     }
 
-    /// Send a drafted candidate message through Resend email and mark the
-    /// message sent (same gate as the manual mark-sent act, plus the
-    /// candidate's email address and consent).
+    /// Send a drafted/queued email-channel candidate message through
+    /// Resend and mark the message sent in the same transaction as the
+    /// outbox receipt. Requires fresh re-auth and an email outbound message.
     pub fn send_candidate_message_email(
         &mut self,
         message_id: MessageId,
     ) -> AppResult<EmailOutboxEntry> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_email_reauth()?;
         let message = self
             .store()
             .list_messages(None)?
@@ -386,17 +591,32 @@ impl AppService {
                     id: message_id.to_string(),
                 })
             })?;
-        if message.status == MessageStatus::Sent {
-            return Err(conflict(
-                "E_MESSAGE_SENT",
-                "pesan ini sudah ditandai terkirim",
+        if message.direction != MessageDirection::Outbound {
+            return Err(validation(
+                "E_MESSAGE_CHANNEL",
+                "hanya pesan keluar yang dapat dikirim",
             ));
         }
-        if message.status == MessageStatus::Cancelled {
-            return Err(conflict(
-                "E_MESSAGE_CANCELLED",
-                "pesan ini sudah dibatalkan",
+        if message.channel != MessageChannel::Email {
+            return Err(validation(
+                "E_MESSAGE_CHANNEL",
+                "hanya pesan kanal email yang dapat dikirim lewat Resend",
             ));
+        }
+        match message.status {
+            MessageStatus::Sent => {
+                return Err(conflict(
+                    "E_MESSAGE_SENT",
+                    "pesan ini sudah ditandai terkirim",
+                ));
+            }
+            MessageStatus::Cancelled => {
+                return Err(conflict(
+                    "E_MESSAGE_CANCELLED",
+                    "pesan ini sudah dibatalkan",
+                ));
+            }
+            _ => {}
         }
         let candidate = self.store().candidate(message.candidate_id)?;
         if !candidate.consent.permits_processing() {
@@ -417,16 +637,7 @@ impl AppService {
                     "kandidat belum memiliki alamat email yang valid",
                 )
             })?;
-        let config = self.email_transport_config()?;
-        if !config.enabled {
-            return Err(validation(
-                "E_EMAIL_DISABLED",
-                "email Resend belum diaktifkan",
-            ));
-        }
-        let key = self
-            .resend_api_key()
-            .ok_or_else(|| validation("E_EMAIL_KEY", "Resend API key belum diatur"))?;
+        let (config, key) = self.validate_send_config()?;
         let subject = message
             .subject
             .clone()
@@ -438,6 +649,7 @@ impl AppService {
             });
         let entry = EmailOutboxEntry {
             id: EmailId::new(),
+            message_id: Some(message.id),
             event: "candidate.message".to_owned(),
             to_address: to,
             subject,
@@ -450,8 +662,9 @@ impl AppService {
             created_at: now,
             sent_at: None,
         };
+        self.store_mut().save_email_outbox_entry(&entry)?;
         let actor = self.actor()?;
-        let saved = self.record_email_attempt(actor, entry, &config, Some(key));
+        let saved = self.attempt_queued_entry(entry, &config, &key, actor)?;
         if saved.status != EmailStatus::Sent {
             return Err(validation(
                 "E_EMAIL_SEND",
@@ -460,29 +673,6 @@ impl AppService {
                     .unwrap_or_else(|| "email gagal dikirim".to_owned()),
             ));
         }
-        let mut sent_message: CandidateMessage = message;
-        if sent_message.status == MessageStatus::Draft {
-            sent_message.queue()?;
-        }
-        sent_message.mark_sent(now)?;
-        let subject_id = sent_message.id.to_string();
-        let outbox_id = saved.id.to_string();
-        self.transact_audit(
-            "message.sent_email",
-            "message",
-            &subject_id,
-            serde_json::json!({
-                "candidate_id": sent_message.candidate_id.to_string(),
-                "provider": "resend",
-                "provider_id": saved.provider_id,
-                "outbox_id": outbox_id,
-            }),
-            now,
-            |tx| {
-                tx.save_message(&sent_message)?;
-                Ok(())
-            },
-        )?;
         Ok(saved)
     }
 
@@ -493,16 +683,86 @@ impl AppService {
             .list_email_outbox(limit.unwrap_or(100).clamp(1, 500) as usize)?)
     }
 
+    /// Snapshot queued automated/test emails for delivery without holding
+    /// the service lock during the HTTP call.
+    pub fn prepare_email_dispatch(&self, limit: usize) -> AppResult<Vec<EmailDispatchJob>> {
+        let session = self.require_read()?;
+        if !session.role.can_mutate() {
+            return Err(AppError::Domain(DomainError::Forbidden));
+        }
+        let config = self.email_transport_config()?;
+        if !config.enabled || config.validate().is_err() {
+            return Ok(Vec::new());
+        }
+        let Some(key) = self.resend_api_key() else {
+            return Ok(Vec::new());
+        };
+        let mut entries: Vec<EmailOutboxEntry> = self
+            .store()
+            .list_email_outbox(500)?
+            .into_iter()
+            .filter(|entry| entry.status == EmailStatus::Queued && entry.attempts == 0)
+            .collect();
+        entries.reverse();
+        entries.truncate(limit.max(1));
+        Ok(entries
+            .into_iter()
+            .map(|entry| EmailDispatchJob {
+                entry,
+                config: config.clone(),
+                api_key: Some(key.clone()),
+            })
+            .collect())
+    }
+
+    /// Apply a delivery outcome (sent/failed) for a prepared job.
+    pub fn apply_email_dispatch(
+        &mut self,
+        job: &EmailDispatchJob,
+        outcome: Result<String, String>,
+    ) -> AppResult<EmailOutboxEntry> {
+        let session = self.require_read()?;
+        if !session.role.can_mutate() {
+            return Err(AppError::Domain(DomainError::Forbidden));
+        }
+        let entry = self.store().email_outbox_entry(job.entry.id)?;
+        if entry.status == EmailStatus::Sent {
+            return Ok(entry);
+        }
+        let actor = AuditActor::system("email_automation");
+        self.finalize_email_attempt(entry, outcome, actor, UtcInstant::now())
+    }
+
+    /// Drain queued automated/test emails synchronously (tests, manual
+    /// "send queued" action). Returns how many were delivered.
+    pub fn dispatch_queued_emails(&mut self, limit: usize) -> AppResult<usize> {
+        let jobs = self.prepare_email_dispatch(limit)?;
+        let mut delivered = 0;
+        for job in jobs {
+            let outcome = deliver_email_job(&job);
+            let saved = self.apply_email_dispatch(&job, outcome.clone())?;
+            if outcome.is_ok() && saved.status == EmailStatus::Sent {
+                delivered += 1;
+            }
+        }
+        Ok(delivered)
+    }
+
     pub fn retry_email_outbox(&mut self, id: EmailId) -> AppResult<EmailOutboxEntry> {
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let entry = self.store().email_outbox_entry(id)?;
         if entry.status == EmailStatus::Sent {
             return Err(conflict("E_EMAIL_SENT", "email ini sudah terkirim"));
         }
-        let config = self.email_transport_config()?;
-        let key = self.resend_api_key();
+        if entry.attempts >= MAX_EMAIL_ATTEMPTS {
+            return Err(conflict(
+                "E_EMAIL_SEND",
+                "batas percobaan kirim ulang tercapai; periksa konfigurasi lalu buat pesan baru",
+            ));
+        }
+        let (config, key) = self.validate_send_config()?;
         let actor = self.actor()?;
-        let saved = self.record_email_attempt(actor, entry, &config, key);
+        let saved = self.attempt_queued_entry(entry, &config, &key, actor)?;
         if saved.status != EmailStatus::Sent {
             return Err(validation(
                 "E_EMAIL_SEND",

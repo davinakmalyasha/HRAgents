@@ -81,6 +81,13 @@ pub const READ_TOOLS: &[&str] = &[
     "candidate_search",
     "evaluation_detail",
     "documents_by_owner",
+    "complaints",
+    "portal_punches",
+    "email_outbox",
+    "fad_report",
+    "dck_report",
+    "assessments",
+    "recommendation",
 ];
 
 /// Every proposal kind the model may emit. Anything else is refused before a
@@ -196,7 +203,9 @@ compliance_summary {}, consent_status {subject_type, subject_id}, rate_table_sta
 statutory_review_status {}, audit_status {}, provider_status {}, list_operators {}, \
 payroll_preview_summary {year?, month?}, annual_summary {year?}, job_rubric {job_id}, \
 feedback_for {application_id}, interview_sessions {application_id}, interview_aggregate {session_id}, loans {employee_id?}, notifications_summary {}, \
-payroll_run_anomalies {run_id}, candidate_search {query}, evaluation_detail {application_id}, documents_by_owner {owner_type, owner_id}.\n\n\
+payroll_run_anomalies {run_id}, candidate_search {query}, evaluation_detail {application_id}, documents_by_owner {owner_type, owner_id}, \
+complaints {status?}, portal_punches {status?}, email_outbox {}, fad_report {application_id}, \
+dck_report {application_id}, assessments {application_id}, recommendation {application_id}.\n\n\
 Proposal kinds (payload fields; dates YYYY-MM-DD, times minutes since midnight): \
 record_leave {employee_id, leave_type_id, start_date, end_date, days_x2?, half_day_start?, half_day_end?, reason}; \
 record_checkin {employee_id, date, in_minute, out_minute, note?}; update_checkin {checkin_id, in_minute, out_minute, note?}; \
@@ -1854,6 +1863,174 @@ pub fn execute_read_tool(
                 None => Ok(serde_json::json!({"note": "no evaluation recorded"})),
             }
         }
+        "complaints" => {
+            // HR-seat only: complaint bodies can name employees/reporters.
+            service.require_role(&[
+                hragents_core::Role::HrOperator,
+                hragents_core::Role::HrAdmin,
+            ])?;
+            let status = arg_str(args, "status");
+            let rows = service.list_complaints(status)?;
+            Ok(serde_json::Value::Array(
+                rows.into_iter()
+                    .map(|row| {
+                        serde_json::json!({
+                            "id": row.id.to_string(),
+                            "category": row.category.as_str(),
+                            "title": row.title,
+                            "status": row.status.as_str(),
+                            "anonymous": row.anonymous,
+                            "employee_name": row.employee_name,
+                            "employee_no": row.employee_no,
+                            "message_count": row.message_count,
+                            "updated_at": row.updated_at.to_string(),
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+        "portal_punches" => {
+            // HR-seat only: punch evidence belongs to the attendance inbox.
+            service.require_role(&[
+                hragents_core::Role::HrOperator,
+                hragents_core::Role::HrAdmin,
+            ])?;
+            let status = arg_str(args, "status");
+            let rows = service.list_portal_punches(status, None, Some(100))?;
+            Ok(serde_json::Value::Array(
+                rows.into_iter()
+                    .map(|row| {
+                        serde_json::json!({
+                            "id": row.punch.id.to_string(),
+                            "employee_no": row.employee_no,
+                            "employee_name": row.employee_name,
+                            "work_date": row.punch.work_date.to_string(),
+                            "kind": row.punch.kind.as_str(),
+                            "minute": row.punch.minute,
+                            "distance_m": row.punch.distance_m,
+                            "location_name": row.punch.location_name,
+                            "status": row.punch.status.as_str(),
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+        "email_outbox" => {
+            // HR-seat only; recipient addresses and bodies never leave the
+            // machine through the provider transcript.
+            service.require_role(&[
+                hragents_core::Role::HrOperator,
+                hragents_core::Role::HrAdmin,
+            ])?;
+            let rows = service.list_email_outbox(Some(100))?;
+            Ok(serde_json::Value::Array(
+                rows.into_iter()
+                    .map(|row| {
+                        serde_json::json!({
+                            "id": row.id.to_string(),
+                            "event": row.event,
+                            "subject": row.subject,
+                            "status": row.status.as_str(),
+                            "attempts": row.attempts,
+                            "created_at": row.created_at.to_string(),
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+        "fad_report" => {
+            let application_id = arg_str(args, "application_id")
+                .ok_or_else(|| invalid("fad_report needs application_id"))?;
+            let application_id: hragents_core::ids::ApplicationId =
+                parse_id(&application_id, "application")?;
+            let application = service.store().application(application_id)?;
+            let candidate = service.store().candidate(application.candidate_id)?;
+            if !candidate.consent.permits_processing() {
+                return Err(invalid("consent is not granted for this candidate"));
+            }
+            let report = service.fad_report(application_id)?;
+            Ok(serde_json::json!({
+                "application_id": application_id.to_string(),
+                "eligible": report.eligible,
+                "complete": report.complete,
+                "configured": report.configured,
+                "checks": report.checks.iter().map(|check| serde_json::json!({
+                    "key": check.key,
+                    "label": check.label,
+                    "passed": check.passed,
+                    "detail": check.detail,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        "dck_report" => {
+            let application_id = arg_str(args, "application_id")
+                .ok_or_else(|| invalid("dck_report needs application_id"))?;
+            let application_id: hragents_core::ids::ApplicationId =
+                parse_id(&application_id, "application")?;
+            let application = service.store().application(application_id)?;
+            let candidate = service.store().candidate(application.candidate_id)?;
+            if !candidate.consent.permits_processing() {
+                return Err(invalid("consent is not granted for this candidate"));
+            }
+            let report = service.dck_report(application_id)?;
+            Ok(serde_json::json!({
+                "application_id": application_id.to_string(),
+                "complete": report.complete,
+                "fields": report.fields.iter().map(|field| serde_json::json!({
+                    "key": field.key,
+                    "label": field.label,
+                    "present": field.present,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        "assessments" => {
+            let application_id = arg_str(args, "application_id")
+                .ok_or_else(|| invalid("assessments needs application_id"))?;
+            let application_id: hragents_core::ids::ApplicationId =
+                parse_id(&application_id, "application")?;
+            let application = service.store().application(application_id)?;
+            let candidate = service.store().candidate(application.candidate_id)?;
+            if !candidate.consent.permits_processing() {
+                return Err(invalid("consent is not granted for this candidate"));
+            }
+            let rows = service.assessments_for(application_id)?;
+            Ok(serde_json::Value::Array(
+                rows.into_iter()
+                    .map(|row| {
+                        serde_json::json!({
+                            "kind": format!("{:?}", row.kind).to_lowercase(),
+                            "source": row.source,
+                            "passed_standard": row.passed_standard,
+                            "override_passed": row.override_passed,
+                            "aptitude_bp": row.aptitude_bp,
+                            "created_at": row.created_at.to_string(),
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+        "recommendation" => {
+            let application_id = arg_str(args, "application_id")
+                .ok_or_else(|| invalid("recommendation needs application_id"))?;
+            let application_id: hragents_core::ids::ApplicationId =
+                parse_id(&application_id, "application")?;
+            let application = service.store().application(application_id)?;
+            let candidate = service.store().candidate(application.candidate_id)?;
+            if !candidate.consent.permits_processing() {
+                return Err(invalid("consent is not granted for this candidate"));
+            }
+            let view = service.recommendation(application_id)?;
+            Ok(serde_json::json!({
+                "application_id": application_id.to_string(),
+                "band": format!("{:?}", view.band).to_lowercase(),
+                "combined_bp": view.combined_bp,
+                "reasons": view.reasons,
+                "fad_eligible": view.fad_eligible,
+                "assessment_blocked": view.assessment_blocked,
+                "evaluation_bp": view.evaluation_bp,
+                "interview_weighted_centi": view.interview_weighted_centi,
+            }))
+        }
         "documents_by_owner" => {
             let owner_raw = arg_str(args, "owner_type")
                 .ok_or_else(|| invalid("documents_by_owner needs owner_type"))?;
@@ -2876,6 +3053,22 @@ pub fn validate_proposal(
                     }
                     if !candidate.consent.permits_processing() {
                         missing.push(miss("consent"));
+                    }
+                    let final_review_passed = service
+                        .store()
+                        .assessments_for_application(application.id)
+                        .map(|items| {
+                            items
+                                .into_iter()
+                                .find(|item| {
+                                    item.kind == hragents_core::hiring::AssessmentKind::FinalReview
+                                })
+                                .and_then(|item| item.passed_standard)
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if !final_review_passed {
+                        missing.push(miss("final_review"));
                     }
                 }
                 None => missing.push(miss("application")),

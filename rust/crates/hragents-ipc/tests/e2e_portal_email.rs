@@ -348,9 +348,13 @@ fn portal_http_server_roundtrip() {
     };
     let shared = Arc::new(Mutex::new(Some(service)));
     let runtime = Arc::new(PortalRuntime::default());
-    let handle =
-        hragents_ipc::portal::start_portal_server(Arc::clone(&shared), Arc::clone(&runtime), port)
-            .expect("portal server starts");
+    let handle = hragents_ipc::portal::start_portal_server(
+        Arc::clone(&shared),
+        Arc::clone(&runtime),
+        port,
+        None,
+    )
+    .expect("portal server starts");
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -649,6 +653,15 @@ fn resend_config_delivery_automation_and_outbox() {
             document: None,
         })
         .unwrap();
+    // Automated hooks only queue outbox rows; background/manual dispatch sends.
+    let queued_before = service.list_email_outbox(Some(20)).unwrap();
+    assert!(!queued_before.is_empty());
+    assert!(
+        queued_before
+            .iter()
+            .all(|entry| entry.status == EmailStatus::Queued)
+    );
+    assert!(service.dispatch_queued_emails(20).unwrap() >= 2);
     let outbox = service.list_email_outbox(Some(20)).unwrap();
     let received = outbox
         .iter()
@@ -692,6 +705,7 @@ fn resend_config_delivery_automation_and_outbox() {
             "Isi pesan untuk kandidat dari evaluasi.",
         )
         .unwrap();
+    service.reauth(PW).unwrap();
     let sent = service.send_candidate_message_email(message.id).unwrap();
     assert_eq!(sent.status, EmailStatus::Sent);
     assert_eq!(sent.event, "candidate.message");
@@ -712,6 +726,7 @@ fn resend_config_delivery_automation_and_outbox() {
         .reject_candidate(application.id, "kualifikasi belum sesuai kebutuhan tim")
         .unwrap();
     assert_eq!(rejected.stage.as_str(), "rejected");
+    assert!(service.dispatch_queued_emails(20).unwrap() >= 1);
     let outbox = service.list_email_outbox(Some(20)).unwrap();
     assert!(
         outbox
@@ -733,6 +748,7 @@ fn resend_config_delivery_automation_and_outbox() {
         .store_mut()
         .save_email_outbox_entry(&EmailOutboxEntry {
             id: failed_id,
+            message_id: None,
             event: "manual.retry".into(),
             to_address: "retry@example.com".into(),
             subject: "Retry".into(),
@@ -782,4 +798,79 @@ fn resend_config_delivery_automation_and_outbox() {
         .unwrap_err();
     assert_eq!(invalid_config.code(), "E_EMAIL_CONFIG");
     let _ = candidate.id;
+}
+
+#[test]
+fn portal_punches_block_payroll_readiness_and_retroactive_materialization() {
+    use hragents_core::money::Money;
+    use hragents_core::payroll::{PayrollKind, PayrollLine, PayrollRun, PayrollTotals, RunStatus};
+
+    let mut service = setup();
+    let employee = add_employee(&mut service, "E-030", "Retro Test");
+    service
+        .save_attendance_portal_config(office_config())
+        .unwrap();
+    let today = BusinessDate::today();
+    let in_punch = manual_punch(employee.id, PunchKind::In, 480);
+    let out_punch = manual_punch(employee.id, PunchKind::Out, 1_020);
+    service.store_mut().save_portal_punch(&in_punch).unwrap();
+    service.store_mut().save_portal_punch(&out_punch).unwrap();
+
+    // An already-approved monthly run covering this employee/period.
+    let zero = Money::ZERO;
+    let line = PayrollLine {
+        employee_id: employee.id,
+        employee_name: employee.full_name.clone(),
+        base_salary: zero,
+        allowances: zero,
+        overtime_pay: zero,
+        bonus: zero,
+        additional_allowance: zero,
+        gross: zero,
+        bpjs_kesehatan_employee: zero,
+        bpjs_jht_employee: zero,
+        bpjs_jp_employee: zero,
+        pph21: zero,
+        other_deductions: zero,
+        loan_deduction: zero,
+        total_deductions: zero,
+        net: zero,
+        bpjs_kesehatan_employer: zero,
+        bpjs_jht_employer: zero,
+        bpjs_jp_employer: zero,
+        bpjs_jkk_employer: zero,
+        bpjs_jkm_employer: zero,
+        employer_cost: zero,
+        thr_months_bp: None,
+        severance_pay: zero,
+        leave_payout: zero,
+        notes: Vec::new(),
+    };
+    let month_start = today.add_days(-(i64::from(today.day()) - 1));
+    let mut run = PayrollRun::new(PayrollKind::Monthly, month_start, UtcInstant::now());
+    run.status = RunStatus::Approved;
+    run.totals = PayrollTotals::from_lines(std::slice::from_ref(&line)).unwrap();
+    run.lines = vec![line];
+    service.store_mut().save_payroll_run(&run).unwrap();
+
+    // Readiness surfaces the pending punches as blocking.
+    let readiness = service.payroll_readiness(run.id).unwrap();
+    assert!(!readiness.ready, "{:?}", readiness.sentences);
+    assert!(readiness.blocking >= 2, "{:?}", readiness.sentences);
+    assert!(
+        readiness
+            .sentences
+            .iter()
+            .any(|sentence| sentence.contains("portal punch")),
+        "{:?}",
+        readiness.sentences
+    );
+
+    // Approving the lone In is harmless; approving the Out would
+    // materialize a check-in under the approved run and must refuse.
+    service.approve_portal_punch(in_punch.id, None).unwrap();
+    let retroactive = service
+        .approve_portal_punch(out_punch.id, None)
+        .unwrap_err();
+    assert_eq!(retroactive.code(), "E_PAYROLL_APPROVED");
 }

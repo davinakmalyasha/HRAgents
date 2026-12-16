@@ -5,8 +5,9 @@
 
 use super::{AppError, AppResult, AppService};
 use hragents_core::attendance::{
-    AttendancePortalConfig, Checkin, CheckinSource, EmployeePortalCredential, PortalPunch,
-    PunchKind, PunchStatus, business_minute_of_day, nearest_geofence,
+    AttendancePortalConfig, Checkin, CheckinSource, EmployeePortalCredential,
+    PORTAL_MAX_ACCURACY_M, PortalPunch, PunchKind, PunchStatus, business_minute_of_day,
+    nearest_geofence,
 };
 use hragents_core::audit::AuditActor;
 use hragents_core::error::DomainError;
@@ -15,6 +16,7 @@ use hragents_core::password::{hash_pin, verify_password};
 use hragents_core::people::EmploymentStatus;
 use hragents_core::time::{BusinessDate, UtcInstant};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 pub const PORTAL_CONFIG_KEY: &str = "attendance.portal";
 
@@ -36,6 +38,11 @@ fn random_digits(len: usize) -> String {
     while out.len() < len {
         getrandom::fill(&mut buffer).expect("os randomness");
         for byte in buffer {
+            // Rejection sampling: bytes 250..=255 are discarded so each
+            // digit is uniform (no modulo bias).
+            if byte >= 250 {
+                continue;
+            }
             out.push(char::from(b'0' + (byte % 10)));
             if out.len() == len {
                 break;
@@ -43,6 +50,22 @@ fn random_digits(len: usize) -> String {
         }
     }
     out
+}
+
+fn dummy_pin_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| hash_pin("000000").unwrap_or_default())
+}
+
+fn validate_review_note(note: &str, label: &str) -> AppResult<Option<String>> {
+    let trimmed = note.trim();
+    if trimmed.chars().count() > 1000 {
+        return Err(validation(
+            "E_PUNCH_REASON",
+            format!("{label} maksimal 1000 karakter"),
+        ));
+    }
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
 /// Metadata the HR screen shows for one employee credential.
@@ -117,7 +140,7 @@ impl AppService {
         config: AttendancePortalConfig,
     ) -> AppResult<AttendancePortalConfig> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         config.validate()?;
         let value =
             serde_json::to_value(&config).map_err(|error| AppError::Export(error.to_string()))?;
@@ -145,7 +168,7 @@ impl AppService {
         pin: Option<String>,
     ) -> AppResult<PortalPinIssued> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let employee = self.store().employee(employee_id)?;
         if employee.status == EmploymentStatus::Exited {
             return Err(conflict(
@@ -180,7 +203,7 @@ impl AppService {
             last_login_at: existing.as_ref().and_then(|item| item.last_login_at),
             created_at: existing.map(|item| item.created_at).unwrap_or(now),
         };
-        let actor = portal_actor();
+        let actor = self.actor()?;
         let credential_for_tx = credential.clone();
         self.store_mut().transact(|tx| {
             tx.save_employee_portal_credential(&credential_for_tx)?;
@@ -204,7 +227,7 @@ impl AppService {
 
     pub fn revoke_employee_portal_credential(&mut self, employee_id: EmployeeId) -> AppResult<()> {
         let now = UtcInstant::now();
-        self.require_active_pub()?;
+        self.require_hr_active_pub()?;
         let employee = self.store().employee(employee_id)?;
         let Some(mut credential) = self.store().portal_credential(employee_id)? else {
             return Err(validation(
@@ -214,7 +237,7 @@ impl AppService {
         };
         credential.active = false;
         credential.locked_until = None;
-        let actor = portal_actor();
+        let actor = self.actor()?;
         self.store_mut().transact(|tx| {
             tx.save_employee_portal_credential(&credential)?;
             tx.append_audit(
@@ -258,25 +281,36 @@ impl AppService {
     pub fn portal_login(&mut self, employee_no: &str, pin: &str) -> AppResult<PortalEmployeeView> {
         let now = UtcInstant::now();
         let generic = || validation("E_PORTAL_LOGIN", "nomor karyawan atau PIN salah");
+        let config = self.read_portal_config()?;
+        if !config.enabled {
+            return Err(conflict(
+                "E_PORTAL_DISABLED",
+                "portal absensi belum diaktifkan HR",
+            ));
+        }
         let employee_no = employee_no.trim();
         if employee_no.is_empty() || pin.trim().is_empty() {
             return Err(generic());
         }
-        let Some(employee) = self.store().employee_by_no(employee_no)? else {
+        let employee = self.store().employee_by_no(employee_no)?;
+        let credential = match employee.as_ref() {
+            Some(employee) if employee.status != EmploymentStatus::Exited => {
+                match self.store().portal_credential(employee.id)? {
+                    Some(credential) if credential.active => Some(credential),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some(mut credential) = credential else {
+            // Burn comparable time on unknown/inactive/exited accounts so
+            // the response does not enumerate valid employee numbers.
+            let _ = verify_password(dummy_pin_hash(), pin.trim());
             return Err(generic());
         };
-        if employee.status == EmploymentStatus::Exited {
-            return Err(conflict(
-                "E_PORTAL_LOGIN",
-                "akun karyawan sudah tidak aktif",
-            ));
-        }
-        let Some(mut credential) = self.store().portal_credential(employee.id)? else {
+        let Some(employee) = employee else {
             return Err(generic());
         };
-        if !credential.active {
-            return Err(generic());
-        }
         if credential.is_locked(now) {
             return Err(conflict(
                 "E_PORTAL_LOCKED",
@@ -286,20 +320,39 @@ impl AppService {
         let valid = verify_password(&credential.pin_hash, pin.trim()).unwrap_or(false);
         if !valid {
             credential.failed_attempts += 1;
-            if credential.failed_attempts >= EmployeePortalCredential::MAX_FAILED_ATTEMPTS {
+            let locked =
+                credential.failed_attempts >= EmployeePortalCredential::MAX_FAILED_ATTEMPTS;
+            if locked {
                 credential.locked_until =
                     Some(now.plus_seconds(EmployeePortalCredential::LOCKOUT_MINUTES * 60));
                 credential.failed_attempts = 0;
             }
-            let _ = self
-                .store_mut()
-                .save_employee_portal_credential(&credential);
+            let actor = portal_actor();
+            let credential_for_tx = credential.clone();
+            let employee_id = employee.id;
+            let employee_no = employee.employee_no.clone();
+            self.store_mut().transact(|tx| {
+                tx.save_employee_portal_credential(&credential_for_tx)?;
+                tx.append_audit(
+                    &actor,
+                    if locked {
+                        "portal.login_locked"
+                    } else {
+                        "portal.login_failed"
+                    },
+                    "employee",
+                    &employee_id.to_string(),
+                    serde_json::json!({"employee_no": employee_no}),
+                    now,
+                )?;
+                Ok(())
+            })?;
             return Err(generic());
         }
         credential.failed_attempts = 0;
         credential.locked_until = None;
         credential.last_login_at = Some(now);
-        let actor = portal_actor();
+        let actor = self.actor()?;
         self.store_mut().transact(|tx| {
             tx.save_employee_portal_credential(&credential)?;
             tx.append_audit(
@@ -333,19 +386,41 @@ impl AppService {
         if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
             return Err(validation("E_PORTAL_GEO", "koordinat lokasi tidak valid"));
         }
-        if let Some(accuracy) = accuracy_m
-            && (!accuracy.is_finite() || accuracy < 0.0)
-        {
-            return Err(validation("E_PORTAL_GEO", "akurasi lokasi tidak valid"));
+        if let Some(accuracy) = accuracy_m {
+            if !accuracy.is_finite() || accuracy < 0.0 {
+                return Err(validation("E_PORTAL_GEO", "akurasi lokasi tidak valid"));
+            }
+            if accuracy > PORTAL_MAX_ACCURACY_M {
+                return Err(validation(
+                    "E_PORTAL_GEO",
+                    format!(
+                        "akurasi lokasi terlalu rendah ({:.0} m, maksimal {:.0} m); aktifkan GPS lalu coba lagi",
+                        accuracy, PORTAL_MAX_ACCURACY_M
+                    ),
+                ));
+            }
         }
         let employee = self.store().employee(employee_id)?;
         if employee.status == EmploymentStatus::Exited {
-            return Err(conflict(
-                "E_EMPLOYEE_EXITED",
+            return Err(validation(
+                "E_PORTAL_LOGIN",
                 "akun karyawan sudah tidak aktif",
             ));
         }
+        let credential = self
+            .store()
+            .portal_credential(employee_id)?
+            .ok_or_else(|| validation("E_PORTAL_LOGIN", "akun portal tidak ditemukan"))?;
+        if !credential.active {
+            return Err(validation("E_PORTAL_LOGIN", "akun portal sudah dicabut"));
+        }
         let config = self.read_portal_config()?;
+        if !config.enabled {
+            return Err(conflict(
+                "E_PORTAL_DISABLED",
+                "portal absensi belum diaktifkan HR",
+            ));
+        }
         if config.locations.is_empty() {
             return Err(conflict(
                 "E_PORTAL_GEOFENCE",
@@ -451,10 +526,30 @@ impl AppService {
         days: u32,
     ) -> AppResult<Vec<PortalPunch>> {
         let today = BusinessDate::today();
-        let from = today.add_days(-i64::from(days.clamp(1, 90)));
+        let span = i64::from(days.clamp(1, 90));
+        let from = today.add_days(-(span - 1));
         Ok(self
             .store()
             .portal_punches_for_employee(employee_id, from, today)?)
+    }
+
+    /// True when the employee's portal session is still entitled to act:
+    /// portal enabled, employee not exited, credential active.
+    pub(crate) fn portal_session_allowed(&self, employee_id: EmployeeId) -> AppResult<bool> {
+        let config = self.read_portal_config()?;
+        if !config.enabled {
+            return Ok(false);
+        }
+        let Ok(employee) = self.store().employee(employee_id) else {
+            return Ok(false);
+        };
+        if employee.status == EmploymentStatus::Exited {
+            return Ok(false);
+        }
+        Ok(self
+            .store()
+            .portal_credential(employee_id)?
+            .is_some_and(|credential| credential.active))
     }
 
     pub fn portal_employee(&self, employee_id: EmployeeId) -> AppResult<PortalEmployeeView> {
@@ -472,12 +567,15 @@ impl AppService {
     // HR review queue
     // ------------------------------------------------------------------
 
-    fn punch_view(&self, punch: PortalPunch) -> AppResult<PortalPunchView> {
-        let employee = self.store().employee(punch.employee_id)?;
+    fn punch_view(
+        punch: PortalPunch,
+        employee_no: String,
+        employee_name: String,
+    ) -> AppResult<PortalPunchView> {
         Ok(PortalPunchView {
             punch,
-            employee_no: employee.employee_no,
-            employee_name: employee.full_name,
+            employee_no,
+            employee_name,
         })
     }
 
@@ -502,9 +600,18 @@ impl AppService {
             work_date,
             limit.unwrap_or(200).clamp(1, 1000) as usize,
         )?;
+        // One chunked lookup for every distinct employee in the page.
+        let ids: Vec<EmployeeId> = punches.iter().map(|punch| punch.employee_id).collect();
+        let employees = self.store().employee_no_names_for_ids(&ids)?;
         punches
             .into_iter()
-            .map(|punch| self.punch_view(punch))
+            .map(|punch| {
+                let (employee_no, employee_name) = employees
+                    .get(&punch.employee_id)
+                    .cloned()
+                    .unwrap_or_else(|| ("?".to_owned(), "?".to_owned()));
+                Self::punch_view(punch, employee_no, employee_name)
+            })
             .collect()
     }
 
@@ -519,7 +626,12 @@ impl AppService {
         note: Option<String>,
     ) -> AppResult<PortalPunch> {
         let now = UtcInstant::now();
+        self.require_hr_active_pub()?;
         let operator_id = self.require_active_pub()?.operator_id;
+        let note = match note.as_deref() {
+            Some(value) => validate_review_note(value, "catatan persetujuan")?,
+            None => None,
+        };
         let mut punch = self.store().portal_punch(punch_id)?;
         if punch.status != PunchStatus::Pending {
             return Err(conflict("E_PUNCH_DECIDED", "punch ini sudah diputuskan"));
@@ -552,6 +664,32 @@ impl AppService {
             .into_iter()
             .find(|row| row.date == punch.work_date);
         let materialize = opposite_approved.is_some();
+        if materialize {
+            // Approving this pair materializes a check-in. If payroll for
+            // that month is already approved and includes this employee,
+            // the period must be superseded/recomputed first — attendance
+            // must never silently change under an approved run.
+            let month_start = punch
+                .work_date
+                .add_days(-(i64::from(punch.work_date.day()) - 1));
+            let approved_runs = self
+                .store()
+                .approved_payroll_runs_in_range(month_start, month_start.add_days(31))?;
+            let conflicts_approved_payroll = approved_runs.iter().any(|run| {
+                run.period.year() == punch.work_date.year()
+                    && run.period.month() == punch.work_date.month()
+                    && run
+                        .lines
+                        .iter()
+                        .any(|line| line.employee_id == punch.employee_id)
+            });
+            if conflicts_approved_payroll {
+                return Err(conflict(
+                    "E_PAYROLL_APPROVED",
+                    "payroll untuk periode ini sudah disetujui; supersede run payroll terlebih dahulu sebelum absensi portal dimaterialisasi",
+                ));
+            }
+        }
         if materialize
             && existing_checkin
                 .as_ref()
@@ -566,9 +704,7 @@ impl AppService {
         punch.status = PunchStatus::Approved;
         punch.reviewed_by = Some(operator_id);
         punch.reviewed_at = Some(now);
-        punch.review_note = note
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| value.trim().to_owned());
+        punch.review_note = note;
         let in_minute = match punch.kind {
             PunchKind::In => punch.minute,
             PunchKind::Out => opposite_approved
@@ -634,6 +770,7 @@ impl AppService {
         reason: &str,
     ) -> AppResult<PortalPunch> {
         let now = UtcInstant::now();
+        self.require_hr_active_pub()?;
         let operator_id = self.require_active_pub()?.operator_id;
         if reason.trim().chars().count() < 5 {
             return Err(validation(
@@ -641,6 +778,8 @@ impl AppService {
                 "penolakan absensi butuh alasan minimal 5 karakter",
             ));
         }
+        let reason = validate_review_note(reason, "alasan penolakan")?
+            .unwrap_or_else(|| "ditolak HR".to_owned());
         let mut punch = self.store().portal_punch(punch_id)?;
         if punch.status != PunchStatus::Pending {
             return Err(conflict("E_PUNCH_DECIDED", "punch ini sudah diputuskan"));
@@ -649,7 +788,7 @@ impl AppService {
         punch.status = PunchStatus::Rejected;
         punch.reviewed_by = Some(operator_id);
         punch.reviewed_at = Some(now);
-        punch.review_note = Some(reason.trim().to_owned());
+        punch.review_note = Some(reason);
         let actor = self.actor()?;
         let punch_for_tx = punch.clone();
         let payload = serde_json::json!({

@@ -485,7 +485,7 @@ export function OfferSection({
                     {t("offer_mark_sent")}
                   </button>
                 ) : null}
-                {offer.status === "approved" || offer.status === "sent" ? (
+                {offer.status === "approved" ? (
                   <button
                     className="btn sm"
                     disabled={busy}
@@ -506,7 +506,8 @@ export function OfferSection({
                   <>
                     <button
                       className="btn sm primary"
-                      disabled={busy}
+                      disabled={busy || !offer.letter_document_id}
+                      title={!offer.letter_document_id ? t("offer_sign_needs_letter") : undefined}
                       onClick={() => setSignFor(offer)}
                     >
                       {t("offer_sign")}
@@ -1531,8 +1532,14 @@ export function FadSection({
         <div style={{ fontWeight: 620 }}>{t("hire_fad_title")}</div>
         {report?.configured ? (
           <StatusPill
-            tone={report.eligible ? "ok" : "bad"}
-            label={report.eligible ? t("hire_fad_eligible") : t("hire_fad_not_eligible")}
+            tone={report.eligible ? "ok" : report.complete ? "bad" : "warn"}
+            label={
+              report.eligible
+                ? t("hire_fad_eligible")
+                : report.complete
+                  ? t("hire_fad_not_eligible")
+                  : t("hire_fad_incomplete")
+            }
           />
         ) : null}
       </div>
@@ -1561,7 +1568,10 @@ export function FadSection({
               <span className="muted">{check.detail}</span>
             </div>
           ))}
-          {report.configured && !report.eligible ? (
+          {report.configured && !report.eligible && !report.complete ? (
+            <div className="small muted" style={{ marginTop: 6 }}>{t("hire_fad_incomplete_note")}</div>
+          ) : null}
+          {report.configured && !report.eligible && !["rejected", "hired", "withdrawn"].includes(application.stage) ? (
             <div style={{ marginTop: 6 }}>
               <button
                 className="btn sm danger"
@@ -1947,6 +1957,7 @@ export function RecommendationSection({ application }: { application: Applicatio
   function reasonLabel(code: string): string {
     if (code === "fad_not_met") return t("hire_rec_reason_fad");
     if (code === "psikotes_failed") return t("hire_rec_reason_psikotes");
+    if (code === "psikotes_pending") return t("hire_rec_reason_psikotes_pending");
     if (code === "no_evidence") return t("hire_rec_reason_no_evidence");
     return code.replaceAll("_", " ");
   }

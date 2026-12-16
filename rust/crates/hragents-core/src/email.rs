@@ -39,6 +39,11 @@ impl EmailStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EmailOutboxEntry {
     pub id: EmailId,
+    /// Candidate message this email belongs to (explicit "send via email"
+    /// rows). Retrying such a row reconciles the message to sent in the
+    /// same transaction.
+    #[serde(default)]
+    pub message_id: Option<crate::ids::MessageId>,
     /// Stable event name, e.g. `candidate.rejected`, `offer.sent`,
     /// `attendance.punch_decided`, `complaint.reply`.
     pub event: String,
@@ -99,8 +104,19 @@ pub fn is_valid_email(value: &str) -> bool {
 
 impl EmailTransportConfig {
     pub fn validate(&self) -> DomainResult<()> {
+        let from_name = self.from_name.trim();
+        if from_name.chars().count() > 120
+            || from_name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '<' | '>' | '"'))
+        {
+            return Err(DomainError::validation(
+                "E_EMAIL_CONFIG",
+                "the sender name cannot contain control characters, quotes, or angle brackets",
+            ));
+        }
         if self.enabled {
-            if self.from_name.trim().is_empty() {
+            if from_name.is_empty() {
                 return Err(DomainError::validation(
                     "E_EMAIL_CONFIG",
                     "a sender name is required to enable email",
