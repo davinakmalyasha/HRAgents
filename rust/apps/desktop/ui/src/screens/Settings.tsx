@@ -2844,6 +2844,21 @@ function MessagingCard({ readOnly = false }: { readOnly?: boolean }) {
   const canRetry = (status: MessagingDeliveryStatus) =>
     status !== "sent" && status !== "delivered" && status !== "read";
 
+  // Render the editable form only after the saved config has loaded, so the
+  // one-time adoption effect can never overwrite values typed before it ran.
+  if (messagingConfig.isLoading) {
+    return (
+      <section className="card" aria-busy="true">
+        <div className="card-head">
+          <MessageCircle size={15} />
+          <h2>{t("msg_title")}</h2>
+          <span className="sub">{t("msg_sub")}</span>
+        </div>
+        <div className="card-pad small muted">{t("common_loading")}</div>
+      </section>
+    );
+  }
+
   return (
     <div className="grid" style={{ gap: 16 }}>
       <section className="card">
@@ -3193,6 +3208,21 @@ function PsychProviderCard({ readOnly = false }: { readOnly?: boolean }) {
 
   function updateScale(index: number, patch: Partial<ScaleRow>) {
     setScales((rows) => rows.map((row, at) => (at === index ? { ...row, ...patch } : row)));
+  }
+
+  // Same guard as the messaging card: wait for the saved config before
+  // showing the editable form so the adoption effect cannot clobber edits.
+  if (psychConfig.isLoading) {
+    return (
+      <section className="card" aria-busy="true">
+        <div className="card-head">
+          <Brain size={15} />
+          <h2>{t("psych_title")}</h2>
+          <span className="sub">{t("psych_sub")}</span>
+        </div>
+        <div className="card-pad small muted">{t("common_loading")}</div>
+      </section>
+    );
   }
 
   return (
