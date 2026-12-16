@@ -10,6 +10,8 @@ import {
   KeyRound,
   Lock,
   Mail,
+  MessageCircle,
+  Brain,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -27,7 +29,13 @@ import type {
   EmailOutboxEntry,
   EmployeeCsvOutcome,
   ImportOutcome,
+  MessagingConfigInput,
+  MessagingConfigView,
+  MessagingDeliveryStatus,
+  MessagingOutboxEntry,
   OperatorView,
+  PsychProviderConfigInput,
+  PsychProviderConfigView,
   ProviderCheckView,
   ProviderConfigView,
   ProviderPreset,
@@ -443,6 +451,8 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
 
       {tab === "email" && (<>
           <EmailCard readOnly={readOnly} />
+          <MessagingCard readOnly={readOnly} />
+          <PsychProviderCard readOnly={readOnly} />
       </>)}
 
       {tab === "data-tools" && (<>
@@ -2609,6 +2619,710 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
 
 function message(caught: unknown): string {
   return errorMessage(caught);
+}
+
+function errorCode(caught: unknown): string {
+  return typeof caught === "object" && caught && "code" in caught
+    ? String((caught as { code: unknown }).code)
+    : "";
+}
+
+function isReauthError(caught: unknown): boolean {
+  const code = errorCode(caught);
+  return code === "E_REAUTH_REQUIRED" || code === "E_UNAUTHENTICATED";
+}
+
+function maskRecipient(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= 4) return trimmed;
+  return `••••${trimmed.slice(-4)}`;
+}
+
+function ReauthModal({
+  onClose,
+  onConfirmed,
+}: {
+  onClose: () => void;
+  onConfirmed: () => Promise<void>;
+}) {
+  const t = useT();
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command("reauth", { password });
+      await onConfirmed();
+      onClose();
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={t("settings_reauth_modal_title")}
+      subtitle={t("settings_reauth_modal_sub")}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" type="button" onClick={onClose} disabled={busy}>
+            {t("cancel")}
+          </button>
+          <button
+            className="btn primary"
+            type="submit"
+            form="settings-reauth-form"
+            disabled={busy || !password}
+          >
+            {busy ? t("common_saving") : t("confirm")}
+          </button>
+        </>
+      }
+    >
+      <form id="settings-reauth-form" className="grid" style={{ gap: 12 }} onSubmit={submit}>
+        <Field label={t("settings_provider_reauth")} hint={t("settings_reauth_modal_hint")}>
+          <PasswordField
+            value={password}
+            onChange={setPassword}
+            autoFocus
+            autoComplete="current-password"
+          />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function MessagingCard({ readOnly = false }: { readOnly?: boolean }) {
+  const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [provider, setProvider] = useState<"twilio" | "meta">("twilio");
+  const [enabled, setEnabled] = useState(false);
+  const [twilioAccountSid, setTwilioAccountSid] = useState("");
+  const [twilioSmsFrom, setTwilioSmsFrom] = useState("");
+  const [twilioWhatsappFrom, setTwilioWhatsappFrom] = useState("");
+  const [twilioCallbackUrl, setTwilioCallbackUrl] = useState("");
+  const [metaPhoneNumberId, setMetaPhoneNumberId] = useState("");
+  const [twilioToken, setTwilioToken] = useState("");
+  const [metaToken, setMetaToken] = useState("");
+  const [clearTwilio, setClearTwilio] = useState(false);
+  const [clearMeta, setClearMeta] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reauthOpen, setReauthOpen] = useState(false);
+  const [outboxBusyId, setOutboxBusyId] = useState<string | null>(null);
+  const [outboxError, setOutboxError] = useState<string | null>(null);
+  const [dispatchBusy, setDispatchBusy] = useState(false);
+  const adopted = useRef(false);
+
+  const messagingConfig = useQuery({
+    queryKey: ["messaging-config"],
+    queryFn: () => command<MessagingConfigView>("messaging_config"),
+  });
+  const outbox = useQuery({
+    queryKey: ["messaging-outbox"],
+    queryFn: () => command<MessagingOutboxEntry[]>("list_messaging_outbox", { limit: 20 }),
+  });
+  const twilioConfigured = messagingConfig.data?.twilio_configured ?? false;
+  const metaConfigured = messagingConfig.data?.meta_configured ?? false;
+
+  useEffect(() => {
+    if (adopted.current || !messagingConfig.data) return;
+    const config = messagingConfig.data.config;
+    setProvider(config.provider === "meta" ? "meta" : "twilio");
+    setEnabled(config.enabled);
+    setTwilioAccountSid(config.twilio_account_sid);
+    setTwilioSmsFrom(config.twilio_sms_from);
+    setTwilioWhatsappFrom(config.twilio_whatsapp_from);
+    setTwilioCallbackUrl(config.twilio_status_callback_url ?? "");
+    setMetaPhoneNumberId(config.meta_phone_number_id);
+    adopted.current = true;
+  }, [messagingConfig.data]);
+
+  function buildInput(): MessagingConfigInput {
+    return {
+      provider,
+      enabled,
+      twilio_account_sid: twilioAccountSid.trim(),
+      twilio_sms_from: twilioSmsFrom.trim(),
+      twilio_whatsapp_from: twilioWhatsappFrom.trim(),
+      twilio_status_callback_url: twilioCallbackUrl.trim() || null,
+      meta_phone_number_id: metaPhoneNumberId.trim(),
+      twilio_auth_token: twilioToken.trim() || null,
+      meta_access_token: metaToken.trim() || null,
+      clear_twilio_token: clearTwilio,
+      clear_meta_token: clearMeta,
+    };
+  }
+
+  async function performSave() {
+    const saved = await command<MessagingConfigView>("save_messaging_config", {
+      input: buildInput(),
+    });
+    queryClient.setQueryData(["messaging-config"], saved);
+    setTwilioToken("");
+    setMetaToken("");
+    setClearTwilio(false);
+    setClearMeta(false);
+    toast.ok(t("msg_saved_toast"));
+    await queryClient.invalidateQueries({ queryKey: ["messaging-config"] });
+  }
+
+  async function save(event: React.FormEvent) {
+    if (readOnly) return;
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await performSave();
+    } catch (caught) {
+      if (isReauthError(caught)) setReauthOpen(true);
+      else setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryOutbox(entry: MessagingOutboxEntry) {
+    if (readOnly) return;
+    setOutboxBusyId(entry.id);
+    setOutboxError(null);
+    try {
+      await command<MessagingOutboxEntry>("retry_messaging_outbox", { id: entry.id });
+      toast.ok(t("msg_outbox_retry_done"));
+      await queryClient.invalidateQueries({ queryKey: ["messaging-outbox"] });
+    } catch (caught) {
+      setOutboxError(message(caught));
+    } finally {
+      setOutboxBusyId(null);
+    }
+  }
+
+  async function dispatchOutbox() {
+    if (readOnly) return;
+    setDispatchBusy(true);
+    setOutboxError(null);
+    try {
+      const delivered = await command<number>("dispatch_messaging_outbox");
+      toast.ok(t("msg_dispatch_done", { count: delivered }));
+      await queryClient.invalidateQueries({ queryKey: ["messaging-outbox"] });
+    } catch (caught) {
+      setOutboxError(message(caught));
+    } finally {
+      setDispatchBusy(false);
+    }
+  }
+
+  function statusLabel(status: MessagingDeliveryStatus): string {
+    if (status === "queued") return t("msg_status_queued");
+    if (status === "sending") return t("msg_status_sending");
+    if (status === "sent") return t("msg_status_sent");
+    if (status === "delivered") return t("msg_status_delivered");
+    if (status === "read") return t("msg_status_read");
+    if (status === "undelivered") return t("msg_status_undelivered");
+    if (status === "failed") return t("msg_status_failed");
+    return t("msg_status_canceled");
+  }
+
+  function statusTone(status: MessagingDeliveryStatus): "ok" | "bad" | "info" | "warn" | "neutral" {
+    if (status === "sent" || status === "delivered" || status === "read") return "ok";
+    if (status === "failed" || status === "undelivered") return "bad";
+    if (status === "sending") return "info";
+    if (status === "queued") return "warn";
+    return "neutral";
+  }
+
+  const canRetry = (status: MessagingDeliveryStatus) =>
+    status !== "sent" && status !== "delivered" && status !== "read";
+
+  return (
+    <div className="grid" style={{ gap: 16 }}>
+      <section className="card">
+        <div className="card-head">
+          <MessageCircle size={15} />
+          <h2>{t("msg_title")}</h2>
+          <span className="sub">{t("msg_sub")}</span>
+        </div>
+        <div className="card-pad grid" style={{ gap: 12 }}>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <StatusPill
+              tone={twilioConfigured ? "ok" : "neutral"}
+              label={
+                twilioConfigured ? t("msg_twilio_token_configured") : t("msg_twilio_token_missing")
+              }
+            />
+            <StatusPill
+              tone={metaConfigured ? "ok" : "neutral"}
+              label={metaConfigured ? t("msg_meta_token_configured") : t("msg_meta_token_missing")}
+            />
+          </div>
+          {messagingConfig.isError ? (
+            <ErrorBox>{errorMessage(messagingConfig.error)}</ErrorBox>
+          ) : null}
+          <form onSubmit={save} className="grid" style={{ gap: 10 }}>
+            <div className="form-grid">
+              <Field label={t("msg_provider_label")}>
+                <select
+                  value={provider}
+                  onChange={(event) =>
+                    setProvider(event.target.value === "meta" ? "meta" : "twilio")
+                  }
+                >
+                  <option value="twilio">{t("msg_provider_twilio")}</option>
+                  <option value="meta">{t("msg_provider_meta")}</option>
+                </select>
+              </Field>
+            </div>
+            <label className="row small" style={{ gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(event) => setEnabled(event.target.checked)}
+              />
+              {t("msg_enabled")}
+            </label>
+            {provider === "twilio" ? (
+              <div className="form-grid">
+                <Field label={t("msg_twilio_account_sid")}>
+                  <input
+                    value={twilioAccountSid}
+                    onChange={(event) => setTwilioAccountSid(event.target.value)}
+                  />
+                </Field>
+                <Field label={t("msg_twilio_sms_from")}>
+                  <input
+                    value={twilioSmsFrom}
+                    onChange={(event) => setTwilioSmsFrom(event.target.value)}
+                  />
+                </Field>
+                <Field label={t("msg_twilio_whatsapp_from")}>
+                  <input
+                    value={twilioWhatsappFrom}
+                    onChange={(event) => setTwilioWhatsappFrom(event.target.value)}
+                  />
+                </Field>
+                <Field label={t("msg_twilio_status_callback_url")}>
+                  <input
+                    value={twilioCallbackUrl}
+                    onChange={(event) => setTwilioCallbackUrl(event.target.value)}
+                  />
+                </Field>
+                <Field label={t("msg_twilio_auth_token")}>
+                  <PasswordField
+                    value={twilioToken}
+                    onChange={(value) => {
+                      setTwilioToken(value);
+                      if (clearTwilio) setClearTwilio(false);
+                    }}
+                    placeholder={
+                      twilioConfigured ? t("msg_token_saved_placeholder") : ""
+                    }
+                  />
+                </Field>
+              </div>
+            ) : (
+              <div className="form-grid">
+                <Field label={t("msg_meta_phone_number_id")}>
+                  <input
+                    value={metaPhoneNumberId}
+                    onChange={(event) => setMetaPhoneNumberId(event.target.value)}
+                  />
+                </Field>
+                <Field label={t("msg_meta_access_token")}>
+                  <PasswordField
+                    value={metaToken}
+                    onChange={(value) => {
+                      setMetaToken(value);
+                      if (clearMeta) setClearMeta(false);
+                    }}
+                    placeholder={metaConfigured ? t("msg_token_saved_placeholder") : ""}
+                  />
+                </Field>
+              </div>
+            )}
+            {provider === "twilio" && twilioConfigured ? (
+              <label className="row small" style={{ gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={clearTwilio}
+                  onChange={(event) => {
+                    setClearTwilio(event.target.checked);
+                    if (event.target.checked) setTwilioToken("");
+                  }}
+                />
+                {t("msg_clear_twilio_token")}
+              </label>
+            ) : null}
+            {provider === "meta" && metaConfigured ? (
+              <label className="row small" style={{ gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={clearMeta}
+                  onChange={(event) => {
+                    setClearMeta(event.target.checked);
+                    if (event.target.checked) setMetaToken("");
+                  }}
+                />
+                {t("msg_clear_meta_token")}
+              </label>
+            ) : null}
+            {error ? <ErrorBox>{error}</ErrorBox> : null}
+            <div>
+              <button className="btn primary" type="submit" disabled={busy || readOnly}>
+                {busy ? t("common_saving") : t("msg_save")}
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <MessageCircle size={15} />
+          <h2>{t("msg_outbox_title")}</h2>
+          <div className="row" style={{ marginLeft: "auto", gap: 6 }}>
+            <button
+              className="btn ghost sm"
+              type="button"
+              onClick={() => void outbox.refetch()}
+              aria-label={t("msg_refresh")}
+              title={t("msg_refresh")}
+            >
+              <RefreshCw size={13} />
+            </button>
+            <button
+              className="btn sm"
+              type="button"
+              disabled={
+                readOnly ||
+                dispatchBusy ||
+                !(messagingConfig.data?.config.enabled ?? false)
+              }
+              title={
+                readOnly
+                  ? t("role_readonly_note")
+                  : !(messagingConfig.data?.config.enabled ?? false)
+                    ? t("error_E_MESSAGING_DISABLED")
+                    : undefined
+              }
+              onClick={() => void dispatchOutbox()}
+            >
+              {dispatchBusy ? t("msg_dispatch_sending") : t("msg_dispatch")}
+            </button>
+          </div>
+        </div>
+        {outboxError ? (
+          <div className="card-pad">
+            <ErrorBox>{outboxError}</ErrorBox>
+          </div>
+        ) : null}
+        <QueryState
+          isLoading={outbox.isLoading}
+          isError={outbox.isError}
+          error={outbox.error}
+          onRetry={() => void outbox.refetch()}
+          empty={(outbox.data ?? []).length === 0}
+          emptyTitle={t("msg_outbox_empty")}
+        >
+          <div>
+            {(outbox.data ?? []).map((entry) => (
+              <div
+                key={entry.id}
+                className="list-row"
+                style={{ alignItems: "flex-start", flexWrap: "wrap" }}
+              >
+                <div className="grow">
+                  <div className="title wrap">
+                    {entry.channel} · {entry.provider} ·{" "}
+                    {t("msg_outbox_recipient", { recipient: maskRecipient(entry.recipient_msisdn) })}
+                  </div>
+                  <div className="meta wrap">
+                    {entry.purpose} · {formatDateTime(entry.created_at)}
+                  </div>
+                  <div className="small" style={{ marginTop: 4 }}>
+                    {entry.body.length > 140 ? `${entry.body.slice(0, 140)}…` : entry.body}
+                  </div>
+                  {entry.error ? (
+                    <div className="small" style={{ color: "var(--danger)", marginTop: 4 }}>
+                      {entry.error_code
+                        ? `${t("msg_outbox_error_code_label", { code: entry.error_code })} · `
+                        : ""}
+                      {t("msg_outbox_error_label", { error: entry.error })}
+                    </div>
+                  ) : null}
+                  <div className="small faint" style={{ marginTop: 2 }}>
+                    {t("msg_outbox_attempts", { count: entry.attempts })}
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  <StatusPill tone={statusTone(entry.status)} label={statusLabel(entry.status)} />
+                  {canRetry(entry.status) ? (
+                    <button
+                      className="btn sm"
+                      type="button"
+                      disabled={readOnly || outboxBusyId === entry.id}
+                      onClick={() => void retryOutbox(entry)}
+                    >
+                      {t("msg_outbox_retry")}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </QueryState>
+      </section>
+      {reauthOpen ? (
+        <ReauthModal onClose={() => setReauthOpen(false)} onConfirmed={performSave} />
+      ) : null}
+    </div>
+  );
+}
+
+interface ScaleRow {
+  key: string;
+  value: string;
+}
+
+function PsychProviderCard({ readOnly = false }: { readOnly?: boolean }) {
+  const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [providerId, setProviderId] = useState("");
+  const [minAptitudeBp, setMinAptitudeBp] = useState("");
+  const [scales, setScales] = useState<ScaleRow[]>([]);
+  const [secret, setSecret] = useState("");
+  const [clearSecret, setClearSecret] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reauthOpen, setReauthOpen] = useState(false);
+  const adopted = useRef(false);
+
+  const psychConfig = useQuery({
+    queryKey: ["psych-provider-config"],
+    queryFn: () => command<PsychProviderConfigView>("psych_provider_config"),
+  });
+  const secretConfigured = psychConfig.data?.secret_configured ?? false;
+
+  useEffect(() => {
+    if (adopted.current || !psychConfig.data) return;
+    const config = psychConfig.data.config;
+    setProviderId(config.provider_id);
+    setMinAptitudeBp(config.min_aptitude_bp == null ? "" : String(config.min_aptitude_bp));
+    setScales(
+      Object.entries(config.required_scale_minimums).map(([key, value]) => ({
+        key,
+        value: String(value),
+      })),
+    );
+    adopted.current = true;
+  }, [psychConfig.data]);
+
+  function buildInput(): PsychProviderConfigInput | null {
+    const minimums: Record<string, number> = {};
+    for (const row of scales) {
+      const key = row.key.trim();
+      if (!key) continue;
+      const value = Number(row.value);
+      if (row.value.trim() === "" || !Number.isFinite(value)) {
+        setError(t("psych_scale_invalid"));
+        return null;
+      }
+      minimums[key] = value;
+    }
+    let aptitude: number | null = null;
+    if (minAptitudeBp.trim() !== "") {
+      const parsed = Number(minAptitudeBp);
+      if (!Number.isFinite(parsed)) {
+        setError(t("psych_aptitude_invalid"));
+        return null;
+      }
+      aptitude = Math.round(parsed);
+    }
+    return {
+      provider_id: providerId.trim(),
+      min_aptitude_bp: aptitude,
+      required_scale_minimums: minimums,
+      provider_secret: secret.trim() || null,
+      clear_secret: clearSecret,
+    };
+  }
+
+  async function performSave(input: PsychProviderConfigInput) {
+    const saved = await command<PsychProviderConfigView>("save_psych_provider_config", {
+      input,
+    });
+    queryClient.setQueryData(["psych-provider-config"], saved);
+    setSecret("");
+    setClearSecret(false);
+    toast.ok(t("psych_saved_toast"));
+    await queryClient.invalidateQueries({ queryKey: ["psych-provider-config"] });
+  }
+
+  async function save(event: React.FormEvent) {
+    if (readOnly) return;
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const input = buildInput();
+      if (!input) return;
+      await performSave(input);
+    } catch (caught) {
+      if (isReauthError(caught)) setReauthOpen(true);
+      else setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmReauth() {
+    const input = buildInput();
+    if (!input) return;
+    await performSave(input);
+  }
+
+  function updateScale(index: number, patch: Partial<ScaleRow>) {
+    setScales((rows) => rows.map((row, at) => (at === index ? { ...row, ...patch } : row)));
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <Brain size={15} />
+        <h2>{t("psych_title")}</h2>
+        <span className="sub">{t("psych_sub")}</span>
+      </div>
+      <div className="card-pad grid" style={{ gap: 12 }}>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          <StatusPill
+            tone={secretConfigured ? "ok" : "neutral"}
+            label={secretConfigured ? t("psych_secret_configured") : t("psych_secret_missing")}
+          />
+        </div>
+        {psychConfig.isError ? <ErrorBox>{errorMessage(psychConfig.error)}</ErrorBox> : null}
+        <form onSubmit={save} className="grid" style={{ gap: 10 }}>
+          <div className="form-grid">
+            <Field label={t("psych_provider_id")}>
+              <input
+                value={providerId}
+                onChange={(event) => setProviderId(event.target.value)}
+              />
+            </Field>
+            <Field label={t("psych_min_aptitude_bp")} hint={t("psych_min_aptitude_bp_hint")}>
+              <input
+                type="number"
+                min="0"
+                max="10000"
+                step="1"
+                value={minAptitudeBp}
+                onChange={(event) => setMinAptitudeBp(event.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="grid" style={{ gap: 8 }}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <div className="small" style={{ fontWeight: 600 }}>
+                {t("psych_scales_label")}
+              </div>
+              <button
+                className="btn sm"
+                type="button"
+                disabled={readOnly}
+                onClick={() => setScales((rows) => [...rows, { key: "", value: "" }])}
+              >
+                <Plus size={13} /> {t("psych_add_scale")}
+              </button>
+            </div>
+            {scales.length === 0 ? (
+              <div className="small muted">{t("psych_scales_empty")}</div>
+            ) : (
+              scales.map((row, index) => (
+                <div className="row" key={index} style={{ gap: 8 }}>
+                  <input
+                    value={row.key}
+                    onChange={(event) => updateScale(index, { key: event.target.value })}
+                    placeholder={t("psych_scale_key_placeholder")}
+                    aria-label={t("psych_scale_key")}
+                    style={{ flex: 1 }}
+                  />
+                  <input
+                    type="number"
+                    step="any"
+                    value={row.value}
+                    onChange={(event) => updateScale(index, { value: event.target.value })}
+                    placeholder={t("psych_scale_value_placeholder")}
+                    aria-label={t("psych_scale_value")}
+                    style={{ width: 130 }}
+                  />
+                  <button
+                    className="btn ghost sm"
+                    type="button"
+                    disabled={readOnly}
+                    aria-label={t("psych_remove_scale")}
+                    title={t("psych_remove_scale")}
+                    onClick={() =>
+                      setScales((rows) => rows.filter((_, at) => at !== index))
+                    }
+                  >
+                    ×
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="form-grid">
+            <Field label={t("psych_provider_secret")}>
+              <PasswordField
+                value={secret}
+                onChange={(value) => {
+                  setSecret(value);
+                  if (clearSecret) setClearSecret(false);
+                }}
+                placeholder={
+                  secretConfigured ? t("psych_secret_saved_placeholder") : ""
+                }
+              />
+            </Field>
+          </div>
+          {secretConfigured ? (
+            <label className="row small" style={{ gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={clearSecret}
+                onChange={(event) => {
+                  setClearSecret(event.target.checked);
+                  if (event.target.checked) setSecret("");
+                }}
+              />
+              {t("psych_clear_secret")}
+            </label>
+          ) : null}
+          {error ? <ErrorBox>{error}</ErrorBox> : null}
+          <div>
+            <button className="btn primary" type="submit" disabled={busy || readOnly}>
+              {busy ? t("common_saving") : t("psych_save")}
+            </button>
+          </div>
+        </form>
+      </div>
+      {reauthOpen ? (
+        <ReauthModal
+          onClose={() => setReauthOpen(false)}
+          onConfirmed={confirmReauth}
+        />
+      ) : null}
+    </section>
+  );
 }
 
 

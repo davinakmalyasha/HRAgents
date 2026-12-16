@@ -443,6 +443,34 @@ a {
   }
 }
 
+/* Phone-width top bar: tighten the gutters and gaps so the search box,
+   actions, and window controls fit a 360px viewport without page-level
+   horizontal overflow. */
+@media (max-width: 480px) {
+  .topbar {
+    gap: 6px;
+    padding-left: 10px;
+  }
+  .topbar-desktop {
+    padding-right: 0;
+  }
+  .preview-badge {
+    display: none;
+  }
+  .topbar-actions {
+    gap: 4px;
+  }
+  .topbar-actions .btn {
+    padding: 0 7px;
+  }
+  .topbar-actions .btn .kbd {
+    display: none;
+  }
+  .win-btn {
+    width: 38px;
+  }
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -1615,24 +1643,42 @@ input[type="file"]::file-selector-button:hover {
 .chat {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 480px;
   /* The chat card sits next to a tall side column. Without a cap it stretches
      with the aside and the input dock lands far below the conversation. */
   max-height: calc(100vh - 220px);
 }
 
+.chat > * {
+  min-width: 0;
+}
+
 .chat-scroll {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: grid;
+  /* minmax(0, …) caps the single track at the container width: grid items
+     default to min-width:auto, so one unwrappable descendant (long token,
+     code line, table) would otherwise size the track to its min-content
+     and push every bubble past the card edge. */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 14px;
   padding: 18px;
   overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.chat-scroll > * {
+  min-width: 0;
 }
 
 .bubble {
   max-width: 78%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 11px 14px;
   border-radius: 12px;
   line-height: 1.5;
@@ -1649,7 +1695,21 @@ input[type="file"]::file-selector-button:hover {
   border: 1px solid var(--line);
 }
 
-/* Model-authored markdown inside assistant bubbles. */
+/* Model-authored markdown inside assistant bubbles. Wrapping is owned
+   here so long unbreakable tokens (run ids, URLs, inline code such as
+   `requires_confirmation`) break inside the bubble instead of widening
+   it; code blocks reset this below and scroll instead. */
+.markdown {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.markdown img {
+  max-width: 100%;
+  height: auto;
+}
+
 .markdown > :first-child {
   margin-top: 0;
 }
@@ -1705,6 +1765,9 @@ input[type="file"]::file-selector-button:hover {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 10px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: normal;
   overflow-x: auto;
   margin: 8px 0;
 }
@@ -1745,9 +1808,15 @@ input[type="file"]::file-selector-button:hover {
 
 /* GFM tables: the wrapper (not the table) scrolls horizontally, so a
    wide table keeps its natural column layout inside the chat bubble
-   instead of stretching it. `display: table` here overrides the
-   `display: block` above, which would break column alignment. */
+   instead of stretching it. The wrapper itself is capped at the bubble
+   width (`max-width: 100%` + `min-width: 0`); the table keeps its
+   max-content width inside it and scrolls there. `display: table` here
+   overrides the `display: block` above, which would break column
+   alignment. */
 .md-table-wrap {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
   margin: 8px 0;
 }
@@ -1755,7 +1824,6 @@ input[type="file"]::file-selector-button:hover {
 .md-table-wrap table {
   display: table;
   width: max-content;
-  max-width: 100%;
   margin: 0;
   font-size: 12.5px;
 }
@@ -1778,6 +1846,9 @@ input[type="file"]::file-selector-button:hover {
 
 .citation {
   margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: var(--muted);
   border-left: 2px solid var(--line-strong);
@@ -1786,6 +1857,8 @@ input[type="file"]::file-selector-button:hover {
 
 .chat-input {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   gap: 8px;
   padding: 12px;
   border-top: 1px solid var(--line);
@@ -1793,11 +1866,17 @@ input[type="file"]::file-selector-button:hover {
 
 .chat-input input {
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
   height: 38px;
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0 12px;
   outline: none;
+}
+
+.chat-input .btn {
+  flex-shrink: 0;
 }
 
 /* Floating assistant bubble: one tap from any surface. The dock mirrors the
@@ -1836,27 +1915,53 @@ input[type="file"]::file-selector-button:hover {
   box-shadow: var(--shadow-strong);
 }
 
+.ask-dock > * {
+  min-width: 0;
+}
+
 .ask-dock-head {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: 8px;
   padding: 12px 12px 12px 16px;
   border-bottom: 1px solid var(--line);
 }
 
+.ask-dock-head > * {
+  min-width: 0;
+}
+
+.ask-dock-head .btn {
+  flex-shrink: 0;
+}
+
 .ask-dock-head .sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 12px;
 }
 
 .ask-dock-scroll {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: grid;
+  /* Same containment as .chat-scroll: cap the track so no message can
+     widen the dock. */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 12px;
   padding: 14px;
+}
+
+.ask-dock-scroll > * {
+  min-width: 0;
 }
 
 .kbd {

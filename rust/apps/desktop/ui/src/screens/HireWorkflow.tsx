@@ -4,9 +4,12 @@ import {
   AlertTriangle,
   CalendarDays,
   CheckCircle2,
+  ClipboardCopy,
   Download,
   FileText,
   Mail,
+  MessageCircle,
+  Plus,
   Send,
   Wallet as WalletIcon,
   XCircle,
@@ -18,6 +21,9 @@ import type {
   ApprovalRequest,
   Assessment,
   Candidate,
+  CandidateInterviewInput,
+  CandidateInterviewInviteView,
+  CandidateInterviewView,
   CandidateMessage,
   DckReport,
   Document,
@@ -26,6 +32,7 @@ import type {
   FeedbackReport,
   FinalReviewInput,
   InterviewSlot,
+  JobBoardExportView,
   MessageTemplate,
   Offer,
   RecommendationView,
@@ -205,6 +212,13 @@ export function ScheduleSection({
           onError={onError}
         />
       ) : null}
+      <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
+        <CandidateInterviewSection
+          application={application}
+          readOnly={readOnly}
+          onError={onError}
+        />
+      </div>
     </div>
   );
 }
@@ -883,6 +897,7 @@ export function MessageSection({
   const [replyOpen, setReplyOpen] = useState(false);
   const [queueFor, setQueueFor] = useState<CandidateMessage | null>(null);
   const [cancelFor, setCancelFor] = useState<CandidateMessage | null>(null);
+  const [whatsAppFor, setWhatsAppFor] = useState<CandidateMessage | null>(null);
   const [busy, setBusy] = useState(false);
 
   // The "Draft message" button in the application header opens this dialog.
@@ -917,6 +932,10 @@ export function MessageSection({
   }
 
   const list = messages.data ?? [];
+  const canSendWhatsApp = (item: CandidateMessage) =>
+    item.direction === "outbound" &&
+    (item.channel === "whatsapp" || item.channel === "note") &&
+    Boolean(candidate.phone && candidate.phone.trim());
 
   return (
     <div>
@@ -975,6 +994,16 @@ export function MessageSection({
                       <Mail size={13} /> {t("message_send_email")}
                     </button>
                   ) : null}
+                  {canSendWhatsApp(item) ? (
+                    <button
+                      className="btn sm"
+                      style={{ marginTop: 8, marginLeft: 6 }}
+                      disabled={busy}
+                      onClick={() => setWhatsAppFor(item)}
+                    >
+                      <MessageCircle size={13} /> {t("message_send_whatsapp")}
+                    </button>
+                  ) : null}
                 </>
               ) : null}
               {item.status === "queued" ? (
@@ -1031,6 +1060,16 @@ export function MessageSection({
                       <Mail size={13} /> {t("message_send_email")}
                     </button>
                   ) : null}
+                  {canSendWhatsApp(item) ? (
+                    <button
+                      className="btn sm"
+                      style={{ marginTop: 8, marginLeft: 6 }}
+                      disabled={busy}
+                      onClick={() => setWhatsAppFor(item)}
+                    >
+                      <MessageCircle size={13} /> {t("message_send_whatsapp")}
+                    </button>
+                  ) : null}
                   <button className="btn ghost sm" style={{ marginTop: 8, marginLeft: 6 }} disabled={busy} onClick={() => setCancelFor(item)}>
                     {t("message_cancel")}
                   </button>
@@ -1076,6 +1115,18 @@ export function MessageSection({
           onError={onError}
         />
       ) : null}
+      {whatsAppFor ? (
+        <SendWhatsAppDialog
+          message={whatsAppFor}
+          onClose={() => setWhatsAppFor(null)}
+          onSent={async () => {
+            setWhatsAppFor(null);
+            toast.ok(t("message_send_whatsapp_sent"));
+            await refresh();
+          }}
+          onError={(text) => toast.error(text)}
+        />
+      ) : null}
       {cancelFor ? (
         <ReasonDialog
           title={t("message_cancel_title")}
@@ -1090,6 +1141,81 @@ export function MessageSection({
         />
       ) : null}
     </div>
+  );
+}
+
+function SendWhatsAppDialog({
+  message,
+  onClose,
+  onSent,
+  onError,
+}: {
+  message: CandidateMessage;
+  onClose: () => void;
+  onSent: () => Promise<void>;
+  onError: (error: string) => void;
+}) {
+  const t = useT();
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await command("reauth", { password });
+      await command("send_candidate_message_messaging", {
+        message_id: message.id,
+        channel: "whatsapp",
+      });
+      await onSent();
+    } catch (caught) {
+      const text = errorMessage(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={t("message_send_whatsapp_title")}
+      subtitle={message.subject ?? t("message_title")}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} type="button">
+            {t("cancel")}
+          </button>
+          <button
+            className="btn primary"
+            form="send-whatsapp-form"
+            type="submit"
+            disabled={busy || !password}
+          >
+            {busy ? t("common_saving") : t("message_send_whatsapp")}
+          </button>
+        </>
+      }
+    >
+      <form id="send-whatsapp-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+        <div className="small muted" style={{ whiteSpace: "pre-wrap" }}>
+          {message.body}
+        </div>
+        <Field label={t("offboarding_confirm_password")} hint={t("message_send_whatsapp_hint")}>
+          <PasswordField
+            value={password}
+            onChange={setPassword}
+            autoFocus
+            autoComplete="current-password"
+          />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
   );
 }
 
@@ -2387,6 +2513,631 @@ export function FinalReviewSection({
             if (readOnly) { onError(t("role_readonly_note")); return; }
             await record(password);
             setConfirmOpen(false);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Job-board syndication export
+// ---------------------------------------------------------------------------
+
+export function JobBoardExportSection({ readOnly = false }: { readOnly?: boolean }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>{t("board_title")}</div>
+        <button
+          className="btn sm"
+          type="button"
+          disabled={readOnly}
+          title={readOnly ? t("role_readonly_note") : undefined}
+          onClick={() => setOpen(true)}
+        >
+          {t("board_export_button")}
+        </button>
+      </div>
+      <div className="small muted">{t("board_sub")}</div>
+      {open ? <JobBoardExportDialog onClose={() => setOpen(false)} /> : null}
+    </div>
+  );
+}
+
+function JobBoardExportDialog({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const toast = useToast();
+  const [boardKind, setBoardKind] = useState("indeed_xml");
+  const [companyName, setCompanyName] = useState("");
+  const [applyBaseUrl, setApplyBaseUrl] = useState("");
+  const [sourceTag, setSourceTag] = useState("hragents");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<JobBoardExportView | null>(null);
+
+  async function generate(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const view = await command<JobBoardExportView>("export_job_board_feed", {
+        board_kind: boardKind,
+        company_name: companyName.trim(),
+        apply_base_url: applyBaseUrl.trim(),
+        source_tag: sourceTag.trim(),
+      });
+      setResult(view);
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyPayload() {
+    if (!result) return;
+    try {
+      await navigator.clipboard.writeText(result.payload);
+      toast.ok(t("board_copied"));
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    }
+  }
+
+  return (
+    <Modal
+      title={t("board_modal_title")}
+      subtitle={t("board_modal_sub")}
+      onClose={onClose}
+      wide
+      footer={
+        <button className="btn" type="button" onClick={onClose}>
+          {t("close")}
+        </button>
+      }
+    >
+      <form className="grid" style={{ gap: 10 }} onSubmit={generate}>
+        <div className="form-grid">
+          <Field label={t("board_kind")}>
+            <select value={boardKind} onChange={(event) => setBoardKind(event.target.value)}>
+              <option value="indeed_xml">{t("board_kind_indeed_xml")}</option>
+              <option value="generic_json">{t("board_kind_generic_json")}</option>
+              <option value="rss">{t("board_kind_rss")}</option>
+              <option value="json_ld">{t("board_kind_json_ld")}</option>
+            </select>
+          </Field>
+          <Field label={t("board_company_name")}>
+            <input
+              value={companyName}
+              onChange={(event) => setCompanyName(event.target.value)}
+              required
+            />
+          </Field>
+          <Field label={t("board_apply_base_url")}>
+            <input
+              value={applyBaseUrl}
+              onChange={(event) => setApplyBaseUrl(event.target.value)}
+              placeholder="https://jobs.example.com"
+              required
+            />
+          </Field>
+          <Field label={t("board_source_tag")}>
+            <input
+              value={sourceTag}
+              onChange={(event) => setSourceTag(event.target.value)}
+              required
+            />
+          </Field>
+        </div>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            className="btn primary"
+            type="submit"
+            disabled={
+              busy ||
+              !companyName.trim() ||
+              !applyBaseUrl.trim() ||
+              !sourceTag.trim()
+            }
+          >
+            {busy ? t("board_exporting") : t("board_export_button")}
+          </button>
+        </div>
+      </form>
+      {result ? (
+        <div className="grid" style={{ gap: 8, marginTop: 12 }}>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <span className="pill">{t("board_result_count", { count: result.count })}</span>
+            <span className="small faint">
+              {result.format} · {result.source_tag} · {formatDateTime(result.generated_at)}
+            </span>
+          </div>
+          <div className="row" style={{ gap: 6, alignItems: "flex-start" }}>
+            <textarea
+              readOnly
+              value={result.payload}
+              aria-label={t("board_payload")}
+              className="mono"
+              style={{ minHeight: 220, flex: 1 }}
+            />
+            <button className="btn sm" type="button" onClick={() => void copyPayload()}>
+              <ClipboardCopy size={13} /> {t("board_copy")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Candidate asynchronous interview
+// ---------------------------------------------------------------------------
+
+interface InterviewDraftQuestion {
+  id: string;
+  text: string;
+  rubric_hint: string;
+}
+
+function defaultInterviewQuestions(): InterviewDraftQuestion[] {
+  return [
+    { id: "q1", text: "", rubric_hint: "" },
+    { id: "q2", text: "", rubric_hint: "" },
+    { id: "q3", text: "", rubric_hint: "" },
+  ];
+}
+
+function ReauthActionDialog({
+  title,
+  subtitle,
+  confirmLabel,
+  onClose,
+  onSubmit,
+}: {
+  title: string;
+  subtitle?: string;
+  confirmLabel: string;
+  onClose: () => void;
+  onSubmit: (password: string) => Promise<void>;
+}) {
+  const t = useT();
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit(password);
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={title}
+      subtitle={subtitle}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" type="button" onClick={onClose} disabled={busy}>
+            {t("cancel")}
+          </button>
+          <button
+            className="btn primary"
+            form="cint-reauth-form"
+            type="submit"
+            disabled={busy || !password}
+          >
+            {busy ? t("common_saving") : confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <form id="cint-reauth-form" className="grid" style={{ gap: 12 }} onSubmit={submit}>
+        <Field label={t("offboarding_confirm_password")}>
+          <PasswordField
+            value={password}
+            onChange={setPassword}
+            autoFocus
+            autoComplete="current-password"
+          />
+        </Field>
+        {error ? <ErrorBox>{error}</ErrorBox> : null}
+      </form>
+    </Modal>
+  );
+}
+
+export function CandidateInterviewSection({
+  application,
+  readOnly = false,
+  onError,
+}: {
+  application: Application;
+  readOnly?: boolean;
+  onError: (error: string | null) => void;
+}) {
+  const t = useT();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [questions, setQuestions] = useState<InterviewDraftQuestion[]>(defaultInterviewQuestions);
+  const [approveFor, setApproveFor] = useState<CandidateInterviewView | null>(null);
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
+  const [invite, setInvite] = useState<CandidateInterviewInviteView | null>(null);
+
+  const interviews = useQuery({
+    queryKey: ["candidate-interviews", application.id],
+    queryFn: () =>
+      command<CandidateInterviewView[]>("list_candidate_interviews", {
+        application_id: application.id,
+      }),
+  });
+  const list = interviews.data ?? [];
+
+  async function refresh() {
+    await queryClient.invalidateQueries({ queryKey: ["candidate-interviews", application.id] });
+  }
+
+  async function createDraft(event: React.FormEvent) {
+    event.preventDefault();
+    if (readOnly) {
+      onError(t("role_readonly_note"));
+      return;
+    }
+    setCreateBusy(true);
+    setCreateError(null);
+    onError(null);
+    try {
+      const input: CandidateInterviewInput = {
+        application_id: application.id,
+        questions: questions.map((item) => ({
+          id: item.id,
+          text: item.text.trim(),
+          rubric_hint: item.rubric_hint.trim(),
+        })),
+        valid_for_hours: 168,
+      };
+      await command<CandidateInterviewView>("create_candidate_interview", { input });
+      setCreateOpen(false);
+      setQuestions(defaultInterviewQuestions());
+      toast.ok(t("cint_created_toast"));
+      await refresh();
+    } catch (caught) {
+      const text = message(caught);
+      setCreateError(text);
+      onError(text);
+    } finally {
+      setCreateBusy(false);
+    }
+  }
+
+  async function sendInterview(session: CandidateInterviewView) {
+    if (readOnly) {
+      onError(t("role_readonly_note"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    onError(null);
+    try {
+      const result = await command<CandidateInterviewInviteView>("send_candidate_interview", {
+        session_id: session.id,
+      });
+      setInvite(result);
+      toast.ok(t("cint_sent_toast"));
+      await refresh();
+    } catch (caught) {
+      const text = message(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function markReviewed(session: CandidateInterviewView) {
+    if (readOnly) {
+      onError(t("role_readonly_note"));
+      return;
+    }
+    setReviewBusyId(session.id);
+    setError(null);
+    onError(null);
+    try {
+      await command<CandidateInterviewView>("mark_candidate_interview_reviewed", {
+        session_id: session.id,
+      });
+      toast.ok(t("cint_reviewed_toast"));
+      await refresh();
+    } catch (caught) {
+      const text = message(caught);
+      setError(text);
+      onError(text);
+    } finally {
+      setReviewBusyId(null);
+    }
+  }
+
+  async function copyValue(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.ok(t("ui_copied"));
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    }
+  }
+
+  function stateLabel(state: CandidateInterviewView["state"]): string {
+    if (state === "draft") return t("cint_state_draft");
+    if (state === "sent") return t("cint_state_sent");
+    if (state === "opened") return t("cint_state_opened");
+    if (state === "in_progress") return t("cint_state_in_progress");
+    if (state === "submitted") return t("cint_state_submitted");
+    return t("cint_state_reviewed");
+  }
+
+  function stateTone(state: CandidateInterviewView["state"]): "ok" | "info" | "warn" | "neutral" {
+    if (state === "reviewed") return "ok";
+    if (state === "submitted") return "info";
+    if (state === "draft") return "warn";
+    if (state === "sent" || state === "opened" || state === "in_progress") return "info";
+    return "neutral";
+  }
+
+  const questionsValid = questions.every((item) => item.text.trim().length > 0);
+
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontWeight: 620 }}>
+          {t("cint_title")} <span className="pill">{list.length}</span>
+        </div>
+        <button
+          className="btn sm"
+          type="button"
+          disabled={busy || readOnly}
+          title={readOnly ? t("role_readonly_note") : undefined}
+          onClick={() => {
+            setQuestions(defaultInterviewQuestions());
+            setCreateError(null);
+            setCreateOpen(true);
+          }}
+        >
+          <Plus size={13} /> {t("cint_new")}
+        </button>
+      </div>
+      {error ? <ErrorBox>{error}</ErrorBox> : null}
+      {invite ? (
+        <div className="notice" role="status" style={{ marginBottom: 10 }}>
+          <AlertTriangle size={15} />
+          <div className="grid" style={{ gap: 6, flex: 1, minWidth: 0 }}>
+            <div style={{ fontWeight: 600 }}>{t("cint_invite_once_title")}</div>
+            <div className="small">{t("cint_invite_once_warning")}</div>
+            <div className="row" style={{ gap: 6 }}>
+              <input
+                readOnly
+                value={invite.invite_path}
+                className="mono"
+                aria-label={t("cint_invite_path")}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <button
+                className="btn sm"
+                type="button"
+                onClick={() => void copyValue(invite.invite_path)}
+              >
+                <ClipboardCopy size={13} /> {t("cint_copy")}
+              </button>
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              <input
+                readOnly
+                value={invite.invite_token}
+                className="mono"
+                aria-label={t("cint_invite_token")}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <button
+                className="btn sm"
+                type="button"
+                onClick={() => void copyValue(invite.invite_token)}
+              >
+                <ClipboardCopy size={13} /> {t("cint_copy")}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {interviews.isLoading ? (
+        <div className="small muted">{t("common_loading")}</div>
+      ) : interviews.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(interviews.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void interviews.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : list.length === 0 ? (
+        <div className="small muted">{t("cint_none")}</div>
+      ) : (
+        <div className="grid" style={{ gap: 8 }}>
+          {list.map((session) => (
+            <div className="card card-pad" key={session.id}>
+              <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  <StatusPill tone={stateTone(session.state)} label={stateLabel(session.state)} />
+                  {session.expired ? (
+                    <StatusPill tone="bad" label={t("cint_expired")} />
+                  ) : null}
+                </div>
+                <span className="small faint">
+                  {t("cint_question_count", { count: session.questions.length })}
+                  {session.expires_at != null
+                    ? ` · ${t("cint_expires", {
+                        date: formatDate(new Date(session.expires_at * 1000).toISOString()),
+                      })}`
+                    : ""}
+                </span>
+              </div>
+              {session.approved_by ? (
+                <div className="small muted" style={{ marginTop: 4 }}>
+                  {t("cint_approved_by", { name: session.approved_by })}
+                </div>
+              ) : null}
+              {session.answers.length > 0 ? (
+                <div className="grid" style={{ gap: 6, marginTop: 8 }}>
+                  <div className="small" style={{ fontWeight: 600 }}>
+                    {t("cint_answers_title")}
+                  </div>
+                  {session.answers.map((answer) => {
+                    const question = session.questions.find(
+                      (item) => item.id === answer.question_id,
+                    );
+                    return (
+                      <div className="small" key={answer.question_id}>
+                        <div style={{ fontWeight: 550 }}>
+                          {question?.text ?? answer.question_id}
+                        </div>
+                        <div className="muted" style={{ whiteSpace: "pre-wrap" }}>
+                          {answer.text}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+              <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+                {session.state === "draft" && !session.approved_by ? (
+                  <button
+                    className="btn sm"
+                    type="button"
+                    disabled={busy || readOnly}
+                    title={readOnly ? t("role_readonly_note") : undefined}
+                    onClick={() => setApproveFor(session)}
+                  >
+                    {t("cint_approve")}
+                  </button>
+                ) : null}
+                {session.state === "draft" && session.approved_by ? (
+                  <button
+                    className="btn sm primary"
+                    type="button"
+                    disabled={busy || readOnly}
+                    title={readOnly ? t("role_readonly_note") : undefined}
+                    onClick={() => void sendInterview(session)}
+                  >
+                    {busy ? t("cint_sending") : t("cint_send")}
+                  </button>
+                ) : null}
+                {session.state === "submitted" ? (
+                  <button
+                    className="btn sm primary"
+                    type="button"
+                    disabled={reviewBusyId === session.id || readOnly}
+                    title={readOnly ? t("role_readonly_note") : undefined}
+                    onClick={() => void markReviewed(session)}
+                  >
+                    {t("cint_mark_reviewed")}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {createOpen ? (
+        <Modal
+          title={t("cint_new_title")}
+          subtitle={t("cint_new_hint")}
+          onClose={() => setCreateOpen(false)}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={() => setCreateOpen(false)}>
+                {t("cancel")}
+              </button>
+              <button
+                className="btn primary"
+                type="submit"
+                form="cint-create-form"
+                disabled={createBusy || readOnly || !questionsValid}
+              >
+                {createBusy ? t("common_saving") : t("cint_create")}
+              </button>
+            </>
+          }
+        >
+          <form id="cint-create-form" onSubmit={createDraft} className="grid" style={{ gap: 10 }}>
+            {questions.map((question, index) => (
+              <div className="card card-pad" key={question.id}>
+                <div className="row" style={{ gap: 8, alignItems: "center", marginBottom: 6 }}>
+                  <span className="pill">{question.id}</span>
+                  <span className="small muted">
+                    {t("cint_question_label", { index: index + 1 })}
+                  </span>
+                </div>
+                <Field label={t("cint_question_text")}>
+                  <textarea
+                    value={question.text}
+                    onChange={(event) =>
+                      setQuestions((rows) =>
+                        rows.map((row, at) =>
+                          at === index ? { ...row, text: event.target.value } : row,
+                        ),
+                      )
+                    }
+                    rows={2}
+                    required
+                  />
+                </Field>
+                <Field label={t("cint_rubric_hint")}>
+                  <input
+                    value={question.rubric_hint}
+                    onChange={(event) =>
+                      setQuestions((rows) =>
+                        rows.map((row, at) =>
+                          at === index ? { ...row, rubric_hint: event.target.value } : row,
+                        ),
+                      )
+                    }
+                  />
+                </Field>
+              </div>
+            ))}
+            {createError ? <ErrorBox>{createError}</ErrorBox> : null}
+          </form>
+        </Modal>
+      ) : null}
+      {approveFor ? (
+        <ReauthActionDialog
+          title={t("cint_approve_title")}
+          subtitle={t("cint_approve_sub")}
+          confirmLabel={t("cint_approve")}
+          onClose={() => setApproveFor(null)}
+          onSubmit={async (password) => {
+            await command("reauth", { password });
+            await command<CandidateInterviewView>("approve_candidate_interview", {
+              session_id: approveFor.id,
+            });
+            setApproveFor(null);
+            toast.ok(t("cint_approved_toast"));
+            await refresh();
           }}
         />
       ) : null}

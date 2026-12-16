@@ -76,6 +76,7 @@ fn requisition_input(
         fad_min_gpa_centi: min_gpa_centi,
         fad_min_experience_months: min_experience_months,
         fad_min_accreditation: min_accreditation.map(ToOwned::to_owned),
+        expires_on: None,
     }
 }
 
@@ -488,6 +489,7 @@ fn core_job(min_accreditation: Option<&str>, majors: &[&str]) -> Job {
         fad_min_gpa_centi: None,
         fad_min_experience_months: None,
         fad_min_accreditation: min_accreditation.map(ToOwned::to_owned),
+        expires_on: None,
     }
 }
 

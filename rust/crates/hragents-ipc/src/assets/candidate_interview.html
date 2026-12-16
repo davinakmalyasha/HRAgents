@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c243d">
+  <meta name="color-scheme" content="light">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Wawancara Kandidat — HRAgents</title>
+  <style>
+    :root {
+      --ink: #14263b;
+      --slate-700: #33485f;
+      --slate-500: #5b6d82;
+      --line: #dbe4ec;
+      --surface: #ffffff;
+      --surface-muted: #f4f7fa;
+      --bg: #f2f5f8;
+      --teal-700: #0b6b66;
+      --teal-50: #edf9f7;
+      --amber-700: #805000;
+      --amber-50: #fff8ea;
+      --red-700: #9b2c2c;
+      --red-50: #fdf1f1;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+    main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+    header.hero {
+      background: #0c243d;
+      color: #ffffff;
+      border-radius: var(--radius);
+      padding: 22px 20px;
+      margin-bottom: 16px;
+    }
+    header.hero h1 { margin: 0 0 6px; font-size: 20px; line-height: 1.3; }
+    header.hero p { margin: 0; color: #cfe0ee; font-size: 14px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 14px;
+    }
+    .notice {
+      background: var(--teal-50);
+      border: 1px solid #bfe6e1;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 14px;
+      color: var(--slate-700);
+    }
+    .error {
+      background: var(--red-50);
+      border: 1px solid #f0c9c9;
+      border-radius: 10px;
+      padding: 12px 14px;
+      color: var(--red-700);
+      font-size: 14px;
+    }
+    .warn {
+      background: var(--amber-50);
+      border: 1px solid #f2dcae;
+      border-radius: 10px;
+      padding: 12px 14px;
+      color: var(--amber-700);
+      font-size: 14px;
+    }
+    h2 { font-size: 16px; margin: 0 0 10px; }
+    .muted { color: var(--slate-500); font-size: 13px; }
+    .question { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+    .question:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+    .question label { display: block; font-weight: 600; font-size: 15px; margin-bottom: 8px; }
+    textarea {
+      width: 100%;
+      min-height: 108px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font: inherit;
+      color: inherit;
+      background: var(--surface);
+      resize: vertical;
+    }
+    textarea:focus { outline: 2px solid var(--teal-700); outline-offset: 1px; }
+    textarea[readonly] { background: var(--surface-muted); }
+    .answer-saved { font-size: 13px; color: var(--teal-700); font-weight: 600; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+    button {
+      font: inherit;
+      font-weight: 600;
+      border: 0;
+      border-radius: 10px;
+      padding: 11px 18px;
+      cursor: pointer;
+      background: #0b6b66;
+      color: #ffffff;
+    }
+    button.secondary { background: var(--surface-muted); color: var(--ink); border: 1px solid var(--line); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .count { font-size: 12px; color: var(--slate-500); }
+    .hidden { display: none !important; }
+    footer { color: var(--slate-500); font-size: 12px; text-align: center; margin-top: 18px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <h1>Wawancara Kandidat</h1>
+      <p>Jawaban Anda dibaca oleh tim HR. Anda dapat menjawab dari ponsel atau komputer.</p>
+    </header>
+    <div id="status" class="card" role="status" aria-live="polite">
+      <p class="muted" style="margin: 0">Memuat tautan wawancara…</p>
+    </div>
+    <div id="error" class="error hidden" role="alert"></div>
+    <div id="retry-card" class="card hidden">
+      <p class="muted" style="margin-top: 0">Koneksi ke server HR terputus atau aplikasi sedang terkunci.</p>
+      <div class="actions">
+        <button type="button" id="retry-btn">Coba lagi</button>
+      </div>
+    </div>
+    <section id="notice-card" class="card hidden">
+      <h2>Sebelum mulai</h2>
+      <div class="notice" id="evidence-notice"></div>
+      <p class="muted" id="consent-version" style="margin-bottom: 0"></p>
+    </section>
+    <section id="intro-card" class="card hidden">
+      <h2>Undangan wawancara</h2>
+      <p id="intro-text" class="muted" style="margin-top: 0"></p>
+      <div class="actions">
+        <button type="button" id="primary-btn">Mulai</button>
+      </div>
+    </section>
+    <section id="questions-card" class="card hidden">
+      <h2>Pertanyaan</h2>
+      <p class="muted" id="questions-intro" style="margin-top: 0"></p>
+      <div id="questions"></div>
+      <div class="actions">
+        <button type="button" id="submit-btn">Kirim jawaban</button>
+        <span class="count" id="answer-progress"></span>
+      </div>
+    </section>
+    <section id="done-card" class="card hidden">
+      <h2>Terima kasih</h2>
+      <p class="muted" style="margin: 0">Jawaban Anda sudah terkirim ke tim HR. Tim akan meninjau jawaban Anda dan menghubungi Anda untuk langkah berikutnya.</p>
+    </section>
+    <footer>HRAgents · halaman wawancara kandidat aman (HTTPS)</footer>
+  </main>
+  <script>
+    (function () {
+      "use strict";
+      var params = new URLSearchParams(window.location.search);
+      var token = params.get("token") || "";
+      var state = null;
+      var questions = [];
+      var answers = {};
+      var noticeText = "";
+      var noticeVersion = "";
+
+      var $ = function (id) { return document.getElementById(id); };
+
+      function show(id, visible) { $(id).classList.toggle("hidden", !visible); }
+
+      function showError(message) {
+        var el = $("error");
+        if (!message) { el.textContent = ""; show("error", false); return; }
+        el.textContent = message;
+        show("error", true);
+      }
+
+      function unavailable() {
+        show("retry-card", true);
+      }
+
+      function request(method, path, body) {
+        var controller = new AbortController();
+        var timer = window.setTimeout(function () { controller.abort(); }, 12000);
+        var options = {
+          method: method,
+          headers: {},
+          signal: controller.signal,
+          cache: "no-store"
+        };
+        if (method === "POST") {
+          options.headers["Content-Type"] = "application/json";
+          options.body = JSON.stringify(body || {});
+          options.headers["Authorization"] = "Bearer " + token;
+        }
+        var url = path === "view"
+          ? "/api/candidate-interview?token=" + encodeURIComponent(token)
+          : path;
+        return fetch(url, options).then(function (response) {
+          window.clearTimeout(timer);
+          return response.json().catch(function () { return {}; }).then(function (data) {
+            return { ok: response.ok, status: response.status, data: data };
+          });
+        }).catch(function () {
+          window.clearTimeout(timer);
+          return { ok: false, status: 0, data: {} };
+        });
+      }
+
+      function applyView(data) {
+        state = data.state;
+        questions = data.questions || [];
+        answers = {};
+        (data.answers || []).forEach(function (a) { answers[a.question_id] = a.text; });
+        noticeText = data.evidence_notice || "";
+        noticeVersion = data.consent_notice_version || "";
+        show("status", false);
+        show("retry-card", false);
+        render();
+      }
+
+      function render() {
+        showError("");
+        if (state === "submitted" || state === "reviewed") {
+          show("notice-card", false);
+          show("intro-card", false);
+          show("questions-card", false);
+          show("done-card", true);
+          return;
+        }
+        show("done-card", false);
+        show("notice-card", true);
+        $("evidence-notice").textContent = noticeText;
+        $("consent-version").textContent = noticeVersion ? "Versi pemberitahuan: " + noticeVersion : "";
+        if (state === "sent" || state === "opened") {
+          show("questions-card", false);
+          show("intro-card", true);
+          var button = $("primary-btn");
+          if (state === "sent") {
+            $("intro-text").textContent = "Periksa pemberitahuan di atas, lalu buka undangan ini. Anda perlu menjawab semua pertanyaan sekaligus; setelah dikirim, jawaban tidak dapat diubah.";
+            button.textContent = "Buka undangan";
+            button.onclick = function () { act("open"); };
+          } else {
+            $("intro-text").textContent = "Undangan sudah terbuka. Tekan mulai untuk mengisi jawaban. Setiap jawaban hanya bisa disimpan satu kali, dan pengiriman bersifat final.";
+            button.textContent = "Mulai mengisi";
+            button.onclick = function () { act("begin"); };
+          }
+          return;
+        }
+        if (state === "in_progress") {
+          show("intro-card", false);
+          show("questions-card", true);
+          renderQuestions();
+        }
+      }
+
+      function renderQuestions() {
+        var container = $("questions");
+        container.innerHTML = "";
+        questions.forEach(function (q, index) {
+          var block = document.createElement("div");
+          block.className = "question";
+          var label = document.createElement("label");
+          label.setAttribute("for", "answer-" + index);
+          label.textContent = (index + 1) + ". " + q.text;
+          var area = document.createElement("textarea");
+          area.id = "answer-" + index;
+          area.maxLength = 4000;
+          var saved = Object.prototype.hasOwnProperty.call(answers, q.id);
+          if (saved) {
+            area.value = answers[q.id];
+            area.readOnly = true;
+          } else {
+            area.placeholder = "Tulis jawaban Anda di sini (maksimal 4000 karakter).";
+          }
+          block.appendChild(label);
+          block.appendChild(area);
+          if (saved) {
+            var note = document.createElement("p");
+            note.className = "answer-saved";
+            note.textContent = "Jawaban tersimpan. Jawaban tidak dapat diubah.";
+            block.appendChild(note);
+          } else {
+            var actions = document.createElement("div");
+            actions.className = "actions";
+            var save = document.createElement("button");
+            save.type = "button";
+            save.className = "secondary";
+            save.textContent = "Simpan jawaban ini";
+            save.onclick = function () {
+              var text = area.value.trim();
+              if (!text) { showError("Jawaban tidak boleh kosong."); return; }
+              if (!window.confirm("Simpan jawaban ini? Setelah disimpan, jawaban tidak dapat diubah.")) { return; }
+              save.disabled = true;
+              sendAnswer(q.id, text).then(function (result) {
+                save.disabled = false;
+                if (result.ok) { applyView(result.data); } else { handleFailure(result); }
+              });
+            };
+            actions.appendChild(save);
+            block.appendChild(actions);
+          }
+          container.appendChild(block);
+        });
+        updateProgress();
+      }
+
+      function updateProgress() {
+        var answered = questions.filter(function (q) {
+          return Object.prototype.hasOwnProperty.call(answers, q.id);
+        }).length;
+        $("answer-progress").textContent = answered + " dari " + questions.length + " pertanyaan terjawab";
+        var submit = $("submit-btn");
+        submit.disabled = answered !== questions.length;
+        submit.onclick = function () {
+          if (!window.confirm("Kirim semua jawaban sekarang? Setelah dikirim, jawaban tidak dapat diubah.")) { return; }
+          submit.disabled = true;
+          request("POST", "/api/candidate-interview/submit", {}).then(function (result) {
+            if (result.ok) { applyView(result.data); } else { submit.disabled = false; handleFailure(result); }
+          });
+        };
+      }
+
+      function act(action) {
+        var button = $("primary-btn");
+        button.disabled = true;
+        request("POST", "/api/candidate-interview/" + action, {}).then(function (result) {
+          button.disabled = false;
+          if (result.ok) { applyView(result.data); } else { handleFailure(result); }
+        });
+      }
+
+      function sendAnswer(questionId, text) {
+        return request("POST", "/api/candidate-interview/answers", { question_id: questionId, text: text });
+      }
+
+      function handleFailure(result) {
+        if (result.status === 0 || result.status === 503) {
+          showError("");
+          unavailable();
+          return;
+        }
+        if (result.status === 410) {
+          showError("Tautan wawancara ini sudah kedaluwarsa. Hubungi HR untuk mendapatkan tautan baru.");
+          return;
+        }
+        showError(result.data.message || "Permintaan tidak dapat diproses. Coba lagi atau hubungi HR.");
+      }
+
+      function load() {
+        if (!token) {
+          show("status", false);
+          showError("Tautan wawancara tidak lengkap. Buka tautan yang diberikan HR.");
+          return;
+        }
+        show("retry-card", false);
+        request("GET", "view", null).then(function (result) {
+          if (result.ok) {
+            applyView(result.data);
+          } else if (result.status === 410) {
+            show("status", false);
+            showError("Tautan wawancara ini sudah kedaluwarsa. Hubungi HR untuk mendapatkan tautan baru.");
+          } else if (result.status === 0 || result.status === 503) {
+            show("status", false);
+            unavailable();
+          } else {
+            show("status", false);
+            showError(result.data.message || "Tautan wawancara tidak valid.");
+          }
+        });
+      }
+
+      $("retry-btn").onclick = load;
+      load();
+    })();
+  </script>
+</body>
+</html>

@@ -135,7 +135,7 @@ fn residual_pii() -> Vec<String> {
         "Employee number, job, unit, and hire/end dates remain for statutory reconciliation.".into(),
         "Compensation rows, contracts, leave balances/requests (including reasons), and the offboarding plan remain linked to the retained employee number.".into(),
         "Notifications and growth/review records may still mention the employee or their id.".into(),
-        "The append-only audit chain retains historical portal login/punch, complaint, and email receipt entries (including the employee number/id in their payloads); the live rows are deleted by anonymization but those audit entries remain.".into(),
+        "The append-only audit chain retains historical portal login/punch, complaint, email receipt, and WhatsApp/SMS receipt entries (including the employee number/id in their payloads); the live rows are deleted by anonymization but those audit entries remain.".into(),
         "A candidate record for the same person, if one exists, is separate and is governed by candidate erasure, not this anonymization.".into(),
         "Import-batch items may retain the original document filename.".into(),
         "Pre-migration snapshots, auto-backups, and pre-restore snapshot folders retain full copies until they are pruned or rotated; purge backups containing erased subjects.".into(),

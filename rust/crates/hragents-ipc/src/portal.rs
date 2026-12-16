@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PORTAL_HTML: &str = include_str!("assets/portal.html");
+pub const CANDIDATE_INTERVIEW_HTML: &str = include_str!("assets/candidate_interview.html");
 const SESSION_TTL_SECS: u64 = 12 * 3600;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -144,6 +145,11 @@ impl PortalResponse {
         let (status, message) = match error {
             AppError::Domain(domain) => {
                 let status = match domain {
+                    hragents_core::error::DomainError::Conflict { code, .. }
+                        if *code == "E_INTERVIEW_EXPIRED" =>
+                    {
+                        410
+                    }
                     hragents_core::error::DomainError::Validation { .. } => 422,
                     hragents_core::error::DomainError::Conflict { .. } => 409,
                     hragents_core::error::DomainError::Forbidden => 403,
@@ -260,6 +266,9 @@ pub fn dispatch_portal(
     if method == "GET" && (path == "/" || path == "/index.html") {
         return PortalResponse::html(PORTAL_HTML);
     }
+    if method == "GET" && path == "/candidate-interview" {
+        return PortalResponse::html(CANDIDATE_INTERVIEW_HTML);
+    }
     if method == "GET" && path == "/api/health" {
         return health_response(service.is_some());
     }
@@ -274,6 +283,73 @@ pub fn dispatch_portal(
         Ok(value) => value,
         Err(response) => return response,
     };
+    // ---- Candidate async interview (bearer invitation token) ----
+    if path.starts_with("/api/candidate-interview") {
+        let query_token = query.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == "token").then(|| percent_decode_form_part(value))
+        });
+        if method == "GET" && path == "/api/candidate-interview" {
+            let Some(token) = query_token else {
+                return PortalResponse::error(
+                    401,
+                    "E_INTERVIEW_TOKEN",
+                    "token wawancara tidak ada",
+                );
+            };
+            return match service.portal_candidate_interview(&token) {
+                Ok(view) => PortalResponse::json(200, view),
+                Err(error) => PortalResponse::from_app_error(&error),
+            };
+        }
+        if method == "POST" {
+            let token = auth
+                .and_then(|value| {
+                    value
+                        .trim()
+                        .strip_prefix("Bearer ")
+                        .or_else(|| value.trim().strip_prefix("bearer "))
+                        .map(str::trim)
+                        .map(str::to_owned)
+                })
+                .or(query_token);
+            let Some(token) = token.filter(|value| !value.is_empty()) else {
+                return PortalResponse::error(
+                    401,
+                    "E_INTERVIEW_TOKEN",
+                    "token wawancara tidak ada",
+                );
+            };
+            let result = match path {
+                "/api/candidate-interview/open" => service.portal_candidate_interview_open(&token),
+                "/api/candidate-interview/begin" => {
+                    service.portal_candidate_interview_begin(&token)
+                }
+                "/api/candidate-interview/answers" => {
+                    let question_id = value
+                        .get("question_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let text = value.get("text").and_then(Value::as_str).unwrap_or("");
+                    service.portal_candidate_interview_answer(&token, question_id, text)
+                }
+                "/api/candidate-interview/submit" => {
+                    service.portal_candidate_interview_submit(&token)
+                }
+                _ => {
+                    return PortalResponse::error(
+                        404,
+                        "E_PORTAL_NOT_FOUND",
+                        "endpoint wawancara tidak dikenal",
+                    );
+                }
+            };
+            return match result {
+                Ok(view) => PortalResponse::json(200, view),
+                Err(error) => PortalResponse::from_app_error(&error),
+            };
+        }
+    }
     // ---- Unauthenticated ----
     if method == "POST" && path == "/api/login" {
         let employee_no = value
@@ -492,6 +568,202 @@ impl Drop for PortalServerHandle {
     }
 }
 
+/// Public entry point for provider webhooks (used by the transport and
+/// by integration tests): routes `/api/webhooks/*` to the signed handlers.
+pub fn dispatch_webhook_request(
+    service: &mut AppService,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Option<PortalResponse> {
+    dispatch_webhook(
+        service,
+        &method.to_ascii_uppercase(),
+        path,
+        headers,
+        content_type,
+        body,
+    )
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn percent_decode_form_part(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
+                    .ok()
+                    .and_then(|text| u8::from_str_radix(text, 16).ok());
+                match hex {
+                    Some(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    None => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_form_params(body: &[u8]) -> Result<Vec<(String, String)>, PortalResponse> {
+    let text = std::str::from_utf8(body)
+        .map_err(|_| PortalResponse::error(400, "E_PORTAL_BODY", "permintaan tidak valid"))?;
+    let mut params = Vec::new();
+    for pair in text.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        params.push((
+            percent_decode_form_part(key),
+            percent_decode_form_part(value),
+        ));
+    }
+    Ok(params)
+}
+
+/// Provider webhooks hosted on the same HTTPS boundary as the attendance
+/// portal: Twilio status/inbound callbacks (form body, `X-Twilio-Signature`),
+/// Meta WhatsApp status webhooks (JSON), and the certified psych-test
+/// provider result push (JSON, `X-Psych-Signature`). Every endpoint fails
+/// closed on a missing or invalid signature.
+fn dispatch_webhook(
+    service: &mut AppService,
+    _method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Option<PortalResponse> {
+    match path {
+        "/api/webhooks/twilio" => {
+            let is_form = content_type.is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+            });
+            if !is_form {
+                return Some(PortalResponse::error(
+                    415,
+                    "E_PORTAL_BODY",
+                    "permintaan harus berformat form-urlencoded",
+                ));
+            }
+            let Some(signature) = header_value(headers, "x-twilio-signature") else {
+                return Some(PortalResponse::error(
+                    401,
+                    "E_WEBHOOK_SIGNATURE",
+                    "missing X-Twilio-Signature",
+                ));
+            };
+            let params = match parse_form_params(body) {
+                Ok(params) => params,
+                Err(response) => return Some(response),
+            };
+            let host = header_value(headers, "host");
+            match service.handle_twilio_webhook(host, &params, signature) {
+                Ok(value) => Some(PortalResponse::json(200, value)),
+                Err(error) if error.code() == "E_WEBHOOK_SIGNATURE" => Some(PortalResponse::error(
+                    401,
+                    "E_WEBHOOK_SIGNATURE",
+                    "webhook signature verification failed",
+                )),
+                Err(error) => Some(PortalResponse::from_app_error(&error)),
+            }
+        }
+        "/api/webhooks/meta" => {
+            let value: Value = match serde_json::from_slice(body) {
+                Ok(value) => value,
+                Err(_) => {
+                    return Some(PortalResponse::error(
+                        400,
+                        "E_PORTAL_BODY",
+                        "permintaan tidak valid (JSON)",
+                    ));
+                }
+            };
+            match service.apply_meta_webhook(&value) {
+                Ok(updated) => Some(PortalResponse::json(
+                    200,
+                    json!({"ok": true, "updated": updated.len()}),
+                )),
+                Err(error) => Some(PortalResponse::from_app_error(&error)),
+            }
+        }
+        "/api/webhooks/psych-provider" => {
+            let Some(signature) = header_value(headers, "x-psych-signature") else {
+                return Some(PortalResponse::error(
+                    401,
+                    "E_WEBHOOK_SIGNATURE",
+                    "missing X-Psych-Signature",
+                ));
+            };
+            let payload = match std::str::from_utf8(body) {
+                Ok(text) => text,
+                Err(_) => {
+                    return Some(PortalResponse::error(
+                        400,
+                        "E_PORTAL_BODY",
+                        "permintaan tidak valid",
+                    ));
+                }
+            };
+            match service.apply_psych_provider_webhook(payload, signature) {
+                Ok(assessment) => Some(PortalResponse::json(
+                    200,
+                    json!({
+                        "ok": true,
+                        "assessment_id": assessment.id,
+                        "application_id": assessment.application_id,
+                        "passed_standard": assessment.passed_standard,
+                    }),
+                )),
+                Err(error)
+                    if matches!(
+                        error.code(),
+                        "E_PSYCH_PROVIDER_SIGNATURE" | "E_WEBHOOK_SIGNATURE"
+                    ) =>
+                {
+                    Some(PortalResponse::error(
+                        401,
+                        error.code(),
+                        "webhook signature verification failed",
+                    ))
+                }
+                Err(error) => Some(PortalResponse::from_app_error(&error)),
+            }
+        }
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_request(
     service: &SharedService,
@@ -499,6 +771,7 @@ fn process_request(
     method: &str,
     url: &str,
     auth: Option<&str>,
+    headers: &[(String, String)],
     content_type: Option<&str>,
     body_len: usize,
     body: &[u8],
@@ -507,6 +780,9 @@ fn process_request(
     let method_upper = method.to_ascii_uppercase();
     if method_upper == "GET" && (path == "/" || path == "/index.html") {
         return PortalResponse::html(PORTAL_HTML);
+    }
+    if method_upper == "GET" && path == "/candidate-interview" {
+        return PortalResponse::html(CANDIDATE_INTERVIEW_HTML);
     }
     if method_upper == "GET" && path == "/api/health" {
         // Health answers without waiting on a busy service mutex: a busy
@@ -519,6 +795,29 @@ fn process_request(
     }
     if body_len > MAX_BODY_BYTES {
         return PortalResponse::error(413, "E_PORTAL_BODY", "permintaan terlalu besar");
+    }
+    if method_upper == "POST" && path.starts_with("/api/webhooks/") {
+        let mut guard = match service.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return PortalResponse::error(
+                    503,
+                    "PORTAL_UNAVAILABLE",
+                    "Portal sementara tidak tersedia.",
+                );
+            }
+        };
+        let Some(app) = guard.as_mut() else {
+            return PortalResponse::error(
+                503,
+                "PORTAL_UNAVAILABLE",
+                "Portal sementara tidak tersedia.",
+            );
+        };
+        return dispatch_webhook(app, &method_upper, path, headers, content_type, body)
+            .unwrap_or_else(|| {
+                PortalResponse::error(404, "E_WEBHOOK_UNKNOWN", "unknown webhook endpoint")
+            });
     }
     if method_upper == "POST" {
         let json_type = content_type.is_some_and(|value| {
@@ -595,9 +894,11 @@ fn handle_request(
     let url = request.url().to_owned();
     let mut auth = None;
     let mut content_type = None;
+    let mut headers: Vec<(String, String)> = Vec::new();
     for header in request.headers() {
         let name = header.field.as_str().as_str().to_ascii_lowercase();
         let value = header.value.as_str().to_owned();
+        headers.push((name.clone(), value.clone()));
         if name == "authorization" {
             auth = Some(value);
         } else if name == "content-type" {
@@ -618,6 +919,7 @@ fn handle_request(
             &method,
             &url,
             auth.as_deref(),
+            &headers,
             content_type.as_deref(),
             body.len(),
             &body,
@@ -655,6 +957,7 @@ fn status_reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        410 => "Gone",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         422 => "Unprocessable Entity",
@@ -822,12 +1125,14 @@ fn handle_tls_connection(
     let mut auth = None;
     let mut content_type = None;
     let mut content_length: Option<usize> = None;
+    let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         let name = name.trim().to_ascii_lowercase();
         let value = value.trim().to_owned();
+        headers.push((name.clone(), value.clone()));
         match name.as_str() {
             "authorization" => auth = Some(value.clone()),
             "content-type" => content_type = Some(value.clone()),
@@ -859,6 +1164,7 @@ fn handle_tls_connection(
         method,
         target,
         auth.as_deref(),
+        &headers,
         content_type.as_deref(),
         declared_length,
         &body,

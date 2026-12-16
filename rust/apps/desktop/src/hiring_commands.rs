@@ -1,6 +1,6 @@
 //! Tauri commands for hiring workflows: scheduling, offers, messaging, feedback.
 
-use super::{AppState, CmdResult, parse_id, with_service};
+use super::{AppState, CmdResult, parse_id, with_service, with_service_blocking};
 use hragents_core::hiring::Application;
 use hragents_core::hiring_comms::{
     CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, MessageTemplate,
@@ -10,8 +10,30 @@ use hragents_core::ids::{
     ApplicationId, CandidateId, MessageId, MessageTemplateId, OfferId, ScheduleId,
 };
 use hragents_core::time::BusinessDate;
-use hragents_ipc::SaveMessageTemplateInput;
+use hragents_ipc::{
+    CandidateInterviewInput, CandidateInterviewInviteView, CandidateInterviewView,
+    JobBoardExportInput, JobBoardExportView, PsychProviderConfigInput, PsychProviderConfigView,
+    SaveMessageTemplateInput,
+};
 use tauri::State;
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn export_job_board_feed(
+    state: State<'_, AppState>,
+    board_kind: String,
+    company_name: String,
+    apply_base_url: String,
+    source_tag: String,
+) -> CmdResult<JobBoardExportView> {
+    with_service(&state, |service| {
+        service.export_job_board_feed(JobBoardExportInput {
+            board_kind,
+            company_name,
+            apply_base_url,
+            source_tag,
+        })
+    })
+}
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn propose_schedule(
@@ -301,5 +323,67 @@ pub fn withdraw_application(
     let application_id: ApplicationId = parse_id(&application_id)?;
     with_service(&state, |service| {
         service.withdraw_application(application_id, &reason)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn psych_provider_config(state: State<'_, AppState>) -> CmdResult<PsychProviderConfigView> {
+    with_service(&state, |service| service.psych_provider_config())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_psych_provider_config(
+    state: State<'_, AppState>,
+    input: PsychProviderConfigInput,
+) -> CmdResult<PsychProviderConfigView> {
+    with_service(&state, |service| service.save_psych_provider_config(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn create_candidate_interview(
+    state: State<'_, AppState>,
+    input: CandidateInterviewInput,
+) -> CmdResult<CandidateInterviewView> {
+    with_service(&state, |service| service.create_candidate_interview(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn approve_candidate_interview(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<CandidateInterviewView> {
+    with_service_blocking(&state, move |service| {
+        service.approve_candidate_interview(&session_id)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn send_candidate_interview(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<CandidateInterviewInviteView> {
+    with_service(&state, |service| {
+        service.send_candidate_interview(&session_id)
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn list_candidate_interviews(
+    state: State<'_, AppState>,
+    application_id: Option<String>,
+) -> CmdResult<Vec<CandidateInterviewView>> {
+    with_service(&state, |service| {
+        service.list_candidate_interviews(application_id.as_deref())
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn mark_candidate_interview_reviewed(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<CandidateInterviewView> {
+    with_service(&state, |service| {
+        service.mark_candidate_interview_reviewed(&session_id)
     })
 }

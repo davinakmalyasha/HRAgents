@@ -11,7 +11,8 @@ use hragents_core::ids::{ComplaintId, EmailId, EmployeeId, MessageId, PunchId};
 use hragents_core::time::BusinessDate;
 use hragents_ipc::{
     ComplaintDetailView, ComplaintReplyInput, ComplaintView, EmailConfigInput, EmailConfigView,
-    PortalCredentialView, PortalPinIssued, PortalPunchView,
+    MessagingConfigInput, MessagingConfigView, PortalCredentialView, PortalPinIssued,
+    PortalPunchView,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -253,6 +254,44 @@ impl AppStateInner {
         }
     }
 
+    /// Deliver queued WhatsApp/SMS rows without holding the service
+    /// mutex during network I/O (same snapshot/send/record pattern as the
+    /// email drain).
+    pub(crate) fn drain_messaging_outbox_once(&self) {
+        let jobs = match self.service.lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(service) => match service.prepare_messaging_dispatch(20) {
+                    Ok(jobs) => jobs,
+                    Err(_) => return,
+                },
+                None => return,
+            },
+            Err(_) => return,
+        };
+        if jobs.is_empty() {
+            return;
+        }
+        let outcomes: Vec<_> = jobs
+            .into_iter()
+            .map(|job| {
+                let outcome = hragents_ipc::deliver_messaging_job(&job);
+                (job, outcome)
+            })
+            .collect();
+        if let Ok(mut guard) = self.service.lock()
+            && let Some(service) = guard.as_mut()
+        {
+            for (job, outcome) in outcomes {
+                if let Err(error) = service.apply_messaging_dispatch(&job, outcome) {
+                    hragents_core::logging::warn(
+                        "messaging",
+                        &format!("record messaging dispatch failed: {error}"),
+                    );
+                }
+            }
+        }
+    }
+
     /// Cheap periodic tick: skip when locked or when the service mutex is
     /// busy (a long job), otherwise reconcile.
     pub(crate) fn maybe_sync_portal_server(&self) {
@@ -445,4 +484,52 @@ pub async fn retry_email_outbox(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn dispatch_email_outbox(state: State<'_, AppState>) -> CmdResult<usize> {
     with_service_blocking(&state, move |service| service.dispatch_queued_emails(20)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn messaging_config(state: State<'_, AppState>) -> CmdResult<MessagingConfigView> {
+    with_service(&state, |service| service.messaging_config())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_messaging_config(
+    state: State<'_, AppState>,
+    input: MessagingConfigInput,
+) -> CmdResult<MessagingConfigView> {
+    with_service(&state, |service| service.save_messaging_config(input))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn list_messaging_outbox(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> CmdResult<Vec<hragents_core::messaging::MessagingOutboxEntry>> {
+    with_service(&state, |service| service.list_messaging_outbox(limit))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn retry_messaging_outbox(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<hragents_core::messaging::MessagingOutboxEntry> {
+    let id: hragents_core::ids::MessagingId = parse_id(&id)?;
+    with_service_blocking(&state, move |service| service.retry_messaging_outbox(id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dispatch_messaging_outbox(state: State<'_, AppState>) -> CmdResult<usize> {
+    with_service_blocking(&state, move |service| service.dispatch_queued_messaging(20)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn send_candidate_message_messaging(
+    state: State<'_, AppState>,
+    message_id: String,
+    channel: String,
+) -> CmdResult<hragents_core::messaging::MessagingOutboxEntry> {
+    let message_id: hragents_core::ids::MessageId = parse_id(&message_id)?;
+    with_service_blocking(&state, move |service| {
+        service.send_candidate_message_messaging(message_id, &channel)
+    })
+    .await
 }

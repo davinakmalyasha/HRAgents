@@ -31,8 +31,9 @@ use hragents_core::money::Money;
 use hragents_core::notifications::Notification;
 use hragents_core::password::hash_password;
 use hragents_core::payroll::{
-    AnnualTaxReconciliation, PayrollInput, PayrollKind, PayrollOperatorInput, PayrollRun,
-    RateEntry, RateTable, RateTableKind, suggested_severance,
+    AdjustmentChainLink, AnnualTaxReconciliation, PayrollInput, PayrollKind, PayrollLine,
+    PayrollOperatorInput, PayrollRun, RateEntry, RateTable, RateTableKind, effective_baseline_line,
+    suggested_severance, validate_adjustment_chain,
 };
 use hragents_core::people::{
     Contract, ContractKind, ContractStatus, Document, DocumentOwnerType, DocumentStatus, Employee,
@@ -50,19 +51,28 @@ pub mod agent_loop;
 mod attendance_reports;
 pub mod backup_set;
 mod batch_stream;
+pub mod candidate_interview;
+mod candidate_interview_services;
 mod complaints_services;
 mod compliance_services;
+pub mod document_replace;
 mod email_services;
 mod employee_retention;
 mod growth_services;
 mod hiring_services;
 pub mod import;
 pub mod interview_services;
+mod messaging_services;
 mod offer_letter;
 pub mod portal;
 mod portal_services;
+mod psych_services;
 pub mod scheduler;
 
+pub use candidate_interview_services::{
+    CandidateInterviewAnswerView, CandidateInterviewInput, CandidateInterviewInviteView,
+    CandidateInterviewView, CandidateQuestionInput,
+};
 pub use complaints_services::{ComplaintDetailView, ComplaintReplyInput, ComplaintView};
 pub use compliance_services::{DeadLetterEffectView, EffectStatusView};
 pub use compliance_services::{RetentionDueItem, RetentionPolicyInput};
@@ -72,14 +82,20 @@ pub use employee_retention::{
     EmployeeRetentionPreview, EmployeeRetentionResult,
 };
 pub use hiring_services::{
-    FinalReviewInput, JobRequisitionInput, RecommendationView, RecordAssessmentInput,
-    SaveMessageTemplateInput, WebApplicationImportFile, WebApplicationInput, WebImportOutcome,
+    FinalReviewInput, JobBoardExportInput, JobBoardExportView, JobRequisitionInput,
+    PsychProviderResultInput, RecommendationView, RecordAssessmentInput, SaveMessageTemplateInput,
+    WebApplicationImportFile, WebApplicationInput, WebImportOutcome,
 };
 pub use hragents_store::PayrollRunSummary;
 pub use interview_services::InterviewView;
+pub use messaging_services::{
+    MessagingConfigInput, MessagingConfigView, MessagingDispatchJob, MessagingTransportConfig,
+    deliver_messaging_job,
+};
 pub use portal_services::{
     PortalCredentialView, PortalEmployeeView, PortalPinIssued, PortalPunchResult, PortalPunchView,
 };
+pub use psych_services::{PsychProviderConfig, PsychProviderConfigInput, PsychProviderConfigView};
 use rust_xlsxwriter::{Format, Workbook};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -906,6 +922,7 @@ pub struct AppService {
     operator: Option<Operator>,
     provider_key_memory: Option<String>,
     resend_key_memory: Option<String>,
+    messaging_keys_memory: std::collections::HashMap<String, String>,
     /// (seq, millis) of the last successful audit-anchor refresh; drives
     /// the 100-entry / 60-second throttle in `refresh_audit_anchor`.
     last_anchor_refresh: Option<(i64, i64)>,
@@ -1233,6 +1250,7 @@ impl AppService {
             operator: None,
             provider_key_memory: None,
             resend_key_memory: None,
+            messaging_keys_memory: std::collections::HashMap::new(),
             last_anchor_refresh: None,
             preview_cache: None,
         })
@@ -1256,6 +1274,7 @@ impl AppService {
             operator: None,
             provider_key_memory: None,
             resend_key_memory: None,
+            messaging_keys_memory: std::collections::HashMap::new(),
             last_anchor_refresh: None,
             preview_cache: None,
         })
@@ -3989,6 +4008,7 @@ impl AppService {
             fad_min_gpa_centi: None,
             fad_min_experience_months: None,
             fad_min_accreditation: None,
+            expires_on: None,
         };
         let actor = self.actor()?;
         self.store.transact(|tx| {
@@ -6759,6 +6779,16 @@ impl AppService {
         let runs = self
             .store
             .approved_payroll_runs_in_range(period.start_of_month(), period.end_of_month())?;
+        // A chained adjustment baselines on the current chain tip for each
+        // employee; that predecessor is the one approved Adjustment that
+        // must NOT count as a duplicate (it is being corrected, not paid
+        // twice). Any other overlapping approved Adjustment still refuses.
+        let chain_tips: std::collections::HashMap<EmployeeId, PayrollRunId> = employee_ids
+            .iter()
+            .filter_map(|employee_id| {
+                Self::chain_tip_in_runs(&runs, *employee_id).map(|tip| (*employee_id, tip))
+            })
+            .collect();
         Ok(runs.into_iter().find(|other| {
             if other.status != hragents_core::payroll::RunStatus::Approved
                 || Some(other.id) == exclude_run
@@ -6781,12 +6811,25 @@ impl AppService {
                         || (other.kind == PayrollKind::Final && same_month && overlaps)
                 }
                 PayrollKind::Thr => other.kind == PayrollKind::Thr && other.period == period,
-                // One Adjustment per employee per month: a second delta
-                // for the same employee would silently re-baseline. A
+                // One Adjustment lineage per employee per month: a second
+                // delta for the same employee would silently re-baseline —
+                // unless it chains onto the current tip (see chain_tips),
+                // which is a correction of that delta, not a re-pay. A
                 // Final settlement for the same employee-month also
                 // conflicts (its wage component already settled).
                 PayrollKind::Adjustment => {
-                    (other.kind == PayrollKind::Adjustment || other.kind == PayrollKind::Final)
+                    let is_chain_tip = other.kind == PayrollKind::Adjustment
+                        && employee_ids
+                            .iter()
+                            .filter(|employee_id| {
+                                other
+                                    .lines
+                                    .iter()
+                                    .any(|line| line.employee_id == **employee_id)
+                            })
+                            .all(|employee_id| chain_tips.get(employee_id) == Some(&other.id));
+                    ((other.kind == PayrollKind::Adjustment && !is_chain_tip)
+                        || other.kind == PayrollKind::Final)
                         && same_month
                         && overlaps
                 }
@@ -6813,6 +6856,183 @@ impl AppService {
         Ok(runs
             .into_iter()
             .find(|run| run.kind == PayrollKind::Monthly))
+    }
+
+    /// Chain tip for `employee_id` within an already-fetched approved-run
+    /// list: the approved Monthly root, then the unique approved
+    /// Adjustment successor (baseline == current tip) that carries the
+    /// employee, repeatedly. Branching or a cycle yields None (fail
+    /// closed: no exemption, and resolution errors at compute time).
+    fn chain_tip_in_runs(runs: &[PayrollRun], employee_id: EmployeeId) -> Option<PayrollRunId> {
+        use hragents_core::payroll::RunStatus;
+        let mut current = runs
+            .iter()
+            .find(|run| run.kind == PayrollKind::Monthly && run.status == RunStatus::Approved)?
+            .id;
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(current);
+        loop {
+            let mut successors = runs.iter().filter(|run| {
+                run.kind == PayrollKind::Adjustment
+                    && run.status == RunStatus::Approved
+                    && run.baseline_run_id == Some(current)
+                    && run.lines.iter().any(|line| line.employee_id == employee_id)
+            });
+            let Some(next) = successors.next() else {
+                return Some(current);
+            };
+            if successors.next().is_some() {
+                return None;
+            }
+            if !visited.insert(next.id) {
+                return None;
+            }
+            current = next.id;
+        }
+    }
+
+    /// The approved predecessor chain for one employee in `period`:
+    /// Monthly root first, then each approved Adjustment link whose
+    /// baseline is the previous link and which carries the employee.
+    /// Empty when no approved Monthly exists for the period.
+    fn adjustment_chain_for_employee(
+        &self,
+        period: BusinessDate,
+        employee_id: EmployeeId,
+    ) -> AppResult<Vec<PayrollRun>> {
+        use hragents_core::payroll::RunStatus;
+        let runs = self
+            .store
+            .approved_payroll_runs_in_range(period.start_of_month(), period.end_of_month())?;
+        let Some(root) = runs
+            .iter()
+            .find(|run| run.kind == PayrollKind::Monthly && run.status == RunStatus::Approved)
+            .cloned()
+        else {
+            return Ok(Vec::new());
+        };
+        let mut chain = vec![root.clone()];
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(root.id);
+        let mut current = root.id;
+        loop {
+            let mut successors = runs.iter().filter(|run| {
+                run.kind == PayrollKind::Adjustment
+                    && run.status == RunStatus::Approved
+                    && run.baseline_run_id == Some(current)
+                    && run.lines.iter().any(|line| line.employee_id == employee_id)
+            });
+            let Some(next) = successors.next() else {
+                break;
+            };
+            if successors.next().is_some() {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_BRANCH",
+                    "more than one approved adjustment chains onto the same predecessor for this employee; supersede the competing adjustment first",
+                )));
+            }
+            if !visited.insert(next.id) {
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_CYCLE",
+                    "the approved adjustment chain contains a cycle",
+                )));
+            }
+            chain.push(next.clone());
+            current = next.id;
+        }
+        Ok(chain)
+    }
+
+    /// Effective (already-paid) baseline line for one employee: the
+    /// Monthly line plus every approved chained delta, loan-adjusted by
+    /// the core. Returns the line and the chain tip run id to stamp as
+    /// `baseline_run_id`. None when there is no approved Monthly, or the
+    /// employee has no line in it (the caller then falls back to the
+    /// core blocking-anomaly path, preserving prior behaviour).
+    fn effective_adjustment_baseline(
+        &self,
+        period: BusinessDate,
+        employee_id: EmployeeId,
+    ) -> AppResult<Option<(PayrollLine, PayrollRunId)>> {
+        let chain = self.adjustment_chain_for_employee(period, employee_id)?;
+        let Some(root) = chain.first() else {
+            return Ok(None);
+        };
+        let Some(monthly_line) = root
+            .lines
+            .iter()
+            .find(|line| line.employee_id == employee_id)
+        else {
+            return Ok(None);
+        };
+        let links: Vec<AdjustmentChainLink> = chain.iter().map(AdjustmentChainLink::from).collect();
+        validate_adjustment_chain(&links, employee_id)?;
+        let mut delta_refs: Vec<&PayrollLine> = Vec::new();
+        for link_run in &chain[1..] {
+            match link_run
+                .lines
+                .iter()
+                .find(|line| line.employee_id == employee_id)
+            {
+                Some(line) => delta_refs.push(line),
+                None => {
+                    return Err(AppError::Domain(DomainError::conflict(
+                        "E_ADJUSTMENT_CHAIN_EMPLOYEE_MISSING",
+                        format!(
+                            "employee is missing from approved adjustment {} in the chain",
+                            link_run.id
+                        ),
+                    )));
+                }
+            }
+        }
+        let effective = effective_baseline_line(monthly_line, &delta_refs)?;
+        let tip = chain.last().map(|run| run.id).ok_or_else(|| {
+            AppError::Domain(DomainError::conflict(
+                "E_ADJUSTMENT_CHAIN_EMPTY",
+                "the adjustment chain is empty",
+            ))
+        })?;
+        Ok(Some((effective, tip)))
+    }
+
+    /// Sign-off guard: the run's stamped baseline must still resolve to
+    /// an approved chain (Monthly root, then approved Adjustment links
+    /// back to that baseline) covering every employee in the run.
+    fn adjustment_baseline_chain_ok(
+        &self,
+        baseline_id: PayrollRunId,
+        employee_ids: &[EmployeeId],
+    ) -> AppResult<bool> {
+        use hragents_core::payroll::RunStatus;
+        let mut reversed: Vec<PayrollRun> = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut current = baseline_id;
+        loop {
+            if !visited.insert(current) {
+                return Ok(false);
+            }
+            let run = self.store.payroll_run(current)?;
+            if run.status != RunStatus::Approved {
+                return Ok(false);
+            }
+            let (kind, baseline) = (run.kind, run.baseline_run_id);
+            reversed.push(run);
+            match (kind, baseline) {
+                (PayrollKind::Monthly, None) => break,
+                (PayrollKind::Adjustment, Some(prev)) => current = prev,
+                _ => return Ok(false),
+            }
+        }
+        reversed.reverse();
+        let links: Vec<AdjustmentChainLink> =
+            reversed.iter().map(AdjustmentChainLink::from).collect();
+        for employee_id in employee_ids {
+            if validate_adjustment_chain(&links, *employee_id).is_err() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn compute_payroll_with_confirmations(
@@ -6861,31 +7081,55 @@ impl AppService {
             employees.insert(employee.id, employee);
         }
         // Adjustment runs price corrected-minus-baseline deltas against
-        // the approved Monthly run for the month (loans excluded —
-        // a delta repayment would need negative ledger postings).
-        let baseline_holder: Option<hragents_core::payroll::PayrollRun> =
-            if kind == PayrollKind::Adjustment {
-                self.adjustment_baseline_run(period)?
-            } else {
-                None
-            };
-        let (baseline_lines, baseline_run_id) = match &baseline_holder {
-            Some(baseline_run) => {
-                let map: BTreeMap<_, _> = baseline_run
-                    .lines
-                    .iter()
-                    .map(|line| (line.employee_id, line))
-                    .collect();
-                (map, Some(baseline_run.id))
-            }
-            None if kind == PayrollKind::Adjustment => {
+        // the approved chain for the month (loans excluded — a delta
+        // repayment would need negative ledger postings). Adj1 baselines
+        // on the approved Monthly; Adj2 baselines on the EFFECTIVE line
+        // (Monthly + Adj1) and stamps Adj1 as its predecessor, so
+        // Monthly + Adj1 + Adj2 always equals the latest corrected line.
+        // One run carries one baseline stamp, so every input employee
+        // must resolve to the same chain tip.
+        let mut effective_baselines: BTreeMap<EmployeeId, PayrollLine> = BTreeMap::new();
+        let mut baseline_run_id: Option<PayrollRunId> = None;
+        if kind == PayrollKind::Adjustment {
+            let Some(monthly_root) = self.adjustment_baseline_run(period)? else {
                 return Err(AppError::Domain(DomainError::validation(
                     "E_ADJUSTMENT_NO_BASELINE",
                     "no approved monthly run exists for this period to adjust; approve the monthly run first",
                 )));
+            };
+            for input in &inputs {
+                let Some((effective, tip)) =
+                    self.effective_adjustment_baseline(period, input.employee_id)?
+                else {
+                    // No baseline line for this employee: the core flags
+                    // a blocking anomaly instead of pricing a full line.
+                    continue;
+                };
+                match baseline_run_id {
+                    Some(existing) if existing == tip => {}
+                    Some(existing) => {
+                        return Err(AppError::Domain(DomainError::conflict(
+                            "E_ADJUSTMENT_CHAIN_DIVERGENT",
+                            format!(
+                                "employees in one adjustment run must share the same approved predecessor ({} vs {}); split the run by predecessor",
+                                existing, tip
+                            ),
+                        )));
+                    }
+                    None => baseline_run_id = Some(tip),
+                }
+                effective_baselines.insert(input.employee_id, effective);
             }
-            None => (BTreeMap::new(), None),
-        };
+            if baseline_run_id.is_none() {
+                // Every input lacked a baseline line (blocked by anomaly);
+                // provenance still names the approved Monthly root.
+                baseline_run_id = Some(monthly_root.id);
+            }
+        }
+        let baseline_lines: BTreeMap<EmployeeId, &PayrollLine> = effective_baselines
+            .iter()
+            .map(|(employee_id, line)| (*employee_id, line))
+            .collect();
         let mut run = hragents_core::payroll::compute_run_with_baseline(
             kind,
             period,
@@ -7174,17 +7418,18 @@ impl AppService {
                 ),
             )));
         }
-        // An Adjustment prices corrected-minus-baseline: its baseline
-        // must STILL be the approved Monthly at sign-off. The baseline
+        // An Adjustment prices corrected-minus-baseline: its stamped
+        // predecessor must STILL resolve to an approved chain (Monthly
+        // root through approved Adjustment links) at sign-off. A link
         // may have been superseded after this adjustment was computed
         // (legacy/imported state, or a supersede that raced the guard);
         // approving the stale delta would pay it twice.
         if run.kind == hragents_core::payroll::PayrollKind::Adjustment {
+            let run_employee_ids: Vec<EmployeeId> =
+                run.lines.iter().map(|line| line.employee_id).collect();
             let baseline_ok = match run.baseline_run_id {
                 Some(baseline_id) => {
-                    let baseline = self.store.payroll_run(baseline_id)?;
-                    baseline.kind == hragents_core::payroll::PayrollKind::Monthly
-                        && baseline.status == hragents_core::payroll::RunStatus::Approved
+                    self.adjustment_baseline_chain_ok(baseline_id, &run_employee_ids)?
                 }
                 None => false,
             };
@@ -13467,16 +13712,21 @@ mod tests {
         service.reauth("correct horse battery staple").unwrap();
         service.approve_payroll(adjustment.run.id).unwrap();
 
-        // A second Adjustment for the same employee/month is refused.
-        let second = service.compute_payroll(
-            PayrollKind::Adjustment,
-            BusinessDate::parse("2026-11-01").unwrap(),
-            vec![input()],
-        );
-        assert_eq!(
-            second.map_err(|error| error.code()).unwrap_err(),
-            "E_PAYROLL_ALREADY_APPROVED"
-        );
+        // A second Adjustment for the same employee/month chains onto the
+        // approved first adjustment and prices the difference to the new
+        // corrected line (here: removing the bonus again), instead of
+        // refusing as a duplicate — §6aa.
+        let second = service
+            .compute_payroll(
+                PayrollKind::Adjustment,
+                BusinessDate::parse("2026-11-01").unwrap(),
+                vec![input()],
+            )
+            .unwrap();
+        assert_eq!(second.run.baseline_run_id, Some(adjustment.run.id));
+        assert_eq!(second.run.lines[0].bonus.sen(), -150_000_000);
+        assert_eq!(second.run.lines[0].base_salary, Money::ZERO);
+        assert!(!second.run.has_blocking_anomalies());
 
         // No approved Monthly baseline in a free month: refused at compute.
         let error = service

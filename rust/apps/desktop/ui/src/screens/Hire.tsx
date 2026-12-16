@@ -21,6 +21,7 @@ import {
   FadSection,
   FeedbackSection,
   FinalReviewSection,
+  JobBoardExportSection,
   MessageSection,
   OfferSection,
   PendingApprovalsSection,
@@ -139,6 +140,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
   const [jobEmploymentType, setJobEmploymentType] = useState("full_time");
   const [jobOpenings, setJobOpenings] = useState("1");
   const [requisitionNo, setRequisitionNo] = useState("");
+  const [jobExpiresOn, setJobExpiresOn] = useState("");
   const [requestedBy, setRequestedBy] = useState("");
   const [justification, setJustification] = useState("");
   const [jobDescription, setJobDescription] = useState("");
@@ -741,6 +743,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 <ScheduleSection readOnly={readOnly} application={activeApplication} onError={setError} openSignal={scheduleSignal} />
                 <InterviewSection session={session} application={activeApplication} onError={setError} />
                 <OfferSection readOnly={readOnly} application={activeApplication} jobTitle={(jobs.data ?? []).find((job) => job.id === activeApplication.job_id)?.title ?? "Role"} jobMeta={(() => { const job = (jobs.data ?? []).find((item) => item.id === activeApplication.job_id); return job ? `${job.org_unit} · ${job.employment_type}` : ""; })()} onError={setError} />
+                <JobBoardExportSection readOnly={readOnly} />
               </div>
               <div className="card-pad grid" id="hire-messages" style={{ borderTop: "1px solid var(--line)", gap: 18 }}>
                 <MessageSection readOnly={readOnly} application={activeApplication} candidate={candidate} onError={setError} openSignal={messageSignal} />
@@ -815,6 +818,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                   fad_min_experience_months:
                     fadMinExperience.trim() === "" ? null : Math.round(Number(fadMinExperience)),
                   fad_min_accreditation: fadMinAccreditation || null,
+                  expires_on: jobExpiresOn || null,
                 };
                 await command("create_job_requisition", { input });
                 setJobOpen(false);
@@ -828,6 +832,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 setFadMajors("");
                 setFadMinExperience("");
                 setFadMinAccreditation("");
+                setJobExpiresOn("");
                 toast.ok(t("hire_requisition_created"));
                 await queryClient.invalidateQueries({ queryKey: ["jobs"] });
               } catch (caught) {
@@ -858,6 +863,9 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
             </Field>
             <Field label={t("hire_job_openings")}>
               <input type="number" min="1" step="1" value={jobOpenings} onChange={(event) => setJobOpenings(event.target.value)} required />
+            </Field>
+            <Field label={t("hire_job_expires_on")}>
+              <input type="date" value={jobExpiresOn} onChange={(event) => setJobExpiresOn(event.target.value)} />
             </Field>
             <div style={{ fontWeight: 620, marginTop: 6 }}>{t("hire_fppk_section")}</div>
             <Field label={t("hire_req_no")}>

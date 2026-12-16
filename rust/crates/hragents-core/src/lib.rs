@@ -24,6 +24,7 @@ pub mod interview;
 pub mod leave;
 pub mod loans;
 pub mod logging;
+pub mod messaging;
 pub mod money;
 pub mod notifications;
 pub mod offboarding;

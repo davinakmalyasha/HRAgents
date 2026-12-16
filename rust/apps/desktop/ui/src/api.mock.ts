@@ -70,11 +70,19 @@ import type {
   EmailConfigInput,
   EmailConfigView,
   EmailOutboxEntry,
+  MessagingConfigView,
+  MessagingOutboxEntry,
+  PsychProviderConfigView,
+  CandidateInterviewView,
+  CandidateInterviewInviteView,
+  JobBoardExportView,
 } from "./types";
 
 const mockContracts: Contract[] = [];
 const mockCompensations: Compensation[] = [];
 const mockBatchFiles = new Map<string, string[]>();
+const mockReplacedDocumentIds = new Set<string>();
+const mockDocumentBase64 = new Map<string, string>();
 
 // Browser preview adapter. The packaged app always goes through Tauri IPC; this
 // exists so the five surfaces can be reviewed and tested without a webview
@@ -133,6 +141,10 @@ interface MockState {
   shifts: Shift[];
   rateTables: RateTable[];
   emailOutbox: EmailOutboxEntry[];
+  messagingConfig: MessagingConfigView;
+  messagingOutbox: MessagingOutboxEntry[];
+  psychConfig: PsychProviderConfigView;
+  candidateInterviews: CandidateInterviewView[];
 }
 
 const ayuId = uuid();
@@ -566,6 +578,54 @@ const state: MockState = {
   loans: [],
   shifts: [{ id: "shift-1", name: "Pagi", start_minute: 480, end_minute: 1020, grace_minutes: 10, workdays_mask: 31 }],
   rateTables: [],
+  messagingConfig: {
+    config: {
+      provider: "twilio",
+      enabled: false,
+      twilio_account_sid: "",
+      twilio_sms_from: "",
+      twilio_whatsapp_from: "",
+      twilio_status_callback_url: null,
+      meta_phone_number_id: "",
+    },
+    twilio_configured: false,
+    meta_configured: false,
+  },
+  messagingOutbox: [
+    {
+      id: "msg-outbox-1",
+      provider: "twilio",
+      channel: "whatsapp",
+      recipient_msisdn: "+6281234567890",
+      sender_msisdn: null,
+      purpose: "recruitment",
+      template_id: null,
+      body: "Hi Dimas Pratama, we would like to invite you to the next step.",
+      status: "queued",
+      provider_message_id: null,
+      error: null,
+      error_code: null,
+      attempts: 0,
+      candidate_id: candidateId,
+      application_id: applicationId,
+      employee_id: null,
+      complaint_id: null,
+      message_id: "message-queued-1",
+      created_by: "mock-operator",
+      created_at: now(),
+      sent_at: null,
+      updated_at: now(),
+    },
+  ],
+  psychConfig: {
+    config: {
+      provider_id: "",
+      min_aptitude_bp: null,
+      required_scale_minimums: {},
+    },
+    secret_configured: false,
+  },
+  candidateInterviews: [],
   emailOutbox: [
     {
       id: "email-queued-1",
@@ -1285,6 +1345,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         fad_min_gpa_centi: input.fad_min_gpa_centi ?? null,
         fad_min_experience_months: input.fad_min_experience_months ?? null,
         fad_min_accreditation: input.fad_min_accreditation ?? null,
+        expires_on: input.expires_on ?? null,
       };
       state.jobs.push(job);
       return job as T;
@@ -2239,6 +2300,7 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
         tags: [],
       };
       state.documents.unshift(document);
+      if (typeof args.base64 === "string") mockDocumentBase64.set(document.id, args.base64);
       state.audit.push(makeAudit(state.audit.length, "document.uploaded", "document", document.filename));
       return document as T;
     }
@@ -4377,6 +4439,455 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
     }
     case "list_email_outbox":
       return state.emailOutbox.slice(0, Number(args.limit ?? 25)) as T;
+    case "messaging_config": {
+      requireSession();
+      return {
+        config: { ...state.messagingConfig.config },
+        twilio_configured: state.messagingConfig.twilio_configured,
+        meta_configured: state.messagingConfig.meta_configured,
+      } satisfies MessagingConfigView as T;
+    }
+    case "save_messaging_config": {
+      requireSession();
+      const input = (args.input ?? {}) as Record<string, unknown>;
+      const provider = String(input.provider ?? state.messagingConfig.config.provider);
+      if (provider !== "twilio" && provider !== "meta") {
+        throw { code: "E_MESSAGING_CONFIG", message: "provider must be twilio or meta" };
+      }
+      const clearTwilio = Boolean(input.clear_twilio_token);
+      const clearMeta = Boolean(input.clear_meta_token);
+      const twilioToken =
+        typeof input.twilio_auth_token === "string" ? input.twilio_auth_token.trim() : "";
+      const metaToken =
+        typeof input.meta_access_token === "string" ? input.meta_access_token.trim() : "";
+      const twilioConfigured = clearTwilio
+        ? false
+        : twilioToken !== "" || state.messagingConfig.twilio_configured;
+      const metaConfigured = clearMeta
+        ? false
+        : metaToken !== "" || state.messagingConfig.meta_configured;
+      const callback =
+        typeof input.twilio_status_callback_url === "string"
+          ? input.twilio_status_callback_url.trim()
+          : "";
+      state.messagingConfig = {
+        config: {
+          provider,
+          enabled: Boolean(input.enabled),
+          twilio_account_sid: String(input.twilio_account_sid ?? "").trim(),
+          twilio_sms_from: String(input.twilio_sms_from ?? "").trim(),
+          twilio_whatsapp_from: String(input.twilio_whatsapp_from ?? "").trim(),
+          twilio_status_callback_url: callback || null,
+          meta_phone_number_id: String(input.meta_phone_number_id ?? "").trim(),
+        },
+        twilio_configured: twilioConfigured,
+        meta_configured: metaConfigured,
+      };
+      return {
+        config: { ...state.messagingConfig.config },
+        twilio_configured: state.messagingConfig.twilio_configured,
+        meta_configured: state.messagingConfig.meta_configured,
+      } satisfies MessagingConfigView as T;
+    }
+    case "list_messaging_outbox": {
+      requireSession();
+      return state.messagingOutbox.slice(0, Number(args.limit ?? 20)) as T;
+    }
+    case "retry_messaging_outbox": {
+      requireSession();
+      const existing = state.messagingOutbox.find((item) => item.id === String(args.id));
+      if (!existing) throw { code: "E_NOT_FOUND", message: "Messaging outbox entry not found" };
+      if (existing.status === "sent" || existing.status === "delivered") {
+        throw { code: "E_MESSAGING_SENT", message: "This message was already sent." };
+      }
+      if (!state.messagingConfig.config.enabled) {
+        throw { code: "E_MESSAGING_DISABLED", message: "Messaging is not enabled." };
+      }
+      existing.status = "sent";
+      existing.provider_message_id = existing.provider_message_id ?? "mock-provider-id";
+      existing.error = null;
+      existing.error_code = null;
+      existing.attempts += 1;
+      existing.sent_at = now();
+      existing.updated_at = now();
+      return { ...existing } as T;
+    }
+    case "dispatch_messaging_outbox": {
+      requireSession();
+      if (!state.messagingConfig.config.enabled) {
+        throw { code: "E_MESSAGING_DISABLED", message: "Messaging is not enabled." };
+      }
+      let delivered = 0;
+      for (const entry of state.messagingOutbox) {
+        if (delivered >= 20) break;
+        if (entry.status !== "queued") continue;
+        entry.status = "sent";
+        entry.provider_message_id = entry.provider_message_id ?? "mock-provider-id";
+        entry.error = null;
+        entry.error_code = null;
+        entry.attempts += 1;
+        entry.sent_at = now();
+        entry.updated_at = now();
+        delivered += 1;
+      }
+      return delivered as T;
+    }
+    case "send_candidate_message_messaging": {
+      const session = requireSession();
+      const channel = String(args.channel ?? "");
+      if (channel !== "sms" && channel !== "whatsapp") {
+        throw { code: "E_MESSAGING_CHANNEL", message: "channel must be sms or whatsapp" };
+      }
+      const message = state.messages.find((item) => item.id === String(args.message_id));
+      if (!message) throw { code: "E_NOT_FOUND", message: "Message not found" };
+      if (message.direction !== "outbound") {
+        throw { code: "E_MESSAGE_CHANNEL", message: "Only outbound messages can be sent" };
+      }
+      if (channel === "whatsapp" && message.channel !== "whatsapp") {
+        throw { code: "E_MESSAGE_CHANNEL", message: "Only WhatsApp-channel messages can use the WhatsApp gateway" };
+      }
+      if (channel === "sms" && message.channel === "email") {
+        throw { code: "E_MESSAGE_CHANNEL", message: "Email-channel messages cannot use the SMS gateway" };
+      }
+      if (message.status === "sent") {
+        throw { code: "E_MESSAGE_SENT", message: "This message is already marked sent." };
+      }
+      if (message.status === "cancelled") {
+        throw { code: "E_MESSAGE_CANCELLED", message: "This message was cancelled." };
+      }
+      const candidate = state.candidates.find((item) => item.id === message.candidate_id);
+      if (!candidate) throw { code: "E_NOT_FOUND", message: "Candidate not found" };
+      if (candidate.consent !== "granted") {
+        throw { code: "E_CONSENT_REQUIRED", message: "Candidate consent is not granted." };
+      }
+      const phone = (candidate.phone ?? "").trim();
+      if (!phone) throw { code: "E_CANDIDATE_PHONE", message: "Candidate has no phone number." };
+      if (!state.messagingConfig.config.enabled) {
+        throw { code: "E_MESSAGING_DISABLED", message: "Messaging is not enabled." };
+      }
+      const tokenConfigured =
+        state.messagingConfig.config.provider === "meta"
+          ? state.messagingConfig.meta_configured
+          : state.messagingConfig.twilio_configured;
+      if (!tokenConfigured) {
+        throw { code: "E_MESSAGING_KEY", message: "Provider token is not configured." };
+      }
+      if (channel === "sms" && state.messagingConfig.config.provider === "meta") {
+        throw { code: "E_PROVIDER_UNSUPPORTED", message: "Meta WhatsApp Cloud cannot send SMS." };
+      }
+      const entry: MessagingOutboxEntry = {
+        id: uuid(),
+        provider: state.messagingConfig.config.provider,
+        channel,
+        recipient_msisdn: phone.replace(/[^+\d]/g, ""),
+        sender_msisdn: null,
+        purpose: "recruitment",
+        template_id: null,
+        body: message.body,
+        status: "sent",
+        provider_message_id: "mock-provider-id",
+        error: null,
+        error_code: null,
+        attempts: 1,
+        candidate_id: candidate.id,
+        application_id: message.application_id,
+        employee_id: null,
+        complaint_id: null,
+        message_id: message.id,
+        created_by: session.operator_id,
+        created_at: now(),
+        sent_at: now(),
+        updated_at: now(),
+      };
+      state.messagingOutbox.unshift(entry);
+      return entry as T;
+    }
+    case "psych_provider_config": {
+      requireSession();
+      return {
+        config: {
+          ...state.psychConfig.config,
+          required_scale_minimums: { ...state.psychConfig.config.required_scale_minimums },
+        },
+        secret_configured: state.psychConfig.secret_configured,
+      } satisfies PsychProviderConfigView as T;
+    }
+    case "save_psych_provider_config": {
+      requireSession();
+      const input = (args.input ?? {}) as Record<string, unknown>;
+      const minimums: Record<string, number> = {};
+      const raw = input.required_scale_minimums;
+      if (raw && typeof raw === "object") {
+        for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+          minimums[key] = Number(value);
+        }
+      }
+      const clearSecret = Boolean(input.clear_secret);
+      const secret =
+        typeof input.provider_secret === "string" ? input.provider_secret.trim() : "";
+      state.psychConfig = {
+        config: {
+          provider_id: String(input.provider_id ?? "").trim(),
+          min_aptitude_bp:
+            input.min_aptitude_bp == null ? null : Math.round(Number(input.min_aptitude_bp)),
+          required_scale_minimums: minimums,
+        },
+        secret_configured: clearSecret
+          ? false
+          : secret !== "" || state.psychConfig.secret_configured,
+      };
+      return {
+        config: {
+          ...state.psychConfig.config,
+          required_scale_minimums: { ...state.psychConfig.config.required_scale_minimums },
+        },
+        secret_configured: state.psychConfig.secret_configured,
+      } satisfies PsychProviderConfigView as T;
+    }
+    case "create_candidate_interview": {
+      requireSession();
+      const input = (args.input ?? {}) as {
+        application_id?: string;
+        questions?: { id?: string; text?: string; rubric_hint?: string }[];
+        valid_for_hours?: number;
+      };
+      const application = state.applications.find(
+        (item) => item.id === String(input.application_id ?? ""),
+      );
+      if (!application) throw { code: "E_NOT_FOUND", message: "Application not found" };
+      if (["hired", "rejected", "withdrawn"].includes(application.stage)) {
+        throw { code: "E_APPLICATION_CLOSED", message: "This application is already closed." };
+      }
+      const candidate = state.candidates.find((item) => item.id === application.candidate_id);
+      if (!candidate || candidate.consent !== "granted") {
+        throw { code: "E_CONSENT_REQUIRED", message: "Consent is not granted." };
+      }
+      const questions = (input.questions ?? []).map((item) => ({
+        id: String(item.id ?? "").trim(),
+        text: String(item.text ?? "").trim(),
+        rubric_hint: String(item.rubric_hint ?? "").trim(),
+      }));
+      if (questions.length === 0 || questions.some((item) => !item.id || !item.text)) {
+        throw {
+          code: "E_CANDIDATE_INTERVIEW",
+          message: "An interview needs questions with ids and text.",
+        };
+      }
+      const hours = input.valid_for_hours ?? 168;
+      if (!Number.isInteger(hours) || hours < 1 || hours > 336) {
+        throw {
+          code: "E_CANDIDATE_INTERVIEW",
+          message: "valid_for_hours must be within 1..=336",
+        };
+      }
+      const nowSecs = Math.floor(Date.now() / 1000);
+      const view: CandidateInterviewView = {
+        id: uuid(),
+        application_id: application.id,
+        state: "draft",
+        questions,
+        consent_notice_version: "ai-evidence-v1",
+        approved_by: "",
+        reviewed_by: "",
+        sent_at: null,
+        opened_at: null,
+        expires_at: nowSecs + hours * 3600,
+        submitted_at: null,
+        reviewed_at: null,
+        answers: [],
+        expired: false,
+      };
+      state.candidateInterviews.push(view);
+      return { ...view, questions: [...view.questions], answers: [] } as T;
+    }
+    case "approve_candidate_interview": {
+      const session = requireSession();
+      const interview = state.candidateInterviews.find(
+        (item) => item.id === String(args.session_id),
+      );
+      if (!interview) throw { code: "E_NOT_FOUND", message: "Interview not found" };
+      if (interview.state !== "draft" || interview.approved_by) {
+        throw {
+          code: "E_CANDIDATE_INTERVIEW",
+          message: "Only an unapproved draft interview can be approved.",
+        };
+      }
+      interview.approved_by = session.operator_id;
+      return { ...interview, questions: [...interview.questions], answers: [...interview.answers] } as T;
+    }
+    case "send_candidate_interview": {
+      requireSession();
+      const interview = state.candidateInterviews.find(
+        (item) => item.id === String(args.session_id),
+      );
+      if (!interview) throw { code: "E_NOT_FOUND", message: "Interview not found" };
+      if (interview.state !== "draft" || !interview.approved_by) {
+        throw {
+          code: "E_CANDIDATE_INTERVIEW",
+          message: "Only an approved draft interview can be sent.",
+        };
+      }
+      const nowSecs = Math.floor(Date.now() / 1000);
+      interview.state = "sent";
+      interview.sent_at = nowSecs;
+      interview.expired = false;
+      const inviteToken = "0123456789abcdef".repeat(4);
+      return {
+        session: {
+          ...interview,
+          questions: [...interview.questions],
+          answers: [...interview.answers],
+        },
+        invite_token: inviteToken,
+        invite_path: `/candidate-interview?token=${inviteToken}`,
+      } satisfies CandidateInterviewInviteView as T;
+    }
+    case "list_candidate_interviews": {
+      requireSession();
+      const applicationId = args.application_id ? String(args.application_id) : null;
+      return state.candidateInterviews
+        .filter((item) => !applicationId || item.application_id === applicationId)
+        .map((item) => ({
+          ...item,
+          questions: [...item.questions],
+          answers: [...item.answers],
+        })) as T;
+    }
+    case "mark_candidate_interview_reviewed": {
+      requireSession();
+      const interview = state.candidateInterviews.find(
+        (item) => item.id === String(args.session_id),
+      );
+      if (!interview) throw { code: "E_NOT_FOUND", message: "Interview not found" };
+      if (interview.state !== "submitted") {
+        throw {
+          code: "E_CANDIDATE_INTERVIEW",
+          message: "Only a submitted interview can be marked reviewed.",
+        };
+      }
+      interview.state = "reviewed";
+      interview.reviewed_by = state.session?.operator_id ?? "mock-operator";
+      interview.reviewed_at = Math.floor(Date.now() / 1000);
+      return { ...interview, questions: [...interview.questions], answers: [...interview.answers] } as T;
+    }
+    case "export_job_board_feed": {
+      requireSession();
+      const boardKind = String(args.board_kind ?? "").trim();
+      if (!["indeed_xml", "generic_json", "rss", "json_ld"].includes(boardKind)) {
+        throw {
+          code: "E_BOARD_KIND",
+          message: "board kind must be indeed_xml, generic_json, rss, or json_ld",
+        };
+      }
+      const companyName = String(args.company_name ?? "").trim();
+      if (!companyName) {
+        throw { code: "E_BOARD_COMPANY", message: "Company name is required." };
+      }
+      const applyBaseUrl = String(args.apply_base_url ?? "").trim();
+      if (!/^https?:\/\/\S+$/i.test(applyBaseUrl)) {
+        throw { code: "E_BOARD_BASE_URL", message: "Apply base URL must be an absolute http(s) URL." };
+      }
+      const sourceTag = String(args.source_tag ?? "").trim();
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(sourceTag)) {
+        throw {
+          code: "E_BOARD_SOURCE_TAG",
+          message: "Source tag must be 1-32 letters, digits, dashes, or underscores.",
+        };
+      }
+      const jobs = state.jobs.filter((job) => job.status === "open");
+      const base = applyBaseUrl.replace(/\/+$/, "");
+      const payload =
+        boardKind === "indeed_xml"
+          ? `<source><publisher>${companyName}</publisher>${jobs
+              .map(
+                (job) =>
+                  `<job><title>${job.title}</title><jobkey>${job.id}</jobkey><url>${base}/${job.id}</url></job>`,
+              )
+              .join("")}</source>`
+          : JSON.stringify(
+              {
+                company: companyName,
+                apply_base_url: base,
+                source_tag: sourceTag,
+                jobs: jobs.map((job) => ({
+                  id: job.id,
+                  title: job.title,
+                  location: job.location,
+                  url: `${base}/${job.id}`,
+                })),
+              },
+              null,
+              2,
+            );
+      return {
+        payload,
+        format: boardKind,
+        source_tag: sourceTag,
+        count: jobs.length,
+        generated_at: now(),
+      } satisfies JobBoardExportView as T;
+    }
+    case "replace_document": {
+      requireSession();
+      const reason = String(args.reason ?? "").trim();
+      if (reason.length < 5) {
+        throw {
+          code: "E_DOCUMENT_REPLACE_REASON",
+          message: "replacing a document needs a reason of at least 5 characters",
+        };
+      }
+      const docIndex = state.documents.findIndex(
+        (item) => item.id === String(args.document_id ?? ""),
+      );
+      if (docIndex < 0) throw { code: "E_NOT_FOUND", message: "Document not found" };
+      const old = state.documents[docIndex];
+      if (mockReplacedDocumentIds.has(old.id)) {
+        throw {
+          code: "E_DOCUMENT_ALREADY_REPLACED",
+          message: "this document has already been replaced",
+        };
+      }
+      const base64 = String(args.base64 ?? "");
+      if (!base64) throw { code: "E_DOCUMENT_EMPTY", message: "The replacement file is empty." };
+      if (mockDocumentBase64.get(old.id) === base64) {
+        throw {
+          code: "E_DOCUMENT_REPLACE_IDENTICAL",
+          message: "the replacement bytes are identical to the current document",
+        };
+      }
+      const tags = Array.isArray(args.tags) ? args.tags.map((tag) => String(tag)) : [];
+      const replacement: Document = {
+        id: uuid(),
+        owner_type: old.owner_type,
+        owner_id: old.owner_id,
+        filename: String(args.filename ?? old.filename),
+        mime_type: String(args.mime_type ?? old.mime_type),
+        sha256: "f".repeat(64),
+        size_bytes: Math.max(1, base64.length),
+        status: "pending",
+        expires_on: args.expires_on ? String(args.expires_on) : null,
+        uploaded_at: now(),
+        verified_at: null,
+        verified_by: null,
+        rejection_reason: null,
+        tags,
+      };
+      state.documents[docIndex] = replacement;
+      mockDocumentBase64.set(replacement.id, base64);
+      mockReplacedDocumentIds.add(old.id);
+      if (old.owner_type === "candidate") {
+        const candidate = state.candidates.find((item) => item.id === old.owner_id);
+        if (candidate) {
+          candidate.document_ids = candidate.document_ids.map((id) =>
+            id === old.id ? replacement.id : id,
+          );
+        }
+      }
+      state.audit.push(
+        makeAudit(state.audit.length, "document.replaced", "document", replacement.filename),
+      );
+      return replacement as T;
+    }
     default:
       if (name === "repair_interrupted_restore") return [] as T;
       if (name === "stay_signed_in") {

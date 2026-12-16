@@ -25,6 +25,55 @@ pub struct DocumentRequest {
     pub note: Option<String>,
 }
 
+/// Minimum trimmed length of a document-replace reason, mirroring the
+/// document-delete lane (`delete_document` refuses shorter reasons).
+pub const MIN_REPLACE_REASON_CHARS: usize = 5;
+
+/// Lineage links between a document and the document that replaced it
+/// (or that it replaced). Stored as nullable columns on the document row
+/// (schema v30); the old blob and row are retained for audit.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+pub struct DocumentLineage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces_document_id: Option<DocumentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by_document_id: Option<DocumentId>,
+}
+
+impl DocumentLineage {
+    pub fn is_replaced(&self) -> bool {
+        self.replaced_by_document_id.is_some()
+    }
+}
+
+/// Validate a mandatory replace reason (same minimum as document
+/// delete) and return the trimmed reason for the audit payload.
+pub fn validate_replace_reason(reason: &str) -> DomainResult<String> {
+    let trimmed = reason.trim();
+    if trimmed.chars().count() < MIN_REPLACE_REASON_CHARS {
+        return Err(DomainError::validation(
+            "E_DOCUMENT_REPLACE_REASON",
+            "replacing a document needs a reason of at least 5 characters",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Hash candidate replacement bytes and refuse an identical-hash
+/// replacement, which would be a no-op masquerading as a correction.
+pub fn replacement_sha256_for(old_sha256: &str, new_bytes: &[u8]) -> DomainResult<String> {
+    let sha256 = crate::audit::hex_sha256(new_bytes);
+    if sha256.eq_ignore_ascii_case(old_sha256.trim()) {
+        return Err(DomainError::validation(
+            "E_DOCUMENT_REPLACE_IDENTICAL",
+            "the replacement bytes are identical to the current document; refusing a no-op replace",
+        ));
+    }
+    Ok(sha256)
+}
+
 impl DocumentRequest {
     pub fn new(
         employee_id: EmployeeId,
@@ -134,6 +183,34 @@ mod tests {
         request.reject("document is blurry").unwrap();
         request.attach(DocumentId::new()).unwrap();
         assert_eq!(request.status, DocumentRequestStatus::Uploaded);
+    }
+
+    #[test]
+    fn replace_reason_needs_five_trimmed_chars() {
+        assert_eq!(
+            validate_replace_reason("bad")
+                .map_err(|e| e.code())
+                .unwrap_err(),
+            "E_DOCUMENT_REPLACE_REASON"
+        );
+        assert_eq!(
+            validate_replace_reason("  wrong file uploaded  ").unwrap(),
+            "wrong file uploaded"
+        );
+    }
+
+    #[test]
+    fn identical_replacement_bytes_are_refused() {
+        let old_sha = crate::audit::hex_sha256(b"same-bytes");
+        assert_eq!(
+            replacement_sha256_for(&old_sha, b"same-bytes")
+                .map_err(|e| e.code())
+                .unwrap_err(),
+            "E_DOCUMENT_REPLACE_IDENTICAL"
+        );
+        let new_sha = replacement_sha256_for(&old_sha, b"corrected-bytes").unwrap();
+        assert_eq!(new_sha, crate::audit::hex_sha256(b"corrected-bytes"));
+        assert!(!DocumentLineage::default().is_replaced());
     }
 
     #[test]

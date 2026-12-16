@@ -12,8 +12,9 @@ use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{
     Assessment, AssessmentKind, Candidate, ConsentStatus, DckReport, Evaluation, FadReport, Job,
-    JobStatus, Recommendation, Rubric, dck_completeness, evaluate_fad, evaluate_policy,
-    parse_cv_profile, recommendation_band,
+    JobBoardConfig, JobStatus, Recommendation, Rubric, dck_completeness, eligible_syndication_jobs,
+    evaluate_fad, evaluate_policy, indeed_xml_feed, job_board_json_feed, job_postings_json_ld,
+    parse_cv_profile, recommendation_band, rss_feed,
 };
 use hragents_core::hiring_comms::{
     CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, MessageTemplate,
@@ -30,6 +31,7 @@ use hragents_core::people::{
 };
 use hragents_core::time::{BusinessDate, UtcInstant};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 /// Write shape for `save_message_template` (desktop command + agent).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -415,14 +417,23 @@ impl AppService {
                 .expires_on
                 .map(|date| format!(" Berlaku sampai {date}."))
                 .unwrap_or_default();
+            let body = format!(
+                "Halo {}, kami dengan senang hati menawarkan posisi {} kepada Anda.{} Silakan hubungi HR untuk informasi lebih lanjut dan proses selanjutnya.",
+                candidate.full_name, offer.position_title, expiry
+            );
             self.queue_automated_email(
                 "offer.sent",
                 candidate.email.clone(),
                 &format!("Tawaran kerja: {}", offer.position_title),
-                &format!(
-                    "Halo {}, kami dengan senang hati menawarkan posisi {} kepada Anda.{} Silakan hubungi HR untuk informasi lebih lanjut dan proses selanjutnya.",
-                    candidate.full_name, offer.position_title, expiry
-                ),
+                &body,
+            );
+            self.queue_automated_messaging(
+                "whatsapp",
+                candidate.phone.as_deref(),
+                &body,
+                Some(candidate.id),
+                Some(application.id),
+                None,
             );
         }
         Ok(sent)
@@ -1470,6 +1481,9 @@ pub struct JobRequisitionInput {
     pub fad_min_experience_months: Option<i64>,
     #[serde(default)]
     pub fad_min_accreditation: Option<String>,
+    /// Last day the posting may be syndicated to job boards (schema v31).
+    #[serde(default)]
+    pub expires_on: Option<BusinessDate>,
 }
 
 /// Record-assessment shape (psikotes result or final review).
@@ -1488,6 +1502,68 @@ pub struct RecordAssessmentInput {
     pub passed_standard: Option<bool>,
     #[serde(default)]
     pub note: Option<String>,
+}
+
+/// Certified psych-test provider result import shape (webhook evidence).
+///
+/// Canonical signed payload (HMAC-SHA256, see `import_psych_provider_result`):
+/// exactly these lines joined by `\n` with no trailing newline, where scale
+/// entries are sorted by key ascending (byte order) and each value is
+/// formatted with fixed four decimal places (`{:.4}`, `-0.0` normalised to
+/// `0.0`):
+///
+/// ```text
+/// psych-provider-result/v1
+/// provider_id=<trimmed provider_id>
+/// provider_result_id=<trimmed provider_result_id>
+/// application_id=<application UUID>
+/// aptitude_bp=<decimal integer, or empty when None>
+/// provider_band=<verbatim provider_band>
+/// scales=<key>=<value.4dp>[,<key>=<value.4dp>...]   (empty when no scales)
+/// ```
+///
+/// Provider ids and scale keys are restricted to `[A-Za-z0-9._-]` and the
+/// band may not contain `|` or newlines, so no field can forge a separator
+/// and collide with a different payload. The cutoffs below are NOT part of
+/// the signed payload: they are HR-configured values the trusted caller
+/// (webhook handler) injects from operator settings — a provider-supplied
+/// JSON body must never be deserialised into them unchecked. Provider
+/// evidence only: `passed_standard` is derived deterministically in code
+/// from those cutoffs, never from a provider-sent pass/fail boolean (any
+/// such field rejects the payload). Scale scores are finite values in
+/// `0.0..=100.0` (percentile-style scores), at most 24 entries, keys at
+/// most 40 characters.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PsychProviderResultInput {
+    pub provider_id: String,
+    pub provider_result_id: String,
+    pub application_id: ApplicationId,
+    #[serde(default)]
+    pub scales: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub aptitude_bp: Option<i64>,
+    pub provider_band: String,
+    #[serde(default)]
+    pub dominant_bucket: Option<String>,
+    /// HR-configured minimum aptitude (bp 0..=10000); trusted caller only.
+    #[serde(default)]
+    pub min_aptitude_bp: Option<i64>,
+    /// HR-configured required per-scale minimums (same scale range/bounds
+    /// as `scales`); trusted caller only.
+    #[serde(default)]
+    pub required_scale_minimums: BTreeMap<String, f64>,
+    /// Trap for a provider-sent verdict: `Some(_)`, under this name or the
+    /// aliases `passed`, `passed_standard`, `pass_fail`,
+    /// `result_passed`, rejects the whole payload.
+    #[serde(
+        default,
+        alias = "passed",
+        alias = "passed_standard",
+        alias = "pass_fail",
+        alias = "result_passed"
+    )]
+    pub provider_passed: Option<bool>,
 }
 
 /// D4E final-review checklist shape.
@@ -1678,6 +1754,7 @@ impl AppService {
             fad_min_gpa_centi: input.fad_min_gpa_centi,
             fad_min_experience_months: input.fad_min_experience_months,
             fad_min_accreditation: input.fad_min_accreditation,
+            expires_on: input.expires_on,
         };
         let actor = self.require_hr_active_pub()?.actor();
         let operator_id = self.require_hr_active_pub()?.operator_id;
@@ -2032,6 +2109,419 @@ impl AppService {
     pub fn assessments_for(&self, application_id: ApplicationId) -> AppResult<Vec<Assessment>> {
         self.require_session_pub()?;
         Ok(self.store().assessments_for_application(application_id)?)
+    }
+
+    // ------------------------------------------------------------------
+    // Certified psych-test provider result import
+    //
+    // Provider data is evidence only. Deterministic code decides: the
+    // imported `passed_standard` is derived here from HR-configured
+    // cutoffs carried in the input, and the existing
+    // `Assessment::effectively_passed`, recommendation/final-review
+    // blocking logic and the HR `override_assessment` path remain the
+    // decision path. A provider-sent pass/fail boolean is never trusted
+    // (it rejects the payload). Authentication is the HMAC secret, not
+    // an HR session (like the employee portal punch): the audit actor
+    // is the system actor `psych_provider:<provider_id>`.
+    // ------------------------------------------------------------------
+
+    /// Canonical payload string signed by the provider (see the doc
+    /// comment on [`PsychProviderResultInput`] for the exact format).
+    /// Associated function so callers can build/verify signatures without
+    /// a session; assumes the input has passed structural validation.
+    pub fn psych_provider_canonical_payload(input: &PsychProviderResultInput) -> String {
+        let scales = input
+            .scales
+            .iter()
+            .map(|(key, value)| {
+                let value = if *value == 0.0 { 0.0 } else { *value };
+                format!("{key}={value:.4}")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        [
+            "psych-provider-result/v1".to_owned(),
+            format!("provider_id={}", input.provider_id.trim()),
+            format!("provider_result_id={}", input.provider_result_id.trim()),
+            format!("application_id={}", input.application_id),
+            format!(
+                "aptitude_bp={}",
+                input
+                    .aptitude_bp
+                    .map(|value| value.to_string())
+                    .unwrap_or_default()
+            ),
+            format!("provider_band={}", input.provider_band),
+            format!("scales={scales}"),
+        ]
+        .join("\n")
+    }
+
+    /// Lowercase-hex HMAC-SHA256 signature of the canonical payload.
+    /// Hand-rolled over `sha2` (the only crypto dependency this crate
+    /// already has); identical construction to the verification path.
+    pub fn psych_provider_signature_hex(
+        input: &PsychProviderResultInput,
+        provider_secret: &str,
+    ) -> String {
+        let mac = Self::psych_hmac_sha256(
+            provider_secret.trim().as_bytes(),
+            Self::psych_provider_canonical_payload(input).as_bytes(),
+        );
+        mac.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Import one certified provider psikotes result as evidence.
+    ///
+    /// Order: provider-verdict trap, structural bounds (ids 1..=64 /
+    /// 1..=128 chars of `[A-Za-z0-9._-]`; ≤24 scales, keys 1..=40 of the
+    /// same charset, values finite in `0.0..=100.0`; aptitude and its
+    /// cutoff in `0..=10000` bp; band 1..=80 chars stored verbatim, no
+    /// `|`/newline; dominant bucket ≤40 chars), then constant-time
+    /// HMAC-SHA256 verification over the canonical payload, then
+    /// idempotency on `(provider_id, provider_result_id)` globally (an
+    /// exact replay returns the existing assessment; the same key with
+    /// different evidence is a conflict), then consent/terminal gates.
+    /// `passed_standard` is derived from the HR cutoffs: no cutoffs →
+    /// `None` (undecided, which blocks downstream like a failure);
+    /// every configured check must pass → `Some(true)`, else
+    /// `Some(false)`. Scales and the verbatim band are stored in the
+    /// existing `payload_json` evidence field; `recorded_by` is `None`
+    /// because no HR operator recorded this import.
+    pub fn import_psych_provider_result(
+        &mut self,
+        input: PsychProviderResultInput,
+        signature_hex: &str,
+        provider_secret: &str,
+        now: UtcInstant,
+    ) -> AppResult<Assessment> {
+        if input.provider_passed.is_some() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_PSYCH_PROVIDER_VERDICT",
+                "provider-sent pass/fail booleans are never trusted; pass/fail is derived from HR-configured cutoffs",
+            )));
+        }
+        let (provider_id, provider_result_id, dominant_bucket) =
+            Self::validate_psych_provider_input(&input)?;
+        let secret = provider_secret.trim();
+        if secret.is_empty() || secret.len() > 1024 {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_PSYCH_PROVIDER_SECRET",
+                "the psych provider secret is not configured",
+            )));
+        }
+        let expected = Self::psych_hmac_sha256(
+            secret.as_bytes(),
+            Self::psych_provider_canonical_payload(&input).as_bytes(),
+        );
+        let provided = Self::psych_decode_hex32(signature_hex).ok_or_else(|| {
+            AppError::Domain(DomainError::validation(
+                "E_PSYCH_PROVIDER_SIGNATURE",
+                "signature must be 64 hex characters",
+            ))
+        })?;
+        if !Self::psych_constant_time_eq(&expected, &provided) {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_PSYCH_PROVIDER_SIGNATURE",
+                "psych provider signature mismatch",
+            )));
+        }
+        // Idempotency before consent/terminal gates: an exact replay of
+        // an already-imported result is acked with the existing record
+        // even if the application has since closed or consent was
+        // withdrawn; no new evidence is processed by acking it. The
+        // store has no global assessment index, so this scans
+        // applications (webhook imports are low-volume).
+        let source = format!("psych_provider:{provider_id}");
+        for application in self.store().list_applications(None)? {
+            for existing in self.store().assessments_for_application(application.id)? {
+                if existing.kind != AssessmentKind::Psikotes
+                    || existing.source != source
+                    || existing.external_ref.as_deref() != Some(provider_result_id.as_str())
+                {
+                    continue;
+                }
+                if Self::psych_payload_matches(&existing, &input, &dominant_bucket) {
+                    return Ok(existing);
+                }
+                return Err(AppError::Domain(DomainError::conflict(
+                    "E_PSYCH_PROVIDER_CONFLICT",
+                    "this provider result id was already imported with different evidence",
+                )));
+            }
+        }
+        let application = self.store().application(input.application_id)?;
+        if application.stage.is_terminal() {
+            return Err(AppError::Domain(DomainError::conflict(
+                "E_APPLICATION_CLOSED",
+                "this application is already closed (rejected/hired/withdrawn)",
+            )));
+        }
+        let candidate = self.store().candidate(application.candidate_id)?;
+        if !candidate.consent.permits_processing() {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_CONSENT_REQUIRED",
+                "consent is not granted; psych provider import is blocked",
+            )));
+        }
+        let passed_standard = Self::derive_psych_passed_standard(&input);
+        let payload = serde_json::json!({
+            "provider_id": provider_id,
+            "provider_result_id": provider_result_id,
+            "provider_band": input.provider_band,
+            "scales": input.scales,
+            "aptitude_bp": input.aptitude_bp,
+            "dominant_bucket": dominant_bucket,
+            "cutoffs": {
+                "min_aptitude_bp": input.min_aptitude_bp,
+                "required_scale_minimums": input.required_scale_minimums,
+            },
+            "passed_standard_derived": passed_standard,
+        });
+        let assessment = Assessment {
+            id: AssessmentId::new(),
+            application_id: input.application_id,
+            kind: AssessmentKind::Psikotes,
+            source: source.clone(),
+            external_ref: Some(provider_result_id.clone()),
+            dominant_bucket: dominant_bucket.clone(),
+            aptitude_bp: input.aptitude_bp,
+            passed_standard,
+            override_passed: false,
+            override_reason: None,
+            payload_json: Some(payload.to_string()),
+            note: Some(format!(
+                "Hasil psikotes dari {provider_id}: {}",
+                input.provider_band
+            )),
+            recorded_by: None,
+            created_at: now,
+        };
+        let actor = hragents_core::audit::AuditActor::system(source);
+        let subject_id = assessment.id.to_string();
+        let to_save = assessment.clone();
+        let audit_payload = serde_json::json!({
+            "assessment_id": subject_id,
+            "provider_id": provider_id,
+            "provider_result_id": provider_result_id,
+            "provider_band": input.provider_band,
+            "aptitude_bp": input.aptitude_bp,
+            "passed_standard_derived": passed_standard,
+            "scales": input.scales.len(),
+        });
+        self.store_mut().transact(|tx| {
+            tx.save_assessment(&to_save)?;
+            tx.append_audit(
+                &actor,
+                "assessment.psych_provider_imported",
+                "application",
+                &input.application_id.to_string(),
+                audit_payload,
+                now,
+            )?;
+            Ok(())
+        })?;
+        Ok(assessment)
+    }
+
+    fn validate_psych_provider_input(
+        input: &PsychProviderResultInput,
+    ) -> AppResult<(String, String, Option<String>)> {
+        fn validation(code: &'static str, message: &str) -> AppError {
+            AppError::Domain(DomainError::validation(code, message))
+        }
+        fn id_chars_ok(value: &str) -> bool {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        }
+        let provider_id = input.provider_id.trim().to_owned();
+        if provider_id.chars().count() > 64 || !id_chars_ok(&provider_id) {
+            return Err(validation(
+                "E_PSYCH_PROVIDER_ID",
+                "provider_id must be 1-64 characters of letters, digits, dot, underscore, or dash",
+            ));
+        }
+        let provider_result_id = input.provider_result_id.trim().to_owned();
+        if provider_result_id.chars().count() > 128 || !id_chars_ok(&provider_result_id) {
+            return Err(validation(
+                "E_PSYCH_PROVIDER_ID",
+                "provider_result_id must be 1-128 characters of letters, digits, dot, underscore, or dash",
+            ));
+        }
+        if input.scales.len() > 24 {
+            return Err(validation(
+                "E_PSYCH_PROVIDER_SCALES",
+                "at most 24 scales may be imported",
+            ));
+        }
+        for (key, value) in &input.scales {
+            if key.chars().count() > 40 || !id_chars_ok(key) {
+                return Err(validation(
+                    "E_PSYCH_PROVIDER_SCALES",
+                    "scale keys must be 1-40 characters of letters, digits, dot, underscore, or dash",
+                ));
+            }
+            if !value.is_finite() || !(0.0..=100.0).contains(value) {
+                return Err(validation(
+                    "E_PSYCH_PROVIDER_SCALES",
+                    "scale values must be finite and in 0.0..=100.0",
+                ));
+            }
+        }
+        if let Some(aptitude) = input.aptitude_bp
+            && !(0..=10_000).contains(&aptitude)
+        {
+            return Err(validation(
+                "E_PSYCH_PROVIDER_APTITUDE",
+                "aptitude score must be between 0 and 10000 bp",
+            ));
+        }
+        if input.provider_band.trim().is_empty()
+            || input.provider_band.chars().count() > 80
+            || input
+                .provider_band
+                .bytes()
+                .any(|byte| byte == b'|' || byte == b'\n' || byte == b'\r')
+        {
+            return Err(validation(
+                "E_PSYCH_PROVIDER_BAND",
+                "provider band must be 1-80 characters without '|' or newlines",
+            ));
+        }
+        let dominant_bucket = input
+            .dominant_bucket
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        if dominant_bucket
+            .as_deref()
+            .is_some_and(|value| value.chars().count() > 40)
+        {
+            return Err(validation(
+                "E_PSYCH_PROVIDER_SCALES",
+                "dominant bucket must be at most 40 characters",
+            ));
+        }
+        if let Some(minimum) = input.min_aptitude_bp
+            && !(0..=10_000).contains(&minimum)
+        {
+            return Err(validation(
+                "E_PSYCH_PROVIDER_CUTOFF",
+                "minimum aptitude cutoff must be between 0 and 10000 bp",
+            ));
+        }
+        if input.required_scale_minimums.len() > 24 {
+            return Err(validation(
+                "E_PSYCH_PROVIDER_CUTOFF",
+                "at most 24 required scale minimums may be configured",
+            ));
+        }
+        for (key, value) in &input.required_scale_minimums {
+            if key.chars().count() > 40
+                || !id_chars_ok(key)
+                || !value.is_finite()
+                || !(0.0..=100.0).contains(value)
+            {
+                return Err(validation(
+                    "E_PSYCH_PROVIDER_CUTOFF",
+                    "required scale minimums need valid keys and finite values in 0.0..=100.0",
+                ));
+            }
+        }
+        Ok((provider_id, provider_result_id, dominant_bucket))
+    }
+
+    fn derive_psych_passed_standard(input: &PsychProviderResultInput) -> Option<bool> {
+        if input.min_aptitude_bp.is_none() && input.required_scale_minimums.is_empty() {
+            return None;
+        }
+        if let Some(minimum) = input.min_aptitude_bp {
+            match input.aptitude_bp {
+                Some(value) if value >= minimum => {}
+                _ => return Some(false),
+            }
+        }
+        for (key, minimum) in &input.required_scale_minimums {
+            match input.scales.get(key) {
+                Some(value) if value >= minimum => {}
+                _ => return Some(false),
+            }
+        }
+        Some(true)
+    }
+
+    fn psych_payload_matches(
+        existing: &Assessment,
+        input: &PsychProviderResultInput,
+        dominant_bucket: &Option<String>,
+    ) -> bool {
+        if existing.application_id != input.application_id
+            || existing.aptitude_bp != input.aptitude_bp
+            || existing.dominant_bucket != *dominant_bucket
+        {
+            return false;
+        }
+        let Some(payload) = existing
+            .payload_json
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+        else {
+            return false;
+        };
+        payload
+            .get("provider_band")
+            .and_then(|value| value.as_str())
+            == Some(input.provider_band.as_str())
+            && payload.get("scales").cloned() == serde_json::to_value(&input.scales).ok()
+    }
+
+    fn psych_hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+        const BLOCK_LEN: usize = 64;
+        let mut key_block = [0u8; BLOCK_LEN];
+        if key.len() > BLOCK_LEN {
+            key_block[..32].copy_from_slice(&Sha256::digest(key));
+        } else {
+            key_block[..key.len()].copy_from_slice(key);
+        }
+        let mut inner = Sha256::new();
+        inner.update(key_block.iter().map(|byte| byte ^ 0x36).collect::<Vec<_>>());
+        inner.update(message);
+        let inner_hash = inner.finalize();
+        let mut outer = Sha256::new();
+        outer.update(key_block.iter().map(|byte| byte ^ 0x5c).collect::<Vec<_>>());
+        outer.update(inner_hash);
+        outer.finalize().into()
+    }
+
+    fn psych_decode_hex32(value: &str) -> Option<[u8; 32]> {
+        let bytes = value.trim().as_bytes();
+        if bytes.len() != 64 {
+            return None;
+        }
+        let nibble = |byte: u8| -> Option<u8> {
+            match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                b'A'..=b'F' => Some(byte - b'A' + 10),
+                _ => None,
+            }
+        };
+        let mut out = [0u8; 32];
+        for (index, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            out[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+        }
+        Some(out)
+    }
+
+    fn psych_constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
+        let mut diff = 0u8;
+        for (left_byte, right_byte) in left.iter().zip(right.iter()) {
+            diff |= left_byte ^ right_byte;
+        }
+        diff == 0
     }
 
     /// Archive/unarchive an application in the talent pool.
@@ -2809,5 +3299,72 @@ impl AppService {
             )));
         }
         self.import_web_applications(file.applications)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Job-board syndication export (Wave 2 wiring of the core feed generators):
+// only Open, unexpired jobs are emitted; expiry comes from jobs.expires_on.
+
+/// Write shape for `export_job_board_feed` (desktop command).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JobBoardExportInput {
+    /// `indeed_xml` | `generic_json` | `rss` | `json_ld`.
+    pub board_kind: String,
+    pub company_name: String,
+    pub apply_base_url: String,
+    pub source_tag: String,
+}
+
+/// One generated feed payload, ready to hand to the board (or a file).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JobBoardExportView {
+    pub payload: String,
+    pub format: String,
+    pub source_tag: String,
+    pub count: usize,
+    pub generated_at: UtcInstant,
+}
+
+impl AppService {
+    pub fn export_job_board_feed(
+        &mut self,
+        input: JobBoardExportInput,
+    ) -> AppResult<JobBoardExportView> {
+        self.require_hr_active_pub()?;
+        let kind = input.board_kind.trim();
+        if !matches!(kind, "indeed_xml" | "generic_json" | "rss" | "json_ld") {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_BOARD_KIND",
+                "board kind must be indeed_xml, generic_json, rss, or json_ld",
+            )));
+        }
+        let jobs = self.store.list_jobs()?;
+        let generated_at = UtcInstant::now();
+        let mut config = JobBoardConfig::new(
+            input.apply_base_url.clone(),
+            input.source_tag.clone(),
+            generated_at,
+        );
+        for job in &jobs {
+            if let Some(expires_on) = job.expires_on {
+                config = config.with_job_expiry(job.id, expires_on);
+            }
+        }
+        let count = eligible_syndication_jobs(&jobs, &config).len();
+        let format = kind.to_owned();
+        let payload = match kind {
+            "indeed_xml" => indeed_xml_feed(&jobs, &input.company_name, &config)?,
+            "generic_json" => job_board_json_feed(&jobs, &input.company_name, &config)?,
+            "rss" => rss_feed(&jobs, &input.company_name, &config)?,
+            _ => job_postings_json_ld(&jobs, &input.company_name, &config)?,
+        };
+        Ok(JobBoardExportView {
+            payload,
+            format,
+            source_tag: input.source_tag,
+            count,
+            generated_at,
+        })
     }
 }

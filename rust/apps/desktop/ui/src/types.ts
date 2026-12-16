@@ -128,6 +128,7 @@ export interface Job {
   fad_min_gpa_centi?: number | null;
   fad_min_experience_months?: number | null;
   fad_min_accreditation?: string | null;
+  expires_on?: string | null;
 }
 
 export type ConsentStatus = "pending" | "granted" | "withdrawn" | "expired";
@@ -242,6 +243,7 @@ export interface JobRequisitionInput {
   fad_min_gpa_centi?: number | null;
   fad_min_experience_months?: number | null;
   fad_min_accreditation?: string | null;
+  expires_on?: string | null;
 }
 
 export interface RecordAssessmentInput {
@@ -1616,4 +1618,156 @@ export interface EmailOutboxEntry {
   attempts: number;
   created_at: string;
   sent_at: string | null;
+}
+
+export interface MessagingTransportConfig {
+  provider: "twilio" | "meta";
+  enabled: boolean;
+  twilio_account_sid: string;
+  twilio_sms_from: string;
+  twilio_whatsapp_from: string;
+  twilio_status_callback_url: string | null;
+  meta_phone_number_id: string;
+}
+
+export interface MessagingConfigView {
+  config: MessagingTransportConfig;
+  twilio_configured: boolean;
+  meta_configured: boolean;
+}
+
+export interface MessagingConfigInput {
+  provider: "twilio" | "meta";
+  enabled: boolean;
+  twilio_account_sid: string;
+  twilio_sms_from: string;
+  twilio_whatsapp_from: string;
+  twilio_status_callback_url?: string | null;
+  meta_phone_number_id: string;
+  twilio_auth_token?: string | null;
+  meta_access_token?: string | null;
+  clear_twilio_token: boolean;
+  clear_meta_token: boolean;
+}
+
+export type MessagingChannel = "sms" | "whatsapp";
+
+export type MessagingDeliveryStatus =
+  | "queued"
+  | "sending"
+  | "sent"
+  | "delivered"
+  | "read"
+  | "undelivered"
+  | "failed"
+  | "canceled";
+
+export interface MessagingOutboxEntry {
+  id: string;
+  provider: string;
+  channel: MessagingChannel;
+  recipient_msisdn: string;
+  sender_msisdn: string | null;
+  purpose: string;
+  template_id: string | null;
+  body: string;
+  status: MessagingDeliveryStatus;
+  provider_message_id: string | null;
+  error: string | null;
+  error_code: string | null;
+  attempts: number;
+  candidate_id: string | null;
+  application_id: string | null;
+  employee_id: string | null;
+  complaint_id: string | null;
+  message_id: string | null;
+  created_by: string;
+  created_at: string;
+  sent_at: string | null;
+  updated_at: string;
+}
+
+export interface PsychProviderConfig {
+  provider_id: string;
+  min_aptitude_bp: number | null;
+  required_scale_minimums: Record<string, number>;
+}
+
+export interface PsychProviderConfigView {
+  config: PsychProviderConfig;
+  secret_configured: boolean;
+}
+
+export interface PsychProviderConfigInput {
+  provider_id: string;
+  min_aptitude_bp?: number | null;
+  required_scale_minimums: Record<string, number>;
+  provider_secret?: string | null;
+  clear_secret: boolean;
+}
+
+export interface CandidateInterviewQuestion {
+  id: string;
+  text: string;
+  rubric_hint: string;
+}
+
+export interface CandidateInterviewInput {
+  application_id: string;
+  questions: CandidateInterviewQuestion[];
+  valid_for_hours?: number;
+}
+
+export interface CandidateInterviewAnswerView {
+  question_id: string;
+  text: string;
+}
+
+export type CandidateInterviewState =
+  | "draft"
+  | "sent"
+  | "opened"
+  | "in_progress"
+  | "submitted"
+  | "reviewed";
+
+export interface CandidateInterviewView {
+  id: string;
+  application_id: string;
+  state: CandidateInterviewState;
+  questions: CandidateInterviewQuestion[];
+  consent_notice_version: string;
+  approved_by: string;
+  reviewed_by: string;
+  sent_at: number | null;
+  opened_at: number | null;
+  expires_at: number | null;
+  submitted_at: number | null;
+  reviewed_at: number | null;
+  answers: CandidateInterviewAnswerView[];
+  expired: boolean;
+}
+
+export interface CandidateInterviewInviteView {
+  session: CandidateInterviewView;
+  invite_token: string;
+  invite_path: string;
+}
+
+export interface JobBoardExportView {
+  payload: string;
+  format: string;
+  source_tag: string;
+  count: number;
+  generated_at: string;
+}
+
+export interface DocumentReplaceInput {
+  document_id: string;
+  filename: string;
+  mime_type: string;
+  base64: string;
+  expires_on?: string | null;
+  tags: string[];
+  reason: string;
 }

@@ -5326,6 +5326,77 @@ async fn upload_document(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn replace_document(
+    state: State<'_, AppState>,
+    document_id: String,
+    filename: String,
+    mime_type: String,
+    base64: String,
+    expires_on: Option<String>,
+    tags: Vec<String>,
+    reason: String,
+) -> CmdResult<Document> {
+    use base64::Engine;
+    let expires_on = expires_on
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value.parse::<BusinessDate>().map_err(|_| CommandError {
+                code: "E_DATE".into(),
+                message: "expiry must be YYYY-MM-DD".into(),
+            })
+        })
+        .transpose()?;
+    // Same locked-app allocation guard as upload_document (25 MB cap).
+    const MAX_DOCUMENT_BYTES: usize = 25 * 1024 * 1024;
+    if base64.len() > MAX_DOCUMENT_BYTES * 4 / 3 + 8 {
+        return Err(CommandError {
+            code: "E_DOCUMENT_TOO_LARGE".into(),
+            message: "documents are capped at 25 MB".into(),
+        });
+    }
+    if state.mode() != AppMode::Unlocked {
+        return Err(CommandError {
+            code: "E_UNAUTHENTICATED".into(),
+            message: "sign in to replace documents".into(),
+        });
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&base64)
+        .map_err(|error| CommandError {
+            code: "E_DOCUMENT_ENCODING".into(),
+            message: format!("file content is not valid base64: {error}"),
+        })?;
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(CommandError {
+            code: "E_DOCUMENT_TOO_LARGE".into(),
+            message: "documents are capped at 25 MB".into(),
+        });
+    }
+    let document_id: DocumentId = parse_id(&document_id)?;
+    let handle = state.handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.with_service_sync(|service| {
+            service.replace_document(
+                document_id,
+                hragents_ipc::document_replace::DocumentReplaceInput {
+                    filename,
+                    mime_type,
+                    bytes,
+                    expires_on,
+                    tags,
+                },
+                &reason,
+            )
+        })
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "E_JOIN".into(),
+        message: format!("replace task failed: {error}"),
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn delete_document(
     state: State<'_, AppState>,
     document_id: String,
@@ -5789,6 +5860,7 @@ pub fn run() {
                     tick = tick.wrapping_add(1);
                     if tick.is_multiple_of(4) {
                         portal_state.drain_email_outbox_once();
+                        portal_state.drain_messaging_outbox_once();
                     }
                 }
             });
@@ -5949,6 +6021,20 @@ pub fn run() {
             decline_schedule,
             list_schedule_proposals,
             create_offer,
+            export_job_board_feed,
+            psych_provider_config,
+            save_psych_provider_config,
+            create_candidate_interview,
+            approve_candidate_interview,
+            send_candidate_interview,
+            list_candidate_interviews,
+            mark_candidate_interview_reviewed,
+            messaging_config,
+            save_messaging_config,
+            list_messaging_outbox,
+            retry_messaging_outbox,
+            dispatch_messaging_outbox,
+            send_candidate_message_messaging,
             approve_offer,
             send_offer,
             generate_offer_letter,
@@ -6108,6 +6194,7 @@ pub fn run() {
             export_audit,
             upload_document,
             delete_document,
+            replace_document,
             list_documents,
             search_documents,
             read_document,

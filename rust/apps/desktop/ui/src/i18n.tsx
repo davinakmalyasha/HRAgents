@@ -3979,6 +3979,349 @@ const STRINGS = {
 
   message_send_email: { en: "Send via email", id: "Kirim via email" },
   message_send_email_sent: { en: "Message sent by email.", id: "Pesan dikirim melalui email." },
+  message_send_whatsapp: { en: "Send via WhatsApp", id: "Kirim via WhatsApp" },
+  message_send_whatsapp_title: { en: "Send message via WhatsApp", id: "Kirim pesan via WhatsApp" },
+  message_send_whatsapp_hint: {
+    en: "Sending through the messaging gateway needs a fresh sign-in.",
+    id: "Mengirim melalui gerbang pesan memerlukan login terkini.",
+  },
+  message_send_whatsapp_sent: { en: "Message sent via WhatsApp.", id: "Pesan dikirim via WhatsApp." },
+
+  settings_reauth_modal_title: { en: "Confirm your password", id: "Konfirmasi kata sandi Anda" },
+  settings_reauth_modal_sub: {
+    en: "This action needs a fresh sign-in before it can continue.",
+    id: "Tindakan ini memerlukan login terkini sebelum dapat dilanjutkan.",
+  },
+  settings_reauth_modal_hint: {
+    en: "Enter your operator password to continue.",
+    id: "Masukkan kata sandi operator Anda untuk melanjutkan.",
+  },
+
+  msg_title: { en: "WhatsApp/SMS gateway", id: "Gerbang WhatsApp/SMS" },
+  msg_sub: {
+    en: "Twilio or Meta WhatsApp Cloud transport and outbox",
+    id: "Transport Twilio atau Meta WhatsApp Cloud dan kotak keluar",
+  },
+  msg_provider_label: { en: "Provider", id: "Penyedia" },
+  msg_provider_twilio: { en: "Twilio (SMS and WhatsApp)", id: "Twilio (SMS dan WhatsApp)" },
+  msg_provider_meta: { en: "Meta WhatsApp Cloud", id: "WhatsApp Cloud API (Meta)" },
+  msg_enabled: { en: "Enable messaging gateway", id: "Aktifkan gerbang pesan" },
+  msg_twilio_account_sid: { en: "Twilio account SID", id: "SID akun Twilio" },
+  msg_twilio_sms_from: { en: "SMS sender number", id: "Nomor pengirim SMS" },
+  msg_twilio_whatsapp_from: { en: "WhatsApp sender number", id: "Nomor pengirim WhatsApp" },
+  msg_twilio_status_callback_url: {
+    en: "Twilio status callback URL (optional)",
+    id: "URL callback status Twilio (opsional)",
+  },
+  msg_twilio_auth_token: {
+    en: "Twilio auth token (sealed)",
+    id: "Token autentikasi Twilio (tersegel)",
+  },
+  msg_meta_phone_number_id: { en: "Meta phone-number ID", id: "ID nomor telepon Meta" },
+  msg_meta_access_token: {
+    en: "Meta access token (sealed)",
+    id: "Token akses Meta (tersegel)",
+  },
+  msg_clear_twilio_token: {
+    en: "Delete saved Twilio token",
+    id: "Hapus token Twilio tersimpan",
+  },
+  msg_clear_meta_token: { en: "Delete saved Meta token", id: "Hapus token Meta tersimpan" },
+  msg_token_saved_placeholder: {
+    en: "Saved token — leave blank to keep it",
+    id: "Token tersimpan — kosongkan untuk mempertahankannya",
+  },
+  msg_twilio_token_configured: {
+    en: "Twilio token configured",
+    id: "Token Twilio sudah diatur",
+  },
+  msg_twilio_token_missing: { en: "Twilio token not set", id: "Token Twilio belum diatur" },
+  msg_meta_token_configured: { en: "Meta token configured", id: "Token Meta sudah diatur" },
+  msg_meta_token_missing: { en: "Meta token not set", id: "Token Meta belum diatur" },
+  msg_save: { en: "Save messaging settings", id: "Simpan pengaturan pesan" },
+  msg_saved_toast: { en: "Messaging settings saved.", id: "Pengaturan pesan tersimpan." },
+  msg_outbox_title: { en: "Messaging outbox", id: "Kotak keluar pesan" },
+  msg_outbox_empty: {
+    en: "No messaging attempts recorded yet.",
+    id: "Belum ada percobaan pengiriman pesan tercatat.",
+  },
+  msg_refresh: { en: "Refresh", id: "Muat ulang" },
+  msg_dispatch: { en: "Send queued now", id: "Kirim antrean sekarang" },
+  msg_dispatch_sending: {
+    en: "Sending queued messages…",
+    id: "Mengirim pesan antrean…",
+  },
+  msg_dispatch_done: {
+    en: "{count} queued message(s) sent.",
+    id: "{count} pesan antrean terkirim.",
+  },
+  msg_outbox_attempts: { en: "Attempts: {count}", id: "Percobaan: {count}" },
+  msg_outbox_retry: { en: "Retry", id: "Coba lagi" },
+  msg_outbox_retry_done: {
+    en: "Message sent again.",
+    id: "Pesan dikirim ulang.",
+  },
+  msg_outbox_error_label: { en: "Error: {error}", id: "Kesalahan: {error}" },
+  msg_outbox_error_code_label: { en: "Code: {code}", id: "Kode: {code}" },
+  msg_outbox_recipient: { en: "To {recipient}", id: "Ke {recipient}" },
+  msg_status_queued: { en: "Queued", id: "Dalam antrean" },
+  msg_status_sending: { en: "Sending", id: "Sedang dikirim" },
+  msg_status_sent: { en: "Sent", id: "Terkirim" },
+  msg_status_delivered: { en: "Delivered", id: "Tersampaikan" },
+  msg_status_read: { en: "Read", id: "Dibaca" },
+  msg_status_undelivered: { en: "Undelivered", id: "Gagal tersampaikan" },
+  msg_status_failed: { en: "Failed", id: "Gagal" },
+  msg_status_canceled: { en: "Canceled", id: "Dibatalkan" },
+
+  psych_title: { en: "Psych-test provider", id: "Penyedia tes psikologi" },
+  psych_sub: {
+    en: "External psych-test provider config and sealed secret",
+    id: "Konfigurasi penyedia tes psikologi eksternal dan rahasia tersegel",
+  },
+  psych_secret_configured: {
+    en: "Provider secret configured",
+    id: "Rahasia penyedia sudah diatur",
+  },
+  psych_secret_missing: { en: "Provider secret not set", id: "Rahasia penyedia belum diatur" },
+  psych_provider_id: { en: "Provider ID", id: "ID penyedia" },
+  psych_min_aptitude_bp: {
+    en: "Minimum aptitude (basis points, optional)",
+    id: "Aptitude minimum (basis poin, opsional)",
+  },
+  psych_min_aptitude_bp_hint: {
+    en: "Integer from 0 to 10000; leave blank for no cutoff.",
+    id: "Bilangan bulat 0 sampai 10000; kosongkan untuk tanpa batas.",
+  },
+  psych_scales_label: {
+    en: "Required scale minimums",
+    id: "Batas minimum skala wajib",
+  },
+  psych_scales_empty: {
+    en: "No scale minimums configured.",
+    id: "Belum ada batas minimum skala.",
+  },
+  psych_add_scale: { en: "Add scale row", id: "Tambah baris skala" },
+  psych_remove_scale: { en: "Remove scale row", id: "Hapus baris skala" },
+  psych_scale_key: { en: "Scale key", id: "Kunci skala" },
+  psych_scale_value: { en: "Minimum value", id: "Nilai minimum" },
+  psych_scale_key_placeholder: { en: "e.g. numerical", id: "mis. numerik" },
+  psych_scale_value_placeholder: { en: "Value 0 to 100", id: "Nilai 0 sampai 100" },
+  psych_provider_secret: { en: "Provider secret (sealed)", id: "Rahasia penyedia (tersegel)" },
+  psych_secret_saved_placeholder: {
+    en: "Saved secret — leave blank to keep it",
+    id: "Rahasia tersimpan — kosongkan untuk mempertahankannya",
+  },
+  psych_clear_secret: {
+    en: "Delete saved provider secret",
+    id: "Hapus rahasia penyedia tersimpan",
+  },
+  psych_save: { en: "Save psych-test settings", id: "Simpan pengaturan tes psikologi" },
+  psych_saved_toast: {
+    en: "Psych-test provider settings saved.",
+    id: "Pengaturan penyedia tes psikologi tersimpan.",
+  },
+  psych_aptitude_invalid: {
+    en: "Minimum aptitude must be a number.",
+    id: "Aptitude minimum harus berupa angka.",
+  },
+  psych_scale_invalid: {
+    en: "Every scale minimum must be a number.",
+    id: "Setiap batas minimum skala harus berupa angka.",
+  },
+
+  cint_title: { en: "Candidate interviews (async)", id: "Wawancara kandidat (asinkron)" },
+  cint_new: { en: "New interview", id: "Wawancara baru" },
+  cint_new_title: { en: "New async interview", id: "Wawancara asinkron baru" },
+  cint_new_hint: {
+    en: "Create a draft with questions for the candidate portal.",
+    id: "Buat draf berisi pertanyaan untuk portal kandidat.",
+  },
+  cint_question_label: { en: "Question {index}", id: "Pertanyaan {index}" },
+  cint_question_text: { en: "Question text", id: "Teks pertanyaan" },
+  cint_rubric_hint: { en: "Rubric hint (optional)", id: "Petunjuk rubrik (opsional)" },
+  cint_create: { en: "Create draft", id: "Buat draf" },
+  cint_created_toast: { en: "Interview draft created.", id: "Draf wawancara dibuat." },
+  cint_none: { en: "No async interviews yet.", id: "Belum ada wawancara asinkron." },
+  cint_question_count: { en: "{count} question(s)", id: "{count} pertanyaan" },
+  cint_expires: { en: "Expires {date}", id: "Kedaluwarsa {date}" },
+  cint_expired: { en: "Expired", id: "Kedaluwarsa" },
+  cint_approved_by: { en: "Approved by {name}", id: "Disetujui oleh {name}" },
+  cint_approve: { en: "Approve", id: "Setujui" },
+  cint_approve_title: { en: "Approve interview draft", id: "Setujui draf wawancara" },
+  cint_approve_sub: {
+    en: "A fresh sign-in is required to record the named approver.",
+    id: "Login terkini diperlukan untuk mencatat penyetuju bernama.",
+  },
+  cint_approved_toast: { en: "Interview draft approved.", id: "Draf wawancara disetujui." },
+  cint_send: { en: "Send", id: "Kirim" },
+  cint_sending: { en: "Sending…", id: "Mengirim…" },
+  cint_sent_toast: { en: "Interview invitation sent.", id: "Undangan wawancara terkirim." },
+  cint_mark_reviewed: { en: "Mark reviewed", id: "Tandai ditinjau" },
+  cint_reviewed_toast: {
+    en: "Interview marked reviewed.",
+    id: "Wawancara ditandai sudah ditinjau.",
+  },
+  cint_answers_title: { en: "Answers", id: "Jawaban" },
+  cint_invite_once_title: { en: "One-time invitation link", id: "Tautan undangan sekali tampil" },
+  cint_invite_once_warning: {
+    en: "Copy and share this link or token now. It is shown once and cannot be recovered later.",
+    id: "Salin dan bagikan tautan atau token ini sekarang. Tampil sekali dan tidak dapat dipulihkan lagi.",
+  },
+  cint_invite_path: { en: "Invitation path", id: "Jalur undangan" },
+  cint_invite_token: { en: "Invitation token", id: "Token undangan" },
+  cint_copy: { en: "Copy", id: "Salin" },
+  cint_state_draft: { en: "draft", id: "draf" },
+  cint_state_sent: { en: "sent", id: "terkirim" },
+  cint_state_opened: { en: "opened", id: "dibuka" },
+  cint_state_in_progress: { en: "in progress", id: "sedang berjalan" },
+  cint_state_submitted: { en: "submitted", id: "jawaban terkirim" },
+  cint_state_reviewed: { en: "reviewed", id: "ditinjau" },
+
+  board_title: { en: "Job board export", id: "Ekspor papan lowongan" },
+  board_sub: {
+    en: "Export open jobs as an XML, JSON, RSS, or JSON-LD feed.",
+    id: "Ekspor lowongan terbuka sebagai umpan XML, JSON, RSS, atau JSON-LD.",
+  },
+  board_export_button: { en: "Export to job board", id: "Ekspor ke papan lowongan" },
+  board_modal_title: { en: "Export to job board", id: "Ekspor ke papan lowongan" },
+  board_modal_sub: {
+    en: "Generate a syndication feed from the open, unexpired jobs.",
+    id: "Buat umpan sindikasi dari lowongan terbuka yang belum kedaluwarsa.",
+  },
+  board_kind: { en: "Board format", id: "Format papan" },
+  board_kind_indeed_xml: { en: "Indeed XML", id: "XML Indeed" },
+  board_kind_generic_json: { en: "Generic JSON", id: "JSON umum" },
+  board_kind_rss: { en: "RSS feed", id: "Umpan RSS" },
+  board_kind_json_ld: { en: "JSON-LD", id: "JSON-LD (schema.org)" },
+  board_company_name: { en: "Company name", id: "Nama perusahaan" },
+  board_apply_base_url: { en: "Apply base URL", id: "URL dasar lamaran" },
+  board_source_tag: { en: "Source tag", id: "Tag sumber" },
+  board_exporting: { en: "Generating…", id: "Membuat…" },
+  board_result_count: { en: "{count} job(s) exported", id: "{count} lowongan diekspor" },
+  board_payload: { en: "Feed payload", id: "Isi umpan" },
+  board_copy: { en: "Copy payload", id: "Salin isi" },
+  board_copied: { en: "Feed payload copied.", id: "Isi umpan disalin." },
+  hire_job_expires_on: {
+    en: "Job expires on (optional)",
+    id: "Lowongan kedaluwarsa pada (opsional)",
+  },
+
+  doc_replace_action: { en: "Replace file", id: "Ganti berkas" },
+  doc_replace_title: { en: "Replace document", id: "Ganti dokumen" },
+  doc_replace_hint: {
+    en: "The old file stays in the audit trail; the replacement starts as pending verification.",
+    id: "Berkas lama tetap ada di jejak audit; berkas pengganti dimulai sebagai menunggu verifikasi.",
+  },
+  doc_replace_file: { en: "Replacement file", id: "Berkas pengganti" },
+  doc_replace_filename: { en: "Filename", id: "Nama berkas" },
+  doc_replace_mime: { en: "MIME type", id: "Tipe MIME" },
+  doc_replace_expires: { en: "Expiry date (optional)", id: "Tanggal kedaluwarsa (opsional)" },
+  doc_replace_tags: { en: "Tags (comma-separated)", id: "Tag (dipisah koma)" },
+  doc_replace_tags_hint: { en: "Example: identity, cv", id: "Contoh: identitas, cv" },
+  doc_replace_reason: { en: "Reason for replacing", id: "Alasan penggantian" },
+  doc_replace_reason_hint: {
+    en: "At least 5 characters; recorded in the audit trail.",
+    id: "Minimal 5 karakter; dicatat di jejak audit.",
+  },
+  doc_replace_confirm: { en: "Replace document", id: "Ganti dokumen" },
+  doc_replace_done: { en: "Document replaced.", id: "Dokumen diganti." },
+  doc_replace_read_failed: {
+    en: "Could not read the selected file.",
+    id: "Tidak dapat membaca berkas yang dipilih.",
+  },
+
+  error_E_ADJUSTMENT: {
+    en: "The payroll adjustment operation failed.",
+    id: "Operasi penyesuaian penggajian gagal.",
+  },
+  error_E_ADJUSTMENT_CHAIN_DIVERGENT: {
+    en: "The adjustment chain diverges from the approved baseline; create a new chain from a fresh baseline.",
+    id: "Rantai penyesuaian menyimpang dari baseline yang disetujui; buat rantai baru dari baseline baru.",
+  },
+  error_E_BOARD: {
+    en: "The job-board export failed.",
+    id: "Ekspor papan lowongan gagal.",
+  },
+  error_E_BOARD_BASE_URL: {
+    en: "The apply base URL must be an absolute http(s) URL.",
+    id: "URL dasar lamaran harus berupa URL http(s) absolut.",
+  },
+  error_E_BOARD_SOURCE_TAG: {
+    en: "The source tag must be a short letter, digit, dash, or underscore value.",
+    id: "Tag sumber harus berupa nilai pendek berisi huruf, angka, tanda hubung, atau garis bawah.",
+  },
+  error_E_CANDIDATE: {
+    en: "The candidate operation failed.",
+    id: "Operasi kandidat gagal.",
+  },
+  error_E_MESSAGING: {
+    en: "The messaging gateway operation failed.",
+    id: "Operasi gerbang pesan gagal.",
+  },
+  error_E_MESSAGING_DISABLED: {
+    en: "Messaging is not enabled in settings.",
+    id: "Pesan belum diaktifkan di pengaturan.",
+  },
+  error_E_MESSAGING_KEY: {
+    en: "The messaging provider token is missing or invalid.",
+    id: "Token penyedia pesan tidak ada atau tidak valid.",
+  },
+  error_E_MESSAGING_OPTED_OUT: {
+    en: "The recipient has opted out of messages on this channel.",
+    id: "Penerima telah memilih berhenti menerima pesan di kanal ini.",
+  },
+  error_E_MSISDN: {
+    en: "The phone number is invalid; use an international format such as +62812.",
+    id: "Nomor telepon tidak valid; gunakan format internasional seperti +62812.",
+  },
+  error_E_PORTAL: {
+    en: "The employee portal operation failed.",
+    id: "Operasi portal karyawan gagal.",
+  },
+  error_E_PSYCH: {
+    en: "The psych-test provider operation failed.",
+    id: "Operasi penyedia tes psikologi gagal.",
+  },
+  error_E_PSYCH_PROVIDER_VERDICT: {
+    en: "The verified psych-test verdict is invalid or incomplete.",
+    id: "Putusan tes psikologi terverifikasi tidak valid atau tidak lengkap.",
+  },
+  error_E_PSYCH_PROVIDER_SIGNATURE: {
+    en: "The psych-test provider signature verification failed.",
+    id: "Verifikasi tanda tangan penyedia tes psikologi gagal.",
+  },
+  error_E_TEMPLATE: {
+    en: "The message template operation failed.",
+    id: "Operasi templat pesan gagal.",
+  },
+  error_E_WEBHOOK: {
+    en: "The messaging webhook operation failed.",
+    id: "Operasi webhook pesan gagal.",
+  },
+  error_E_WEBHOOK_SIGNATURE: {
+    en: "The webhook signature is invalid.",
+    id: "Tanda tangan webhook tidak valid.",
+  },
+  error_E_INTERVIEW_EXPIRED: {
+    en: "This interview invitation has expired.",
+    id: "Undangan wawancara ini sudah kedaluwarsa.",
+  },
+  error_E_INTERVIEW_TOKEN: {
+    en: "The interview invitation token is invalid.",
+    id: "Token undangan wawancara tidak valid.",
+  },
+  error_E_DOCUMENT_REPLACE_REASON: {
+    en: "Replacing a document needs a reason of at least 5 characters.",
+    id: "Mengganti dokumen memerlukan alasan minimal 5 karakter.",
+  },
+  error_E_DOCUMENT_ALREADY_REPLACED: {
+    en: "This document has already been replaced.",
+    id: "Dokumen ini sudah diganti.",
+  },
+  error_E_DOCUMENT_REPLACE_IDENTICAL: {
+    en: "The replacement file is identical to the current document.",
+    id: "Berkas pengganti sama dengan dokumen saat ini.",
+  },
 } satisfies Record<string, { en: string; id: string }>;
 
 export type StringKey = keyof typeof STRINGS;

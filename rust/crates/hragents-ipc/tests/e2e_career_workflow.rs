@@ -57,6 +57,7 @@ fn requisition(title: &str, org: &str, majors: &[&str], min_exp: i64) -> JobRequ
         fad_min_gpa_centi: Some(300),
         fad_min_experience_months: Some(min_exp),
         fad_min_accreditation: Some("B".to_owned()),
+        expires_on: None,
     }
 }
 

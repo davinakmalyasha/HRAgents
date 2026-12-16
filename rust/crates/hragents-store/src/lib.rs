@@ -14,7 +14,7 @@ use hragents_core::compensation::Compensation;
 use hragents_core::compliance::{
     ConsentPurpose, ConsentRecord, ConsentState, EmployeeArchiveRecord, SubjectType,
 };
-use hragents_core::documents::{DocumentRequest, DocumentRequestStatus};
+use hragents_core::documents::{DocumentLineage, DocumentRequest, DocumentRequestStatus};
 use hragents_core::error::DomainError;
 use hragents_core::growth::{
     AssignmentStatus, CycleStatus, Goal, GoalStatus, ReviewAnswer, ReviewAssignment, ReviewCycle,
@@ -68,7 +68,7 @@ const SCHEDULE_CONFIRMATION: &str = include_str!("../migrations/0008_schedule_co
 const OUTBOX: &str = include_str!("../migrations/0009_outbox.sql");
 const PAYROLL_CALENDAR: &str = include_str!("../migrations/0010_payroll_calendar.sql");
 const IMPORT_CHAT: &str = include_str!("../migrations/0011_import_chat.sql");
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 31;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -346,6 +346,42 @@ impl StoreTx<'_> {
         Ok(())
     }
 
+    /// Record replace lineage inside the caller's transaction: the old
+    /// row gets `replaced_by_document_id = new_id` and the just-inserted
+    /// new row gets `replaces_document_id = old_id`. Both rows and both
+    /// blobs are retained. Refuses (conflict) when the old row is
+    /// already replaced, so a second replace can never silently
+    /// re-point lineage — the surrounding transaction rolls back.
+    pub fn mark_document_replaced(
+        &mut self,
+        old_id: DocumentId,
+        new_id: DocumentId,
+    ) -> StoreResult<()> {
+        let replaced = self.conn.execute(
+            "UPDATE documents SET replaced_by_document_id = ?1
+              WHERE id = ?2 AND replaced_by_document_id IS NULL",
+            params![new_id.to_string(), old_id.to_string()],
+        )?;
+        if replaced != 1 {
+            return Err(StoreError::Domain(DomainError::conflict(
+                "E_DOCUMENT_ALREADY_REPLACED",
+                "this document has already been replaced; replacing it again is refused",
+            )));
+        }
+        let recorded = self.conn.execute(
+            "UPDATE documents SET replaces_document_id = ?1
+              WHERE id = ?2 AND replaces_document_id IS NULL",
+            params![old_id.to_string(), new_id.to_string()],
+        )?;
+        if recorded != 1 {
+            return Err(StoreError::Domain(DomainError::conflict(
+                "E_DOCUMENT_ALREADY_REPLACED",
+                "the replacement document already records a predecessor",
+            )));
+        }
+        Ok(())
+    }
+
     pub fn save_schedule_proposal(
         &mut self,
         proposal: &hragents_core::hiring_comms::ScheduleProposal,
@@ -597,6 +633,38 @@ impl StoreTx<'_> {
         entry: &hragents_core::email::EmailOutboxEntry,
     ) -> StoreResult<()> {
         save_email_outbox_on(self.conn, entry)
+    }
+
+    pub fn save_messaging_outbox_entry(
+        &mut self,
+        entry: &hragents_core::messaging::MessagingOutboxEntry,
+    ) -> StoreResult<()> {
+        save_messaging_outbox_on(self.conn, entry)
+    }
+
+    pub fn set_messaging_opted_out(
+        &mut self,
+        channel: &str,
+        msisdn: &str,
+        opted_out: bool,
+        source: &str,
+        now: UtcInstant,
+    ) -> StoreResult<()> {
+        if opted_out {
+            self.conn.execute(
+                "INSERT INTO messaging_opt_outs (channel, msisdn, opted_out_at, source)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(channel, msisdn) DO UPDATE SET opted_out_at = excluded.opted_out_at,
+                    source = excluded.source",
+                params![channel, msisdn, now.millis(), source],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM messaging_opt_outs WHERE channel = ?1 AND msisdn = ?2",
+                params![channel, msisdn],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn save_review_cycle(&mut self, cycle: &ReviewCycle) -> StoreResult<()> {
@@ -2729,6 +2797,174 @@ impl Store {
             tx.pragma_update(None, "user_version", 29)?;
             tx.commit()?;
         }
+        if version < 30 && target >= 30 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Document replace lineage: a replacement row records the
+            // document it `replaces_document_id`, and the retired row
+            // records `replaced_by_document_id` (blob and row retained
+            // for audit; replaced rows drop out of active lists/search).
+            // Guarded per column so a rewound user_version over a
+            // physically-newer schema (backup restore / repair paths)
+            // must not re-add them.
+            for column in ["replaces_document_id", "replaced_by_document_id"] {
+                if !column_exists(&tx, "documents", column)? {
+                    tx.execute_batch(&format!("ALTER TABLE documents ADD COLUMN {column} TEXT;"))?;
+                }
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS documents_replaced_by_idx
+                     ON documents(replaced_by_document_id);
+                 CREATE INDEX IF NOT EXISTS documents_replaces_idx
+                     ON documents(replaces_document_id);",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "30",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 30,
+                        "document_replacement_lineage": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (30, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 30)?;
+            tx.commit()?;
+        }
+        if version < 31 && target >= 31 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Chained adjustments + external-gate integrations (Wave 2):
+            // 1. Payroll uniqueness. Adj1 and Adj2 are BOTH approved at
+            //    once (Adj2 corrects Adj1's effective line), so the v13
+            //    one-approved-per-(kind, period) index would forbid the
+            //    chain. Monthly/THR/Final keep one approved run per
+            //    period; approved Adjustments are unique per
+            //    (period, predecessor) instead — competing deltas onto
+            //    the same baseline still cannot both land (the service
+            //    guard refuses them first with a typed error).
+            // 2. jobs.expires_on feeds job-board syndication expiry.
+            // 3. messaging_outbox mirrors email_outbox for WhatsApp/SMS.
+            // 4. candidate_interview_* persists the async candidate
+            //    interviewer sessions (hash-only tokens; answers are
+            //    child rows, one per question).
+            if !column_exists(&tx, "jobs", "expires_on")? {
+                tx.execute_batch("ALTER TABLE jobs ADD COLUMN expires_on TEXT;")?;
+            }
+            tx.execute_batch(
+                "DROP INDEX IF EXISTS payroll_runs_one_approved_period_idx;
+                 CREATE UNIQUE INDEX IF NOT EXISTS payroll_runs_one_approved_period_idx
+                     ON payroll_runs(kind, period)
+                     WHERE status = 'approved' AND kind <> 'adjustment';
+                 CREATE UNIQUE INDEX IF NOT EXISTS payroll_runs_one_approved_adjustment_idx
+                     ON payroll_runs(period, baseline_run_id)
+                     WHERE status = 'approved' AND kind = 'adjustment'
+                       AND baseline_run_id IS NOT NULL;
+                 CREATE TABLE IF NOT EXISTS messaging_outbox (
+                     id TEXT PRIMARY KEY,
+                     provider TEXT NOT NULL,
+                     channel TEXT NOT NULL,
+                     recipient_msisdn TEXT NOT NULL,
+                     sender_msisdn TEXT,
+                     purpose TEXT NOT NULL DEFAULT 'hiring',
+                     template_id TEXT,
+                     body TEXT NOT NULL,
+                     status TEXT NOT NULL DEFAULT 'queued'
+                         CHECK (status IN ('queued','sending','sent','delivered','read','failed','undelivered','canceled')),
+                     provider_message_id TEXT,
+                     error TEXT,
+                     error_code TEXT,
+                     attempts INTEGER NOT NULL DEFAULT 0,
+                     candidate_id TEXT,
+                     application_id TEXT,
+                     employee_id TEXT,
+                     complaint_id TEXT,
+                     message_id TEXT,
+                     created_by TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     sent_at INTEGER,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS messaging_outbox_status_idx
+                     ON messaging_outbox(status, created_at);
+                 CREATE TABLE IF NOT EXISTS candidate_interview_sessions (
+                     id TEXT PRIMARY KEY,
+                     application_id TEXT NOT NULL,
+                     candidate_id TEXT,
+                     token_hash_hex TEXT NOT NULL UNIQUE,
+                     questions_json TEXT NOT NULL,
+                     state TEXT NOT NULL DEFAULT 'draft'
+                         CHECK (state IN ('draft','sent','opened','in_progress','submitted','reviewed')),
+                     consent_notice_version TEXT NOT NULL DEFAULT '',
+                     approved_by TEXT,
+                     reviewed_by TEXT,
+                     sent_at INTEGER,
+                     opened_at INTEGER,
+                     expires_at INTEGER NOT NULL,
+                     submitted_at INTEGER,
+                     reviewed_at INTEGER,
+                     created_by TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS candidate_interview_app_idx
+                     ON candidate_interview_sessions(application_id);
+                 CREATE INDEX IF NOT EXISTS candidate_interview_token_idx
+                     ON candidate_interview_sessions(token_hash_hex);
+                 CREATE TABLE IF NOT EXISTS messaging_opt_outs (
+                     channel TEXT NOT NULL,
+                     msisdn TEXT NOT NULL,
+                     opted_out_at INTEGER NOT NULL,
+                     source TEXT NOT NULL,
+                     PRIMARY KEY (channel, msisdn)
+                 );
+                 CREATE TABLE IF NOT EXISTS candidate_interview_answers (
+                     session_id TEXT NOT NULL,
+                     question_id TEXT NOT NULL,
+                     answer_text TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL,
+                     PRIMARY KEY (session_id, question_id)
+                 );",
+            )?;
+            let now = UtcInstant::now();
+            if from_version > 0 {
+                Store::append_audit_in(
+                    &tx,
+                    &AuditActor::system("migration"),
+                    "schema.migrated",
+                    "schema",
+                    "31",
+                    &serde_json::json!({
+                        "from_version": from_version,
+                        "to_version": 31,
+                        "payroll_chained_adjustment_unique": true,
+                        "job_expiry": true,
+                        "messaging_outbox": true,
+                        "candidate_interviews": true,
+                    }),
+                    now,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (31, ?1)",
+                params![now.millis()],
+            )?;
+            tx.pragma_update(None, "user_version", 31)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -4630,16 +4866,78 @@ impl Store {
         })
     }
 
+    /// Replace lineage for one document (retired rows stay readable by
+    /// id for audit; only active lists/search exclude them).
+    pub fn document_lineage(&self, id: DocumentId) -> StoreResult<DocumentLineage> {
+        self.conn
+            .query_row(
+                "SELECT replaces_document_id, replaced_by_document_id
+                 FROM documents WHERE id = ?1",
+                params![id.to_string()],
+                |row| {
+                    Ok(DocumentLineage {
+                        replaces_document_id: row
+                            .get::<_, Option<String>>(0)?
+                            .as_deref()
+                            .map(|raw| parse_id::<DocumentId>(raw, "document"))
+                            .transpose()?,
+                        replaced_by_document_id: row
+                            .get::<_, Option<String>>(1)?
+                            .as_deref()
+                            .map(|raw| parse_id::<DocumentId>(raw, "document"))
+                            .transpose()?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound {
+                entity: "document",
+                id: id.to_string(),
+            })
+    }
+
+    /// True when an offer of any status references this document as its
+    /// rendered letter (`offers.letter_document_id`).
+    pub fn document_is_offer_letter(&self, id: DocumentId) -> StoreResult<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM offers WHERE letter_document_id = ?1 LIMIT 1",
+                params![id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some())
+    }
+
     pub fn list_documents(
         &self,
         kind: DocumentOwnerType,
         owner_id: &str,
     ) -> StoreResult<Vec<Document>> {
-        let mut statement = self.conn.prepare(
+        self.list_documents_filtered(kind, owner_id, false)
+    }
+
+    /// Owner document list with an explicit include-replaced option.
+    /// Replaced (retired) documents are excluded by default so the
+    /// active vault never shows two versions of the same record.
+    pub fn list_documents_filtered(
+        &self,
+        kind: DocumentOwnerType,
+        owner_id: &str,
+        include_replaced: bool,
+    ) -> StoreResult<Vec<Document>> {
+        let replaced_filter = if include_replaced {
+            ""
+        } else {
+            "AND replaced_by_document_id IS NULL "
+        };
+        let sql = format!(
             "SELECT id, owner_type, owner_id, filename, mime_type, sha256, size_bytes, status,
                     expires_on, uploaded_at, verified_at, verified_by, rejection_reason, tags_json
-             FROM documents WHERE owner_type = ?1 AND owner_id = ?2 ORDER BY uploaded_at DESC",
-        )?;
+             FROM documents WHERE owner_type = ?1 AND owner_id = ?2 {replaced_filter}ORDER BY uploaded_at DESC"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
         let rows = statement.query_map(params![owner_type(kind), owner_id], document_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
@@ -5204,7 +5502,7 @@ impl Store {
                 "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at,
                     description, requisition_no, requested_by, justification, approved_by, approved_at,
                     posting_channels_json, fad_required_majors_json, fad_min_gpa_centi,
-                    fad_min_experience_months, fad_min_accreditation
+                    fad_min_experience_months, fad_min_accreditation, expires_on
                  FROM jobs WHERE id = ?1",
                 params![id.to_string()],
                 |row| {
@@ -5220,7 +5518,7 @@ impl Store {
             "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at,
                     description, requisition_no, requested_by, justification, approved_by, approved_at,
                     posting_channels_json, fad_required_majors_json, fad_min_gpa_centi,
-                    fad_min_experience_months, fad_min_accreditation
+                    fad_min_experience_months, fad_min_accreditation, expires_on
              FROM jobs ORDER BY created_at DESC",
         )?;
         let rows = statement.query_map([], job_row)?;
@@ -5235,7 +5533,7 @@ impl Store {
             "SELECT id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at,
                     description, requisition_no, requested_by, justification, approved_by, approved_at,
                     posting_channels_json, fad_required_majors_json, fad_min_gpa_centi,
-                    fad_min_experience_months, fad_min_accreditation
+                    fad_min_experience_months, fad_min_accreditation, expires_on
              FROM jobs
              WHERE lower(title) LIKE ?1 ESCAPE '\\' OR lower(org_unit) LIKE ?1 ESCAPE '\\'
              ORDER BY created_at DESC LIMIT ?2",
@@ -5437,7 +5735,8 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT d.id, d.owner_type, d.owner_id, d.filename
              FROM documents_fts f JOIN documents d ON d.rowid = f.rowid
-             WHERE documents_fts MATCH ?1 ORDER BY bm25(documents_fts) LIMIT ?2",
+             WHERE documents_fts MATCH ?1 AND d.replaced_by_document_id IS NULL
+             ORDER BY bm25(documents_fts) LIMIT ?2",
         )?;
         let rows = statement.query_map(params![fts, sql_limit(limit)], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -5979,6 +6278,124 @@ impl Store {
                 entity: "email_outbox",
                 id: id.to_string(),
             })
+    }
+
+    pub fn save_messaging_outbox_entry(
+        &mut self,
+        entry: &hragents_core::messaging::MessagingOutboxEntry,
+    ) -> StoreResult<()> {
+        save_messaging_outbox_on(&self.conn, entry)
+    }
+
+    pub fn messaging_outbox_entry(
+        &self,
+        id: hragents_core::ids::MessagingId,
+    ) -> StoreResult<hragents_core::messaging::MessagingOutboxEntry> {
+        self.conn
+            .query_row(
+                "SELECT id, provider, channel, recipient_msisdn, sender_msisdn, purpose,
+                        template_id, body, status, provider_message_id, error, error_code,
+                        attempts, candidate_id, application_id, employee_id, complaint_id,
+                        message_id, created_by, created_at, sent_at, updated_at
+                 FROM messaging_outbox WHERE id = ?1",
+                params![id.to_string()],
+                messaging_outbox_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound {
+                entity: "messaging_outbox",
+                id: id.to_string(),
+            })
+    }
+
+    pub fn list_messaging_outbox(
+        &self,
+        limit: usize,
+    ) -> StoreResult<Vec<hragents_core::messaging::MessagingOutboxEntry>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, provider, channel, recipient_msisdn, sender_msisdn, purpose,
+                    template_id, body, status, provider_message_id, error, error_code,
+                    attempts, candidate_id, application_id, employee_id, complaint_id,
+                    message_id, created_by, created_at, sent_at, updated_at
+             FROM messaging_outbox ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![sql_limit(limit)], messaging_outbox_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Queued rows oldest-first, for dispatch preparation.
+    pub fn queued_messaging_outbox(
+        &self,
+        limit: usize,
+    ) -> StoreResult<Vec<hragents_core::messaging::MessagingOutboxEntry>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, provider, channel, recipient_msisdn, sender_msisdn, purpose,
+                    template_id, body, status, provider_message_id, error, error_code,
+                    attempts, candidate_id, application_id, employee_id, complaint_id,
+                    message_id, created_by, created_at, sent_at, updated_at
+             FROM messaging_outbox WHERE status = 'queued'
+             ORDER BY created_at ASC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![sql_limit(limit)], messaging_outbox_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn messaging_opted_out(&self, channel: &str, msisdn: &str) -> StoreResult<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM messaging_opt_outs WHERE channel = ?1 AND msisdn = ?2",
+                params![channel, msisdn],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn set_messaging_opted_out(
+        &mut self,
+        channel: &str,
+        msisdn: &str,
+        opted_out: bool,
+        source: &str,
+        now: UtcInstant,
+    ) -> StoreResult<()> {
+        if opted_out {
+            self.conn.execute(
+                "INSERT INTO messaging_opt_outs (channel, msisdn, opted_out_at, source)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(channel, msisdn) DO UPDATE SET opted_out_at = excluded.opted_out_at,
+                    source = excluded.source",
+                params![channel, msisdn, now.millis(), source],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM messaging_opt_outs WHERE channel = ?1 AND msisdn = ?2",
+                params![channel, msisdn],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Lookup by provider-assigned message id (webhook status updates).
+    pub fn messaging_outbox_by_provider_id(
+        &self,
+        provider_message_id: &str,
+    ) -> StoreResult<Option<hragents_core::messaging::MessagingOutboxEntry>> {
+        let found = self
+            .conn
+            .query_row(
+                "SELECT id, provider, channel, recipient_msisdn, sender_msisdn, purpose,
+                        template_id, body, status, provider_message_id, error, error_code,
+                        attempts, candidate_id, application_id, employee_id, complaint_id,
+                        message_id, created_by, created_at, sent_at, updated_at
+                 FROM messaging_outbox WHERE provider_message_id = ?1
+                 ORDER BY created_at DESC LIMIT 1",
+                params![provider_message_id],
+                messaging_outbox_row,
+            )
+            .optional()?;
+        Ok(found)
     }
 
     pub fn list_email_outbox(
@@ -7946,6 +8363,7 @@ impl Store {
                     expires_on, uploaded_at, verified_at, verified_by, rejection_reason, tags_json
              FROM documents
              WHERE expires_on IS NOT NULL AND expires_on >= ?1 AND expires_on <= ?2
+               AND replaced_by_document_id IS NULL
              ORDER BY expires_on",
         )?;
         let rows = statement.query_map(
@@ -8163,7 +8581,8 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id, owner_type, owner_id, filename, mime_type, sha256, size_bytes, status,
                     expires_on, uploaded_at, verified_at, verified_by, rejection_reason, tags_json
-             FROM documents ORDER BY uploaded_at DESC LIMIT ?1",
+             FROM documents WHERE replaced_by_document_id IS NULL
+             ORDER BY uploaded_at DESC LIMIT ?1",
         )?;
         let rows = statement.query_map(params![sql_limit(limit)], document_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -8187,6 +8606,28 @@ impl Store {
         status: Option<&str>,
         expires_before: Option<&str>,
     ) -> StoreResult<Vec<Document>> {
+        self.search_all_documents_filtered_including_replaced(
+            query,
+            limit,
+            owner,
+            status,
+            expires_before,
+            false,
+        )
+    }
+
+    /// [`Self::search_all_documents_filtered`] with an explicit
+    /// include-replaced option: retired documents are excluded by
+    /// default so the active vault shows only the current version.
+    pub fn search_all_documents_filtered_including_replaced(
+        &self,
+        query: &str,
+        limit: usize,
+        owner: Option<DocumentOwnerType>,
+        status: Option<&str>,
+        expires_before: Option<&str>,
+        include_replaced: bool,
+    ) -> StoreResult<Vec<Document>> {
         let fts = fts_query(query);
         let mut conditions: Vec<String> = Vec::new();
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
@@ -8197,6 +8638,9 @@ impl Store {
             conditions.push("documents_fts MATCH ?1".to_owned());
             "documents_fts f JOIN documents d ON d.rowid = f.rowid".to_owned()
         };
+        if !include_replaced {
+            conditions.push("d.replaced_by_document_id IS NULL".to_owned());
+        }
         let mut push = |condition: &str, value: rusqlite::types::Value| {
             values.push(value);
             conditions.push(condition.replace("?", &format!("?{}", values.len())));
@@ -8876,6 +9320,18 @@ fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         fad_min_gpa_centi: row.get(17)?,
         fad_min_experience_months: row.get(18)?,
         fad_min_accreditation: row.get(19)?,
+        expires_on: row
+            .get::<_, Option<String>>(20)?
+            .map(|value| {
+                BusinessDate::parse(&value).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        20,
+                        rusqlite::types::Type::Text,
+                        Box::new(StoreError::Corrupt(error.to_string())),
+                    )
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -9206,6 +9662,96 @@ fn save_email_outbox_on(
             entry.created_at.millis(),
             entry.sent_at.map(|value| value.millis()),
             entry.message_id.map(|id| id.to_string()),
+        ],
+    )?;
+    Ok(())
+}
+
+fn messaging_outbox_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<hragents_core::messaging::MessagingOutboxEntry> {
+    use hragents_core::messaging::MessageDeliveryStatus;
+    let status_raw: String = row.get(8)?;
+    Ok(hragents_core::messaging::MessagingOutboxEntry {
+        id: parse_id(&row.get::<_, String>(0)?, "messaging")?,
+        provider: row.get(1)?,
+        channel: row.get(2)?,
+        recipient_msisdn: row.get(3)?,
+        sender_msisdn: row.get(4)?,
+        purpose: row.get(5)?,
+        template_id: row.get(6)?,
+        body: row.get(7)?,
+        status: MessageDeliveryStatus::parse(&status_raw)
+            .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
+        provider_message_id: row.get(9)?,
+        error: row.get(10)?,
+        error_code: row.get(11)?,
+        attempts: row.get::<_, i64>(12)? as u32,
+        candidate_id: optional_id::<hragents_core::ids::CandidateId>(
+            row.get::<_, Option<String>>(13)?.as_deref(),
+            "candidate",
+        )?,
+        application_id: optional_id::<hragents_core::ids::ApplicationId>(
+            row.get::<_, Option<String>>(14)?.as_deref(),
+            "application",
+        )?,
+        employee_id: optional_id::<hragents_core::ids::EmployeeId>(
+            row.get::<_, Option<String>>(15)?.as_deref(),
+            "employee",
+        )?,
+        complaint_id: optional_id::<hragents_core::ids::ComplaintId>(
+            row.get::<_, Option<String>>(16)?.as_deref(),
+            "complaint",
+        )?,
+        message_id: optional_id::<hragents_core::ids::MessageId>(
+            row.get::<_, Option<String>>(17)?.as_deref(),
+            "message",
+        )?,
+        created_by: row.get(18)?,
+        created_at: instant(row.get(19)?)?,
+        sent_at: row.get::<_, Option<i64>>(20)?.map(instant).transpose()?,
+        updated_at: instant(row.get(21)?)?,
+    })
+}
+
+fn save_messaging_outbox_on(
+    conn: &Connection,
+    entry: &hragents_core::messaging::MessagingOutboxEntry,
+) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO messaging_outbox
+         (id, provider, channel, recipient_msisdn, sender_msisdn, purpose, template_id, body,
+          status, provider_message_id, error, error_code, attempts, candidate_id, application_id,
+          employee_id, complaint_id, message_id, created_by, created_at, sent_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
+         ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+            provider_message_id=excluded.provider_message_id, error=excluded.error,
+            error_code=excluded.error_code, attempts=excluded.attempts,
+            sent_at=excluded.sent_at, updated_at=excluded.updated_at,
+            message_id=excluded.message_id",
+        params![
+            entry.id.to_string(),
+            entry.provider,
+            entry.channel,
+            entry.recipient_msisdn,
+            entry.sender_msisdn,
+            entry.purpose,
+            entry.template_id,
+            entry.body,
+            entry.status.as_str(),
+            entry.provider_message_id,
+            entry.error,
+            entry.error_code,
+            i64::from(entry.attempts),
+            entry.candidate_id.map(|id| id.to_string()),
+            entry.application_id.map(|id| id.to_string()),
+            entry.employee_id.map(|id| id.to_string()),
+            entry.complaint_id.map(|id| id.to_string()),
+            entry.message_id.map(|id| id.to_string()),
+            entry.created_by,
+            entry.created_at.millis(),
+            entry.sent_at.map(|value| value.millis()),
+            entry.updated_at.millis(),
         ],
     )?;
     Ok(())
@@ -10116,6 +10662,26 @@ fn execute_erasure_on(
             .ok()
             .flatten(),
     };
+    let subject_phone: Option<String> = match request.subject_type {
+        SubjectType::Candidate => conn
+            .query_row(
+                "SELECT phone FROM candidates WHERE id = ?1",
+                params![request.subject_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten(),
+        SubjectType::Employee => conn
+            .query_row(
+                "SELECT phone FROM employees WHERE id = ?1",
+                params![request.subject_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten(),
+    };
     let subject_applications: Vec<String> = match request.subject_type {
         SubjectType::Candidate => {
             let mut statement =
@@ -10216,6 +10782,43 @@ fn execute_erasure_on(
                     params![email],
                 )?;
             }
+            // Chat-messaging outbox rows carry phone numbers + bodies:
+            // sweep rows linked to the candidate and their applications.
+            conn.execute(
+                "DELETE FROM messaging_outbox WHERE candidate_id = ?1
+                 OR application_id IN (SELECT id FROM applications WHERE candidate_id = ?1)",
+                params![request.subject_id],
+            )?;
+            if let Some(phone) = subject_phone
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                for candidate_form in phone_variants(phone) {
+                    conn.execute(
+                        "DELETE FROM messaging_outbox WHERE recipient_msisdn = ?1",
+                        params![candidate_form.clone()],
+                    )?;
+                    conn.execute(
+                        "DELETE FROM messaging_opt_outs WHERE msisdn = ?1",
+                        params![candidate_form],
+                    )?;
+                }
+            }
+            // Async candidate interview sessions + answers.
+            conn.execute(
+                "DELETE FROM candidate_interview_answers WHERE session_id IN
+                 (SELECT id FROM candidate_interview_sessions
+                  WHERE candidate_id = ?1
+                     OR application_id IN (SELECT id FROM applications WHERE candidate_id = ?1))",
+                params![request.subject_id],
+            )?;
+            conn.execute(
+                "DELETE FROM candidate_interview_sessions
+                 WHERE candidate_id = ?1
+                    OR application_id IN (SELECT id FROM applications WHERE candidate_id = ?1)",
+                params![request.subject_id],
+            )?;
             conn.execute(
                 "DELETE FROM applications WHERE candidate_id = ?1",
                 params![request.subject_id],
@@ -10369,6 +10972,14 @@ fn anonymize_employee_on(
     old_email: Option<&str>,
     now: UtcInstant,
 ) -> StoreResult<()> {
+    let old_phone: Option<String> = conn
+        .query_row(
+            "SELECT phone FROM employees WHERE id = ?1",
+            params![employee_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
     let changed = conn.execute(
         "UPDATE employees
             SET full_name = 'Anonymized employee ' || substr(id, 1, 8),
@@ -10426,7 +11037,39 @@ fn anonymize_employee_on(
             params![email],
         )?;
     }
+    conn.execute(
+        "DELETE FROM messaging_outbox WHERE employee_id = ?1",
+        params![employee_raw],
+    )?;
+    if let Some(phone) = old_phone
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        for candidate_form in phone_variants(phone) {
+            conn.execute(
+                "DELETE FROM messaging_outbox WHERE recipient_msisdn = ?1",
+                params![candidate_form.clone()],
+            )?;
+            conn.execute(
+                "DELETE FROM messaging_opt_outs WHERE msisdn = ?1",
+                params![candidate_form],
+            )?;
+        }
+    }
     Ok(())
+}
+
+/// Raw + E.164-normalized forms of a phone number, so a stored MSISDN
+/// matches whether it was persisted raw or normalized (deduplicated).
+fn phone_variants(raw: &str) -> Vec<String> {
+    let mut forms = vec![raw.trim().to_owned()];
+    if let Ok(normalized) = hragents_core::messaging::normalize_msisdn(raw)
+        && !forms.contains(&normalized)
+    {
+        forms.push(normalized);
+    }
+    forms
 }
 
 fn save_employee_on(conn: &Connection, employee: &Employee) -> StoreResult<()> {
@@ -10546,8 +11189,8 @@ fn save_job_on(conn: &Connection, job: &Job) -> StoreResult<()> {
         "INSERT INTO jobs (id, title, org_unit, location, employment_type, status, openings, rubric_json, created_at,
             description, requisition_no, requested_by, justification, approved_by, approved_at,
             posting_channels_json, fad_required_majors_json, fad_min_gpa_centi,
-            fad_min_experience_months, fad_min_accreditation)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
+            fad_min_experience_months, fad_min_accreditation, expires_on)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, org_unit=excluded.org_unit,
             location=excluded.location, employment_type=excluded.employment_type,
             status=excluded.status, openings=excluded.openings, rubric_json=excluded.rubric_json,
@@ -10558,7 +11201,8 @@ fn save_job_on(conn: &Connection, job: &Job) -> StoreResult<()> {
             fad_required_majors_json=excluded.fad_required_majors_json,
             fad_min_gpa_centi=excluded.fad_min_gpa_centi,
             fad_min_experience_months=excluded.fad_min_experience_months,
-            fad_min_accreditation=excluded.fad_min_accreditation",
+            fad_min_accreditation=excluded.fad_min_accreditation,
+            expires_on=excluded.expires_on",
         params![
             job.id.to_string(),
             job.title,
@@ -10580,6 +11224,7 @@ fn save_job_on(conn: &Connection, job: &Job) -> StoreResult<()> {
             job.fad_min_gpa_centi,
             job.fad_min_experience_months,
             job.fad_min_accreditation,
+            job.expires_on.map(|date| date.to_string()),
         ],
     )?;
     Ok(())
@@ -11358,6 +12003,242 @@ fn save_leave_request_on(conn: &Connection, request: &LeaveRequest) -> StoreResu
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Candidate async interviews (schema v31)
+// ---------------------------------------------------------------------------
+
+/// Persistence row for one candidate interview session plus its answers.
+/// The state-machine rules live in the ipc `candidate_interview` module;
+/// this store layer only loads/saves the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateInterviewRecord {
+    pub id: String,
+    pub application_id: String,
+    pub candidate_id: Option<String>,
+    pub token_hash_hex: String,
+    pub questions_json: String,
+    pub state: String,
+    pub consent_notice_version: String,
+    pub approved_by: String,
+    pub reviewed_by: String,
+    pub sent_at: Option<i64>,
+    pub opened_at: Option<i64>,
+    pub expires_at: i64,
+    pub submitted_at: Option<i64>,
+    pub reviewed_at: Option<i64>,
+    pub created_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// `(question_id, answer_text, created_at, updated_at)`.
+    pub answers: Vec<(String, String, i64, i64)>,
+}
+
+impl Store {
+    pub fn save_candidate_interview_record(
+        &mut self,
+        record: &CandidateInterviewRecord,
+    ) -> StoreResult<()> {
+        let answers = record.answers.clone();
+        let rec = record.clone();
+        self.transact(|tx| {
+            tx.conn.execute(
+                "INSERT INTO candidate_interview_sessions
+                 (id, application_id, candidate_id, token_hash_hex, questions_json, state,
+                  consent_notice_version, approved_by, reviewed_by, sent_at, opened_at, expires_at,
+                  submitted_at, reviewed_at, created_by, created_at, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                 ON CONFLICT(id) DO UPDATE SET token_hash_hex=excluded.token_hash_hex,
+                    questions_json=excluded.questions_json, state=excluded.state,
+                    consent_notice_version=excluded.consent_notice_version,
+                    approved_by=excluded.approved_by, reviewed_by=excluded.reviewed_by,
+                    sent_at=excluded.sent_at, opened_at=excluded.opened_at,
+                    expires_at=excluded.expires_at, submitted_at=excluded.submitted_at,
+                    reviewed_at=excluded.reviewed_at, updated_at=excluded.updated_at",
+                params![
+                    rec.id,
+                    rec.application_id,
+                    rec.candidate_id,
+                    rec.token_hash_hex,
+                    rec.questions_json,
+                    rec.state,
+                    rec.consent_notice_version,
+                    rec.approved_by,
+                    rec.reviewed_by,
+                    rec.sent_at,
+                    rec.opened_at,
+                    rec.expires_at,
+                    rec.submitted_at,
+                    rec.reviewed_at,
+                    rec.created_by,
+                    rec.created_at,
+                    rec.updated_at,
+                ],
+            )?;
+            tx.conn.execute(
+                "DELETE FROM candidate_interview_answers WHERE session_id = ?1",
+                params![rec.id],
+            )?;
+            for (question_id, text, created_at, updated_at) in &answers {
+                tx.conn.execute(
+                    "INSERT INTO candidate_interview_answers
+                     (session_id, question_id, answer_text, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![rec.id, question_id, text, created_at, updated_at],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn candidate_interview_record(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<CandidateInterviewRecord>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, application_id, candidate_id, token_hash_hex, questions_json, state,
+                        consent_notice_version, approved_by, reviewed_by, sent_at, opened_at,
+                        expires_at, submitted_at, reviewed_at, created_by, created_at, updated_at
+                 FROM candidate_interview_sessions WHERE id = ?1",
+                params![id],
+                |row| Ok(row_to_raw_record(row)),
+            )
+            .optional()?;
+        let Some(raw) = row else {
+            return Ok(None);
+        };
+        Ok(Some(self.hydrate_interview_record(raw?)?))
+    }
+
+    pub fn candidate_interview_by_token_hash(
+        &self,
+        token_hash_hex: &str,
+    ) -> StoreResult<Option<CandidateInterviewRecord>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, application_id, candidate_id, token_hash_hex, questions_json, state,
+                        consent_notice_version, approved_by, reviewed_by, sent_at, opened_at,
+                        expires_at, submitted_at, reviewed_at, created_by, created_at, updated_at
+                 FROM candidate_interview_sessions WHERE token_hash_hex = ?1",
+                params![token_hash_hex],
+                |row| Ok(row_to_raw_record(row)),
+            )
+            .optional()?;
+        let Some(raw) = row else {
+            return Ok(None);
+        };
+        Ok(Some(self.hydrate_interview_record(raw?)?))
+    }
+
+    pub fn list_candidate_interviews(
+        &self,
+        application_id: Option<&str>,
+    ) -> StoreResult<Vec<CandidateInterviewRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, application_id, candidate_id, token_hash_hex, questions_json, state,
+                    consent_notice_version, approved_by, reviewed_by, sent_at, opened_at,
+                    expires_at, submitted_at, reviewed_at, created_by, created_at, updated_at
+             FROM candidate_interview_sessions
+             WHERE ?1 IS NULL OR application_id = ?1
+             ORDER BY created_at DESC",
+        )?;
+        let rows =
+            statement.query_map(params![application_id], |row| Ok(row_to_raw_record(row)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(self.hydrate_interview_record(row??)?);
+        }
+        Ok(out)
+    }
+
+    /// Remove sessions + answers for a candidate/application (erasure).
+    pub fn delete_candidate_interviews_for(
+        &mut self,
+        application_ids: &[String],
+        candidate_id: Option<&str>,
+    ) -> StoreResult<usize> {
+        let mut removed = 0;
+        let ids: Vec<String> = {
+            let mut statement = self.conn.prepare(
+                "SELECT id FROM candidate_interview_sessions
+                 WHERE candidate_id = ?1 OR application_id IN (SELECT value FROM json_each(?2))",
+            )?;
+            let mut found: Vec<String> = statement
+                .query_map(
+                    params![candidate_id, serde_json::to_string(application_ids)?],
+                    |row| row.get(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            found.sort();
+            found.dedup();
+            found
+        };
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let encoded = serde_json::to_string(&ids)?;
+        removed += self.conn.execute(
+            "DELETE FROM candidate_interview_answers
+             WHERE session_id IN (SELECT value FROM json_each(?1))",
+            params![encoded],
+        )?;
+        removed += self.conn.execute(
+            "DELETE FROM candidate_interview_sessions
+             WHERE id IN (SELECT value FROM json_each(?1))",
+            params![encoded],
+        )?;
+        Ok(removed)
+    }
+
+    fn hydrate_interview_record(
+        &self,
+        raw: CandidateInterviewRecord,
+    ) -> StoreResult<CandidateInterviewRecord> {
+        // Reuse the row loader for the answers child table.
+        let answers: Vec<(String, String, i64, i64)> = {
+            let mut statement = self.conn.prepare(
+                "SELECT question_id, answer_text, created_at, updated_at
+                 FROM candidate_interview_answers WHERE session_id = ?1 ORDER BY question_id",
+            )?;
+            let rows = statement.query_map(params![raw.id], |answer| {
+                Ok((
+                    answer.get::<_, String>(0)?,
+                    answer.get::<_, String>(1)?,
+                    answer.get::<_, i64>(2)?,
+                    answer.get::<_, i64>(3)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(CandidateInterviewRecord { answers, ..raw })
+    }
+}
+
+fn row_to_raw_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CandidateInterviewRecord> {
+    Ok(CandidateInterviewRecord {
+        id: row.get(0)?,
+        application_id: row.get(1)?,
+        candidate_id: row.get(2)?,
+        token_hash_hex: row.get(3)?,
+        questions_json: row.get(4)?,
+        state: row.get(5)?,
+        consent_notice_version: row.get(6)?,
+        approved_by: row.get(7)?,
+        reviewed_by: row.get(8)?,
+        sent_at: row.get(9)?,
+        opened_at: row.get(10)?,
+        expires_at: row.get(11)?,
+        submitted_at: row.get(12)?,
+        reviewed_at: row.get(13)?,
+        created_by: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+        answers: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11885,6 +12766,138 @@ mod tests {
     }
 
     #[test]
+    fn v30_migration_adds_document_lineage_and_is_idempotent() {
+        use hragents_core::people::{Document, DocumentOwnerType, DocumentStatus};
+        let mut store = store_at_version(29);
+        assert_eq!(store.schema_version().unwrap(), 29);
+        let old = Document {
+            id: hragents_core::ids::DocumentId::new(),
+            owner_type: DocumentOwnerType::Employee,
+            owner_id: "owner-1".to_owned(),
+            filename: "ktp-old.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            sha256: "a".repeat(64),
+            size_bytes: 10,
+            status: DocumentStatus::Verified,
+            expires_on: None,
+            uploaded_at: now(),
+            verified_at: None,
+            verified_by: None,
+            rejection_reason: None,
+            tags: Vec::new(),
+        };
+        store.save_document(&old, "/tmp/ktp-old.pdf").unwrap();
+
+        store.migrate().unwrap();
+        assert_eq!(store.schema_version().unwrap(), 31);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let columns: Vec<String> = {
+            let mut statement = store.conn.prepare("PRAGMA table_info(documents)").unwrap();
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert!(
+            columns.iter().any(|name| name == "replaces_document_id"),
+            "{columns:?}"
+        );
+        assert!(
+            columns.iter().any(|name| name == "replaced_by_document_id"),
+            "{columns:?}"
+        );
+        // Pre-migration rows survive with empty lineage.
+        assert!(!store.document_lineage(old.id).unwrap().is_replaced());
+        assert_eq!(store.document(old.id).unwrap().filename, "ktp-old.pdf");
+
+        // Re-opening at the current version (and a re-run) is a no-op.
+        store.migrate().unwrap();
+        assert_eq!(store.schema_version().unwrap(), 31);
+    }
+
+    #[test]
+    fn replaced_documents_leave_active_lists_but_stay_readable() {
+        use hragents_core::people::{Document, DocumentOwnerType, DocumentStatus};
+        fn doc(filename: &str, uploaded_ms: i64) -> Document {
+            Document {
+                id: hragents_core::ids::DocumentId::new(),
+                owner_type: DocumentOwnerType::Employee,
+                owner_id: "owner-1".to_owned(),
+                filename: filename.to_owned(),
+                mime_type: "application/pdf".to_owned(),
+                sha256: "b".repeat(64),
+                size_bytes: 10,
+                status: DocumentStatus::Pending,
+                expires_on: Some(BusinessDate::parse("2026-12-01").unwrap()),
+                uploaded_at: UtcInstant::from_millis(uploaded_ms).unwrap(),
+                verified_at: None,
+                verified_by: None,
+                rejection_reason: None,
+                tags: Vec::new(),
+            }
+        }
+        let mut store = store();
+        let base = 1_760_000_000_000_i64;
+        let old = doc("ktp-replace-me.pdf", base);
+        let new = doc("ktp-corrected.pdf", base + 1_000);
+        store.save_document(&old, "/tmp/old.pdf").unwrap();
+        store.save_document(&new, "/tmp/new.pdf").unwrap();
+
+        // Second mark on the same old row is refused inside its tx.
+        let refused = store.transact(|tx| {
+            tx.mark_document_replaced(old.id, new.id)?;
+            tx.mark_document_replaced(old.id, new.id)?;
+            Ok(())
+        });
+        assert!(refused.is_err(), "double replace must roll back");
+        assert!(
+            !store.document_lineage(old.id).unwrap().is_replaced(),
+            "rolled-back tx leaves the old document active"
+        );
+
+        store
+            .transact(|tx| {
+                tx.mark_document_replaced(old.id, new.id)?;
+                Ok(())
+            })
+            .unwrap();
+
+        let lineage = store.document_lineage(new.id).unwrap();
+        assert_eq!(lineage.replaces_document_id, Some(old.id));
+        assert!(!lineage.is_replaced());
+        let old_lineage = store.document_lineage(old.id).unwrap();
+        assert_eq!(old_lineage.replaced_by_document_id, Some(new.id));
+        assert!(old_lineage.is_replaced());
+
+        // Default lists/search exclude the retired row; explicit
+        // include-replaced surfaces it again. The row itself stays.
+        let active = store
+            .list_documents(DocumentOwnerType::Employee, "owner-1")
+            .unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, new.id);
+        let all = store
+            .list_documents_filtered(DocumentOwnerType::Employee, "owner-1", true)
+            .unwrap();
+        assert_eq!(all.len(), 2);
+        let hits = store.search_documents("ktp", 10).unwrap();
+        assert!(
+            hits.iter().all(|hit| hit.0 != old.id.to_string()),
+            "replaced document must not surface in global search: {hits:?}"
+        );
+        let vault = store
+            .search_all_documents_filtered("", 10, None, None, None)
+            .unwrap();
+        assert_eq!(vault.len(), 1);
+        let vault_all = store
+            .search_all_documents_filtered_including_replaced("", 10, None, None, None, true)
+            .unwrap();
+        assert_eq!(vault_all.len(), 2);
+        assert_eq!(store.recent_documents(10).unwrap().len(), 1);
+        assert!(store.document(old.id).is_ok(), "retired row is retained");
+    }
+
+    #[test]
     fn v11_migration_preserves_chat_messages() {
         let mut store = store_at_version(10);
         store
@@ -12062,7 +13075,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == "schema.repaired")
         );
-        assert_eq!(store.verify_audit().unwrap().entries, 18);
+        assert_eq!(store.verify_audit().unwrap().entries, 20);
         assert_eq!(store.integrity_check().unwrap(), "ok");
     }
 
@@ -12292,7 +13305,7 @@ mod tests {
                  ALTER TABLE growth_assignments DROP COLUMN sent_at;
                  ALTER TABLE growth_assignments DROP COLUMN submitted_at;
                  ALTER TABLE offboarding_plans DROP COLUMN final_pay_run_id;
-                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29);
+                 DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
                  PRAGMA user_version = 1;",
             )
             .unwrap();
@@ -13080,6 +14093,7 @@ mod tests {
             fad_min_gpa_centi: None,
             fad_min_experience_months: None,
             fad_min_accreditation: None,
+            expires_on: None,
         };
         store.save_job(&job).unwrap();
         let mut make = |name: &str, stage: ApplicationStage, created_ms: i64| {
@@ -13195,6 +14209,7 @@ mod tests {
             fad_min_gpa_centi: None,
             fad_min_experience_months: None,
             fad_min_accreditation: None,
+            expires_on: None,
         };
         store.save_job(&job).unwrap();
         let candidate = Candidate {
@@ -13526,6 +14541,7 @@ mod tests {
             fad_min_gpa_centi: None,
             fad_min_experience_months: None,
             fad_min_accreditation: None,
+            expires_on: None,
         };
         store.save_job(&job).unwrap();
         assert!(store.job_rubric(job.id).unwrap().is_none());

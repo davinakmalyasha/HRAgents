@@ -91,6 +91,9 @@ nav:
       - Restore drill: plan/desktop-migration/16-restore-drill.md
       - Automatic updates: plan/desktop-migration/17-updates.md
       - HR acceptance walkthrough: plan/desktop-migration/18-hr-acceptance.md
+      - External gates packs: plan/desktop-migration/19-external-gates/README.md
+      - External gates programme: plan/desktop-migration/20-external-gates-programme.md
+      - Hiring self-test: plan/desktop-migration/21-hiring-self-test.md
   - Archive:
       - Python server: archive/python-server/README.md
       - Desktop design drafts: archive/desktop-plan/README.md

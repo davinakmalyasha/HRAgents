@@ -5,7 +5,7 @@ use crate::people::Employee;
 use crate::statutory::canonical_json_hash;
 use crate::time::{BusinessDate, UtcInstant};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
@@ -2048,6 +2048,222 @@ pub fn compute_adjustment_line(
     Ok((delta, anomalies))
 }
 
+/// Effective baseline for the next adjustment in a chain: the approved
+/// Monthly line plus every already-approved adjustment delta, summed
+/// component-wise. Loans stay excluded on both sides (see
+/// `compute_adjustment_line`): the Monthly line's loan deduction is
+/// removed from its comparable totals and the result's loan deduction is
+/// zero. THR, severance, and leave payout stay zero, as in adjustment
+/// deltas. Every addition is checked; overflow is an error, never a wrap.
+pub fn effective_baseline_line(
+    monthly: &PayrollLine,
+    approved_deltas: &[&PayrollLine],
+) -> DomainResult<PayrollLine> {
+    let mut effective = monthly.clone();
+    effective.total_deductions = monthly
+        .total_deductions
+        .checked_sub(monthly.loan_deduction)?;
+    effective.net = monthly.net.checked_add(monthly.loan_deduction)?;
+    effective.loan_deduction = Money::ZERO;
+    effective.thr_months_bp = None;
+    effective.severance_pay = Money::ZERO;
+    effective.leave_payout = Money::ZERO;
+    for delta in approved_deltas {
+        if delta.employee_id != monthly.employee_id {
+            return Err(DomainError::validation(
+                "E_ADJUSTMENT_EMPLOYEE_MISMATCH",
+                format!(
+                    "adjustment delta for employee {} cannot be applied to the baseline \
+                     for employee {}",
+                    delta.employee_id, monthly.employee_id
+                ),
+            ));
+        }
+        effective.base_salary = effective.base_salary.checked_add(delta.base_salary)?;
+        effective.allowances = effective.allowances.checked_add(delta.allowances)?;
+        effective.overtime_pay = effective.overtime_pay.checked_add(delta.overtime_pay)?;
+        effective.bonus = effective.bonus.checked_add(delta.bonus)?;
+        effective.additional_allowance = effective
+            .additional_allowance
+            .checked_add(delta.additional_allowance)?;
+        effective.gross = effective.gross.checked_add(delta.gross)?;
+        effective.bpjs_kesehatan_employee = effective
+            .bpjs_kesehatan_employee
+            .checked_add(delta.bpjs_kesehatan_employee)?;
+        effective.bpjs_jht_employee = effective
+            .bpjs_jht_employee
+            .checked_add(delta.bpjs_jht_employee)?;
+        effective.bpjs_jp_employee = effective
+            .bpjs_jp_employee
+            .checked_add(delta.bpjs_jp_employee)?;
+        effective.pph21 = effective.pph21.checked_add(delta.pph21)?;
+        effective.other_deductions = effective
+            .other_deductions
+            .checked_add(delta.other_deductions)?;
+        effective.total_deductions = effective
+            .total_deductions
+            .checked_add(delta.total_deductions)?;
+        effective.net = effective.net.checked_add(delta.net)?;
+        effective.bpjs_kesehatan_employer = effective
+            .bpjs_kesehatan_employer
+            .checked_add(delta.bpjs_kesehatan_employer)?;
+        effective.bpjs_jht_employer = effective
+            .bpjs_jht_employer
+            .checked_add(delta.bpjs_jht_employer)?;
+        effective.bpjs_jp_employer = effective
+            .bpjs_jp_employer
+            .checked_add(delta.bpjs_jp_employer)?;
+        effective.bpjs_jkk_employer = effective
+            .bpjs_jkk_employer
+            .checked_add(delta.bpjs_jkk_employer)?;
+        effective.bpjs_jkm_employer = effective
+            .bpjs_jkm_employer
+            .checked_add(delta.bpjs_jkm_employer)?;
+        effective.employer_cost = effective.employer_cost.checked_add(delta.employer_cost)?;
+    }
+    effective.check_delta_invariants()?;
+    Ok(effective)
+}
+
+/// One approved run in an adjustment chain, as the store/ipc layer resolves
+/// it. `employee_ids` are the employees present on the run's lines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AdjustmentChainLink {
+    pub run_id: PayrollRunId,
+    pub kind: PayrollKind,
+    pub period: BusinessDate,
+    pub status: RunStatus,
+    pub baseline_run_id: Option<PayrollRunId>,
+    pub employee_ids: Vec<EmployeeId>,
+}
+
+impl From<&PayrollRun> for AdjustmentChainLink {
+    fn from(run: &PayrollRun) -> Self {
+        Self {
+            run_id: run.id,
+            kind: run.kind,
+            period: run.period,
+            status: run.status,
+            baseline_run_id: run.baseline_run_id,
+            employee_ids: run.lines.iter().map(|line| line.employee_id).collect(),
+        }
+    }
+}
+
+/// Validate a resolved adjustment chain in root-to-newest order: the root
+/// is an approved Monthly run, every later link is an approved Adjustment
+/// whose `baseline_run_id` points at the previous link, all links share
+/// the root period, no run repeats, and `employee_id` is present in every
+/// link. The chain holds approved predecessors only; a newly computed
+/// adjustment is stamped with the newest link as its baseline and joins
+/// the chain once approved.
+pub fn validate_adjustment_chain(
+    chain: &[AdjustmentChainLink],
+    employee_id: EmployeeId,
+) -> DomainResult<()> {
+    let Some(root) = chain.first() else {
+        return Err(DomainError::conflict(
+            "E_ADJUSTMENT_CHAIN_EMPTY",
+            "an adjustment chain needs an approved monthly root run",
+        ));
+    };
+    let mut visited: BTreeSet<PayrollRunId> = BTreeSet::new();
+    for (index, link) in chain.iter().enumerate() {
+        if !visited.insert(link.run_id) {
+            return Err(DomainError::conflict(
+                "E_ADJUSTMENT_CHAIN_CYCLE",
+                format!(
+                    "payroll run {} appears more than once in the adjustment chain",
+                    link.run_id
+                ),
+            ));
+        }
+        if link.baseline_run_id == Some(link.run_id) {
+            return Err(DomainError::conflict(
+                "E_ADJUSTMENT_CHAIN_CYCLE",
+                format!("payroll run {} is its own adjustment baseline", link.run_id),
+            ));
+        }
+        if index == 0 {
+            if link.kind != PayrollKind::Monthly {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_ROOT",
+                    format!(
+                        "adjustment chain root {} must be a monthly run, not {:?}",
+                        link.run_id, link.kind
+                    ),
+                ));
+            }
+            if link.status != RunStatus::Approved {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_UNAPPROVED",
+                    format!(
+                        "adjustment chain root {} must be approved, not {:?}",
+                        link.run_id, link.status
+                    ),
+                ));
+            }
+            if link.baseline_run_id.is_some() {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_ROOT",
+                    format!("monthly root {} must not have a baseline run", link.run_id),
+                ));
+            }
+        } else {
+            if link.kind != PayrollKind::Adjustment {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_KIND",
+                    format!(
+                        "adjustment chain link {} must be an adjustment run, not {:?}",
+                        link.run_id, link.kind
+                    ),
+                ));
+            }
+            if link.status != RunStatus::Approved {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_UNAPPROVED",
+                    format!(
+                        "adjustment chain link {} must be approved, not {:?}",
+                        link.run_id, link.status
+                    ),
+                ));
+            }
+            let previous = &chain[index - 1];
+            if link.baseline_run_id != Some(previous.run_id) {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_MISSING_PREDECESSOR",
+                    format!(
+                        "adjustment {} baseline {:?} does not point at the previous \
+                         chain link {}",
+                        link.run_id, link.baseline_run_id, previous.run_id
+                    ),
+                ));
+            }
+        }
+        if link.period != root.period {
+            return Err(DomainError::conflict(
+                "E_ADJUSTMENT_CHAIN_PERIOD",
+                format!(
+                    "adjustment chain link {} period {} does not match the root \
+                     period {}",
+                    link.run_id, link.period, root.period
+                ),
+            ));
+        }
+        if !link.employee_ids.contains(&employee_id) {
+            return Err(DomainError::conflict(
+                "E_ADJUSTMENT_CHAIN_EMPLOYEE_MISSING",
+                format!(
+                    "employee {employee_id} is missing from adjustment chain link \
+                     {} ({:?})",
+                    link.run_id, link.kind
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn compute_run(
     kind: PayrollKind,
     period: BusinessDate,
@@ -2458,6 +2674,80 @@ mod tests {
         employee.dependents = 1;
         employee.jkk_risk_class = Some(1);
         employee
+    }
+
+    fn monthly_line(input: &PayrollInput) -> PayrollLine {
+        compute_monthly_line(input, Some(&employee(input)), &tables(), day())
+            .unwrap()
+            .0
+    }
+
+    fn corrected_line(input: &PayrollInput) -> PayrollLine {
+        let mut loan_free = input.clone();
+        loan_free.loan_deduction = Money::ZERO;
+        monthly_line(&loan_free)
+    }
+
+    fn adjustment_delta(input: &PayrollInput, baseline: &PayrollLine) -> PayrollLine {
+        compute_adjustment_line(
+            input,
+            Some(&employee(input)),
+            &tables(),
+            day(),
+            Some(baseline),
+        )
+        .unwrap()
+        .0
+    }
+
+    fn chain_link(
+        run_id: PayrollRunId,
+        kind: PayrollKind,
+        period: BusinessDate,
+        status: RunStatus,
+        baseline_run_id: Option<PayrollRunId>,
+        employee_ids: Vec<EmployeeId>,
+    ) -> AdjustmentChainLink {
+        AdjustmentChainLink {
+            run_id,
+            kind,
+            period,
+            status,
+            baseline_run_id,
+            employee_ids,
+        }
+    }
+
+    fn valid_adjustment_chain(employee_id: EmployeeId) -> Vec<AdjustmentChainLink> {
+        let monthly_id = PayrollRunId::new();
+        let adj1_id = PayrollRunId::new();
+        let adj2_id = PayrollRunId::new();
+        vec![
+            chain_link(
+                monthly_id,
+                PayrollKind::Monthly,
+                day(),
+                RunStatus::Approved,
+                None,
+                vec![employee_id],
+            ),
+            chain_link(
+                adj1_id,
+                PayrollKind::Adjustment,
+                day(),
+                RunStatus::Approved,
+                Some(monthly_id),
+                vec![employee_id],
+            ),
+            chain_link(
+                adj2_id,
+                PayrollKind::Adjustment,
+                day(),
+                RunStatus::Approved,
+                Some(adj1_id),
+                vec![employee_id],
+            ),
+        ]
     }
 
     #[test]
@@ -3089,6 +3379,213 @@ mod tests {
         assert_eq!(delta.gross, Money::ZERO);
         assert_eq!(delta.total_deductions, Money::ZERO);
         assert_eq!(delta.net, Money::ZERO);
+    }
+
+    #[test]
+    fn adjustment_chain_rejects_empty_and_missing_predecessor() {
+        let employee_id = EmployeeId::new();
+        let error = validate_adjustment_chain(&[], employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_EMPTY");
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        chain[1].baseline_run_id = Some(PayrollRunId::new());
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_MISSING_PREDECESSOR");
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        chain[1].baseline_run_id = None;
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_MISSING_PREDECESSOR");
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        chain[0].kind = PayrollKind::Adjustment;
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_ROOT");
+    }
+
+    #[test]
+    fn adjustment_chain_rejects_unapproved_links() {
+        let employee_id = EmployeeId::new();
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        chain[0].status = RunStatus::Computed;
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_UNAPPROVED");
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        let adj1_id = chain[1].run_id;
+        chain[1].status = RunStatus::Computed;
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_UNAPPROVED");
+        assert!(error.to_string().contains(&adj1_id.to_string()), "{error}");
+    }
+
+    #[test]
+    fn adjustment_chain_rejects_wrong_period() {
+        let employee_id = EmployeeId::new();
+        let mut chain = valid_adjustment_chain(employee_id);
+        chain[2].period = BusinessDate::parse("2026-10-01").unwrap();
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_PERIOD");
+    }
+
+    #[test]
+    fn adjustment_chain_rejects_cycles() {
+        let employee_id = EmployeeId::new();
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        chain[1].baseline_run_id = Some(chain[1].run_id);
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_CYCLE");
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        chain[2].run_id = chain[1].run_id;
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_CYCLE");
+    }
+
+    #[test]
+    fn adjustment_chain_rejects_employee_missing_from_a_link() {
+        let employee_id = EmployeeId::new();
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        let adj1_id = chain[1].run_id;
+        chain[1].employee_ids.clear();
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_EMPLOYEE_MISSING");
+        assert!(error.to_string().contains(&adj1_id.to_string()), "{error}");
+
+        let mut chain = valid_adjustment_chain(employee_id);
+        let root_id = chain[0].run_id;
+        chain[0].employee_ids = vec![EmployeeId::new()];
+        let error = validate_adjustment_chain(&chain, employee_id).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_CHAIN_EMPLOYEE_MISSING");
+        assert!(error.to_string().contains(&root_id.to_string()), "{error}");
+    }
+
+    #[test]
+    fn effective_baseline_line_rejects_overflow_and_employee_mismatch() {
+        let monthly = monthly_line(&input());
+
+        let mut huge_monthly = monthly.clone();
+        huge_monthly.gross = Money::from_sen(i64::MAX);
+        let mut delta = monthly.clone();
+        delta.gross = Money::from_sen(1);
+        let error = effective_baseline_line(&huge_monthly, &[&delta]).unwrap_err();
+        assert_eq!(error.code(), "E_MONEY");
+        assert!(matches!(error, DomainError::Money(_)));
+
+        let mut other_employee = monthly.clone();
+        other_employee.employee_id = EmployeeId::new();
+        let error = effective_baseline_line(&monthly, &[&other_employee]).unwrap_err();
+        assert_eq!(error.code(), "E_ADJUSTMENT_EMPLOYEE_MISMATCH");
+    }
+
+    #[test]
+    fn adjustment_chain_accepts_valid_root_to_newest_chain() {
+        let employee_id = EmployeeId::new();
+        let chain = valid_adjustment_chain(employee_id);
+        validate_adjustment_chain(&chain, employee_id).unwrap();
+        validate_adjustment_chain(&chain[..1], employee_id).unwrap();
+
+        let base = input();
+        let mut run = PayrollRun::new(PayrollKind::Monthly, day(), now());
+        run.status = RunStatus::Approved;
+        run.lines.push(monthly_line(&base));
+        let link = AdjustmentChainLink::from(&run);
+        assert_eq!(link.run_id, run.id);
+        assert_eq!(link.employee_ids, vec![base.employee_id]);
+        validate_adjustment_chain(std::slice::from_ref(&link), base.employee_id).unwrap();
+    }
+
+    #[test]
+    fn chained_adjustment_two_step_equals_one_step_correction() {
+        let base = input();
+        let monthly = monthly_line(&base);
+
+        let mut corrected1 = base.clone();
+        corrected1.bonus = Money::from_rupiah(1_500_000).unwrap();
+        let adj1 = adjustment_delta(&corrected1, &monthly);
+
+        let effective_after_adj1 = effective_baseline_line(&monthly, &[&adj1]).unwrap();
+        assert_eq!(effective_after_adj1, corrected_line(&corrected1));
+        effective_after_adj1.check_delta_invariants().unwrap();
+        effective_after_adj1.check_invariants().unwrap();
+
+        let mut corrected2 = corrected1.clone();
+        corrected2.additional_allowance = Money::from_rupiah(700_000).unwrap();
+        let adj2 = adjustment_delta(&corrected2, &effective_after_adj1);
+        adj2.check_delta_invariants().unwrap();
+
+        let summed = effective_baseline_line(&monthly, &[&adj1, &adj2]).unwrap();
+        let expected = corrected_line(&corrected2);
+        assert_eq!(summed, expected);
+
+        let adj_total = adjustment_delta(&corrected2, &monthly);
+        let one_step = effective_baseline_line(&monthly, &[&adj_total]).unwrap();
+        assert_eq!(one_step, expected);
+        assert_eq!(summed, one_step);
+    }
+
+    #[test]
+    fn chained_adjustment_three_links_cumulative_equivalence() {
+        let base = input();
+        let monthly = monthly_line(&base);
+
+        let mut corrected1 = base.clone();
+        corrected1.bonus = Money::from_rupiah(1_500_000).unwrap();
+        let adj1 = adjustment_delta(&corrected1, &monthly);
+        let effective1 = effective_baseline_line(&monthly, &[&adj1]).unwrap();
+
+        let mut corrected2 = corrected1.clone();
+        corrected2.additional_allowance = Money::from_rupiah(700_000).unwrap();
+        let adj2 = adjustment_delta(&corrected2, &effective1);
+        let effective2 = effective_baseline_line(&monthly, &[&adj1, &adj2]).unwrap();
+        assert_eq!(effective2, corrected_line(&corrected2));
+
+        let mut corrected3 = corrected2.clone();
+        corrected3.other_deductions = Money::from_rupiah(250_000).unwrap();
+        let adj3 = adjustment_delta(&corrected3, &effective2);
+
+        let summed = effective_baseline_line(&monthly, &[&adj1, &adj2, &adj3]).unwrap();
+        assert_eq!(summed, corrected_line(&corrected3));
+        summed.check_delta_invariants().unwrap();
+
+        let adj_total = adjustment_delta(&corrected3, &monthly);
+        assert_eq!(
+            effective_baseline_line(&monthly, &[&adj_total]).unwrap(),
+            summed
+        );
+    }
+
+    #[test]
+    fn chained_adjustment_reconciles_when_monthly_baseline_collected_a_loan() {
+        let mut base = input();
+        base.loan_deduction = Money::from_rupiah(500_000).unwrap();
+        let monthly = monthly_line(&base);
+        assert_eq!(monthly.loan_deduction, Money::from_rupiah(500_000).unwrap());
+        assert_eq!(
+            effective_baseline_line(&monthly, &[]).unwrap(),
+            corrected_line(&base)
+        );
+
+        let mut corrected1 = base.clone();
+        corrected1.bonus = Money::from_rupiah(1_500_000).unwrap();
+        let adj1 = adjustment_delta(&corrected1, &monthly);
+        assert_eq!(adj1.loan_deduction, Money::ZERO);
+
+        let effective1 = effective_baseline_line(&monthly, &[&adj1]).unwrap();
+        assert_eq!(effective1.loan_deduction, Money::ZERO);
+        assert_eq!(effective1, corrected_line(&corrected1));
+
+        let mut corrected2 = corrected1.clone();
+        corrected2.additional_allowance = Money::from_rupiah(700_000).unwrap();
+        let adj2 = adjustment_delta(&corrected2, &effective1);
+
+        let summed = effective_baseline_line(&monthly, &[&adj1, &adj2]).unwrap();
+        assert_eq!(summed.loan_deduction, Money::ZERO);
+        assert_eq!(summed, corrected_line(&corrected2));
+        summed.check_invariants().unwrap();
     }
 
     #[test]

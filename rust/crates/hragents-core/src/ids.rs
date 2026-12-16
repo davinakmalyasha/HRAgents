@@ -103,3 +103,4 @@ id_type!(PunchId, "PN");
 id_type!(ComplaintId, "CP");
 id_type!(ComplaintMessageId, "CM");
 id_type!(EmailId, "EM");
+id_type!(MessagingId, "MSG");

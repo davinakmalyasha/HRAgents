@@ -42,13 +42,13 @@ only when scope or gates change.
 | Track | Status |
 |---|---|
 | Shell + encrypted DB + login | Pass on the dev slice — per-user install, password-bound vault (ADR 0017), real lock, recovery, audit after restart |
-| Hiring case file | Mostly built — FPPK requisition approval, one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override, AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract; reusable message templates (schema v25) with {name} substitution at draft time. Schema v29 (email outbox message links); 298 Tauri commands |
+| Hiring case file | Mostly built — FPPK requisition approval (publish gate), one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override + signed psych-test provider import (HMAC-signed results via `psych_provider` import, provider verdicts rejected, HR cutoffs in code), AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band) + async candidate interviewer (HR-approved questions, one-time hash-only token, portal bearer API, evidence-only extraction), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract, candidate withdrawal, job-board syndication feeds (Indeed XML / JSON / RSS / JobPosting JSON-LD from Open+unexpired jobs), WhatsApp/SMS gateway (Twilio + Meta, sealed tokens, queued outbox, signed status webhooks, STOP/START opt-out); reusable message templates (schema v25) with {name} substitution at draft time. Schema v31; 313 Tauri commands |
 | Ask HR | **Yes** — full-LLM agent with 54 read tools and 60 server-validated proposal kinds behind operator Confirm (reauth kinds collect a fresh password locally); persisted 90-day history hydrated into a shared thread on every surface; proposals themselves persist (schema v25, incl. rolling conversation summaries and message templates) and survive restarts with executed/cancelled state; turns run lock-free around provider calls; policy library with citations; deterministic code still decides |
-| People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance (geofenced employee portal w/ slide punch + HR review) / Documents / Reports / Complaints | Partial — payroll maker–checker + supersede corrections now exist; employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, offer→employee, employee/attendance CSV import, a month attendance register with audited check-in correction, a company-wide document vault with full-text search, report CSV exports with drill-through, and payroll preview editing at scale exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa review remains |
+| People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance (geofenced employee portal w/ slide punch + HR review) / Documents / Reports / Complaints | Partial — payroll maker–checker + supersede corrections + chained adjustment runs (Adj₂ on effective Monthly+Adj₁ baseline, chain validated at compute and sign-off) exist; employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, document replace with lineage (v30), offer→employee, employee/attendance CSV import, a month attendance register with audited check-in correction, a company-wide document vault with full-text search, report CSV exports with drill-through, and payroll preview editing at scale exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa review remains |
 | Agent helpers | Done — rank, readiness, findings, health, briefing; all read-only |
 | E2E | Service-level suite including the composed hire→payroll→leave→review→final-pay→offboarding→retention→erasure lifecycle journey (`e2e_lifecycle_tail`) and role/SoD hardening regressions (`e2e_hardening`), host packaged WebView2 CDP journey (including installed-release rerun), and clean-Windows CI encrypted journey + packaged launch smoke; second interactive clean VM explicitly waived 2026-11-30 |
 | Pilot | Open — needs a real company + named reviewer (`15-pilot.md`) |
-| Paid distribution | Out of scope — minisign-signed auto-update feed exists; no Authenticode signing/notarization |
+| Paid distribution | Out of scope by default — minisign-signed auto-update feed exists; release workflow signs the installer when `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` secrets are set (procurement runbook in `15-pilot.md` + `19-external-gates/authenticode-preflight.md`) |
 
 > History: the Python/FastAPI + Postgres product (≤0.15.x) was deleted at the
 > Gate 5 cut. Its frozen parity corpus is `parity/`; its design paper and
@@ -58,6 +58,14 @@ only when scope or gates change.
 ---
 
 ## Next, in order
+
+> The external-gates programme that closes every code-side item and packages
+> each remaining human act into a single sign-off lives in
+> [`20-external-gates-programme.md`](desktop-migration/20-external-gates-programme.md)
+> with the evidence packs in
+> [`19-external-gates/`](desktop-migration/19-external-gates/README.md), and
+> the hands-on hiring walkthrough is
+> [`21-hiring-self-test.md`](desktop-migration/21-hiring-self-test.md).
 
 1. ~~Encrypted-path CV extraction, provider evidence boundary, duplicate
    payroll runs, atomic hiring/leave writes, job/pipeline UI, document expiry,
