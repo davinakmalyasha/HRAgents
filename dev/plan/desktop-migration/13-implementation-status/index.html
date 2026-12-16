@@ -4510,7 +4510,16 @@ subagent slices on disjoint files, then main-agent wiring:</p>
   1280/420/360 px). Phone-width topbar (<code>≤480px</code>) tightened so the 360px
   layout no longer overflows horizontally. New UI surfaces: Settings
   WhatsApp/SMS card + psych-provider card, Hire job-board export modal +
-  candidate interview panel + "Send via WhatsApp", vault "Replace file".</li>
+  candidate interview panel + "Send via WhatsApp", vault "Replace file".
+  Preview Playwright e2e (18/18) now drives these surfaces in the browser
+  too: both Settings provider cards save through the mock (toasts + sealed
+  status pills + axe clean), the job-board export modal generates a feed
+  from the seeded Open job, the async interview panel creates a draft with
+  three questions → approves via the reauth dialog → sends and shows the
+  one-time invite path/token, the vault replaces a file with a file +
+  reason, and the WhatsApp flow enables the Twilio gateway in Settings →
+  drafts a WhatsApp candidate message → sends it through the gateway's
+  reauth dialog.</li>
 <li><strong>Counts after this round.</strong> Schema <strong>v31</strong>, <strong>313</strong> Tauri commands
   (313 registered = 313 invoked = 313 mocked), <strong>2,757</strong> i18n keys, <strong>495</strong>
   backend error codes covered (545 error keys), 10 UI surfaces.
