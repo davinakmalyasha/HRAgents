@@ -4519,7 +4519,10 @@ subagent slices on disjoint files, then main-agent wiring:</p>
   one-time invite path/token, the vault replaces a file with a file +
   reason, and the WhatsApp flow enables the Twilio gateway in Settings →
   drafts a WhatsApp candidate message → sends it through the gateway's
-  reauth dialog.</li>
+  reauth dialog. Both provider cards now render a loading placeholder until
+  their config query resolves (a slow load could otherwise let the
+  one-time adoption effect overwrite edits typed before it ran — caught by
+  the preview flow failing on CI's slower runner).</li>
 <li><strong>Counts after this round.</strong> Schema <strong>v31</strong>, <strong>313</strong> Tauri commands
   (313 registered = 313 invoked = 313 mocked), <strong>2,757</strong> i18n keys, <strong>495</strong>
   backend error codes covered (545 error keys), 10 UI surfaces.
