@@ -1759,6 +1759,15 @@ describe and expensive to carry: a public endpoint needs always-on hosting, iden
 users, tenancy and a different security model. The desktop app has no public URL, one writer and
 one company. <code>11-risks.md</code> §4 lists the triggers that justify a separate edition rather than
 stretching this one.</p>
+<blockquote>
+<p><strong>Amendment (2026-12-16, §6z):</strong> the desktop edition now embeds a LAN-only
+employee attendance portal (HTTPS, per-employee PIN, served only while the
+app is open and unlocked; no public URL, no candidate/manager login, no
+webhooks). This is a deliberate, bounded exception for office-LAN
+self-service punches/complaints; the no-public-API / no-SSO / no-multi-company
+scope rule above otherwise stands, and a future server edition remains the
+place for always-on, multi-user operation.</p>
+</blockquote>
 <h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The desktop edition adds no multi-user webhooks, no portals, no public API, no SSO, no

@@ -1601,10 +1601,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#status-summary-2026-12-12" class="md-nav__link">
+  <a href="#status-summary-2026-12-16" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Status summary (2026-12-12)
+        Status summary (2026-12-16)
       
     </span>
   </a>
@@ -1715,10 +1715,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#status-summary-2026-12-12" class="md-nav__link">
+  <a href="#status-summary-2026-12-16" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Status summary (2026-12-12)
+        Status summary (2026-12-16)
       
     </span>
   </a>
@@ -1811,7 +1811,7 @@ only when scope or gates change.</p>
 </tr>
 <tr>
 <td>Stack</td>
-<td>Rust + Tauri 2.12 + SQLite (SQLCipher) + React 19 + Vite + TypeScript</td>
+<td>Rust + Tauri 2.13 + SQLite (SQLCipher) + React 19 + Vite + TypeScript</td>
 </tr>
 <tr>
 <td>Design</td>
@@ -1831,7 +1831,7 @@ only when scope or gates change.</p>
 </tr>
 <tr>
 <td>Models</td>
-<td>Offline keyword extractor default; recorded replay in CI; DeepSeek V4.1 Flash via provider key only, never stored</td>
+<td>Offline keyword extractor default; recorded replay in CI; DeepSeek V4.1 Flash via provider key sealed on this PC (DPAPI), never shown again</td>
 </tr>
 <tr>
 <td>Payroll</td>
@@ -1839,7 +1839,7 @@ only when scope or gates change.</p>
 </tr>
 <tr>
 <td>Messaging</td>
-<td>Human sends via own app (<code>mailto:</code>/<code>ics</code>); <code>mark_sent</code> records the act</td>
+<td>Resend email (operator-configured API key, queued outbox with retry + automated lifecycle mail); <code>mailto:</code>/<code>ics</code> fallbacks for manual sends</td>
 </tr>
 <tr>
 <td>Language</td>
@@ -1848,7 +1848,7 @@ only when scope or gates change.</p>
 </tbody>
 </table>
 <hr />
-<h2 id="status-summary-2026-12-12">Status summary (2026-12-12)<a class="headerlink" href="#status-summary-2026-12-12" title="Permanent link">&para;</a></h2>
+<h2 id="status-summary-2026-12-16">Status summary (2026-12-16)<a class="headerlink" href="#status-summary-2026-12-16" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
@@ -1863,7 +1863,7 @@ only when scope or gates change.</p>
 </tr>
 <tr>
 <td>Hiring case file</td>
-<td>Mostly built — FPPK requisition approval, one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override, AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract; reusable message templates (schema v25) with {name} substitution at draft time. Schema v28 (hiring expansion, attendance portal, complaints, Resend email); 300 Tauri commands</td>
+<td>Mostly built — FPPK requisition approval, one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override, AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract; reusable message templates (schema v25) with {name} substitution at draft time. Schema v29 (email outbox message links); 298 Tauri commands</td>
 </tr>
 <tr>
 <td>Ask HR</td>
