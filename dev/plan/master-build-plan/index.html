@@ -1406,6 +1406,90 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../desktop-migration/19-external-gates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    External gates packs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../desktop-migration/20-external-gates-programme/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    External gates programme
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../desktop-migration/21-hiring-self-test/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hiring self-test
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1863,7 +1947,7 @@ only when scope or gates change.</p>
 </tr>
 <tr>
 <td>Hiring case file</td>
-<td>Mostly built — FPPK requisition approval, one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override, AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract; reusable message templates (schema v25) with {name} substitution at draft time. Schema v29 (email outbox message links); 298 Tauri commands</td>
+<td>Mostly built — FPPK requisition approval (publish gate), one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override + signed psych-test provider import (HMAC-signed results via <code>psych_provider</code> import, provider verdicts rejected, HR cutoffs in code), AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band) + async candidate interviewer (HR-approved questions, one-time hash-only token, portal bearer API, evidence-only extraction), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract, candidate withdrawal, job-board syndication feeds (Indeed XML / JSON / RSS / JobPosting JSON-LD from Open+unexpired jobs), WhatsApp/SMS gateway (Twilio + Meta, sealed tokens, queued outbox, signed status webhooks, STOP/START opt-out); reusable message templates (schema v25) with {name} substitution at draft time. Schema v31; 313 Tauri commands</td>
 </tr>
 <tr>
 <td>Ask HR</td>
@@ -1871,7 +1955,7 @@ only when scope or gates change.</p>
 </tr>
 <tr>
 <td>People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance (geofenced employee portal w/ slide punch + HR review) / Documents / Reports / Complaints</td>
-<td>Partial — payroll maker–checker + supersede corrections now exist; employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, offer→employee, employee/attendance CSV import, a month attendance register with audited check-in correction, a company-wide document vault with full-text search, report CSV exports with drill-through, and payroll preview editing at scale exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa review remains</td>
+<td>Partial — payroll maker–checker + supersede corrections + chained adjustment runs (Adj₂ on effective Monthly+Adj₁ baseline, chain validated at compute and sign-off) exist; employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, document replace with lineage (v30), offer→employee, employee/attendance CSV import, a month attendance register with audited check-in correction, a company-wide document vault with full-text search, report CSV exports with drill-through, and payroll preview editing at scale exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa review remains</td>
 </tr>
 <tr>
 <td>Agent helpers</td>
@@ -1887,7 +1971,7 @@ only when scope or gates change.</p>
 </tr>
 <tr>
 <td>Paid distribution</td>
-<td>Out of scope — minisign-signed auto-update feed exists; no Authenticode signing/notarization</td>
+<td>Out of scope by default — minisign-signed auto-update feed exists; release workflow signs the installer when <code>WINDOWS_CERTIFICATE_BASE64</code>/<code>WINDOWS_CERTIFICATE_PASSWORD</code> secrets are set (procurement runbook in <code>15-pilot.md</code> + <code>19-external-gates/authenticode-preflight.md</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -1899,6 +1983,15 @@ what was kept vs deleted). Do not follow archived operational docs on desktop.</
 </blockquote>
 <hr />
 <h2 id="next-in-order">Next, in order<a class="headerlink" href="#next-in-order" title="Permanent link">&para;</a></h2>
+<blockquote>
+<p>The external-gates programme that closes every code-side item and packages
+each remaining human act into a single sign-off lives in
+<a href="../desktop-migration/20-external-gates-programme/"><code>20-external-gates-programme.md</code></a>
+with the evidence packs in
+<a href="../desktop-migration/19-external-gates/"><code>19-external-gates/</code></a>, and
+the hands-on hiring walkthrough is
+<a href="../desktop-migration/21-hiring-self-test/"><code>21-hiring-self-test.md</code></a>.</p>
+</blockquote>
 <ol>
 <li>~~Encrypted-path CV extraction, provider evidence boundary, duplicate
    payroll runs, atomic hiring/leave writes, job/pipeline UI, document expiry,

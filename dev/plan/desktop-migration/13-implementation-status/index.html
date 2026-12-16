@@ -1763,6 +1763,90 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../19-external-gates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    External gates packs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../20-external-gates-programme/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    External gates programme
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../21-hiring-self-test/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hiring self-test
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -2323,11 +2407,11 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 </tr>
 <tr>
 <td>Database schema</td>
-<td><strong>v29</strong> — v29 <code>email_outbox.message_id</code> (candidate-message send/retry reconciliation), v28 attendance portal + complaints + Resend outbox (<code>portal_punches</code>, <code>employee_portal_credentials</code>, <code>complaints</code>, <code>complaint_messages</code>, <code>email_outbox</code>; check-in <code>source</code> gains <code>portal</code>), v27 hiring expansion (FPPK/FAD/DCK/assessments), v26 payroll <code>baseline_run_id</code>, v25 message templates, v24 offer <code>created_by</code>, v23 rolling Ask summary, v22 persisted Ask proposals, v21 per-employee shift, v20 erasure <code>requested_by</code>, v19 operator RBAC roles, v18 payroll <code>computed_by</code></td>
+<td><strong>v31</strong> — v31 messaging gateway outbox + opt-outs (<code>messaging_outbox</code>, <code>messaging_opt_outs</code>), candidate async interview (<code>candidate_interview_sessions</code>, <code>candidate_interview_answers</code>), job-board expiry (<code>jobs.expires_on</code>), and payroll uniqueness split (one approved Adjustment per <code>(period, baseline_run_id)</code> instead of one per period, so Adj₂ can correct Adj₁); v30 document replacement lineage (<code>documents.replaces_document_id</code>, <code>documents.replaced_by_document_id</code>); v29 <code>email_outbox.message_id</code> (candidate-message send/retry reconciliation), v28 attendance portal + complaints + Resend outbox (<code>portal_punches</code>, <code>employee_portal_credentials</code>, <code>complaints</code>, <code>complaint_messages</code>, <code>email_outbox</code>; check-in <code>source</code> gains <code>portal</code>), v27 hiring expansion (FPPK/FAD/DCK/assessments), v26 payroll <code>baseline_run_id</code>, v25 message templates, v24 offer <code>created_by</code>, v23 rolling Ask summary, v22 persisted Ask proposals, v21 per-employee shift, v20 erasure <code>requested_by</code>, v19 operator RBAC roles, v18 payroll <code>computed_by</code></td>
 </tr>
 <tr>
 <td>Tauri commands</td>
-<td>298 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered; the legacy <code>create_job</code> bypass and the Ask policy-library commands were removed as dead surface in §6z)</td>
+<td>313 registered in <code>apps/desktop/src/</code> — parity-guarded by <code>npm run check:commands</code> (AST-based; registered = UI-invoked = mock-covered; 298 after the §6z removals + 15 for the external-gates programme in §6aa: document replace, job-board export, messaging config/outbox/retry/dispatch/send, psych provider config, candidate interview create/approve/send/list/review)</td>
 </tr>
 <tr>
 <td>UI surfaces</td>
@@ -2914,6 +2998,41 @@ backend exists but a UI path or safety gate is incomplete · <strong>No</strong>
 <td>Velocity: command async/spawn_blocking</td>
 <td><strong>Yes</strong> — long operations run off the UI thread; search uses a read-only SQLCipher connection; payroll export has progress/cancel. Writes stay single-writer by design</td>
 <td><code>apps/desktop</code>, <code>Store::open_read_only</code></td>
+</tr>
+<tr>
+<td>Document replace (vault)</td>
+<td><strong>Yes</strong> — atomic replace with lineage (<code>replaces_document_id</code>/<code>replaced_by_document_id</code>), old blob + row retained for audit, replaced rows leave active lists/search, delete-lane HR gating + mandatory reason, identical-bytes refusal, offer-letter and submitted-scorecard transcript references refused, metadata never inherited</td>
+<td><code>core/documents.rs</code>, <code>store</code> v30, <code>document_replace.rs</code>, <code>DocumentsVault.tsx</code>, <code>tests/e2e_document_replace.rs</code></td>
+</tr>
+<tr>
+<td>Chained payroll adjustments</td>
+<td><strong>Yes</strong> — Adj₂ prices corrected-minus-effective-baseline (approved Monthly + approved Adj₁…, effective line computed by core), stamps its immediate predecessor as <code>baseline_run_id</code>, effective baseline invariant checked, duplicate guard exempts the legitimate chain tip, one run cannot mix predecessor tips, competing approvals and superseding a live baseline are refused</td>
+<td><code>core/payroll.rs</code>, <code>lib.rs</code>, <code>tests/e2e_payroll_adjustment_chain.rs</code>, <code>tests</code> in core</td>
+</tr>
+<tr>
+<td>WhatsApp/SMS gateway</td>
+<td><strong>Yes</strong> — Twilio (SMS + WhatsApp) and Meta WhatsApp Cloud; non-secret config in settings, tokens sealed via DPAPI files; <code>messaging_outbox</code> with queued rows, explicit candidate send (reauth), dispatch drain with consent + opt-out + STOP re-checks, retry cap, Twilio signature webhook + inbound STOP/START, Meta status webhook, channel opt-out table, automated WhatsApp on offer send</td>
+<td><code>core/messaging.rs</code>, <code>messaging_services.rs</code>, Settings card, <code>tests/e2e_messaging.rs</code>, <code>tests/e2e_webhooks.rs</code></td>
+</tr>
+<tr>
+<td>Certified psych-test provider import</td>
+<td><strong>Yes</strong> — HR-configured provider id + HR cutoffs + sealed HMAC secret; signed canonical payload (HMAC-SHA256), provider pass/fail fields rejected, pass/fail derived in code, idempotent by <code>(provider, result_id)</code>, consent/terminal gates, stored as Psikotes evidence (existing final-review/override gates decide)</td>
+<td><code>hiring_services.rs</code>, <code>psych_services.rs</code>, Settings card, <code>tests/e2e_psych_provider.rs</code>, <code>tests/e2e_webhooks.rs</code></td>
+</tr>
+<tr>
+<td>Job-board syndication feeds</td>
+<td><strong>Yes</strong> — Indeed XML, generic JSON (<code>hragents-job-boards/1</code>), RSS 2.0, Google JobPosting JSON-LD; Open and unexpired jobs only (expiry from <code>jobs.expires_on</code>), apply URL https or loopback-http, source-tag validation, deterministic ordering; export modal in Hire</td>
+<td><code>core/hiring.rs</code>, <code>hiring_services.rs</code>, <code>export_job_board_feed</code>, <code>tests/e2e_job_boards.rs</code></td>
+</tr>
+<tr>
+<td>Candidate async interview</td>
+<td><strong>Yes</strong> — HR-approved question sets; one-time 32-byte bearer token (raw returned once, SHA-256 hash stored), hash-only lookup + constant-time verify; portal endpoints (GET view, open, begin, answer, submit) at <code>/api/candidate-interview*</code> + self-contained candidate page <code>/candidate-interview?token=…</code>; frozen consent notice version; write-once answers with caps, all-or-nothing submit; expiry → 410; evidence-only extraction type (verbatim-quote validation, no score fields); HR mark-reviewed records who/when only; erasure sweeps sessions/answers</td>
+<td><code>candidate_interview.rs</code>, <code>candidate_interview_services.rs</code>, portal routes, HireWorkflow panel, <code>tests/e2e_candidate_interview.rs</code></td>
+</tr>
+<tr>
+<td>Provider webhooks at the portal boundary</td>
+<td><strong>Yes</strong> — <code>/api/webhooks/twilio</code> (form, <code>X-Twilio-Signature</code>), <code>/api/webhooks/meta</code> (JSON), <code>/api/webhooks/psych-provider</code> (JSON, <code>X-Psych-Signature</code>); invalid/missing signatures → 401; webhook routes bypass the availability gate only through the unlocked service (503 when locked)</td>
+<td><code>portal.rs</code> <code>dispatch_webhook_request</code>, <code>tests/e2e_webhooks.rs</code></td>
 </tr>
 </tbody>
 </table>
@@ -4293,24 +4412,132 @@ plus two hiring deep-dives; fixes landed across the stack:</p>
   one-line table shape).</li>
 </ul>
 <p>External gates unchanged: accountant attestation, native-speaker Bahasa
-review (catalog now 2,595 keys; generated error-catalog Indonesian mirrors
-English by design until review), Authenticode certificate, and the
-real-company pilot. Document replace and chained payroll adjustments remain
-documented non-features (see §7).</p>
+review, Authenticode certificate, and the real-company pilot. Document
+replace, chained payroll adjustments, the messaging gateway, the certified
+psych-test provider import, job-board feeds, the candidate async interviewer
+and the provider webhook boundary landed in §6aa.</p>
+<p><strong>§6aa external-gates programme round (2026-12-16).</strong> Seven parallel
+subagent slices on disjoint files, then main-agent wiring:</p>
+<ul>
+<li><strong>Payroll chained adjustments.</strong> <code>effective_baseline_line</code> sums an
+  approved Monthly line plus approved adjustment deltas component-wise
+  (checked arithmetic, loan adjustment on the Monthly side only per existing
+  semantics, delta invariants re-checked); <code>validate_adjustment_chain</code>
+  enforces a single linear Approved chain with a Monthly root, same period,
+  no cycles, employee present in every link. IPC resolves the approved
+  chain per employee at compute time, stamps the immediate predecessor as
+  <code>baseline_run_id</code> (Adj₁ → Monthly, Adj₂ → Adj₁), refuses mixed predecessor
+  tips in one run, exempts only the genuine chain tip from the duplicate
+  guard, and validates the predecessor chain at sign-off. Schema v31 swaps
+  the one-Approved-per-(kind, period) unique index to exclude adjustments
+  and adds one-Approved-per-<code>(period, baseline_run_id)</code> for adjustments.
+  Tests prove Monthly + Adj₁ + Adj₂ ≡ one-step corrected line, including a
+  loan-collecting baseline. <code>E_ADJUSTMENT_CHAIN_DIVERGENT</code>/<code>_BRANCH</code>/<code>_CYCLE</code>
+  added; core chain errors use <code>E_ADJUSTMENT_CHAIN_*</code>.</li>
+<li><strong>Document replace.</strong> <code>replace_document(old_id, input, reason)</code> mirrors
+  the document-delete lane (HR role, active session, mandatory reason
+  ≥5 trimmed chars); new blob written durably encrypted with the verified
+  bytes path, single transaction swaps <code>replaces_document_id</code> /
+  <code>replaced_by_document_id</code>, candidate <code>document_ids</code> pointer, audit
+  <code>document.replaced</code>; old blob/row retained; identical sha256 refused;
+  offer-letter references and transcript references refused
+  (<code>E_DOCUMENT_IN_USE</code>); already-replaced refused; metadata explicit only.
+  Schema v30 adds the two lineage columns + indexes; existing lists/search
+  exclude replaced rows. UI: "Replace file" modal in the vault.</li>
+<li><strong>WhatsApp/SMS gateway.</strong> New core module (<code>msisdn</code> normalisation incl.
+  <code>08…</code> → <code>+62…</code>, Twilio form + Meta Graph JSON builders with redacted
+  secrets, template rendering, HMAC-SHA1 Twilio signature verification,
+  status mapping, STOP/START opt-out). IPC: configuration with sealed
+  tokens (<code>twilio_auth_token.key</code>, <code>meta_access_token.key</code>) never in
+  settings/audit, enabled-needs-token precondition, <code>messaging_outbox</code>
+  (schema v31) + <code>messaging_opt_outs</code>, explicit candidate
+  WhatsApp/SMS send (HR + reauth, consent/opt-out/phone checks, Meta SMS
+  refused <code>E_PROVIDER_UNSUPPORTED</code>), automated WhatsApp queue on offer
+  send, background drain (every ~8 s, lock-free HTTP) re-checking consent
+  and opt-outs (blocked rows recorded failed + audited, never retried),
+  bounded retries, Twilio status + inbound keyword handling, Meta status
+  webhook. Settings card: provider config (reauth), send-queued-now, outbox
+  with retry. Webhook routes live on the portal HTTPS boundary. Tests:
+  <code>e2e_messaging.rs</code> 5/5, webhook cases in <code>e2e_webhooks.rs</code>.</li>
+<li><strong>Certified psych-test provider.</strong> Core/ipc import of HMAC-SHA256-signed
+  provider results: provider-sent pass/fail fields rejected
+  (<code>E_PSYCH_PROVIDER_VERDICT</code>), bounds on ids/scales/aptitude/band,
+  cutoffs derived from HR configuration (never the body), constant-time
+  signature verify, idempotent by <code>(provider_id, provider_result_id)</code> with
+  conflict on differing replay, consent/terminal gates, stored as Psikotes
+  evidence under <code>psych_provider:&lt;id&gt;</code> with system-actor audit; existing
+  final-review blocking and HR override remain the decision path. IPC adds
+  provider config (provider id, cutoffs, sealed secret
+  <code>psych_provider.key</code>; HR + reauth) and the signed webhook handler. Tests:
+  <code>e2e_psych_provider.rs</code> 13/13, webhook tests.</li>
+<li><strong>Job-board feeds.</strong> Core generators (Indeed XML, <code>hragents-job-boards/1</code>
+  JSON, RSS 2.0, JobPosting JSON-LD) emit only Open, unexpired jobs with
+  deterministic ordering and strict escaping; apply base must be https or
+  loopback http; source tag validated. Schema v31 adds <code>jobs.expires_on</code>
+  (FPPK form field); <code>export_job_board_feed</code> (HR seat) returns payload +
+  count + format; Hire modal shows payload + copy. Tests:
+  <code>e2e_job_boards.rs</code> 3/3 + 12 core tests.</li>
+<li><strong>Candidate async interviewer.</strong> Pure std-only state machine module
+  (<code>candidate_interview.rs</code>, 22 standalone tests): Draft → Sent → Opened →
+  InProgress → Submitted → Reviewed, HR approval required before send,
+  single-use 32-byte token stored only as SHA-256 hex (constant-time
+  compare), frozen consent notice version, write-once answers with char
+  caps, all-or-nothing final submit, expiry boundary inclusive and surfaced
+  as HTTP 410, evidence-only extraction types with verbatim-quote
+  validation and no score/verdict fields by construction. IPC persistence
+  (<code>candidate_interview_sessions</code>/<code>candidate_interview_answers</code>, schema
+  v31), HR create/approve(reauth)/send/list/mark-reviewed, portal bearer
+  endpoints (<code>/api/candidate-interview*</code>) with rubric-hint/operator/token
+  projections stripped, plus a self-contained candidate page served at
+  <code>/candidate-interview?token=…</code> (evidence notice first, write-once answer
+  save with confirm, final submit, 410/503 handling). Hiring UI panel wires
+  create/approve/send (invite path shown once)/review. Erasure sweeps
+  sessions + answers. Tests: <code>e2e_candidate_interview.rs</code> 4/4.</li>
+<li><strong>Webhook boundary.</strong> Portal transport now captures headers; provider
+  webhooks route before portal availability/token checks but still require
+  the unlocked service (503 when locked). Twilio form + signature, Meta
+  JSON, psych provider signed JSON. <code>tests/e2e_webhooks.rs</code> 3/3.</li>
+<li><strong>Erasure / anonymization.</strong> Candidate erasure deletes
+  <code>candidate_interview_sessions</code>/<code>answers</code>, <code>messaging_outbox</code> rows by
+  candidate/application/phone and matching <code>messaging_opt_outs</code>; employee
+  anonymization purges <code>messaging_outbox</code>/opt-outs for the old phone and
+  still records the audit residual.</li>
+<li><strong>UI/UX.</strong> Ask dock overflow fixed (grid track <code>minmax(0, 1fr)</code> +
+  <code>min-width: 0</code> on children, bubble/markdown <code>overflow-wrap: anywhere</code>,
+  capped <code>.md-table-wrap</code> that scrolls internally, <code>overflow-x: hidden</code> on
+  the message scroller, composer guards) — verified by two independent
+  headless Playwright harnesses (bubble growth 1,270 px → 0 overflow at
+  1280/420/360 px). Phone-width topbar (<code>≤480px</code>) tightened so the 360px
+  layout no longer overflows horizontally. New UI surfaces: Settings
+  WhatsApp/SMS card + psych-provider card, Hire job-board export modal +
+  candidate interview panel + "Send via WhatsApp", vault "Replace file".</li>
+<li><strong>Counts after this round.</strong> Schema <strong>v31</strong>, <strong>313</strong> Tauri commands
+  (313 registered = 313 invoked = 313 mocked), <strong>2,757</strong> i18n keys, <strong>495</strong>
+  backend error codes covered (545 error keys), 10 UI surfaces.
+  <code>tests/e2e_payroll_adjustment_chain.rs</code> 2/2, <code>e2e_job_boards</code> 3/3,
+  <code>e2e_messaging</code> 5/5, <code>e2e_webhooks</code> 3/3, <code>e2e_candidate_interview</code> 4/4,
+  <code>e2e_psych_provider</code> 13/13, <code>e2e_document_replace</code> 5/5, hiring edges
+  28/28, interview 4/4, hardening 24/24, career workflow 1/1, HR journey
+  1/1; full workspace tests + clippy + fmt re-run before commit.</li>
+</ul>
 <h2 id="7-next-in-order">7. Next, in order<a class="headerlink" href="#7-next-in-order" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.</li>
-<li>Native-speaker review of the 2,578-key Bahasa catalog using the exported
-   CSV and hash-bound review record; unknown server text falls back to English.</li>
+<li>Native-speaker review of the 2,757-key Bahasa catalog (hash
+   <code>772f271a7d4496fa73a16b83c4980e9af12f42d743d412efdb0f5fcec0728722</code>) using
+   the exported CSV and hash-bound review record; unknown server text falls
+   back to English.</li>
 <li>Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
    Adjustment delta runs landed in §6u — the delta semantics listed
    there (recompute-subtract, in-month TER delta, clawbacks allowed,
    approved-Monthly baseline only, loans excluded) need accountant
-   ratification at pilot; chained adjustments (Adj₂ on Adj₁) remain
-   unmodelled by design.</li>
+   ratification at pilot; chained adjustments (Adj₂ on Adj₁) landed in
+   §6aa (effective baseline = Monthly + approved deltas, predecessor chain
+   validated at compute and sign-off) and their cumulative semantics are
+   in the accountant pack for the same ratification.</li>
 <li>Offer-terms dialog: DONE (§6r addendum — note field end-to-end,
    salary echo/guidance, date validation, candidate/job context).</li>
 <li>Long-job mutex yielding: DONE (§6s backups/audit export phased;
@@ -4318,10 +4545,12 @@ documented non-features (see §7).</p>
    chunk / finish under brief locks). Receipt-less restore keep and
    backup pending-records landed in §6q.</li>
 <li>Journey residuals: document delete landed (§6r — admin lane, mandatory
-   reason, audited); document replace does not exist (no replace command
-   or service), so replacing a wrong upload remains open — delete +
-   re-upload is the only path today. Preview salary changes mid-period
-   remain advisory-only (single-rate preview by design).</li>
+   reason, audited); document replace landed in §6aa (v30 lineage columns,
+   atomic blob swap, audited, vault UI). Preview salary changes mid-period
+   remain advisory-only (single-rate preview by design). Candidate async
+   interviewer landed with a self-contained candidate page at
+   <code>/candidate-interview?token=…</code> (mobile-friendly, evidence notice first,
+   write-once answers, final submit) backed by the portal JSON API.</li>
 <li>Big-company throughput residuals: none outstanding in code —
    bulk preview confirmations landed with §6p follow-up; preview
    caching landed in §6u (display-path only; compute re-derives).
@@ -4332,7 +4561,8 @@ documented non-features (see §7).</p>
    resolution, persisted drafts), §6u (adjustment deltas, preview
    cache).</li>
 <li>UI follow-ups: Settings tabs landed in §6t, document delete landed in
-   §6r (document replace does not exist — see item 6), and <code>company_report</code> gained an
+   §6r, document replace + WhatsApp/SMS + psych-provider cards landed in
+   §6aa, and <code>company_report</code> gained an
    optional calendar-year filter (payroll-cost rows + leave-recap
    overlap counts; headcount/funnel stay current-state) across
    service, desktop command, agent tool, and the Reports year picker.
