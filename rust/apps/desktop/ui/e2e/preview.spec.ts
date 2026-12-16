@@ -142,6 +142,8 @@ test("external-gates settings cards save provider config", async ({ page }) => {
   await page.getByRole("tab", { name: /Email/ }).click();
   await expect(page.getByRole("heading", { name: "WhatsApp/SMS gateway" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Psych-test provider" })).toBeVisible();
+  // Wait for the initial config query + one-time adoption before editing.
+  await expect(page.getByText("Twilio token not set").first()).toBeVisible();
 
   // Messaging gateway: Twilio config with a sealed token saves through the mock.
   await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("twilio");
@@ -164,6 +166,109 @@ test("external-gates settings cards save provider config", async ({ page }) => {
   const results = await new AxeBuilder({ page }).analyze();
   const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   expect(serious).toEqual([]);
+});
+
+test("job board export generates a feed from open jobs", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Hire" }).click();
+  await page.getByRole("button", { name: "Backend Engineer", exact: true }).first().click();
+  await page.getByRole("button", { name: "Export to job board" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export to job board" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Company name").fill("Nusantara Labs");
+  await dialog.getByLabel("Apply base URL").fill("https://careers.example.com");
+  await dialog.getByRole("combobox", { name: "Board format", exact: true }).selectOption("generic_json");
+  await dialog.getByRole("button", { name: "Export to job board" }).click();
+  await expect(dialog.getByText("1 job(s) exported")).toBeVisible();
+  await expect(dialog.getByLabel("Feed payload")).toHaveValue(/Backend Engineer/);
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
+});
+
+test("candidate async interview: draft, approve, send the one-time invite", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Hire" }).click();
+  await page.getByRole("button", { name: "Backend Engineer", exact: true }).first().click();
+  await expect(page.getByText("Candidate interviews (async)")).toBeVisible();
+  await page.getByRole("button", { name: "New interview" }).click();
+  const dialog = page.getByRole("dialog", { name: "New async interview" });
+  await expect(dialog).toBeVisible();
+  const texts = dialog.getByLabel("Question text");
+  await expect(texts).toHaveCount(3);
+  await texts.nth(0).fill("Ceritakan pengalaman backend Anda.");
+  await texts.nth(1).fill("Bagaimana Anda menangani insiden produksi?");
+  await texts.nth(2).fill("Mengapa Anda tertarik dengan posisi ini?");
+  await dialog.getByRole("button", { name: "Create draft" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("Interview draft created.")).toBeVisible();
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  const approve = page.getByRole("dialog", { name: "Approve interview draft" });
+  await expect(approve).toBeVisible();
+  await approve.getByLabel("Confirm your password").fill("preview-password");
+  await approve.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(approve).toBeHidden();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByText("One-time invitation link")).toBeVisible();
+  await expect(page.getByLabel("Invitation path")).toHaveValue(/\/candidate-interview\?token=/);
+  await expect(page.getByLabel("Invitation token")).toHaveValue(/^[0-9a-f]{64}$/);
+});
+
+test("document vault replaces a file with a reason", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Documents" }).click();
+  await page.getByRole("button", { name: "Replace file" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Replace document" });
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "KTP-baru.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("replacement scan bytes"),
+  });
+  await expect(dialog.getByLabel("Filename")).toHaveValue("KTP-baru.pdf");
+  await dialog
+    .getByLabel("Reason for replacing")
+    .fill("Scan lama buram, diganti salinan yang jelas");
+  await dialog.getByRole("button", { name: "Replace document" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("Document replaced.")).toBeVisible();
+});
+
+test("draft a WhatsApp message and send it via the messaging gateway", async ({ page }) => {
+  // Enable the Twilio gateway with a sealed token in Settings first.
+  await page.goto("/");
+  await page.locator(".nav-item", { hasText: "Settings" }).click();
+  await page.getByRole("tab", { name: /Email/ }).click();
+  // Wait for the initial messaging_config query + adoption before editing.
+  await expect(page.getByText("Twilio token not set").first()).toBeVisible();
+  await page.getByRole("checkbox", { name: "Enable messaging gateway" }).check();
+  await page.getByLabel("Twilio account SID").fill("ACpreviewfixture0000000000000001");
+  await page.getByLabel("SMS sender number").fill("+628123456789");
+  await page.getByLabel("WhatsApp sender number").fill("+628123456789");
+  await page.getByLabel("Twilio auth token (sealed)").fill("preview-twilio-token");
+  await page.getByRole("button", { name: "Save messaging settings" }).click();
+  await expect(page.getByText("Messaging settings saved.")).toBeVisible();
+
+  // Draft a WhatsApp message for the seeded application and send it.
+  await page.locator(".nav-item", { hasText: "Hire" }).click();
+  await page.getByRole("button", { name: "Backend Engineer", exact: true }).first().click();
+  await page.locator("#hire-messages").getByRole("button", { name: "Draft message" }).click();
+  const draft = page.getByRole("dialog", { name: "Draft a message" });
+  await expect(draft).toBeVisible();
+  await draft.getByRole("combobox", { name: "Channel", exact: true }).selectOption("whatsapp");
+  await draft
+    .getByRole("textbox", { name: "Body", exact: true })
+    .fill("Halo Dimas, kami mengundang Anda untuk wawancara tahap berikutnya.");
+  await draft.getByRole("button", { name: "Save draft" }).click();
+  await expect(draft).toBeHidden();
+  await page
+    .getByRole("button", { name: "Send via WhatsApp" })
+    .first()
+    .click();
+  const send = page.getByRole("dialog", { name: "Send message via WhatsApp" });
+  await expect(send).toBeVisible();
+  await send.getByLabel("Confirm your password").fill("preview-password");
+  await send.getByRole("button", { name: "Send via WhatsApp" }).click();
+  await expect(send).toBeHidden();
+  await expect(page.getByText("Message sent via WhatsApp.")).toBeVisible();
 });
 
 test("dark theme loads and has zero serious axe issues @a11y", async ({ page }) => {
