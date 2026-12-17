@@ -202,7 +202,9 @@ export function Today({
                       label={approval.priority}
                     />
                     <button
+                      type="button"
                       className="btn sm"
+                      aria-label={`${t("today_review")}: ${approval.title}`}
                       onClick={() => {
                         const route = approvalRoute(approval);
                         onNavigate(route.surface, route.id);
@@ -215,8 +217,8 @@ export function Today({
               })}
               {approvals.length > 10 ? (
                 <div className="card-pad small faint row" style={{ gap: 8, alignItems: "center" }}>
-                  <span>{t("today_more_decisions", { count: approvals.length - 10 })}</span>
-                  <button className="btn sm" type="button" onClick={() => setShowAllApprovals((v) => !v)}>
+                  {showAllApprovals ? null : <span>{t("today_more_decisions", { count: approvals.length - 10 })}</span>}
+                  <button className="btn sm" type="button" aria-expanded={showAllApprovals} onClick={() => setShowAllApprovals((v) => !v)}>
                     {showAllApprovals
                       ? t("today_show_fewer_decisions")
                       : t("today_show_all_decisions", { count: approvals.length })}
@@ -246,28 +248,72 @@ export function Today({
                 </div>
               ))
             ) : (
-              <EmptyState title={t("today_no_onboarding")} body={t("today_start_plan")} />
+              <>
+                <EmptyState title={t("today_no_onboarding")} body={t("today_start_plan")} />
+                <div className="row" style={{ justifyContent: "center", paddingBottom: 14 }}>
+                  <button className="btn sm" type="button" onClick={() => onNavigate("people")}>
+                    {t("today_open_checklist")}
+                  </button>
+                </div>
+              </>
             )}
           </section>
         </div>
 
         <aside className="grid" style={{ alignContent: "start" }}>
-          {briefing.data ? (
+          {briefing.isError ? (
+            <section className="card card-pad" role="alert">
+              <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("today_morning_briefing")}</div>
+              <ErrorBox>{errorMessage(briefing.error)}</ErrorBox>
+              <button className="btn sm" type="button" style={{ marginTop: 8 }} onClick={() => void briefing.refetch()}>
+                {t("retry")}
+              </button>
+            </section>
+          ) : briefing.isLoading ? (
+            <section className="card card-pad" aria-busy="true" aria-label={t("common_loading")}>
+              <div className="skeleton" style={{ height: 120 }} />
+            </section>
+          ) : briefing.data ? (
             <section className="card card-pad">
               <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("today_morning_briefing")}</div>
-              <ul className="small muted" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
-                {briefingLines.map((sentence, index) => (
-                  <li key={index}>{sentence}</li>
-                ))}
-              </ul>
+              {briefingLines.length > 0 ? (
+                <ul className="small muted" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
+                  {briefingLines.map((sentence, index) => (
+                    <li key={index}>{sentence}</li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="small muted">{t("empty")}</div>
+              )}
             </section>
           ) : null}
-          {(reminderList.length > 0 || outboxList.length > 0) && (
+          {(reminderList.length > 0 || outboxList.length > 0 || reminders.isLoading || outbox.isLoading || reminders.isError || outbox.isError) && (
             <section className="card">
               <div className="card-head">
                 <h2>{t("today_needs_attention")}</h2>
                 <span className="pill">{reminderList.length + outboxList.length}</span>
               </div>
+              {reminders.isLoading || outbox.isLoading ? (
+                <div className="card-pad" aria-busy="true">
+                  <div className="skeleton" style={{ height: 54 }} />
+                </div>
+              ) : null}
+              {reminders.isError ? (
+                <div className="card-pad">
+                  <ErrorBox>{errorMessage(reminders.error)}</ErrorBox>
+                  <button className="btn sm" type="button" style={{ marginTop: 8 }} onClick={() => void reminders.refetch()}>
+                    {t("retry")}
+                  </button>
+                </div>
+              ) : null}
+              {outbox.isError ? (
+                <div className="card-pad">
+                  <ErrorBox>{errorMessage(outbox.error)}</ErrorBox>
+                  <button className="btn sm" type="button" style={{ marginTop: 8 }} onClick={() => void outbox.refetch()}>
+                    {t("retry")}
+                  </button>
+                </div>
+              ) : null}
               {reminderList.map((item) => (
                 <div className="list-row" key={`${item.kind}-${item.subject_id}`}>
                   <span className={`icon-box ${item.severity === "urgent" ? "urgent" : item.severity === "warning" ? "warn" : ""}`}>
@@ -283,7 +329,9 @@ export function Today({
                   />
                   {subjectRoute(item.subject_type, item.subject_id) ? (
                     <button
+                      type="button"
                       className="btn sm"
+                      aria-label={`${t("today_review")}: ${reminderTitle(item, t)}`}
                       onClick={() => {
                         const route = subjectRoute(item.subject_type, item.subject_id);
                         if (route) onNavigate(route.surface, route.id);
@@ -316,6 +364,7 @@ export function Today({
               <span className="pill">{t("today_recent_count", { count: data?.recent_audit.length ?? 0 })}</span>
             </div>
             <div className="card-pad">
+              {(data?.recent_audit ?? []).length === 0 ? <div className="small muted">{t("empty")}</div> : null}
               <div className="timeline">
                 {(data?.recent_audit ?? []).map((entry) => (
                   <div className="tl-row" key={entry.entry_id}>
@@ -364,39 +413,87 @@ function LeaveSnapshot({ onNavigate }: { onNavigate: (surface: Surface, id?: str
   const [pickedId, setPickedId] = useState<string>("");
   const anyEmployee = pickedId && (employees.data ?? []).some((item) => item.id === pickedId) ? pickedId : ((employees.data ?? [])[0]?.id ?? "");
   const first = (employees.data ?? []).find((item) => item.id === anyEmployee) ?? null;
-  const mine = (balances.data ?? []).filter((b) => !first || b.employee_id === first.id);
+  // No selected employee yet (still loading, or an empty directory):
+  // never aggregate every employee's balances into one person's snapshot.
+  const mine = first ? (balances.data ?? []).filter((b) => b.employee_id === first.id) : [];
   const total = mine.reduce((s, b) => s + b.entitled_x2 + b.adjustment_x2, 0);
   const used = mine.reduce((s, b) => s + b.used_x2 + b.pending_x2, 0);
   const remaining = Math.max(total - used, 0);
   const pct = total > 0 ? Math.round((remaining / total) * 100) : 0;
+  const loadFailed = employees.isError || balances.isError;
+  const loadError = employees.isError ? employees.error : balances.isError ? balances.error : null;
   return (
-    <section className="card card-pad">
+    <section className="card card-pad" aria-busy={employees.isLoading || balances.isLoading}>
       <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
         <div>
           <div style={{ fontWeight: 600 }}>{t("today_leave_snapshot")}</div>
-          <div className="small muted">{first ? `${first.full_name} · ${year}` : t("today_no_employees_year", { year })}</div>
+          <div className="small muted">
+            {employees.isLoading || balances.isLoading
+              ? t("common_loading")
+              : first
+                ? `${first.full_name} · ${year}`
+                : t("today_no_employees_year", { year })}
+          </div>
         </div>
-        <span className="pill">{formatDays(remaining)}</span>
+        <span className="pill">{loadFailed ? "—" : formatDays(remaining)}</span>
       </div>
-      {(employees.data ?? []).length > 1 ? (
-        <select
-          value={anyEmployee}
-          onChange={(event) => setPickedId(event.target.value)}
-          aria-label={t("today_leave_snapshot_employee")}
-          style={{ marginTop: 10, width: "100%" }}
-        >
-          {(employees.data ?? []).map((employee) => (
-            <option key={employee.id} value={employee.id}>{employee.full_name}</option>
-          ))}
-        </select>
-      ) : null}
-      <div className="bar" style={{ marginTop: 14 }}>
-        <span style={{ width: `${pct}%` }} />
-      </div>
-      <div className="small muted" style={{ marginTop: 8 }}>
-        {mine.length === 0 ? t("today_no_entitlement") : t("today_leave_remaining", { remaining: formatDays(remaining), total: formatDays(total), count: mine.length })}
-      </div>
-      <button className="btn sm" style={{ marginTop: 12 }} onClick={() => onNavigate("people", first?.id)}>
+      {loadFailed ? (
+        <div style={{ marginTop: 10 }}>
+          <ErrorBox>{errorMessage(loadError)}</ErrorBox>
+          <button
+            className="btn sm"
+            type="button"
+            style={{ marginTop: 8 }}
+            onClick={() => {
+              void employees.refetch();
+              void balances.refetch();
+            }}
+          >
+            {t("retry")}
+          </button>
+        </div>
+      ) : (
+        <>
+          {(employees.data ?? []).length > 1 ? (
+            <select
+              value={anyEmployee}
+              onChange={(event) => setPickedId(event.target.value)}
+              aria-label={t("today_leave_snapshot_employee")}
+              style={{ marginTop: 10, width: "100%" }}
+            >
+              {(employees.data ?? []).map((employee) => (
+                <option key={employee.id} value={employee.id}>{employee.full_name}</option>
+              ))}
+            </select>
+          ) : null}
+          <div
+            className="bar"
+            style={{ marginTop: 14 }}
+            role="progressbar"
+            aria-label={t("today_leave_snapshot")}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct}
+          >
+            <span style={{ width: `${employees.isLoading || balances.isLoading ? 0 : pct}%` }} />
+          </div>
+          <div className="small muted" style={{ marginTop: 8 }} aria-live="polite">
+            {employees.isLoading || balances.isLoading
+              ? t("common_loading")
+              : mine.length === 0
+                ? t("today_no_entitlement")
+                : t("today_leave_remaining", { remaining: formatDays(remaining), total: formatDays(total), count: mine.length })}
+          </div>
+        </>
+      )}
+      <button
+        className="btn sm"
+        type="button"
+        style={{ marginTop: 12 }}
+        disabled={!first || loadFailed}
+        title={!first ? t("today_no_employees_year", { year }) : undefined}
+        onClick={() => onNavigate("people", first?.id)}
+      >
         {t("today_record_leave")}
       </button>
     </section>

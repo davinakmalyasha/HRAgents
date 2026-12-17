@@ -82,9 +82,9 @@ pub use employee_retention::{
     EmployeeRetentionPreview, EmployeeRetentionResult,
 };
 pub use hiring_services::{
-    FinalReviewInput, JobBoardExportInput, JobBoardExportView, JobRequisitionInput,
-    PsychProviderResultInput, RecommendationView, RecordAssessmentInput, SaveMessageTemplateInput,
-    WebApplicationImportFile, WebApplicationInput, WebImportOutcome,
+    CandidatePacketExport, FinalReviewInput, JobBoardExportInput, JobBoardExportView,
+    JobRequisitionInput, PsychProviderResultInput, RecommendationView, RecordAssessmentInput,
+    SaveMessageTemplateInput, WebApplicationImportFile, WebApplicationInput, WebImportOutcome,
 };
 pub use hragents_store::PayrollRunSummary;
 pub use interview_services::InterviewView;
@@ -3621,6 +3621,7 @@ impl AppService {
                 "documents are limited to 25 MB",
             )));
         }
+        let mut candidate_owner: Option<CandidateId> = None;
         match owner_type {
             DocumentOwnerType::Employee => {
                 let employee_id: EmployeeId = owner_id.parse().map_err(|_| {
@@ -3636,6 +3637,7 @@ impl AppService {
                     ))
                 })?;
                 self.store.candidate(candidate_id)?;
+                candidate_owner = Some(candidate_id);
             }
             DocumentOwnerType::PayrollRun => {
                 // A payroll document must point at a real run; arbitrary
@@ -3691,8 +3693,23 @@ impl AppService {
         };
         let actor = self.actor()?;
         let storage_path = path.display().to_string();
+        // Candidate uploads must join the denormalized document list
+        // (import/paste paths do; delete cleans it) or DCK/export miss the
+        // document. Loaded pre-transaction: StoreTx has no candidate read.
+        let candidate_link = candidate_owner
+            .map(|candidate_id| self.store.candidate(candidate_id))
+            .transpose()?
+            .filter(|candidate| !candidate.document_ids.contains(&id))
+            .map(|mut candidate| {
+                candidate.document_ids.push(id);
+                candidate
+            });
         if let Err(error) = self.store.transact(|tx| {
+            // Document row first: candidate_documents references it.
             tx.save_document(&document, &storage_path)?;
+            if let Some(candidate) = &candidate_link {
+                tx.save_candidate(candidate)?;
+            }
             tx.append_audit(
                 &actor,
                 "document.uploaded",

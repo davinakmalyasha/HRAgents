@@ -1,5 +1,248 @@
 # Changelog
 
+All notable changes to HRAgents are recorded here, following
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) in spirit: an
+`Unreleased` section for the current round (uncommitted on top of HEAD
+`38fdf9b` at the time of writing), then history.
+
+The `2026-12` and `2026-11` sections are generated from `git log --oneline`
+(commit subjects, newest first) for the desktop iteration after the curated
+`[0.1.0]` entry below. Older curated release entries (the historical Python
+server line, kept for archaeology and explicitly not the current product)
+are retained verbatim below that entry. Version tags exist in the repository
+(e.g. `desktop-v0.1.40`, 2026-12-09); no new version mapping is invented here.
+The desktop edition is at schema v31 with 314 Tauri commands in the
+Unreleased round.
+
+## [Unreleased]
+
+### Added
+
+- Candidate packet export (`export_candidate_packet`, the 314th Tauri command):
+  a `.zip` candidate folder with `candidate.json`, documents including the CV,
+  FAD/DCK reports, assessments, evaluation, and a SHA-256 manifest. Evidence
+  export only — nothing is recomputed.
+- One-folder company connect kit at repo root, `career-web/`: PostgreSQL/Supabase
+  migrations (`migrations/0001_init.sql`, `0002_seed_jobs.sql`), company config
+  templates (`.env.example`, `config.example.toml`; real `.env`/`config.toml`
+  gitignored), seed jobs, and the connect-kit README. Migrations verified
+  applied on a real PostgreSQL 18.
+- Career-web Rust axum server (`career-web/src/`, reusing `hragents-core`/
+  `hragents-agents`) and React/Vite/TypeScript PWA frontend
+  (`career-web/frontend/`, hand-written service worker + manifest, zero extra
+  deps), with modular seams `CareerStore` Json|Postgres, `AuthProvider`
+  Local|Supabase, and `CvStorage` Fs|Pg|Supabase. Verified at the 2026-12-17
+  integration gate: 21 Rust tests pass (including an env-gated PostgreSQL
+  round-trip against the C3 migrations), the live JSON-mode chain
+  register→apply→psikotes→export serves the built PWA, and that export
+  imports into the desktop app through the env-gated live test (encrypted CV
+  bytes exact). Supabase Auth/Storage adapters are compile-complete and
+  env-gated — no live Supabase project was available in this environment.
+- Candidate accounts, dashboard, profile completeness, login-gated psikotes,
+  CV auto-fill, and CV saving in the legacy Node harness (`tools/career-web/`),
+  exercised through `eval.mjs`. Test-harness fixture only — not production.
+- External-gates programme packs (accountant hash-bound review, Bahasa CSV
+  review, Authenticode preflight, pilot) with in-app recording paths, and the
+  PostgreSQL/Supabase migration ADR (phased P0–P3) in the docs.
+- Updated this repo-root `CHANGELOG.md` (Unreleased round on top of the retained
+  curated history), and a single docs roadmap consolidating genuine remaining
+  work (docs home page).
+
+### Changed
+
+- `tools/career-web/` is now documented everywhere as the legacy test harness
+  (eval fixture + live-export generator for the Rust e2e proof); the production
+  candidate-facing path is the repo-root `career-web/` folder. Docs, README,
+  and the hiring self-test were rewritten to say so plainly.
+- Desktop→Postgres migration is documented as phased P0–P3 (ADR 22): P0 is the
+  `career-web/` folder with the desktop SQLite default unchanged; later phases
+  extract store traits before any second store.
+
+### Fixed
+
+- Payroll bracket/baseline hardening: chained adjustment runs price against the
+  effective approved baseline, with predecessor-chain validation at compute
+  and sign-off.
+- Secret-redacted `Debug` output on messaging/email/provider config inputs
+  (tokens and API keys render as `<redacted>`).
+- Consent re-check at email dispatch in the queued outbox path.
+- Candidate document linking on upload in the hiring flow.
+- Email finalization no longer aborts after delivery when the linked message
+  is gone (the row records sent/unlinked instead of resending).
+- Messaging dispatch now persists claims (`Sending` lease + stale reclaim),
+  re-validates consent at prepare and at apply, sweeps blocked rows to
+  `Failed`, and Meta webhooks skip malformed status items (counted) instead
+  of failing the whole batch.
+- Batch commits refuse a missing staged tail chunk (`E_BATCH_GAP`) instead of
+  importing a clean prefix; legacy import enforces its 100 MB cap before
+  parsing, dedupes employee rows with a report, and skips payroll lines of
+  non-final runs with a count instead of aborting the commit.
+- Scheduler cheap sweeps (retention, offers) catch up immediately after
+  downtime; backup remains deferred a full interval.
+
+## 2026-12 (127 commits)
+
+- `38fdf9b` 2026-12-16 — docs: note the provider-card config-load guard in the round status
+- `0f7c1d8` 2026-12-16 — fix(ui): gate messaging and psych-provider forms on the config query
+- `65f5d89` 2026-12-16 — docs: record the expanded preview e2e coverage in the round status
+- `8851706` 2026-12-16 — test(ui): preview e2e flows for job boards, async interview, vault replace, WhatsApp send
+- `67f6526` 2026-12-16 — test(ui): drive the external-gates settings cards in the preview e2e
+- `12fc4f4` 2026-12-16 — fix(desktop): allow clippy too_many_arguments on the replace_document command
+- `f67b362` 2026-12-16 — feat: external-gates programme — chained adjustments, document replace, messaging, psych import, job boards, candidate interview
+- `61b34b4` 2026-12-16 — feat: swarm-audit hardening, HTTPS portal, queued email, hiring gates, UX polish
+- `6a71158` 2026-12-16 — feat: geofenced attendance portal, employee complaints, Resend email, hiring fixes
+- `25e3d43` 2026-12-15 — fix(hiring): resolve web-import jobs by title when ids are placeholders
+- `c7a5c9e` 2026-12-15 — feat(hiring): implement picture workflow end-to-end (FPPK, FAD/DCK, psikotes, DAA/D4E)
+- `8a042df` 2026-12-15 — fix(payroll): close double-pay paths found by swarm critic audit
+- `bd7403d` 2026-12-14 — chore(deps-dev): Bump the landing-dependencies group across 1 directory with 3 updates (#107)
+- `2e6fdb8` 2026-12-14 — chore(deps): Bump pymdown-extensions from 10.21.3 to 11.0.1 (#112)
+- `bde37d0` 2026-12-14 — chore(deps): Bump the github-actions group across 1 directory with 7 updates (#110)
+- `3a60e23` 2026-12-14 — chore(deps): Bump the desktop-ui-dependencies group across 1 directory with 14 updates (#114)
+- `4efdf2d` 2026-12-14 — chore(deps): Bump the rust-dependencies group across 1 directory with 14 updates (#115)
+- `b33183a` 2026-12-14 — feat(payroll): server-side streamed payslip HTML export
+- `6937704` 2026-12-14 — fix(desktop): clippy redundant-closure in phased audit export
+- `368437c` 2026-12-14 — feat(reports): calendar-year filter for company report
+- `3cc3871` 2026-12-14 — feat(payroll): §6u — adjustment delta runs (v26) + preview cache
+- `3044372` 2026-12-13 — feat(ui): §6t — Settings tabs with lazy queries
+- `d7c776e` 2026-12-13 — docs: Authenticode procurement runbook (secrets, dispatch, verification)
+- `cf7694d` 2026-12-13 — feat(people): payroll-ready manual employee creation
+- `5bcedd6` 2026-12-13 — feat(hire): richer offer-terms dialog + note end-to-end
+- `0c7b9a8` 2026-12-13 — docs: §6o addendum — phased attendance import
+- `acd6fdf` 2026-12-13 — perf(attendance): phase-split streaming import (brief locks per chunk)
+- `393bfe0` 2026-12-13 — perf(desktop): §6s — phased backups and audit export (mutex yielding)
+- `7ea4d98` 2026-12-13 — feat(documents): §6r — audited document delete with reference guards
+- `be0ae5a` 2026-12-13 — fix(durability): §6q — receipt-less manifest-verified restore keep + backup pending-record
+- `8a3ad34` 2026-12-13 — feat(payroll): bulk preview policies over filtered set with shared reason
+- `bc72b92` 2026-12-13 — feat(payroll): §6p — bulk anomaly resolution + server-persisted preview drafts
+- `d50110a` 2026-12-13 — feat(scale): §6o — streaming attendance import, truncation honesty (recap/search/audit pager)
+- `3dbee36` 2026-12-13 — feat(scale): §6n — bulk payslips, operator seats, restore count, preview preloads, CSV locale + docs
+- `33d185b` 2026-12-13 — docs: §6m P8 bullet + 2,294 keys
+- `addfe44` 2026-12-13 — feat(hiring): P8 — CV at single import, names extracted at batch commit
+- `c509f3b` 2026-12-13 — docs: §6m journey batch + counts (257 commands, 391 codes, 2,292 keys)
+- `bfb6127` 2026-12-13 — feat(payroll): §6m — payroll-ready imports, incomplete-aware preview, kind-aware review gate, retention CRUD
+- `d57d38a` 2026-12-13 — docs: §6l durability batch + §7 residuals updated
+- `d992485` 2026-12-13 — fix(durability): §6l batch — durable blobs, custody syncs, restore/setup recovery, dual-wrap passwords
+- `07c0036` 2026-12-13 — docs: §6k journey/durability/scale round + counts (255 commands, 54 tools, 60 kinds, schema v25)
+- `d7d0280` 2026-12-13 — feat: round §6k — message templates, interview continuity, payroll handoff, effect drain
+- `a4f0332` 2026-12-12 — docs: §6j residuals updated for extractor saturation landing
+- `fe9629c` 2026-12-12 — feat(extractor): per-dimension normalized saturation (depth-to-cap scales with vocabulary size; legacy 1-2 hit and mid-band calibration preserved)
+- `0ee0a52` 2026-12-12 — docs: §6j residuals updated for proposal kinds and role gating landings
+- `c5a82b4` 2026-12-12 — docs: i18n count 2,249 after role-gating keys
+- `a104d17` 2026-12-12 — feat(ui): role-based gating end-to-end (roles.ts mirrors backend lanes, People/Compliance/Hire/Attendance/Ask/Pay/Settings write controls disabled or guarded per seat)
+- `9a84f00` 2026-12-12 — docs: i18n count 2,247 after hire paging keys
+- `257461f` 2026-12-12 — feat(agent): decline_schedule, send_review_assignment, cancel_leave and save_job_rubric proposal kinds (reauth on the latter two) with canonical execution tests
+- `93a7e8d` 2026-12-12 — style: clippy manual-unwrap-or in applications sort whitelist
+- `6c8d0e5` 2026-12-12 — feat(hire): server-paged filtered applications pipeline with joined candidate names, by-id candidate/application lookups for detail and deep links, dead list_candidates_page removed
+- `54c8dd6` 2026-12-12 — feat(audit): tail-only incremental verification for backup/diagnostics/scheduler paths (anchor-trusted prefix, full fallback), explicit verify and restore stay full
+- `2a042de` 2026-12-12 — fix(release): build vendored OpenSSL with Strawberry Perl instead of Git Bash MSYS perl
+- `3147d5e` 2026-12-12 — style: rustfmt blank line from removed command registration
+- `73ba83a` 2026-12-12 — chore(parity): remove dead unbounded payroll_run_summaries command (paged variant is the surface)
+- `ceaa075` 2026-12-12 — fix(backup): sync copied files through writer handles (Windows read-only reopen denied sync)
+- `27cd7f4` 2026-12-12 — docs: §6j deep-audit round-3 record, correct stale rows (ask records, i18n count, bundle sizes), schema v24
+- `850b4d9` 2026-12-12 — feat(ui): bulk-apply confirmation, explicit review-cycle selection with employee picker reviewer, paged offboarding run summaries, vault cap disclosure, error notices for jobs/history/audit/tables/people tabs, rate-table and form a11y labels
+- `8276efd` 2026-12-12 — perf+fix(scale): windowed today/reminders queries, per-employee archive lookups, ephemeral retention pruning, async heavy commands, fsynced backup/restore/snapshot durability with raised caps, pre-restore/pre-import pruning, restore crash-window re-anchor repair
+- `361544f` 2026-12-12 — perf(scale): fsynced backup/restore/snapshot writes with raised restore caps, snapshot pruning, windowed reminders/today queries, ephemeral retention at sign-in, async preview/annual/diagnostics commands, agent-tool projections, recovery password reset atomicity
+- `851a6dd` 2026-12-12 — fix(agent): error-path token receipts with call-thread drain, AI summary verdict/flag validation, four new consent-filtered read tools, drop duplicated name directory from context
+- `a778492` 2026-12-12 — test(coverage): desktop approved-path and restore-sibling guards, SoD executor and bulk-purge branches, security-settings and operator-ceiling guards, UI money/date/dialog tests
+- `6f26169` 2026-12-12 — feat(ui+operators): Today show-all decisions, localized payslip HTML, compliance/settings/people error states, operator reactivation with active-count ceiling
+- `9ffe0a8` 2026-12-12 — fix(extractors): stopword filtering, clause-aware negation, keyword-centered evidence windows; provider quote minimums, word-boundary grounding, content dedup for scoring
+- `0acc8fe` 2026-12-12 — fix(interview): consent rechecks on confirm/submit paths, lock guide and scorecards at Submitted, re-ground basis quotes on confirm, dedupe evidence and reject interviewer speech
+- `7ccbf83` 2026-12-12 — fix(payroll+desktop): anomaly-resolution checker lane and maker-checker, legacy TER error severity, zero-share rate validation, PTKP annual guard, minimum-wage absence warning, approved-only protected XLSX export, auditor setting gate and idle-touch polling fixes
+- `116d5e8` 2026-12-12 — feat(offers+agent): schema v24 offer drafter tracking with approval SoD and scale indexes, reauth kinds for consequential proposals, message candidate-application tie
+- `57b72d0` 2026-12-12 — feat(provider): account interview and CV provider spend against daily budget with receipts, budget-refusal test
+- `28d541a` 2026-12-12 — perf(payroll): windowed/grouped payroll preview, SQL approved-run lookup for duplicate checks, header-only run summaries for agent/report paths
+- `3aa01a3` 2026-12-12 — fix(security+scale): indirect-subject consent resolution with tool-result scrub and fence escaping, header-only document magic check, deferred sign-in auto-backup, targeted outbox query, leave window filters, server-side purge dates, erasure chat/approval sweeps, payroll XLSX approved-path fix
+- `f585d38` 2026-12-12 — fix(parity): update FROZEN.md hashes for round-2 corrected payroll fixtures, document intentional divergence
+- `6a4b611` 2026-12-12 — fix(gate): clippy lints in new code, i18n verify exemption for generated error catalog placeholders
+- `90b92e4` 2026-12-12 — fix(tests): legacy migration tests account for schema v23
+- `5c3f35f` 2026-12-12 — feat(release): optional Authenticode signing via Tauri certificateThumbprint with signtool verification; docs §6i residuals closed
+- `a0c5607` 2026-12-12 — feat(ui): Phase-6 tail guards, i18n unlock adoption and error-code catalog with family fallback, server-side people/document filters
+- `dcc2e5f` 2026-12-12 — chore(docs): hash-pin docs tooling via pip-compile lockfile, fix unresolvable swagger range, pin setup-python
+- `d637861` 2026-12-12 — feat(agent): lock-free turn phases via AgentTurnLock seam, schema v23 rolling summaries and canonical conversation
+- `ea22d89` 2026-12-11 — feat(scheduler): run jobs on blocking threads with in-flight gates, system actor for expiry sweeps
+- `0148e60` 2026-12-10 — fix(tests): align evidence/citation expectations with discrimination fixes, clippy allow for persist_ask_turn
+- `ce7f8af` 2026-12-10 — fix(release): verify-before-publish with generated updater feed, AST parity guard, verifier tests and small-order rejection, pinned supply chain
+- `ad24f85` 2026-12-10 — fix(ui): rubric null-until-known, modal keyboard containment, error boundary, picker combobox fixes
+- `90f0a61` 2026-12-10 — fix(agent): async provider commands, cooperative turn cancellation, settings consent reset and fetch race guard
+- `c080f1d` 2026-12-10 — fix(agent): prompt fencing, token budgets with error receipts, extractor span registry and fabrication fail-closed, guide grounding equality
+- `236d48c` 2026-12-10 — fix(retention): erasure policy parity, complete candidate purge, honest residual disclosure, effect dead-letters
+- `a6996d8` 2026-12-10 — fix(payroll): fail-closed TER/JKK/minimum-wage, per-shift calendars, service-to-exit, THR absence denominator, duplicate-pay guards, shape validation
+- `f090ce1` 2026-12-10 — fix(agent): consent-filter read tools, whole-prompt scrub, validate-arm consent parity, proposal cascade cleanup
+- `6e0d459` 2026-12-10 — fix(agent): canonical proposal round-trip, claim-bound execution by proposal id, Ask store generation guard
+- `fc8570a` 2026-12-10 — fix(restore): two-phase rotation resume, journal quarantine, sentinel snapshots, CLI snapshot restore
+- `b31dae7` 2026-12-10 — fix(security): close round-2 phase 0/1 blockers (encrypted upgrade recursion, batch path traversal, consent lane, restore caps, approved-path parity)
+- `e562fc8` 2026-12-10 — fix(release): verify updater signature with a dependency-free Node verifier
+- `a912d7b` 2026-12-10 — fix(release): verify step must not expect latest.json on disk (tauri-action generates it at upload)
+- `4b2b246` 2026-12-10 — fix(final): remove env replay backdoors, audit notification actions, combobox ARIA, e2e verify-first flow
+- `c8b6ba2` 2026-12-10 — docs: refresh status evidence after the deep-audit pass (schema v22, 248 commands, current gates)
+- `5e7fa2e` 2026-12-10 — fix(misc): docx header/footer extraction, truncation and anchor-refresh warnings, honest app_info role
+- `aa9929d` 2026-12-10 — feat(agents): persist proposals across restarts; bounded search/counts; streaming audit export; dead-code cleanup
+- `f452380` 2026-12-10 — feat(agents): propagate tool errors, bound history, account tokens, harden extractors
+- `9ae7b24` 2026-12-10 — fix(ops): pin release action, verify signature+version, drop fictional inbox job, surface backup health
+- `5b45294` 2026-12-10 — fix(ui): provider settings adoption, full-payload proposal preview, session-leak and loading-state fixes
+- `4aa142c` 2026-12-10 — feat(commands): register missing employee command, remove 17 dead commands, wire orphaned features, add parity guard
+- `0057731` 2026-12-10 — fix(security): close role-gate blockers in key custody, payroll prep, anchor repair and legacy import
+- `975f177` 2026-12-09 — fix(ui): show skip reason rows on agent proposal cards
+- `feadd06` 2026-12-09 — fix(i18n): give people_shift a distinct Indonesian translation
+- `5c63428` 2026-12-09 — fix(polish): retire replaced interview transcripts and prune pre-migration snapshots
+- `c15b8f9` 2026-12-09 — feat(wiring): approval expiry, skip steps, per-employee shifts, workweek and manager UIs
+- `21cfcb7` 2026-12-09 — fix(hardening): close lifecycle, payroll, RBAC and agent-consent gaps
+- `9e4ffae` 2026-12-09 — chore(ui): align @tauri-apps/api to 2.13 for Rust/npm parity
+- `a15d395` 2026-12-09 — chore(desktop): upgrade Tauri 2.12 -> 2.13 (glib 0.22, webkit2gtk 3.1)
+- `85594e2` 2026-12-09 — security(deps): update Next.js 16.0 -> 16.5.1, clear moderate advisories
+- `e00e3a8` 2026-12-09 — security(deps): clear RustSec findings (serde_json, cookie, url, sqlcipher)
+- `3442c18` 2026-12-09 — fix(a11y): keep rail labels in the a11y tree when collapsed (sr-only)
+- `3eaf531` 2026-12-09 — fix(anchor): force anchor rewrite after key rotation and repair flows
+- `f07df33` 2026-12-09 — test: two-operator leave separation flow, manager-chain guards, keyvault reauth contract
+- `7cf7ca8` 2026-12-09 — feat: AI interviews, RBAC, payroll corrections, pagination, and enterprise hardening
+- `d806f72` 2026-12-06 — docs: record the live 0.1.32 install verification
+- `4ae1a2e` 2026-12-06 — chore: drop the throwaway update verification script
+- `d149eb6` 2026-12-06 — docs: refresh the plan summary and surface count
+- `8f43cd7` 2026-12-06 — fix(attendance): register the search_employees command the picker calls
+- `7a6d25b` 2026-12-06 — feat(compliance): pick erasure subjects by name instead of raw ids
+- `0ea237c` 2026-12-06 — feat(settings): native save dialog for backups and exports
+- `d3442cf` 2026-12-06 — docs: record the 2026-12-06 UI/UX pass; feat(pay): run-list filters
+- `8ea433a` 2026-12-06 — perf(pay): list runs from headers, hydrate the selected run only
+- `047c358` 2026-12-06 — feat(ux): keyboard search, actionable notifications, real review forms, settings nav
+- `cfc3680` 2026-12-06 — feat(scale): payroll preview editor, attendance register, document vault, real reports
+- `9bf8ccd` 2026-12-05 — fix(safety): close bypasses, fake data, self-approval; add confirm/toast primitives
+- `68e5221` 2026-12-02 — fix(ui): provider models load automatically, drop Custom card
+- `3ee76e4` 2026-12-01 — fix(ci): unblock desktop gate on agent push
+- `38f6f98` 2026-12-01 — feat(agent): full-LLM copilot with tool loop, proposals, simplified provider setup
+
+## 2026-11 (28 commits)
+
+- `6d765a8` 2026-11-30 — docs: record the assistant bubble
+- `6bde91c` 2026-11-30 — feat(ask): floating assistant bubble on every surface, docked Ask input
+- `0081a05` 2026-11-30 — feat(desktop): frameless window with inline controls, live audit pill
+- `b2446d1` 2026-11-30 — fix(ui): move update control from top bar to beside the operator profile
+- `df7e723` 2026-11-30 — style(ui): slim themed scrollbars with stable gutter, no tab-switch jump
+- `d5d50e7` 2026-11-30 — feat(ui): one-click theme button in top bar, appearance first in settings
+- `bddf8a8` 2026-11-30 — fix(desktop): no console window, show/hide password on all secret fields
+- `5ae2b90` 2026-11-30 — chore: remove a scratch inspector script
+- `fb93d46` 2026-11-30 — feat(desktop): top-bar update control and opt-in 90-day stay signed in
+- `14f6fae` 2026-11-30 — fix(ui): unstyled form controls and headings across Attendance, People, Reports
+- `42ff0e6` 2026-11-30 — fix(ui): unreadable dark-theme login panel and Pay column overflow
+- `87c893f` 2026-11-30 — docs: record the hardened-build auto-update drill
+- `94eb446` 2026-11-30 — style: apply cargo fmt to the audit-hardening pass
+- `10ea491` 2026-11-30 — fix: close 4 audit blockers in payroll gates, search expiry, and restore
+- `d1df6ef` 2026-11-30 — chore(update): live-drill comment to prove the push-to-main update channel
+- `cf0e431` 2026-11-30 — docs: waive the second clean-VM gate
+- `8f682bf` 2026-11-30 — docs: record the push-only auto-update chain
+- `dae2d9b` 2026-11-30 — fix(ci): use resolvable setup action pins
+- `eecb6b6` 2026-11-30 — docs: record the installed-release HR rerun
+- `4ea0733` 2026-11-30 — test(e2e): tolerate the live update channel
+- `5d7de75` 2026-11-30 — docs: record the live auto-update drill
+- `0662428` 2026-11-30 — fix(update): install automatically from the sign-in screen
+- `70f57ad` 2026-11-29 — fix(ci): stamp the release version into the app manifest
+- `6b13bf8` 2026-11-29 — chore: exercise the push-to-main update channel
+- `27ea4b9` 2026-11-29 — fix(ci): give the release action its GitHub token
+- `614130b` 2026-11-29 — Statutory review gates, retention, localization, auto-update, and packaged HR E2E (#96)
+- `025a143` 2026-11-07 — docs: live desktop screenshots in README, drop stale server tour (#89)
+- `5013792` 2026-11-05 — Gate 5 cut: desktop free edition, Python server deleted, parity frozen (#86)
+
+---
+
 ## [0.1.0] — desktop free edition (2026-11-23)
 
 Desktop-first HR cockpit: Tauri 2.12 shell, Rust 2024 core, encrypted SQLite,

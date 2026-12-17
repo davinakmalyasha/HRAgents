@@ -9,6 +9,17 @@ except as history.
 > [`massive-polishment.md`](massive-polishment.md) and
 > [`desktop-migration/`](desktop-migration/README.md). Live evidence lives in
 > [`desktop-migration/13-implementation-status.md`](desktop-migration/13-implementation-status.md).
+>
+> **Amendment (2026-12-17):** the repo-root one-folder `career-web/` connect
+> kit is the production candidate-facing intake in the current milestone —
+> PostgreSQL/Supabase migrations and company config are in place and were
+> verified on real PostgreSQL 18; the Rust axum server and React frontend are
+> in the current milestone (see the docs roadmap). `tools/career-web/` is now
+> the legacy Node test harness only. Desktop→Postgres after P0 is phased
+> P0→P3 in [`desktop-migration/22-postgres-supabase-migration.md`](desktop-migration/22-postgres-supabase-migration.md);
+> the desktop SQLite default (schema v31) is unchanged by that plan. This
+> file's "Next, in order" list below is the sequenced desktop remainder,
+> linked from the single docs roadmap rather than duplicated.
 
 **Legend:** `[ ]` not started · `[~]` in progress · `[x]` done · `[-]` deferred
 
@@ -24,7 +35,7 @@ only when scope or gates change.
 |---|---|
 | Persona | Solo HR (1–3 people) at an Indonesian SME doing everything |
 | Product | A virtual HR team behind one HR person; hiring is the deep build |
-| Deployment | Free per-user install, one company per install, no accounts, no telemetry |
+| Deployment | Free per-user desktop install, one company per install, no server accounts or telemetry in the desktop edition; candidate accounts belong to the separate `career-web/` folder (current milestone) |
 | Stack | Rust + Tauri 2.13 + SQLite (SQLCipher) + React 19 + Vite + TypeScript |
 | Design | Cool-gray tokens, Inter + JetBrains Mono, attention-first Today, icon+label status |
 | Backend rule | Agents extract + communicate only; deterministic code decides; humans gate consequential outcomes |
@@ -37,12 +48,12 @@ only when scope or gates change.
 
 ---
 
-## Status summary (2026-12-16)
+## Status summary (2026-12-17)
 
 | Track | Status |
 |---|---|
 | Shell + encrypted DB + login | Pass on the dev slice — per-user install, password-bound vault (ADR 0017), real lock, recovery, audit after restart |
-| Hiring case file | Mostly built — FPPK requisition approval (publish gate), one-step pipeline, batch + test-career-web intake (20-candidate seed), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override + signed psych-test provider import (HMAC-signed results via `psych_provider` import, provider verdicts rejected, HR cutoffs in code), AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band) + async candidate interviewer (HR-approved questions, one-time hash-only token, portal bearer API, evidence-only extraction), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract, candidate withdrawal, job-board syndication feeds (Indeed XML / JSON / RSS / JobPosting JSON-LD from Open+unexpired jobs), WhatsApp/SMS gateway (Twilio + Meta, sealed tokens, queued outbox, signed status webhooks, STOP/START opt-out); reusable message templates (schema v25) with {name} substitution at draft time. Schema v31; 313 Tauri commands |
+| Hiring case file | Mostly built — FPPK requisition approval (publish gate), one-step pipeline, batch + test-career-web intake (20-candidate seed; home listing → job detail → Lamar button reveals the form, candidate accounts + dashboard with profile-completeness), FAD absolute-criteria reports + DCK completeness, rubric scoring with verbatim evidence, gated rejection, psikotes recording with HR override + signed psych-test provider import (HMAC-signed results via `psych_provider` import, provider verdicts rejected, HR cutoffs in code), AI-assisted interviews (model extracts/drafts, humans rate 1–5, deterministic aggregate + recommendation band) + async candidate interviewer (HR-approved questions, one-time hash-only token, portal bearer API, evidence-only extraction), DAA user approval, D4E final review, talent pool, offers, encrypted offer-letter PDF, typed acceptance attestation, onboarding with compensation/contract, candidate withdrawal, job-board syndication feeds (Indeed XML / JSON / RSS / JobPosting JSON-LD from Open+unexpired jobs), WhatsApp/SMS gateway (Twilio + Meta, sealed tokens, queued outbox, signed status webhooks, STOP/START opt-out); reusable message templates (schema v25) with {name} substitution at draft time, full candidate-folder export (`export_candidate_packet` .zip: candidate.json, documents incl. CV, FAD/DCK reports, assessments, evaluation, SHA-256 manifest). Schema v31; 314 Tauri commands |
 | Ask HR | **Yes** — full-LLM agent with 54 read tools and 60 server-validated proposal kinds behind operator Confirm (reauth kinds collect a fresh password locally); persisted 90-day history hydrated into a shared thread on every surface; proposals themselves persist (schema v25, incl. rolling conversation summaries and message templates) and survive restarts with executed/cancelled state; turns run lock-free around provider calls; policy library with citations; deterministic code still decides |
 | People / Leave / Pay-prep / Compliance / Growth / Offboarding / Attendance (geofenced employee portal w/ slide punch + HR review) / Documents / Reports / Complaints | Partial — payroll maker–checker + supersede corrections + chained adjustment runs (Adj₂ on effective Monthly+Adj₁ baseline, chain validated at compute and sign-off) exist; employee edit, contracts, compensation, leave/shift/rate admin, leave calendar, deadline notifications, company payroll with one approved run per period, per-line inputs, loans, THR/severance tables, annual 1721-A1 review, anomaly exceptions, in-app restore, multi-operator, retention purge, company profile, document expiry, document replace with lineage (v30), offer→employee, employee/attendance CSV import, a month attendance register with audited check-in correction, a company-wide document vault with full-text search, report CSV exports with drill-through, and payroll preview editing at scale exist; hash-bound accountant review gates exist, external attestation remains; static Bahasa review remains |
 | Agent helpers | Done — rank, readiness, findings, health, briefing; all read-only |

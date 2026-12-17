@@ -9,71 +9,14 @@
 //! This module is std-only on purpose: String ids and `i64` unix-seconds
 //! times, no `hragents-core`, no external crates, no serde. It compiles
 //! standalone (`rustc --edition 2024 --test`) so the state rules can be
-//! verified without the workspace. The main agent wires it in later.
+//! verified without the workspace.
 //!
-//! # Intended integration (for the main agent)
-//!
-//! Persistence proposal — schema v31 table sketch (current tree is v29;
-//! sequence v31 after any v30 slice). Mirrors the `guide_json` precedent by
-//! storing JSON blobs, plus a normalised answers child table so the
-//! one-answer-per-question rule is also enforced by a PRIMARY KEY:
-//!
-//! ```sql
-//! CREATE TABLE candidate_interview_sessions (
-//!   id TEXT PRIMARY KEY,
-//!   application_id TEXT NOT NULL REFERENCES applications(id),
-//!   token_hash_hex TEXT NOT NULL,  -- SHA-256 hex of the raw bearer token,
-//!                                  -- computed by the ipc layer OUTSIDE this
-//!                                  -- module; the raw token is never stored
-//!   state TEXT NOT NULL CHECK (state IN
-//!     ('draft','sent','opened','in_progress','submitted','reviewed')),
-//!   questions_json TEXT NOT NULL DEFAULT '[]',  -- ApprovedQuestion[]
-//!   consent_notice_version TEXT NOT NULL DEFAULT '',
-//!   approved_by TEXT NOT NULL DEFAULT '',       -- named human approver
-//!   reviewed_by TEXT NOT NULL DEFAULT '',       -- named human reviewer
-//!   sent_at INTEGER, opened_at INTEGER, expires_at INTEGER,
-//!   submitted_at INTEGER, reviewed_at INTEGER,
-//!   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-//! );
-//! CREATE INDEX idx_candidate_interview_token
-//!   ON candidate_interview_sessions(token_hash_hex);
-//! CREATE INDEX idx_candidate_interview_application
-//!   ON candidate_interview_sessions(application_id);
-//! CREATE TABLE candidate_interview_answers (
-//!   session_id TEXT NOT NULL REFERENCES candidate_interview_sessions(id),
-//!   question_id TEXT NOT NULL,
-//!   answer_text TEXT NOT NULL,
-//!   PRIMARY KEY (session_id, question_id)  -- exactly one answer per question
-//! );
-//! ```
-//!
-//! Portal HTTPS endpoint shape (reuse the rustls portal server in
-//! `portal.rs`; these routes must be dispatched BEFORE the employee-session
-//! check, because the candidate authenticates with the invitation bearer
-//! token, not an employee PIN session):
-//!
-//! - `GET /api/candidate-interview` — `Authorization: Bearer <raw-token>`;
-//!   ipc computes `hash_token_hex(raw)`, looks the session up by hash, and
-//!   compares with `constant_time_token_hash_eq`. Returns a projection ONLY:
-//!   `{session_id, consent_notice_version, notice_text, expires_at, state,
-//!   questions:[{id, text}]}`. Never project `rubric_hint` (HR-internal),
-//!   `token_hash_hex`, `approved_by`, or `reviewed_by` to the candidate.
-//! - `POST /api/candidate-interview/open` — `mark_opened(now)` (handler may
-//!   treat already-Opened/InProgress as success; the module stays strict).
-//! - `POST /api/candidate-interview/begin` — `begin_answering()`.
-//! - `POST /api/candidate-interview/answers` —
-//!   `{answers:[{question_id, text}]}` → `submit_answers(...)` atomically.
-//!   The page calls GET → open → begin → render, then POSTs once on submit.
-//! - Error mapping: bad/missing token → 401 (generic message, no oracle);
-//!   `Expired` → 410; `WrongState` → 409; validation → 422.
-//!
-//! Consent notice requirement: before `send`, ipc must have recorded the
-//! candidate's consent for AI processing (cf. `interview_ai_processing` in
-//! `interview_services.rs`) and frozen `consent_notice_version`. The portal
-//! page must display the matching notice text BEFORE the candidate answers,
-//! telling them that an AI assistant may extract/summarise evidence from
-//! their answers, that no AI score or verdict is produced, and that a named
-//! human reviews the answers and decides.
+//! Integration (shipped): the portal in `portal.rs` serves this state
+//! machine at `/api/candidate-interview…` (bearer-token auth dispatched
+//! before the employee-session check) via `candidate_interview_services.rs`;
+//! persistence is the schema-v31 `candidate_interview_sessions` table in
+//! `hragents-store` (JSON question blob + normalised answers rows, so the
+//! one-answer-per-question rule is also enforced by a PRIMARY KEY):
 //!
 //! Expiry / single-submit semantics: `expires_at` is an inclusive boundary —
 //! mutations are valid while `now <= expires_at` and rejected with `Expired`
@@ -81,8 +24,10 @@
 //! enum: an expired Sent/Opened/InProgress session simply rejects further
 //! transitions (the handler surfaces `is_expired(now)` as HTTP 410) and HR
 //! issues a fresh session. Submission is irreversible: once Submitted (or
-//! Reviewed) every answer mutation is rejected; there is no reopen/edit path
-//! in this slice.
+//! Reviewed) every answer mutation is rejected; there is no reopen/edit path.
+//! The portal page displays the frozen consent notice before answering: an
+//! AI assistant may extract/summarise evidence, no AI score or verdict is
+//! produced, and a named human reviews and decides.
 //!
 //! Token hashing contract: std has no SHA-256 and this module does not fake
 //! one. The ipc layer computes SHA-256 hex outside (e.g.

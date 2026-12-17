@@ -3,7 +3,20 @@
 Harness uji **standalone** yang mensimulasikan halaman karir web tempat kandidat
 melamar. Hasil lamaran diekspor dalam format JSON yang sama dengan yang dikonsumsi
 backend desktop HRAgents untuk diimpor ke alur rekrutmen. Harness ini dibuat untuk
-pengujian lokal saja — **bukan production**.
+pengujian lokal saja — **bukan production**. Folder produksi untuk perusahaan
+adalah `career-web/` di root repo (server Rust + frontend React/PWA + migrasi
+PostgreSQL/Supabase); harness Node ini dipertahankan sebagai fixture `eval.mjs`
+dan generator ekspor live untuk bukti e2e.
+
+Alur halaman saat ini: **beranda** hanya landing + daftar lowongan (tidak ada
+formulir di beranda) → **halaman detail lowongan** (`/jobs/:id`) → tombol
+**Lamar** menampilkan formulir lamaran. Kandidat dapat membuat **akun**
+(register/login/logout) untuk dashboard (`/dashboard`, ringkasan kelengkapan
+profil), edit profil dengan unggah CV yang mengisi formulir otomatis
+(hasil transkripsi server selalu ditinjau sebelum dipakai), daftar
+lamaran sendiri, dan unduhan CV milik sendiri. Melamar tetap bisa tanpa
+akun; lamaran tamu dengan email yang sama otomatis tertaut saat
+login/register. Psikotes hanya bisa dikerjakan setelah login, per lamaran.
 
 - Node.js >= 18, **tanpa dependensi npm eksternal** (hanya stdlib Node).
 - Server terikat hanya ke `127.0.0.1` (localhost).
@@ -38,23 +51,41 @@ node server.mjs
 | Variabel | Default | Keterangan |
 |---|---|---|
 | `CAREER_WEB_PORT` | `18741` | Port HTTP (hanya `127.0.0.1`). |
-| `CAREER_WEB_DATA` | `./data` | Direktori penyimpanan `applications.json` (dibuat bila belum ada). Isi `data/` diabaikan git. |
+| `CAREER_WEB_DATA` | `./data` | Direktori penyimpanan `applications.json`, `accounts.json`, `application-owners.json`, `cvs/<external_id>-cv.txt`, dan override `jobs.json` opsional (dibuat bila belum ada). Isi `data/` diabaikan git. |
 
 ## Endpoint
 
 | Method & path | Keterangan |
 |---|---|
-| `GET /` | `index.html` — halaman karir berbahasa Indonesia. |
+| `GET /` | `index.html` — halaman karir berbahasa Indonesia (SPA). Beranda = landing + daftar lowongan saja; formulir lamaran hanya ada di detail lowongan. |
 | `GET /app.js`, `GET /styles.css` | Aset frontend. |
 | `GET /api/health` | `{"ok":true}`. |
 | `GET /api/jobs` | Membaca `<data>/jobs.json` bila ada, jika tidak `seed/jobs.json`. Berkas dibaca ulang setiap request (bukan hanya saat boot), jadi mengganti `jobs.json` langsung berlaku tanpa restart server. |
-| `POST /api/apply` | JSON ≤ 2 MB. Wajib: `full_name`, `email`, `job_id`, `cv_text` tidak kosong dan `consent === true`; `job_id` yang tidak dikenal ditolak (400) dan `job_title` diambil dari data lowongan server, bukan dari body. IPK boleh dikirim sebagai `gpa` (angka 0–4.0, dikonversi ke `gpa_centi`), langsung sebagai `gpa_centi` (integer 0–400), atau tidak dikirim sama sekali (`gpa_centi: null` di ekspor). Server menetapkan `external_id` berurutan `WEB-0001`, `WEB-0002`, … (tersimpan di `data/applications.json`) dan `psikotes: null`. Respons: `{"id", "external_id"}`. |
-| `POST /api/apply/:externalId/psikotes` | Body `{dominant_bucket, aptitude_bp, passed_standard}`. Server menyimpan `{source:"web_simulation", dominant_bucket, aptitude_bp, passed_standard, external_ref:"<id>-psikotes"}` dengan `passed_standard` dihitung server sebagai `aptitude_bp >= 6000`. **Pengiriman kedua untuk aplikasi yang sama menimpa hasil pertama (last-wins)** — tidak ada penolakan 409 dan tidak ada keep-first; hanya hasil terakhir yang muncul di ekspor. |
-| `GET /api/export` | JSON unduhan format `hragents-web-applications/1` (lihat di bawah). |
+| `GET /api/jobs/:id` | Satu lowongan dari sumber yang sama (404 bila tidak dikenal). Halaman detail `/jobs/:id` menyajikan formulir hanya setelah tombol **Lamar** diklik. |
+| `POST /api/auth/register` | Body `{full_name, email, password}` (kata sandi ≥ 8 karakter). Email terdaftar → 409. Kata sandi disimpan sebagai hash scrypt+salt; sesi disimpan di cookie `HttpOnly` (token acak, in-memory — restart server = login ulang). Lamaran tamu dengan email yang sama otomatis tertaut ke akun baru. Respons 201 `{account}`. |
+| `POST /api/auth/login` | Body `{email, password}`. Gagal → 401 generik (tidak membocorkan email terdaftar/tidak). Login me-rotate token sesi (token lama tidak berlaku lagi). |
+| `POST /api/auth/logout` | Menghapus sesi server + cookie. |
+| `GET /api/auth/me` | Akun yang sedang login (401 bila belum). |
+| `GET /api/me/overview` | Ringkasan dashboard (wajib login): profil, `profile_completeness_pct`, total lamaran milik akun, jumlah psikotes pending/selesai, lamaran terakhir. |
+| `GET /api/profile` · `PUT /api/profile` | Profil kandidat (wajib login). `PUT` memvalidasi email/nama wajib dan keunikan email antar-akun (409 bila bentrok). |
+| `GET /api/my-applications` | Lamaran milik akun yang login (wajib login), termasuk status psikotes. |
+| `POST /api/cv/extract` | Transkripsi CV di server untuk auto-fill formulir/profil: `.txt` diteruskan apa adanya; `.pdf` diekstrak dari text layer dengan parser minimal stdlib (maks. 8 MB; PDF hasil pindai/tanpa teks → 422). Respons `{parser, char_count, cv_text, fields}` — klien wajib meninjau `fields` sebelum memakai/mengirim. |
+| `POST /api/apply` | JSON ≤ 2 MB. Wajib: `full_name`, `email`, `job_id`, `cv_text` tidak kosong dan `consent === true`; `job_id` yang tidak dikenal ditolak (400), lowongan yang sudah lewat `expires_on` ditolak server (400), dan `job_title` diambil dari data lowongan server, bukan dari body. IPK boleh dikirim sebagai `gpa` (angka 0–4.0, dikonversi ke `gpa_centi`), langsung sebagai `gpa_centi` (integer 0–400), atau tidak dikirim sama sekali (`gpa_centi: null` di ekspor). Server menetapkan `external_id` berurutan `WEB-0001`, `WEB-0002`, … (tersimpan di `data/applications.json`) dan `psikotes: null`, menyimpan transkrip CV ke `data/cvs/<external_id>-cv.txt`, dan — bila pelamar login — mencatat pemilik lamaran (`account_linked: true`). Melamar tanpa akun tetap diterima. Respons 201: `{"id", "external_id", "account_linked"}`. |
+| `POST /api/apply/:externalId/psikotes` | **Wajib login (401 bila anonim)** dan hanya untuk pemilik lamaran (lamaran milik akun lain → 404; kandidat login pertama yang mengerjakan lamaran yang belum dimiliki menjadi pemiliknya). Body `{dominant_bucket, aptitude_bp}`. Server menyimpan `{source:"web_simulation", dominant_bucket, aptitude_bp, passed_standard, external_ref:"<id>-psikotes"}` dengan `passed_standard` dihitung server sebagai `aptitude_bp >= 6000`. **Pengiriman kedua oleh pemilik yang sama menimpa hasil pertama (last-wins)** — tidak ada penolakan 409 dan tidak ada keep-first; hanya hasil terakhir yang muncul di ekspor. |
+| `GET /api/apply/:externalId/cv` | Unduh CV tersimpan (`data/cvs/<external_id>-cv.txt`) — wajib login dan hanya pemilik akun (401 anonim; 404 untuk milik orang lain / id tidak aman). |
+| `GET /api/export` | JSON unduhan format `hragents-web-applications/1` (lihat di bawah). Kepemilikan akun tidak ikut terekspos di ekspor. |
 
-Di halaman web, setelah lamaran terkirim, panel **Psikotes Simulasi** muncul:
-12 soal forced-choice DISC (pilih A/B, ditotal per bucket D/I/S/C) dan 5 soal
-deret angka aptitudo (`aptitude_bp = benar/5 × 10000`; lolos bila ≥ 6000).
+Route SPA (`/jobs/:id`, `/login`, `/register`, `/dashboard`, `/profile`,
+`/my-applications`, `/psikotes`) semuanya menyajikan `index.html` yang sama;
+dashboard/profil/psikotes menolak pemakaian tanpa login di sisi server (401).
+
+Di halaman web, formulir ada di halaman detail lowongan dan hanya tampil
+setelah tombol **Lamar** diklik. Setelah lamaran terkirim, kandidat yang
+sudah login diarahkan ke **Psikotes Simulasi** untuk lamaran itu; kandidat
+anonim diminta login/register dulu dengan email yang sama (lamarannya
+otomatis tertaut). Psikotesnya: 12 soal forced-choice DISC (pilih A/B,
+ditotal per bucket D/I/S/C) dan 5 soal deret angka aptitudo
+(`aptitude_bp = benar/5 × 10000`; lolos bila ≥ 6000).
 
 ## Format ekspor
 
@@ -140,11 +171,15 @@ pengalaman 1); psikotes hadir 12 (lolos 8, gagal 4), tidak ada 8; DCK tidak leng
 
 ## Batasan yang jujur
 
-- **Harness uji, localhost saja.** Tanpa autentikasi, TLS, rate limiting, atau sanitasi
-  produksi. Jangan dibuka ke jaringan, jangan dipakai dengan data pribadi nyata.
-- **PDF dibaca apa adanya.** Browser membaca berkas dengan `FileReader.readAsText`;
-  untuk PDF hasil teksnya bisa berupa sampah biner/tidak lengkap. Gunakan `.txt` untuk
-  hasil yang bersih pada harness ini.
+- **Harness uji, localhost saja.** Akun kandidat di sini adalah akun harness
+  lokal (hash scrypt, sesi cookie in-memory) — bukan autentikasi produksi:
+  tanpa TLS, rate limiting, atau sanitasi produksi. Jangan dibuka ke
+  jaringan, jangan dipakai dengan data pribadi nyata.
+- **PDF hanya dari text layer.** Transkripsi CV kini di server
+  (`POST /api/cv/extract`): `.txt` diteruskan apa adanya, `.pdf` diekstrak
+  dengan parser text-layer minimal — PDF hasil pindai (gambar) atau tanpa
+  text layer menghasilkan 422, bukan teks tebakan. Gunakan `.txt` untuk
+  hasil yang paling bersih pada harness ini.
 - **Penyimpanan JSON di satu berkas** (`data/applications.json`) tanpa kunci konkurensi —
   cukup untuk satu proses uji lokal, bukan untuk beban nyata.
 - **Psikotes adalah simulasi**, bukan instrumen psikologi yang tervalidasi; skor aptitudo
@@ -162,6 +197,9 @@ pengalaman 1); psikotes hadir 12 (lolos 8, gagal 4), tidak ada 8; DCK tidak leng
   termasuk asersi adversarial: consent hilang/`false`, field wajib hilang, `job_id` tak
   dikenal, batas IPK (4.01 ditolak, 4.0 dan 0 diterima, tanpa IPK → `null`), body > 2 MB
   (413), JSON rusak/`null` (400, server tetap hidup), batas psikotes 6000/5999, psikotes
-  tak dikenal (404), penimpaan psikotes kedua, override `data/jobs.json`, dan kontrak ekspor.
+  tak dikenal (404), penimpaan psikotes kedua, override `data/jobs.json`, kontrak ekspor,
+  register/login/logout + rotasi token sesi, psikotes/CV tanpa login (401) dan CV milik
+  akun lain (404), penyimpanan CV di `data/cvs/` + unduhan pemilik, dan penolakan lamaran
+  ke lowongan kedaluwarsa (400). Terakhir diverifikasi: `EVAL PASS`.
 - `seed/` — hasil keluaran seed (jobs, CV, aplikasi, ekspektasi).
 - `data/` — data runtime server (diabaikan git).

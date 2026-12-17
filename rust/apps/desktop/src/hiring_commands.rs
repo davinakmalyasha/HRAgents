@@ -1,4 +1,6 @@
-//! Tauri commands for hiring workflows: scheduling, offers, messaging, feedback.
+//! Tauri commands for hiring workflows: scheduling, offers, messaging,
+//! feedback, psychotest provider settings, candidate-interview invites,
+//! job-board feeds, and the candidate packet export.
 
 use super::{AppState, CmdResult, parse_id, with_service, with_service_blocking};
 use hragents_core::hiring::Application;
@@ -12,8 +14,8 @@ use hragents_core::ids::{
 use hragents_core::time::BusinessDate;
 use hragents_ipc::{
     CandidateInterviewInput, CandidateInterviewInviteView, CandidateInterviewView,
-    JobBoardExportInput, JobBoardExportView, PsychProviderConfigInput, PsychProviderConfigView,
-    SaveMessageTemplateInput,
+    CandidatePacketExport, JobBoardExportInput, JobBoardExportView, PsychProviderConfigInput,
+    PsychProviderConfigView, SaveMessageTemplateInput,
 };
 use tauri::State;
 
@@ -32,6 +34,17 @@ pub fn export_job_board_feed(
             apply_base_url,
             source_tag,
         })
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn export_candidate_packet(
+    state: State<'_, AppState>,
+    candidate_id: String,
+) -> CmdResult<CandidatePacketExport> {
+    let candidate_id: CandidateId = parse_id(&candidate_id)?;
+    with_service(&state, |service| {
+        service.export_candidate_packet(candidate_id)
     })
 }
 

@@ -17,6 +17,7 @@ import { bytesToBase64, command, formatDate, formatDateTime, shortRef } from "..
 import { DocumentVault } from "./Documents";
 import { ConsentLine } from "./Compliance";
 import {
+  CandidatePacketSection,
   DckSection,
   FadSection,
   FeedbackSection,
@@ -723,6 +724,7 @@ export function Hire({ session, focusId }: { session: SessionView; focusId?: str
                 <FadSection application={activeApplication} readOnly={readOnly} onError={setError} />
                 <DckSection application={activeApplication} readOnly={readOnly} />
                 <PsikotesSection application={activeApplication} readOnly={readOnly} onError={setError} />
+                <CandidatePacketSection application={activeApplication} readOnly={readOnly} />
                 <PendingApprovalsSection application={activeApplication} readOnly={readOnly} onError={setError} />
                 <FinalReviewSection application={activeApplication} readOnly={readOnly} onError={setError} />
               </div>

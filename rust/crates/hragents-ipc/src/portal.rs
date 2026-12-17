@@ -15,7 +15,7 @@ use super::{AppError, AppService};
 use hragents_core::attendance::PunchKind;
 use hragents_core::complaints::{Complaint, ComplaintCategory, ComplaintMessage};
 use hragents_core::ids::{ComplaintId, EmployeeId};
-use hragents_core::time::BusinessDate;
+use hragents_core::time::{BusinessDate, UtcInstant};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -58,23 +58,38 @@ pub fn generate_self_signed_tls(names: &[String]) -> Result<PortalTls, String> {
 struct PortalSession {
     employee_id: EmployeeId,
     expires_at: Instant,
+    /// Credential generation (`created_at`) the token was issued under;
+    /// re-validated against the store on every request so a PIN reset
+    /// invalidates live tokens immediately.
+    credential_epoch: UtcInstant,
 }
+
+/// Failed-login window cap per employee-number key. The durable
+/// per-credential lockout (5 strikes) is the primary brute-force gate;
+/// this in-memory layer additionally blunts repeated guessing against
+/// unknown numbers, which would otherwise each burn a dummy Argon2
+/// verify under the service lock.
+const LOGIN_FAILURE_MAX: usize = 20;
+const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_FAILURE_KEYS_MAX: usize = 8192;
 
 /// In-memory bearer-token sessions for the portal (token -> employee).
 pub struct PortalRuntime {
     sessions: Mutex<HashMap<String, PortalSession>>,
+    login_failures: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
 impl Default for PortalRuntime {
     fn default() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            login_failures: Mutex::new(HashMap::new()),
         }
     }
 }
 
 impl PortalRuntime {
-    fn issue(&self, employee_id: EmployeeId) -> String {
+    fn issue(&self, employee_id: EmployeeId, credential_epoch: UtcInstant) -> String {
         let mut bytes = [0u8; 24];
         getrandom::fill(&mut bytes).expect("os randomness");
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -86,16 +101,53 @@ impl PortalRuntime {
                 PortalSession {
                     employee_id,
                     expires_at: now + Duration::from_secs(SESSION_TTL_SECS),
+                    credential_epoch,
                 },
             );
         }
         token
     }
 
-    fn employee_for(&self, token: &str) -> Option<EmployeeId> {
+    fn employee_for(&self, token: &str) -> Option<(EmployeeId, UtcInstant)> {
         let sessions = self.sessions.lock().ok()?;
         let session = sessions.get(token)?;
-        (session.expires_at > Instant::now()).then_some(session.employee_id)
+        (session.expires_at > Instant::now())
+            .then_some((session.employee_id, session.credential_epoch))
+    }
+
+    fn login_throttled(&self, key: &str) -> bool {
+        let Ok(mut failures) = self.login_failures.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        if let Some(cutoff) = now.checked_sub(LOGIN_FAILURE_WINDOW) {
+            failures.retain(|_, stamps| {
+                stamps.retain(|stamp| *stamp >= cutoff);
+                !stamps.is_empty()
+            });
+        }
+        failures
+            .get(key)
+            .is_some_and(|stamps| stamps.len() >= LOGIN_FAILURE_MAX)
+    }
+
+    fn record_login_failure(&self, key: &str) {
+        let Ok(mut failures) = self.login_failures.lock() else {
+            return;
+        };
+        if failures.len() >= LOGIN_FAILURE_KEYS_MAX && !failures.contains_key(key) {
+            failures.clear();
+        }
+        failures
+            .entry(key.to_owned())
+            .or_default()
+            .push(Instant::now());
+    }
+
+    fn clear_login_failures(&self, key: &str) {
+        if let Ok(mut failures) = self.login_failures.lock() {
+            failures.remove(key);
+        }
     }
 
     fn revoke(&self, token: &str) {
@@ -108,6 +160,9 @@ impl PortalRuntime {
     pub fn clear(&self) {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.clear();
+        }
+        if let Ok(mut failures) = self.login_failures.lock() {
+            failures.clear();
         }
     }
 }
@@ -272,6 +327,9 @@ pub fn dispatch_portal(
     if method == "GET" && path == "/api/health" {
         return health_response(service.is_some());
     }
+    if body.len() > MAX_BODY_BYTES {
+        return PortalResponse::error(413, "E_PORTAL_BODY", "permintaan terlalu besar");
+    }
     let Some(service) = service else {
         return PortalResponse::error(
             503,
@@ -284,7 +342,7 @@ pub fn dispatch_portal(
         Err(response) => return response,
     };
     // ---- Candidate async interview (bearer invitation token) ----
-    if path.starts_with("/api/candidate-interview") {
+    if path == "/api/candidate-interview" || path.starts_with("/api/candidate-interview/") {
         let query_token = query.split('&').find_map(|pair| {
             let (key, value) = pair.split_once('=')?;
             (key == "token").then(|| percent_decode_form_part(value))
@@ -303,17 +361,10 @@ pub fn dispatch_portal(
             };
         }
         if method == "POST" {
-            let token = auth
-                .and_then(|value| {
-                    value
-                        .trim()
-                        .strip_prefix("Bearer ")
-                        .or_else(|| value.trim().strip_prefix("bearer "))
-                        .map(str::trim)
-                        .map(str::to_owned)
-                })
-                .or(query_token);
-            let Some(token) = token.filter(|value| !value.is_empty()) else {
+            // Mutations take the invitation token from the Authorization
+            // header only; the query-string form is for the initial GET
+            // view (the link the candidate opens).
+            let Some(token) = token_from_auth(auth) else {
                 return PortalResponse::error(
                     401,
                     "E_INTERVIEW_TOKEN",
@@ -358,9 +409,23 @@ pub fn dispatch_portal(
             .unwrap_or("")
             .trim();
         let pin = value.get("pin").and_then(Value::as_str).unwrap_or("");
+        let throttle_key = employee_no.to_ascii_lowercase();
+        if runtime.login_throttled(&throttle_key) {
+            return PortalResponse::error(
+                429,
+                "E_PORTAL_THROTTLED",
+                "terlalu banyak percobaan masuk; coba lagi sebentar lagi",
+            );
+        }
         return match service.portal_login(employee_no, pin) {
             Ok(employee) => {
-                let token = runtime.issue(employee.employee_id);
+                runtime.clear_login_failures(&throttle_key);
+                let epoch = service
+                    .portal_session_epoch(employee.employee_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(UtcInstant::now);
+                let token = runtime.issue(employee.employee_id, epoch);
                 PortalResponse::json(
                     200,
                     json!({
@@ -371,7 +436,12 @@ pub fn dispatch_portal(
                     }),
                 )
             }
-            Err(error) => PortalResponse::from_app_error(&error),
+            Err(error) => {
+                if error.code() == "E_PORTAL_LOGIN" {
+                    runtime.record_login_failure(&throttle_key);
+                }
+                PortalResponse::from_app_error(&error)
+            }
         };
     }
     let token = match token_from_auth(auth) {
@@ -380,8 +450,8 @@ pub fn dispatch_portal(
             return PortalResponse::error(401, "E_PORTAL_AUTH", "silakan masuk terlebih dahulu");
         }
     };
-    let employee_id = match runtime.employee_for(&token) {
-        Some(employee_id) => employee_id,
+    let (employee_id, epoch_at_issue) = match runtime.employee_for(&token) {
+        Some(session) => session,
         None => {
             return PortalResponse::error(
                 401,
@@ -395,10 +465,11 @@ pub fn dispatch_portal(
         return PortalResponse::json(200, json!({"ok": true}));
     }
     // Credential revocation, PIN reset, employee exit, and portal disable
-    // invalidate existing bearer tokens immediately (not after 12 hours).
-    match service.portal_session_allowed(employee_id) {
-        Ok(true) => {}
-        Ok(false) => {
+    // invalidate existing bearer tokens immediately (not after 12 hours):
+    // entitlement and the credential generation are re-checked per request.
+    match service.portal_session_epoch(employee_id) {
+        Ok(Some(current_epoch)) if current_epoch == epoch_at_issue => {}
+        Ok(_) => {
             runtime.revoke(&token);
             return PortalResponse::error(
                 401,
@@ -651,24 +722,48 @@ fn parse_form_params(body: &[u8]) -> Result<Vec<(String, String)>, PortalRespons
 /// Meta WhatsApp status webhooks (JSON), and the certified psych-test
 /// provider result push (JSON, `X-Psych-Signature`). Every endpoint fails
 /// closed on a missing or invalid signature.
+fn content_type_is(content_type: Option<&str>, expected: &str) -> bool {
+    content_type.is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case(expected)
+    })
+}
+
 fn dispatch_webhook(
     service: &mut AppService,
-    _method: &str,
+    method: &str,
     path: &str,
     headers: &[(String, String)],
     content_type: Option<&str>,
     body: &[u8],
 ) -> Option<PortalResponse> {
+    if !matches!(
+        path,
+        "/api/webhooks/twilio" | "/api/webhooks/meta" | "/api/webhooks/psych-provider"
+    ) {
+        return None;
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Some(PortalResponse::error(
+            413,
+            "E_PORTAL_BODY",
+            "permintaan terlalu besar",
+        ));
+    }
+    if method != "POST" {
+        return Some(PortalResponse::error(
+            405,
+            "E_WEBHOOK_METHOD",
+            "webhook hanya menerima POST",
+        ));
+    }
     match path {
         "/api/webhooks/twilio" => {
-            let is_form = content_type.is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("application/x-www-form-urlencoded")
-            });
+            let is_form = content_type_is(content_type, "application/x-www-form-urlencoded");
             if !is_form {
                 return Some(PortalResponse::error(
                     415,
@@ -699,6 +794,13 @@ fn dispatch_webhook(
             }
         }
         "/api/webhooks/meta" => {
+            if !content_type_is(content_type, "application/json") {
+                return Some(PortalResponse::error(
+                    415,
+                    "E_PORTAL_BODY",
+                    "permintaan harus berformat application/json",
+                ));
+            }
             let value: Value = match serde_json::from_slice(body) {
                 Ok(value) => value,
                 Err(_) => {
@@ -709,15 +811,22 @@ fn dispatch_webhook(
                     ));
                 }
             };
-            match service.apply_meta_webhook(&value) {
-                Ok(updated) => Some(PortalResponse::json(
+            match service.apply_meta_webhook_counted(&value) {
+                Ok((updated, skipped)) => Some(PortalResponse::json(
                     200,
-                    json!({"ok": true, "updated": updated.len()}),
+                    json!({"ok": true, "updated": updated.len(), "skipped": skipped}),
                 )),
                 Err(error) => Some(PortalResponse::from_app_error(&error)),
             }
         }
         "/api/webhooks/psych-provider" => {
+            if !content_type_is(content_type, "application/json") {
+                return Some(PortalResponse::error(
+                    415,
+                    "E_PORTAL_BODY",
+                    "permintaan harus berformat application/json",
+                ));
+            }
             let Some(signature) = header_value(headers, "x-psych-signature") else {
                 return Some(PortalResponse::error(
                     401,
@@ -852,7 +961,8 @@ fn process_request(
 /// Start the portal server on `0.0.0.0:<port>` (LAN-reachable while the
 /// HR app is open and unlocked). With [`PortalTls`] the socket speaks
 /// HTTPS (required for mobile browser geolocation); `None` keeps the
-/// plain-HTTP transport used by local tests.
+/// plain-HTTP transport bound to loopback only, for local tests — PINs
+/// and tokens must never cross the LAN in cleartext.
 pub fn start_portal_server(
     service: SharedService,
     runtime: Arc<PortalRuntime>,
@@ -862,8 +972,8 @@ pub fn start_portal_server(
     if let Some(tls) = tls {
         return start_https_server(service, runtime, port, tls);
     }
-    let server = tiny_http::Server::http(("0.0.0.0", port))
-        .map_err(|error| format!("portal bind 0.0.0.0:{port}: {error}"))?;
+    let server = tiny_http::Server::http(("127.0.0.1", port))
+        .map_err(|error| format!("portal bind 127.0.0.1:{port}: {error}"))?;
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_flag = Arc::clone(&shutdown);
     let join = std::thread::Builder::new()
@@ -956,11 +1066,13 @@ fn status_reason(status: u16) -> &'static str {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         409 => "Conflict",
         410 => "Gone",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
@@ -1042,13 +1154,17 @@ fn start_https_server(
                         let service = Arc::clone(&service);
                         let runtime = Arc::clone(&runtime);
                         let config = Arc::clone(&config);
-                        let active = Arc::clone(&active);
-                        let _ = std::thread::Builder::new()
+                        let connection_active = Arc::clone(&active);
+                        if std::thread::Builder::new()
                             .name("hragents-portal-conn".to_owned())
                             .spawn(move || {
                                 handle_tls_connection(stream, config, &service, &runtime);
-                                active.fetch_sub(1, Ordering::Relaxed);
-                            });
+                                connection_active.fetch_sub(1, Ordering::Relaxed);
+                            })
+                            .is_err()
+                        {
+                            active.fetch_sub(1, Ordering::Relaxed);
+                        }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(20));

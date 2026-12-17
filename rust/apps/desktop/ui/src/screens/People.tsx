@@ -55,6 +55,7 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
   const [error, setError] = useState<string | null>(null);
   const [dirQuery, setDirQuery] = usePersistedState("people:query", "");
   const [dirStatus, setDirStatus] = usePersistedState("people:status", "");
+  const [fileBusy, setFileBusy] = useState(false);
 
   const employees = useQuery({ queryKey: ["employees"], queryFn: () => fetchAllPages<Employee>((limit, offset) => command<Page<Employee>>("list_employees_page", { limit, offset })) });
   // Directory text search runs server-side (FTS over name/no/title/org/
@@ -117,8 +118,10 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
         </div>
         <div className="page-actions">
           <button
+            type="button"
             className="btn"
             disabled={(employees.data ?? []).length === 0}
+            title={(employees.data ?? []).length === 0 ? t("people_empty_title") : undefined}
             onClick={() => {
               const rows = (employees.data ?? []).map((employee) =>
                 [
@@ -175,12 +178,21 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
               <option value="exited">{t("status_exited")}</option>
             </select>
           </div>
+          {trimmedDirQuery && employeeSearch.isError ? (
+            <div className="card-pad" role="alert" aria-live="polite">
+              <ErrorBox>{errorMessage(employeeSearch.error)}</ErrorBox>
+              <button className="btn sm" type="button" style={{ marginTop: 8 }} onClick={() => void employeeSearch.refetch()}>
+                {t("retry")}
+              </button>
+            </div>
+          ) : null}
+          <div aria-busy={employeeSearch.isFetching ? true : undefined}>
           <QueryState
             isLoading={employees.isLoading}
             isError={employees.isError}
             error={employees.error}
             onRetry={() => void employees.refetch()}
-            empty={filteredEmployees.length === 0}
+            empty={filteredEmployees.length === 0 && !employeeSearch.isError}
             emptyTitle={(employees.data ?? []).length === 0 ? t("people_empty_title") : t("hire_filter_nomatch")}
             emptyBody={(employees.data ?? []).length === 0 ? t("people_empty_body") : undefined}
           >
@@ -216,6 +228,7 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
               )}
             />
           </QueryState>
+          </div>
         </section>
 
         <section className="card">
@@ -245,9 +258,14 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
                       {t("people_edit_record")}
                     </button>
                     <button
+                      type="button"
                       className="btn sm ghost"
                       style={{ marginBottom: 8, marginLeft: 6 }}
+                      disabled={fileBusy}
+                      aria-busy={fileBusy}
                       onClick={async () => {
+                        if (fileBusy) return;
+                        setFileBusy(true);
                         try {
                           const file = await command<unknown>("employee_file", { employee_id: active.id });
                           downloadText(
@@ -258,10 +276,12 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
                           toast.ok(t("ui_action_done"));
                         } catch (caught) {
                           setError(errorMessage(caught));
+                        } finally {
+                          setFileBusy(false);
                         }
                       }}
                     >
-                      <Download size={13} /> {t("people_export_file")}
+                      <Download size={13} /> {fileBusy ? t("common_loading") : t("people_export_file")}
                     </button>
                     <div className="faint small">{t("people_payroll_profile")}</div>
                     <div style={{ fontWeight: 600 }}>
@@ -318,7 +338,22 @@ export function People({ focusId, session }: { focusId?: string; session?: Sessi
 
               <div className="card-pad" role="tabpanel" id={`people-panel-${tab}`} aria-labelledby={`people-tab-${tab}`}>
                 {tab === "overview" ? <Overview key={active.id} employee={active} readOnly={readOnly} /> : null}
-                {tab === "onboarding" ? (
+                {tab === "onboarding" && onboarding.isLoading ? (
+                  <div className="empty" aria-busy="true">
+                    <div className="small">{t("common_loading")}</div>
+                  </div>
+                ) : null}
+                {tab === "onboarding" && onboarding.isError ? (
+                  <div className="grid" style={{ gap: 10 }}>
+                    <ErrorBox>{errorMessage(onboarding.error)}</ErrorBox>
+                    <div>
+                      <button className="btn sm" type="button" onClick={() => void onboarding.refetch()}>
+                        {t("retry")}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {tab === "onboarding" && !onboarding.isLoading && !onboarding.isError ? (
                   <OnboardingTab
                     key={active.id}
                     employee={active}
@@ -439,8 +474,18 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
   const [terminateFor, setTerminateFor] = useState<Contract | null>(null);
 
   async function createLoan(event: React.FormEvent) {
-    if (readOnly) return;
+    if (readOnly || busy) return;
     event.preventDefault();
+    const principal = Number(loanPrincipal);
+    const installment = Number(loanInstallment);
+    if (!Number.isFinite(principal) || !Number.isFinite(installment) || principal <= 0 || installment <= 0) {
+      setError(t("pay_row_negative"));
+      return;
+    }
+    if (installment > principal) {
+      setError(`${t("people_monthly_rp")} > ${t("people_principal_rp")}`);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -470,8 +515,13 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
     await queryClient.invalidateQueries({ queryKey: ["loans", employee.id] });
   }
   async function saveCompensation(event: React.FormEvent) {
-    if (readOnly) return;
+    if (readOnly || busy) return;
     event.preventDefault();
+    const amounts = [Number(base), Number(fixed || 0), Number(variable || 0)];
+    if (base.trim() === "" || amounts.some((value) => !Number.isFinite(value) || value < 0)) {
+      setError(t("offer_salary_invalid"));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -496,8 +546,12 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
   }
 
   async function createContract(event: React.FormEvent) {
-    if (readOnly) return;
+    if (readOnly || busy) return;
     event.preventDefault();
+    if (!start || (end && end < start)) {
+      setError(t("offer_dates_invalid"));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -519,7 +573,7 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
   }
 
   async function terminateContract(contract: Contract) {
-    if (readOnly) return;
+    if (readOnly || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -548,7 +602,9 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
       </div>
       <section className="card card-pad">
         <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_compensation")}</div>
-        {currentComp.isError ? (
+        {currentComp.isLoading ? (
+          <div className="small muted" aria-busy="true">{t("common_loading")}</div>
+        ) : currentComp.isError ? (
           <ErrorBox>
             {errorMessage(currentComp.error)}{" "}
             <button className="btn sm" type="button" onClick={() => void currentComp.refetch()}>
@@ -565,23 +621,41 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
         ) : (
           <div className="small muted">{t("people_no_compensation")}</div>
         )}
-        {nextComp ? (
+        {compensation.isError ? (
+          <div style={{ marginTop: 6 }}>
+            <ErrorBox>
+              {errorMessage(compensation.error)}{" "}
+              <button className="btn sm" type="button" onClick={() => void compensation.refetch()}>
+                {t("retry")}
+              </button>
+            </ErrorBox>
+          </div>
+        ) : nextComp ? (
           <div className="small muted" style={{ marginTop: 6 }}>
             {t("people_comp_next", { amount: formatIdr(nextComp.base_salary), date: formatDate(nextComp.effective_from) })}
           </div>
         ) : null}
         <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={saveCompensation}>
-          <label className="small">{t("people_base_rp")}<input type="number" min="0" value={base} onChange={(event) => setBase(event.target.value)} placeholder="10000000" style={{ width: 130 }} required /></label>
-          <label className="small">{t("people_fixed_rp")}<input type="number" min="0" value={fixed} onChange={(event) => setFixed(event.target.value)} style={{ width: 110 }} /></label>
-          <label className="small">{t("people_variable_rp")}<input type="number" min="0" value={variable} onChange={(event) => setVariable(event.target.value)} style={{ width: 110 }} /></label>
-          <label className="small">{t("common_effective")}<input type="date" value={effective} onChange={(event) => setEffective(event.target.value)} required /></label>
-          <button className="btn sm" type="submit" disabled={busy || readOnly}>{t("people_save_compensation")}</button>
+          <label className="small">{t("people_base_rp")}<input type="number" min="0" value={base} disabled={readOnly} onChange={(event) => setBase(event.target.value)} placeholder="10000000" style={{ width: 130 }} required /></label>
+          <label className="small">{t("people_fixed_rp")}<input type="number" min="0" value={fixed} disabled={readOnly} onChange={(event) => setFixed(event.target.value)} style={{ width: 110 }} /></label>
+          <label className="small">{t("people_variable_rp")}<input type="number" min="0" value={variable} disabled={readOnly} onChange={(event) => setVariable(event.target.value)} style={{ width: 110 }} /></label>
+          <label className="small">{t("common_effective")}<input type="date" value={effective} disabled={readOnly} onChange={(event) => setEffective(event.target.value)} required /></label>
+          <button
+            className="btn sm"
+            type="submit"
+            disabled={busy || readOnly || base.trim() === "" || [base, fixed, variable].some((value) => !Number.isFinite(Number(value || 0)) || Number(value || 0) < 0)}
+            title={readOnly ? t("role_readonly_note") : base.trim() === "" || [base, fixed, variable].some((value) => !Number.isFinite(Number(value || 0)) || Number(value || 0) < 0) ? t("offer_salary_invalid") : undefined}
+          >
+            {t("people_save_compensation")}
+          </button>
         </form>
       </section>
 
       <section className="card card-pad">
         <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_contracts")}</div>
-        {contracts.isError ? (
+        {contracts.isLoading ? (
+          <div className="small muted" aria-busy="true">{t("common_loading")}</div>
+        ) : contracts.isError ? (
           <ErrorBox>
             {errorMessage(contracts.error)}{" "}
             <button className="btn sm" type="button" onClick={() => void contracts.refetch()}>
@@ -606,20 +680,37 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
         )}
         <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={createContract}>
           <label className="small">{t("people_contract_kind")}
-            <select value={kind} onChange={(event) => setKind(event.target.value as Contract["kind"])}>
+            <select value={kind} disabled={readOnly} onChange={(event) => setKind(event.target.value as Contract["kind"])}>
               <option value="permanent">{t("people_contract_permanent")}</option>
               <option value="fixed_term">{t("people_contract_fixed_term")}</option>
               <option value="probation">{t("people_contract_probation")}</option>
               <option value="intern">{t("people_contract_intern")}</option>
             </select>
           </label>
-          <label className="small">{t("common_start")}<input type="date" value={start} onChange={(event) => setStart(event.target.value)} required /></label>
-          <label className="small">{t("common_end")}<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
-          <button className="btn sm" type="submit" disabled={busy || readOnly}>{t("people_add_contract")}</button>
+          <label className="small">{t("common_start")}<input type="date" value={start} disabled={readOnly} onChange={(event) => setStart(event.target.value)} required /></label>
+          <label className="small">{t("common_end")}<input type="date" value={end} disabled={readOnly} min={start || undefined} onChange={(event) => setEnd(event.target.value)} /></label>
+          <button
+            className="btn sm"
+            type="submit"
+            disabled={busy || readOnly || !start || (!!end && !!start && end < start)}
+            title={readOnly ? t("role_readonly_note") : end && start && end < start ? t("offer_dates_invalid") : undefined}
+          >
+            {t("people_add_contract")}
+          </button>
         </form>
         {error ? <div className="small" style={{ color: "var(--danger)", marginTop: 6 }}>{error}</div> : null}
       </section>
 
+      {findings.isError ? (
+        <section className="card card-pad">
+          <ErrorBox>
+            {errorMessage(findings.error)}{" "}
+            <button className="btn sm" type="button" onClick={() => void findings.refetch()}>
+              {t("retry")}
+            </button>
+          </ErrorBox>
+        </section>
+      ) : null}
       {(findings.data ?? []).length > 0 ? (
         <section className="card card-pad">
           <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_attendance_month")}</div>
@@ -628,6 +719,16 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
               <li key={index}>{finding.detail}</li>
             ))}
           </ul>
+        </section>
+      ) : null}
+      {health.isError ? (
+        <section className="card card-pad">
+          <ErrorBox>
+            {errorMessage(health.error)}{" "}
+            <button className="btn sm" type="button" onClick={() => void health.refetch()}>
+              {t("retry")}
+            </button>
+          </ErrorBox>
         </section>
       ) : null}
       {(health.data && (health.data.expiring.length > 0 || health.data.overdue_requests.length > 0)) ? (
@@ -645,7 +746,9 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
       ) : null}
       <section className="card card-pad">
         <div style={{ fontWeight: 620, marginBottom: 6 }}>{t("people_loans")}</div>
-        {loans.isError ? (
+        {loans.isLoading ? (
+          <div className="small muted" aria-busy="true">{t("common_loading")}</div>
+        ) : loans.isError ? (
           <ErrorBox>
             {errorMessage(loans.error)}{" "}
             <button className="btn sm" type="button" onClick={() => void loans.refetch()}>
@@ -669,11 +772,23 @@ function Overview({ employee, readOnly = false }: { employee: Employee; readOnly
           </div>
         )}
         <form className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={createLoan}>
-          <label className="small">{t("people_principal_rp")}<input type="number" min="1" value={loanPrincipal} onChange={(event) => setLoanPrincipal(event.target.value)} style={{ width: 120 }} required /></label>
-          <label className="small">{t("people_monthly_rp")}<input type="number" min="1" value={loanInstallment} onChange={(event) => setLoanInstallment(event.target.value)} style={{ width: 110 }} required /></label>
-          <label className="small">{t("common_start")}<input type="date" value={loanStart} onChange={(event) => setLoanStart(event.target.value)} required /></label>
-          <label className="small">{t("common_note")}<input value={loanNote} onChange={(event) => setLoanNote(event.target.value)} style={{ width: 160 }} /></label>
-          <button className="btn sm" type="submit" disabled={busy || readOnly}>{t("people_add_loan")}</button>
+          <label className="small">{t("people_principal_rp")}<input type="number" min="1" value={loanPrincipal} disabled={readOnly} onChange={(event) => setLoanPrincipal(event.target.value)} style={{ width: 120 }} required /></label>
+          <label className="small">{t("people_monthly_rp")}<input type="number" min="1" max={loanPrincipal || undefined} value={loanInstallment} disabled={readOnly} onChange={(event) => setLoanInstallment(event.target.value)} style={{ width: 110 }} required /></label>
+          <label className="small">{t("common_start")}<input type="date" value={loanStart} disabled={readOnly} onChange={(event) => setLoanStart(event.target.value)} required /></label>
+          <label className="small">{t("common_note")}<input value={loanNote} disabled={readOnly} onChange={(event) => setLoanNote(event.target.value)} style={{ width: 160 }} /></label>
+          <button
+            className="btn sm"
+            type="submit"
+            disabled={
+              busy || readOnly ||
+              !Number.isFinite(Number(loanPrincipal)) || Number(loanPrincipal) <= 0 ||
+              !Number.isFinite(Number(loanInstallment)) || Number(loanInstallment) <= 0 ||
+              Number(loanInstallment) > Number(loanPrincipal)
+            }
+            title={readOnly ? t("role_readonly_note") : Number(loanInstallment) > Number(loanPrincipal) && loanPrincipal ? `${t("people_monthly_rp")} > ${t("people_principal_rp")}` : t("pay_row_negative")}
+          >
+            {t("people_add_loan")}
+          </button>
         </form>
       </section>
 
@@ -734,6 +849,7 @@ function OnboardingTab({
   const [skipFor, setSkipFor] = useState<{ key: string; title: string } | null>(null);
 
   async function start() {
+    if (readOnly || busy) return;
     setBusy(true);
     onError(null);
     try {
@@ -747,6 +863,7 @@ function OnboardingTab({
   }
 
   async function complete(stepKey: string) {
+    if (readOnly || busy) return;
     setBusy(true);
     onError(null);
     try {
@@ -760,6 +877,7 @@ function OnboardingTab({
   }
 
   async function skip(stepKey: string, reason: string) {
+    if (readOnly || busy) return;
     setBusy(true);
     onError(null);
     try {
@@ -801,15 +919,25 @@ function OnboardingTab({
         </div>
         <StatusPill tone={plan.status === "completed" ? "ok" : "info"} label={plan.status.replaceAll("_", " ")} />
       </div>
-      <div className="bar" style={{ marginBottom: 12 }}>
-        <span style={{ width: `${(plan.steps.filter((step) => step.status === "done").length / plan.steps.length) * 100}%` }} />
+      <div
+        className="bar"
+        style={{ marginBottom: 12 }}
+        role="progressbar"
+        aria-label={t("today_onboarding_progress")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={plan.steps.length > 0 ? Math.round((plan.steps.filter((step) => step.status === "done").length / plan.steps.length) * 100) : 0}
+      >
+        <span style={{ width: `${plan.steps.length > 0 ? (plan.steps.filter((step) => step.status === "done").length / plan.steps.length) * 100 : 0}%` }} />
       </div>
       {plan.steps.map((step) => (
         <div className="check-step" key={step.key}>
           <button
+            type="button"
             className={`check ${step.status === "done" ? "done" : ""}`}
             onClick={() => (step.status === "done" ? undefined : complete(step.key))}
-            disabled={busy || step.status === "done" || plan.status === "completed"}
+            disabled={busy || readOnly || step.status === "done" || plan.status === "completed"}
+            title={readOnly ? t("role_readonly_note") : undefined}
             aria-label={step.status === "done" ? t("people_complete_label", { title: step.title }) : t("people_mark_complete", { title: step.title })}
           >
             {step.status === "done" ? <Check size={13} /> : null}

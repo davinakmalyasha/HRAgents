@@ -24,7 +24,7 @@ use hragents_core::messaging::{
     MessageDeliveryStatus, MessagePurpose, MessagingChannel, MessagingConsentStatus,
     MessagingOutboxEntry, MessagingProvider, MessagingProviderKind, MetaWhatsAppConfig,
     MetaWhatsAppProvider, PreparedRequest, RedactedSecret, TwilioProvider, TwilioProviderConfig,
-    apply_inbound_opt_keyword, ensure_may_message, normalize_msisdn, parse_meta_status_updates,
+    apply_inbound_opt_keyword, ensure_may_message, normalize_msisdn, parse_meta_status,
     parse_twilio_status_callback, validate_message_body, verify_twilio_signature,
 };
 use hragents_core::time::UtcInstant;
@@ -34,6 +34,10 @@ pub const MESSAGING_CONFIG_KEY: &str = "messaging.config";
 const TWILIO_TOKEN_FILE: &str = "twilio_auth_token.key";
 const META_TOKEN_FILE: &str = "meta_access_token.key";
 const MAX_MESSAGING_ATTEMPTS: u32 = 5;
+/// How long a `sending` claim may live before a later prepare reclaims the
+/// row (the worker that claimed it is gone; delivery itself is bounded by
+/// the 15 s HTTP timeout, so this only bounds crash recovery).
+pub const CLAIM_LEASE_SECS: i64 = 600;
 
 fn validation(code: &'static str, message: impl Into<String>) -> AppError {
     AppError::Domain(DomainError::validation(code, message))
@@ -119,7 +123,7 @@ pub struct MessagingConfigView {
     pub meta_configured: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MessagingConfigInput {
     pub provider: String,
     #[serde(default)]
@@ -146,15 +150,59 @@ pub struct MessagingConfigInput {
     pub clear_meta_token: bool,
 }
 
+impl std::fmt::Debug for MessagingConfigInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessagingConfigInput")
+            .field("provider", &self.provider)
+            .field("enabled", &self.enabled)
+            .field("twilio_account_sid", &self.twilio_account_sid)
+            .field("twilio_sms_from", &self.twilio_sms_from)
+            .field("twilio_whatsapp_from", &self.twilio_whatsapp_from)
+            .field(
+                "twilio_status_callback_url",
+                &self.twilio_status_callback_url,
+            )
+            .field("meta_phone_number_id", &self.meta_phone_number_id)
+            .field(
+                "twilio_auth_token",
+                &self.twilio_auth_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "meta_access_token",
+                &self.meta_access_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("clear_twilio_token", &self.clear_twilio_token)
+            .field("clear_meta_token", &self.clear_meta_token)
+            .finish()
+    }
+}
+
 /// One queued row plus the transport snapshot needed to deliver it
 /// without holding the service lock. `secret` is the provider token for
 /// the configured provider.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MessagingDispatchJob {
     pub entry: MessagingOutboxEntry,
     pub config: MessagingTransportConfig,
     pub twilio_token: Option<String>,
     pub meta_token: Option<String>,
+}
+
+impl std::fmt::Debug for MessagingDispatchJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessagingDispatchJob")
+            .field("entry", &self.entry)
+            .field("config", &self.config)
+            .field(
+                "twilio_token",
+                &self.twilio_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "meta_token",
+                &self.meta_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 fn build_provider(
@@ -574,6 +622,19 @@ impl AppService {
             .map_err(AppError::Domain)?;
             return Ok(Some(message));
         }
+        // The row's candidate link is authoritative: a phone-number lookup
+        // alone misses rows whose candidate has no (or a differently
+        // formatted) phone on file, which let consent-blocked mail send.
+        if let Some(candidate_id) = entry.candidate_id {
+            let candidate = self.store().candidate(candidate_id)?;
+            if !candidate.consent.permits_processing() {
+                return Err(validation(
+                    "E_CONSENT_REQUIRED",
+                    "consent is not granted; messaging is blocked",
+                ));
+            }
+            return Ok(None);
+        }
         if let Some(candidate) = self
             .store()
             .list_candidates()?
@@ -956,9 +1017,16 @@ impl AppService {
         let _ = self.store_mut().save_messaging_outbox_entry(&entry);
     }
 
-    /// Snapshot queued messages for delivery without holding the service
-    /// lock during the HTTP call.
-    pub fn prepare_messaging_dispatch(&self, limit: usize) -> AppResult<Vec<MessagingDispatchJob>> {
+    /// Claim queued messages for delivery without holding the service lock
+    /// during the HTTP call. Claiming persists `sending` (the row's claim)
+    /// so a second prepare — concurrent drain or manual dispatch racing
+    /// the background thread — never re-sends the same row; consent and
+    /// opt-out are re-validated here fail-closed, and claims stranded by a
+    /// crash are reclaimed after [`CLAIM_LEASE_SECS`].
+    pub fn prepare_messaging_dispatch(
+        &mut self,
+        limit: usize,
+    ) -> AppResult<Vec<MessagingDispatchJob>> {
         let session = self.require_read()?;
         if !session.role.can_mutate() {
             return Err(AppError::Domain(DomainError::Forbidden));
@@ -969,16 +1037,42 @@ impl AppService {
         }
         let twilio_token = self.twilio_auth_token();
         let meta_token = self.meta_access_token();
-        let entries = self.store().queued_messaging_outbox(limit.max(1))?;
-        Ok(entries
+        let now = UtcInstant::now();
+        // Reclaim claims whose worker died between prepare and apply.
+        let lease_before = now.plus_seconds(-CLAIM_LEASE_SECS);
+        let mut stale: Vec<MessagingOutboxEntry> = self
+            .store()
+            .list_messaging_outbox(500)?
             .into_iter()
-            .map(|entry| MessagingDispatchJob {
+            .filter(|entry| {
+                entry.status == MessageDeliveryStatus::Sending && entry.updated_at < lease_before
+            })
+            .collect();
+        for entry in &mut stale {
+            entry.status = MessageDeliveryStatus::Queued;
+            entry.updated_at = now;
+            self.store_mut().save_messaging_outbox_entry(entry)?;
+        }
+        let entries = self.store().queued_messaging_outbox(limit.max(1))?;
+        let mut jobs = Vec::new();
+        for mut entry in entries {
+            // Consent may have been withdrawn after queueing; never claim
+            // (and therefore never send) a row that fails validation here.
+            // The synchronous dispatch drain records these as Failed.
+            if self.validate_messaging_target(&entry).is_err() {
+                continue;
+            }
+            entry.status = MessageDeliveryStatus::Sending;
+            entry.updated_at = now;
+            self.store_mut().save_messaging_outbox_entry(&entry)?;
+            jobs.push(MessagingDispatchJob {
                 entry,
                 config: config.clone(),
                 twilio_token: twilio_token.clone(),
                 meta_token: meta_token.clone(),
-            })
-            .collect())
+            });
+        }
+        Ok(jobs)
     }
 
     /// Apply a delivery outcome (sent/failed) for a prepared job.
@@ -999,12 +1093,31 @@ impl AppService {
             return Ok(entry);
         }
         let actor = AuditActor::system("messaging_automation");
+        // Consent/opt-out may have changed between prepare and apply (the
+        // drain thread prepares, sends, then reapplies under the lock):
+        // re-validate fail-closed so a blocked row never records Sent.
+        if let Err(error) = self.validate_messaging_target(&entry) {
+            return self.block_messaging_entry(&entry, &error, actor);
+        }
         self.finalize_messaging_attempt(entry, outcome, actor, UtcInstant::now())
     }
 
     /// Drain queued automated chat messages synchronously. Returns how
     /// many were accepted by the provider.
     pub fn dispatch_queued_messaging(&mut self, limit: usize) -> AppResult<usize> {
+        // Fail (never send) queued rows whose consent was withdrawn or who
+        // opted out after queueing; prepare filters them regardless, this
+        // sweep just records the outcome durably instead of leaving them
+        // queued forever. Mirrors the email dispatch sweep.
+        let queued = self.store().queued_messaging_outbox(500)?;
+        // Claims stranded by a crashed worker are reclaimable by prepare
+        // on age alone; validation here only covers still-queued rows.
+        for entry in &queued {
+            if let Err(error) = self.validate_messaging_target(entry) {
+                let actor = AuditActor::system("messaging_automation");
+                self.block_messaging_entry(entry, &error, actor)?;
+            }
+        }
         let jobs = self.prepare_messaging_dispatch(limit)?;
         let mut delivered = 0;
         for job in jobs {
@@ -1209,19 +1322,89 @@ impl AppService {
         &mut self,
         payload: &serde_json::Value,
     ) -> AppResult<Vec<MessagingOutboxEntry>> {
-        let updates = parse_meta_status_updates(payload).map_err(AppError::Domain)?;
+        Ok(self.apply_meta_webhook_counted(payload)?.0)
+    }
+
+    /// Tolerant Meta webhook application: the top-level shape stays strict
+    /// (an `entry` array must exist and carry at least one status item),
+    /// but one malformed status item (missing id/status, unknown status
+    /// value such as a future provider state) is skipped and reported
+    /// instead of erroring the whole webhook and dropping the valid
+    /// updates behind it. Returns (applied entries, skipped items).
+    pub fn apply_meta_webhook_counted(
+        &mut self,
+        payload: &serde_json::Value,
+    ) -> AppResult<(Vec<MessagingOutboxEntry>, usize)> {
+        let entries = payload
+            .get("entry")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                validation(
+                    "E_MESSAGE_STATUS",
+                    "a Meta webhook payload has no entry array",
+                )
+            })?;
         let mut updated = Vec::new();
-        for update in updates {
-            if let Some(entry) = self.apply_delivery_status(
-                &update.provider_message_id,
-                update.status,
-                update.error_code.as_deref(),
-                "meta_webhook",
-            )? {
-                updated.push(entry);
+        let mut seen_items = 0usize;
+        let mut skipped = 0usize;
+        for entry in entries {
+            let Some(changes) = entry.get("changes").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            for change in changes {
+                let Some(statuses) = change
+                    .get("value")
+                    .and_then(|value| value.get("statuses"))
+                    .and_then(serde_json::Value::as_array)
+                else {
+                    continue;
+                };
+                for item in statuses {
+                    seen_items += 1;
+                    let provider_message_id = item
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty());
+                    let status_raw = item.get("status").and_then(serde_json::Value::as_str);
+                    let (Some(provider_message_id), Some(status_raw)) =
+                        (provider_message_id, status_raw)
+                    else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let Ok(status) = parse_meta_status(status_raw) else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let error_code = item
+                        .get("errors")
+                        .and_then(serde_json::Value::as_array)
+                        .and_then(|errors| errors.first())
+                        .and_then(|error| error.get("code"))
+                        .and_then(|code| match code {
+                            serde_json::Value::String(text) => Some(text.clone()),
+                            serde_json::Value::Number(number) => Some(number.to_string()),
+                            _ => None,
+                        });
+                    if let Some(entry) = self.apply_delivery_status(
+                        provider_message_id,
+                        status,
+                        error_code.as_deref(),
+                        "meta_webhook",
+                    )? {
+                        updated.push(entry);
+                    }
+                }
             }
         }
-        Ok(updated)
+        if seen_items == 0 {
+            return Err(validation(
+                "E_MESSAGE_STATUS",
+                "a Meta webhook payload has no statuses",
+            ));
+        }
+        Ok((updated, skipped))
     }
 
     /// Inbound STOP / START keyword from a provider webhook. Persists the

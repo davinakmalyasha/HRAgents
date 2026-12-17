@@ -1,9 +1,10 @@
 //! SQLite persistence for HRAgents Desktop.
 //!
-//! One connection owns the database file. Writes are serialized by the caller
-//! (a `Mutex<Store>` in the Tauri app), which is the correct concurrency model
-//! for a one-machine, one-company HR cockpit. Reads use the same connection;
-//! WAL and prepared statements keep them fast without a pool.
+//! Each `Store` owns one connection to the database file. Writes are
+//! serialized by the caller (a `Mutex<AppService>` in the Tauri app, which
+//! also opens a second read-path `Store`), which is the correct concurrency
+//! model for a one-machine, one-company HR cockpit. Reads use the same
+//! connection; WAL and prepared statements keep them fast without a pool.
 
 use hragents_core::Role;
 use hragents_core::approvals::{ApprovalRequest, ApprovalStatus, Priority};

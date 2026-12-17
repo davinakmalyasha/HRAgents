@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Dimas Saputra
+Email: dimas.saputra11@example.com
+Telepon: 0812-8945-4501
+Alamat: Jl. Sudirman No. 124, Jakarta Utara
+Headline: Lulusan informatika yang tertarik rekayasa perangkat lunak
+
+Ringkasan
+Lulusan informatika yang tertarik rekayasa perangkat lunak
+
+Pendidikan
+Jurusan: Informatika
+Universitas: Universitas Sumatera Utara
+Akreditasi: A
+IPK: -
+S1 Informatika, Universitas Sumatera Utara (Akreditasi A), IPK -/4.00.
+
+Pengalaman
+Pengalaman: 24 bulan
+- Bekerja dalam tim pengembang selama 24 bulan pengalaman: membangun dan memelihara fitur aplikasi web, memperbaiki bug, menulis unit test, serta berkolaborasi menggunakan Git dan REST API.
+
+Keahlian
+- Node.js, Agile/Scrum, TypeScript, Python, HTML/CSS, JavaScript

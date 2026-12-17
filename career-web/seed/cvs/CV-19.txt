@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Sri Wahyuni
+Email: sri.wahyuni19@example.com
+Telepon: 0812-9843-7665
+Alamat: Jl. Kenanga No. 127, Jakarta Barat
+Headline: Sarjana hukum untuk fungsi HR dan kepatuhan
+
+Ringkasan
+Sarjana hukum untuk fungsi HR dan kepatuhan
+
+Pendidikan
+Jurusan: Hukum
+Universitas: Universitas Hasanuddin
+Akreditasi: B
+IPK: 3.10
+S1 Hukum, Universitas Hasanuddin (Akreditasi B), IPK 3.10/4.00.
+
+Pengalaman
+Pengalaman: 8 bulan
+- Menangani rekrutmen dan seleksi selama 8 bulan pengalaman: menyusun kebutuhan posisi, menyaring CV, menjadwalkan wawancara, membantu onboarding karyawan baru, dan mengadministrasikan dokumen HR.
+
+Keahlian
+- Rekrutmen, Administrasi HR, Orientasi karyawan, BPJS Kesehatan dan Ketenagakerjaan, Seleksi kandidat, Dokumentasi SOP

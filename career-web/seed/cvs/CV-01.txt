@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Budi Santoso
+Email: budi.santoso01@example.com
+Telepon: 0812-6011-4482
+Alamat: Jl. Ahmad Yani No. 134, Jakarta Timur
+Headline: Insinyur perangkat lunak fokus API web dan layanan backend
+
+Ringkasan
+Insinyur perangkat lunak fokus API web dan layanan backend
+
+Pendidikan
+Jurusan: Informatika
+Universitas: Universitas Indonesia
+Akreditasi: Unggul
+IPK: 3.75
+S1 Informatika, Universitas Indonesia (Akreditasi Unggul), IPK 3.75/4.00.
+
+Pengalaman
+Pengalaman: 36 bulan
+- Bekerja dalam tim pengembang selama 36 bulan pengalaman: membangun dan memelihara fitur aplikasi web, memperbaiki bug, menulis unit test, serta berkolaborasi menggunakan Git dan REST API.
+
+Keahlian
+- Linux, Git, Unit testing, HTML/CSS, JavaScript, TypeScript

@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Fitri Handayani
+Email: fitri.handayani17@example.com
+Telepon: 0812-0595-2627
+Alamat: Jl. Diponegoro No. 134, Tangerang
+Headline: Staf administrasi dengan latar belakang akuntansi
+
+Ringkasan
+Staf administrasi dengan latar belakang akuntansi
+
+Pendidikan
+Jurusan: Akuntansi
+Universitas: Universitas Airlangga
+Akreditasi: B
+IPK: 3.50
+S1 Akuntansi, Universitas Airlangga (Akreditasi B), IPK 3.50/4.00.
+
+Pengalaman
+Pengalaman: 12 bulan
+- Menangani rekrutmen dan seleksi selama 12 bulan pengalaman: menyusun kebutuhan posisi, menyaring CV, menjadwalkan wawancara, membantu onboarding karyawan baru, dan mengadministrasikan dokumen HR.
+
+Keahlian
+- Dokumentasi SOP, Microsoft Excel, BPJS Kesehatan dan Ketenagakerjaan, Penilaian kinerja, Komunikasi, Administrasi HR

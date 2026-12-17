@@ -1,6 +1,6 @@
 # 13 — Implementation status
 
-**Snapshot:** 2026-12-16 · **Edition:** free desktop (unsigned, no account, no telemetry)
+**Snapshot:** 2026-12-17 · **Edition:** free desktop (unsigned, no account, no telemetry)
 
 This file is evidence, not a plan. It records what the UI can actually reach,
 what the tests can prove, and what is deliberately still missing. The
@@ -17,7 +17,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 |---|---|
 | Rust workspace | 5 crates + Tauri shell |
 | Database schema | **v31** — v31 messaging gateway outbox + opt-outs (`messaging_outbox`, `messaging_opt_outs`), candidate async interview (`candidate_interview_sessions`, `candidate_interview_answers`), job-board expiry (`jobs.expires_on`), and payroll uniqueness split (one approved Adjustment per `(period, baseline_run_id)` instead of one per period, so Adj₂ can correct Adj₁); v30 document replacement lineage (`documents.replaces_document_id`, `documents.replaced_by_document_id`); v29 `email_outbox.message_id` (candidate-message send/retry reconciliation), v28 attendance portal + complaints + Resend outbox (`portal_punches`, `employee_portal_credentials`, `complaints`, `complaint_messages`, `email_outbox`; check-in `source` gains `portal`), v27 hiring expansion (FPPK/FAD/DCK/assessments), v26 payroll `baseline_run_id`, v25 message templates, v24 offer `created_by`, v23 rolling Ask summary, v22 persisted Ask proposals, v21 per-employee shift, v20 erasure `requested_by`, v19 operator RBAC roles, v18 payroll `computed_by` |
-| Tauri commands | 313 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered; 298 after the §6z removals + 15 for the external-gates programme in §6aa: document replace, job-board export, messaging config/outbox/retry/dispatch/send, psych provider config, candidate interview create/approve/send/list/review) |
+| Tauri commands | 314 registered in `apps/desktop/src/` — parity-guarded by `npm run check:commands` (AST-based; registered = UI-invoked = mock-covered; 298 after the §6z removals + 15 for the external-gates programme in §6aa: document replace, job-board export, messaging config/outbox/retry/dispatch/send, psych provider config, candidate interview create/approve/send/list/review; +1 in §6ab: `export_candidate_packet`) |
 | UI surfaces | 10 — Today, Hire, People, Pay, Attendance, Complaints, Documents, Reports, Ask, Settings |
 | Test evidence | run §6 on the release commit; no historical total is claimed |
 
@@ -133,7 +133,7 @@ backend exists but a UI path or safety gate is incomplete · **No** = absent.
 | Big-company UI pass (2026-12-06) | **Yes** — shared toast/confirm/reason/query-state primitives; every destructive one-click routed through confirmation or an audited reason dialog; `window.prompt` eliminated from product flows. People: directory search/status filter/CSV export, per-employee tab mounts, compensation resolved as-of today (future-dated rows shown separately), exit only via offboarding (`E_EXIT_VIA_OFFBOARDING`), searchable employee picker. Hire: pipeline search/stage/sort, real job status control, multi-slot schedule proposals, decline schedule, message queue/cancel/reply, offer send/decline/onboard confirmations, batch import processes every file (sequential 100-file batches). Pay: run list from header summaries (no full line hydration) with filters, detail fetched per selection, preview editor with search/paging/bulk-fill/inline row validation, payslip print/download + whole-run payslip export, readiness-gated sign-off, fenced demo seed. Attendance: month register, shift selection, weekday-masked shifts, audited check-in correction/deletion with reauth, CSV preview/template/row errors. Documents: global vault surface with FTS search, filters, full hash, modal preview, owner deep links. Reports: CSV exports, per-section states, no silent caps, drill-through. Today: subject-aware deep links, clickable reminders/outbox, leave snapshot picker. Settings: section jump-nav, operator-disable dialog, holiday confirmation, save toasts. Ask: history restores locally instead of re-billing the LLM, shared thread, clear-with-confirm. Separation of duties: approvals record their requester; a second active operator must sign off (`E_SELF_APPROVAL`), single-operator self-sign-off is flagged in the audit payload | `components/ui.tsx`, `EmployeePicker.tsx`, `DocumentsVault.tsx`, screens above, `crates/hragents-ipc/src/lib.rs` |
 | Multi-operator add/disable UI | **Yes** — 1–3 accounts, reauth, last-operator guard | `Settings`, `create_operator`, `keyvault.rs` |
 | Rate-table editor UX | **Per-field editor + review ledger** — bracket/overlap validation, canonical content hashes, named accountant attestations, and XLSX + JSON review packets | `RateTables.tsx`, `StatutoryReview.tsx`, `validate_rate_table_shape` |
-| i18n / dark theme | **Yes** — 2,578 static keys, centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
+| i18n / dark theme | **Yes** — 2,761 static keys (catalog SHA-256 `19d6746b28552875c311f9cb03f7d6d6446e4707d44f464701566c4de73b0330`), centralized status labels, error-code summaries, structured reminder/briefing text, CSV export/verify, and an auditable reviewer record; unknown server text and record data stay as entered. `i18n:verify` and `check:error-codes` re-verified green during the 2026-12-17 docs overhaul (502 backend codes covered, 545 error keys; the earlier `E_EMAIL_BLOCKED` failure recorded in §6ab no longer reproduces) — re-confirmed at the final gate 2026-12-17 | `i18n.tsx`, `i18n-tools.mjs`, `status.ts`, Settings |
 | Batch CV intake / offer→employee / mailto-ICS buttons | **Yes** — chunked resumable intake, bulk consent + scoring from stored CVs, offer→employee, mailto, ICS, offer-letter PDF, and typed acceptance attestation exist | `batch_stream.rs`, `Hire.tsx`, `HireWorkflow.tsx` |
 | In-app import of legacy JSON | **Yes** — Rust file picker, pre-import backup, preview/commit | `legacy_import_*`, Settings |
 | Provider settings UI | **Yes** — 4 presets (ChatGPT, Claude, Gemini, OpenCode Go) + custom gateway; key pasted once and DPAPI-sealed (never env, never shown); live model fetch with curated fallback; consent checkbox + fresh-password reauth gate + audit (confirm-password field may stay blank within minutes of sign-in) | `Settings.tsx`, `provider.rs`, `agent_helpers.rs` |
@@ -1673,15 +1673,86 @@ subagent slices on disjoint files, then main-agent wiring:
   28/28, interview 4/4, hardening 24/24, career workflow 1/1, HR journey
   1/1; full workspace tests + clippy + fmt re-run before commit.
 
+**§6ab career-web flow + candidate packet + counts round (2026-12-17).**
+Verified items only (re-run this round; anything else is pending-main):
+
+- **Candidate packet.** Hiring detail gains "Download full candidate folder"
+  (`export_candidate_packet`, the +1 command in the tree table above): a
+  `.zip` (`hragents-candidate-packet/1`) with `candidate.json`, the
+  candidate's documents incl. CV, FAD/DCK reports for the newest
+  application, all assessments (psikotes included), the latest rubric
+  evaluation when present, and a manifest with per-file SHA-256. Evidence
+  export only — nothing is recomputed or altered.
+- **Career-web flow** (`tools/career-web/`, still localhost test harness,
+  not production): home is landing + job listing only; the application
+  form lives **only** on the job detail page (`/jobs/:id`) behind the
+  **Lamar** button. Candidate accounts (register/login/logout, scrypt
+  hashes, in-memory sessions) power the dashboard (`/dashboard` with
+  profile-completeness overview), profile edit (`/profile`, CV upload
+  auto-fill via server transcription — `.txt` passthrough + minimal PDF
+  text-layer extraction, review-before-apply), own-applications list and
+  CV download (owner-only). Applying still works without an account;
+  guest applications with the same email auto-link on login/register.
+  The psikotes is login-gated per application (anonymous → 401; another
+  candidate's application → 404; first logged-in candidate claims an
+  unowned application). Submitted CVs are saved to
+  `data/cvs/<external_id>-cv.txt`. Expired jobs (`expires_on` in the
+  past) are refused server-side at apply time (400). `node eval.mjs`
+  re-run this round: **EVAL PASS** (all assertions).
+- **Counts after this round.** Schema still **v31**, **314** Tauri
+  commands (`npm run check:commands`: 314 registered = 314 invoked = 314
+  mocked — parity OK), **2,761** i18n keys, catalog SHA-256
+  `19d6746b28552875c311f9cb03f7d6d6446e4707d44f464701566c4de73b0330`
+  (`i18n:verify` catalog line). **Not green at §6ab writing:**
+  `check:error-codes` failed — `E_EMAIL_BLOCKED` had no catalog entry (the
+  §6aa figure of 495 covered / 545 error keys was that round's snapshot;
+  the catalog carries 545 `error_E_*` keys). **Superseded at the final gate
+  (2026-12-17):** the only asserting test file was removed, and
+  `check:error-codes` re-verified green — **502 backend codes covered / 545
+  error keys**.
+- **Production career-web folder** (repo-root `career-web/`, this round):
+  Rust axum server reusing `hragents-core`/`hragents-agents` (`documents_text`
+  extraction, `WEB_APPLICATIONS_FORMAT` const) with plug-in seams
+  `CareerStore` Json|Postgres (C3 migrations, byte-compatible with the Node
+  file layout), `AuthProvider` Local argon2id (legacy Node scrypt accounts
+  verify + upgrade on login) | Supabase GoTrue server-side, and `CvStorage`
+  Fs|Pg|Supabase; brief + legacy route aliases both served. React/Vite/TS
+  frontend (existing desktop stack, hand-rolled router + PWA service
+  worker, zero new deps) mirrors the harness UX. Supabase adapters are
+  compile-complete/env-gated (no live project here); desktop→Postgres stays
+  phased P1–P3 per ADR 22.
+- **CV-dataset evaluation (main, 2026-12-17; aggregates only, `cvsamples/`
+  gitignored, candidates anonymized S01..S27):** extraction **27/27 ok**
+  (0 empty/unreadable/encrypted; chars min 3,058 / median 5,407 / max
+  14,816; email found 27/27; core phone parser 23/27, 3 docs have a generic
+  digit-run the ID-mobile rule rejects; 25 distinct SHA-256, 2 duplicate
+  copies). Full-cycle harness (no autofill step — by design autofill is an
+  explicit operator action in the hiring DCK section): FAD eligible 0/27,
+  DCK complete 0/27, band all weak — this measures the imported-record
+  state, not CV-content eligibility. Packet zip verified (7 entries incl.
+  manifest + documents).
+- **Final gate (main, 2026-12-17, integrated tree):** workspace tests
+  **607 passed** (41 suites, desktop crate excluded per AGENTS.md) +
+  clippy `-D warnings` clean (workspace, `cargo check -p hragents-desktop`,
+  and `career-web` clippy) + `cargo fmt --check` clean; SQLCipher store
+  suite (83) + encrypted documents/HR-journey/keyvault green; UI
+  typecheck/build/tokens/parity **314/314/314**/i18n (2,761 keys,
+  502/545 codes)/vitest **42/42** (one contention flake, re-run green);
+  packaged real-app e2e **1 passed** (17-step HR day); career-web Rust
+  **21 tests** + live JSON/PG chains + desktop import of the Rust export;
+  harness `eval.mjs` PASS; `mkdocs build --strict` PASS.
+
 ## 7. Next, in order
 
 1. Record the external accountant's named review of the operator/demo TER,
    annual, severance, THR, final-settlement, and 1721-A1 packet. The software
    gate and review packet exist; the human attestation is still pending.
-2. Native-speaker review of the 2,757-key Bahasa catalog (hash
-   `772f271a7d4496fa73a16b83c4980e9af12f42d743d412efdb0f5fcec0728722`) using
+2. Native-speaker review of the 2,761-key Bahasa catalog (hash
+   `19d6746b28552875c311f9cb03f7d6d6446e4707d44f464701566c4de73b0330`) using
    the exported CSV and hash-bound review record; unknown server text falls
-   back to English.
+   back to English. (`i18n:verify` + `check:error-codes` re-verified green
+   2026-12-17 during the docs overhaul — 502 backend codes covered, 545 error
+   keys; the §6ab `E_EMAIL_BLOCKED` failure no longer reproduces.)
 3. Payroll correction flow beyond supersede (which exists: reauth +
    reason, loan repayments reversed, sign-off queue item closed):
    Adjustment delta runs landed in §6u — the delta semantics listed

@@ -16,15 +16,18 @@ node tools/external-gates/preflight.mjs --strict-secrets   # exit 1 if signing s
 absence by NAME** of `WINDOWS_CERTIFICATE_BASE64` /
 `WINDOWS_CERTIFICATE_PASSWORD` in the environment — it never prints values
 or lengths. It also reports: store `SCHEMA_VERSION` found in
-`rust/crates/hragents-store/src/lib.rs` (29 at pack writing; 30 once the
-document-lineage slice integrates — it reports what it finds), i18n
+`rust/crates/hragents-store/src/lib.rs` (31 current; it reports what it
+finds), i18n
 count + catalog hash from `rust/apps/desktop/ui/src/i18n.status.json`,
 Tauri handler presence in `rust/apps/desktop/src/lib.rs`, and the signing
 branch markers in `.github/workflows/release-desktop.yml`. Exit 0 when all
 informational checks pass (missing secrets = WARN); `--strict-secrets`
 makes missing secrets exit 1.
 
-Recorded run at pack writing (2026-12-16, secrets absent on this host):
+Recorded run at pack writing (2026-12-16, secrets absent on this host;
+counts superseded 2026-12-17 — 2,761 keys, hash
+`19d6746b28552875c311f9cb03f7d6d6446e4707d44f464701566c4de73b0330`,
+314 Tauri commands; re-run preflight for current output):
 
 ```text
 WARN env WINDOWS_CERTIFICATE_BASE64: absent ...

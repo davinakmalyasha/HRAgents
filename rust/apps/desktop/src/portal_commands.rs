@@ -1,7 +1,7 @@
 //! Tauri commands for the attendance portal, employees' complaints inbox,
-//! and the Resend email configuration/outbox, plus the portal server
-//! lifecycle manager (bind on the configured port, LAN-reachable while
-//! the desktop app is open and unlocked).
+//! Resend email and WhatsApp/SMS messaging configuration/outboxes, plus the
+//! portal server lifecycle manager (bind on the configured port,
+//! LAN-reachable while the desktop app is open and unlocked).
 
 use super::{
     AppState, AppStateInner, CmdResult, CommandError, parse_id, with_service, with_service_blocking,

@@ -104,3 +104,15 @@ ui-*.png
 # Local release signing key (never commit)
 .secrets/
 release-config.json
+
+# Local-only real CV samples + reference app (real personal data — never commit;
+# offline extraction eval runs against these locally, results stay aggregate)
+cvsamples/
+CV-Filter-main (3)/
+
+# --- career-web (company connect kit; added by Subagent C3) ---
+career-web/.env
+career-web/config.toml
+career-web/data/
+career-web/frontend/dist
+career-web/target

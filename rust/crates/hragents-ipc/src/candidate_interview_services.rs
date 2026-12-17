@@ -1,4 +1,4 @@
-//! Persistence + service wiring for the candidate async asynchronous
+//! Persistence + service wiring for the candidate async
 //! interview (the pure state machine lives in `candidate_interview.rs`).
 //!
 //! HR creates a Draft with approved questions, approves it (named human),

@@ -2,6 +2,18 @@
 
 **Status:** accepted · **Date:** 2026-11-01
 
+> **Amendment (2026-12-17):** the separate edition this ADR anticipated now
+> exists as the repo-root one-folder `career-web/` connect kit — a Rust axum
+> server reusing `hragents-core`/`hragents-agents` with PostgreSQL/Supabase
+> migrations (verified on real PostgreSQL 18), company config, and a
+> React/Vite frontend in the current milestone. Sequencing and the phased
+> desktop→Postgres trait plan are in
+> [`22-postgres-supabase-migration.md`](../plan/desktop-migration/22-postgres-supabase-migration.md),
+> which amends this ADR without repealing it: the desktop edition still adds
+> no server, public API, or candidate/manager login, and `axum` still never
+> enters the default desktop build. `tools/career-web/` (Node) is the legacy
+> test harness for the import contract, not this edition.
+
 ## Context
 
 Real customer needs will push toward employee self-service, manager logins, inbound

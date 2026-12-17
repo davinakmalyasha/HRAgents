@@ -42,7 +42,7 @@ pub struct EmailConfigView {
     pub configured: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EmailConfigInput {
     pub from_name: String,
     pub from_email: String,
@@ -59,13 +59,37 @@ pub struct EmailConfigInput {
     pub clear_key: bool,
 }
 
+impl std::fmt::Debug for EmailConfigInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailConfigInput")
+            .field("from_name", &self.from_name)
+            .field("from_email", &self.from_email)
+            .field("reply_to", &self.reply_to)
+            .field("enabled", &self.enabled)
+            .field("automation_enabled", &self.automation_enabled)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("clear_key", &self.clear_key)
+            .finish()
+    }
+}
+
 /// One queued outbox row plus the transport snapshot needed to deliver
 /// it without holding the service mutex during network I/O.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EmailDispatchJob {
     pub entry: EmailOutboxEntry,
     pub config: EmailTransportConfig,
     pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for EmailDispatchJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailDispatchJob")
+            .field("entry", &self.entry)
+            .field("config", &self.config)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 fn is_loopback_http(url: &str) -> bool {
@@ -312,25 +336,26 @@ impl AppService {
     }
 
     /// Validate the recipient policy for an outbox row: linked candidate
-    /// messages must still exist, be email outbound, not terminal, and the
-    /// candidate must still consent; other candidate-targeted events check
-    /// consent by recipient address.
+    /// messages must be email outbound, not terminal, and the candidate
+    /// must still consent; other candidate-targeted events (and rows whose
+    /// linked message is gone) check consent by recipient address.
     fn validate_email_target(
         &self,
         entry: &EmailOutboxEntry,
     ) -> AppResult<Option<CandidateMessage>> {
-        if let Some(message_id) = entry.message_id {
-            let message = self
+        let linked = match entry.message_id {
+            Some(message_id) => self
                 .store()
                 .list_messages(None)?
                 .into_iter()
-                .find(|item| item.id == message_id)
-                .ok_or_else(|| {
-                    AppError::Domain(DomainError::NotFound {
-                        entity: "message",
-                        id: message_id.to_string(),
-                    })
-                })?;
+                .find(|item| item.id == message_id),
+            None => None,
+        };
+        // A missing linked message does not abort the resend: finalize
+        // already records `linked_message_missing` and proceeds unlinked
+        // once the provider accepts. Consent is then re-checked by
+        // recipient address below, fail-closed.
+        if let Some(message) = linked {
             if message.channel != MessageChannel::Email
                 || message.direction != MessageDirection::Outbound
             {
@@ -410,27 +435,31 @@ impl AppService {
         };
         let saved = entry.clone();
         let mut linked_message = None;
+        let mut linked_message_missing = false;
         if sent && let Some(message_id) = saved.message_id {
-            let mut message = self
+            // The email is already delivered at this point: a missing
+            // linked message must not abort finalization (the row would
+            // stay Queued and resend). Record it and proceed unlinked.
+            let found = self
                 .store()
                 .list_messages(None)?
                 .into_iter()
-                .find(|item| item.id == message_id)
-                .ok_or_else(|| {
-                    AppError::Domain(DomainError::NotFound {
-                        entity: "message",
-                        id: message_id.to_string(),
-                    })
-                })?;
-            if message.status == MessageStatus::Draft {
-                message.queue()?;
+                .find(|item| item.id == message_id);
+            match found {
+                Some(mut message) => {
+                    if message.status == MessageStatus::Draft {
+                        message.queue()?;
+                    }
+                    if message.status == MessageStatus::Queued {
+                        message.mark_sent(now)?;
+                    }
+                    linked_message = Some(message);
+                }
+                None => linked_message_missing = true,
             }
-            if message.status == MessageStatus::Queued {
-                message.mark_sent(now)?;
-            }
-            linked_message = Some(message);
         }
         let audit_payload = serde_json::json!({
+            "linked_message_missing": linked_message_missing,
             "event": saved.event,
             "status": saved.status.as_str(),
             "attempts": saved.attempts,
@@ -703,6 +732,9 @@ impl AppService {
             .into_iter()
             .filter(|entry| entry.status == EmailStatus::Queued && entry.attempts == 0)
             .collect();
+        // Consent may have been withdrawn after queueing; re-validate the
+        // recipient policy at dispatch time (fail-closed on any error).
+        entries.retain(|entry| self.validate_email_target(entry).is_ok());
         entries.reverse();
         entries.truncate(limit.max(1));
         Ok(entries
@@ -736,6 +768,31 @@ impl AppService {
     /// Drain queued automated/test emails synchronously (tests, manual
     /// "send queued" action). Returns how many were delivered.
     pub fn dispatch_queued_emails(&mut self, limit: usize) -> AppResult<usize> {
+        // Fail (never send) queued rows whose candidate consent was
+        // withdrawn after queueing; prepare filters them regardless, this
+        // sweep just records the outcome durably instead of leaving them
+        // queued forever.
+        let queued: Vec<EmailOutboxEntry> = self
+            .store()
+            .list_email_outbox(500)?
+            .into_iter()
+            .filter(|entry| entry.status == EmailStatus::Queued && entry.attempts == 0)
+            .collect();
+        for entry in queued {
+            if let Err(AppError::Domain(DomainError::Validation {
+                code: "E_CONSENT_REQUIRED",
+                ..
+            })) = self.validate_email_target(&entry)
+            {
+                let actor = AuditActor::system("email_automation");
+                self.finalize_email_attempt(
+                    entry,
+                    Err("consent withdrawn before dispatch".to_owned()),
+                    actor,
+                    UtcInstant::now(),
+                )?;
+            }
+        }
         let jobs = self.prepare_email_dispatch(limit)?;
         let mut delivered = 0;
         for job in jobs {

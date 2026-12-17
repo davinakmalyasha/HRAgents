@@ -585,6 +585,21 @@ impl AppService {
                 )));
             }
         }
+        // The gap check above catches missing middle chunks, but a deleted
+        // tail chunk leaves a clean prefix: the reconstructed bytes must
+        // still match the staged byte count the database recorded for this
+        // item, or commit would silently import a truncated file.
+        if bytes.len() as i64 != item.bytes {
+            return Err(AppError::Domain(DomainError::validation(
+                "E_BATCH_GAP",
+                format!(
+                    "{} staged bytes are incomplete: expected {} bytes, found {}",
+                    item.filename,
+                    item.bytes,
+                    bytes.len()
+                ),
+            )));
+        }
         Ok(bytes)
     }
 

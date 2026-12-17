@@ -1241,7 +1241,9 @@ input[type="file"]::file-selector-button:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .toast {
+  .toast,
+  .skeleton,
+  .spin {
     animation: none;
   }
 }

@@ -1,17 +1,29 @@
 # 21 — Hiring self-test: run the whole picture flow yourself
 
-**Status:** active · **Date:** 2026-12-16 · **Companion:** [`18-hr-acceptance.md`](18-hr-acceptance.md)
+**Status:** active · **Date:** 2026-12-17 · **Companion:** [`18-hr-acceptance.md`](18-hr-acceptance.md)
 
 This is the manual walkthrough for testing hiring end-to-end on your own
 machine, with the built-in test career website and its 20 seeded candidates.
 Everything is synthetic data (`@example.com`, invented names). No real
 candidate data, no network calls to real providers.
 
+> **Production path vs this walkthrough's fixture.** The production
+> candidate-facing intake is the repo-root one-folder connect kit,
+> `career-web/` (PostgreSQL/Supabase migrations + company config done and
+> verified on real PostgreSQL 18; Rust axum server + React frontend in the
+> current milestone — see the connect-kit README on GitHub:
+> <https://github.com/davinakmalyasha/HRAgents/blob/main/career-web/README.md>
+> and the [docs roadmap](../../index.md#roadmap)). The steps below keep using
+> `tools/career-web/`, now a **legacy Node test harness** (`eval.mjs` fixture +
+> live-export generator), so the self-test stays reproducible offline. Where a
+> step says "the test career website", read it as that harness fixture — not
+> as the production server.
+
 ## 0. Start the pieces
 
 ```bash
 # Terminal 1 — the app (dev build you already have, or your packaged build)
-# Terminal 2 — the test career website:
+# Terminal 2 — the legacy Node test harness (fixture, not production):
 cd tools/career-web
 npm run seed     # deterministic: 2 jobs, CV-01..CV-20, 20 applications
 npm run start    # http://127.0.0.1:18741/
@@ -45,15 +57,35 @@ Optional sanity check of the harness itself: `npm run eval` should print
 Try the negative case: import a candidate against the job *before* approval
 (the picker/import will refuse or the job will not be listed as Open).
 
-## 3. Get candidates through the test career website
+## 3. Get candidates through the test career website (legacy Node harness fixture)
 
-1. In the browser on `http://127.0.0.1:18741/`, apply using a seeded CV
-   (the page lists the seed jobs; paste a CV from `tools/career-web/seed/cvs/`,
-   or just apply manually with invented data). Consent must be ticked — try
-   submitting once without it to see the refusal (400).
-2. After applying, the page offers the **simulated psikotes** (DISC
-   forced-choice + number series; aptitude ≥ 6000 bp passes). Complete it
-   for at least one candidate.
+The page flow below is the harness fixture behaviour (home = landing + job
+listing, form only behind **Lamar** on the job detail, login-gated psikotes,
+guest applications auto-linking to a same-email account). In the production
+`career-web/` folder the same candidate journey is served by the Rust server
+and React frontend in the current milestone; the export contract the desktop
+imports (`hragents-web-applications/1`) is unchanged.
+
+1. In the browser on `http://127.0.0.1:18741/`: the home page is only a
+   landing + job listing — there is **no form on the home page**. Click a
+   seed job to open its detail page (`/jobs/<id>`), then click **Lamar**;
+   only now does the application form appear. Upload a seeded CV
+   (`tools/career-web/seed/cvs/`, `.txt` or `.pdf`) and use "Isi formulir
+   dari CV ini" to auto-fill, then review the fields before submitting —
+   or just apply manually with invented data. Consent must be ticked —
+   try submitting once without it to see the refusal (400). Applying
+   works without an account; if you are signed in, the form pre-fills
+   from your candidate profile (also try it from **Dashboard →
+   profile** — completeness % is shown there). An expired job (`expires_on`
+   in the past) is refused server-side at submit (400).
+2. The **simulated psikotes** (DISC forced-choice + number series;
+   aptitude ≥ 6000 bp passes) is **login-gated per application**: after
+   applying, register/log in with the same email as the application
+   (guest applications with that email auto-link to the account), then
+   take the test from the success prompt, **Dashboard** ("Kerjakan
+   Psikotes"), or Lamaran Saya. Without login the submit is refused
+   (401). Complete it for at least one candidate. (Dashboard and
+   profile pages likewise require login.)
 3. Export the applications (`/api/export`, or the download button) — a
    `hragents-web-applications/1` JSON file.
 4. In the app: Hire → import (web export). Each candidate lands at stage
@@ -79,7 +111,15 @@ no address, WEB-0011 no GPA).
    deliberately distinct from "Not eligible".
 3. Check the **DCK completeness** (phone, address, GPA present).
    WEB-0009/10/11 show exactly which field is missing.
-4. Advance **Screening → Review** for a passing candidate. For a failing
+4. Try **Download full candidate folder** on the candidate detail: a
+   `.zip` with `candidate.json`, the candidate's documents (incl. CV),
+   `fad-report.json`/`dck-report.json`, `assessments.json`,
+   `evaluation.json` (when present), and `manifest.json` with per-file
+   SHA-256 hashes. It is evidence export only — nothing is recomputed.
+   Submitted career-web CVs are also kept by the harness under
+   `data/cvs/<external_id>-cv.txt` and downloadable by the owning
+   candidate account.
+5. Advance **Screening → Review** for a passing candidate. For a failing
    one, try rejecting: without a reason of ≥10 characters and your named
    sign-off the app refuses — that is the no-auto-rejection rule. FAD
    failure alone never rejects; a named human confirms with a reason.

@@ -5,6 +5,17 @@
 > This is the product boundary. It is not a feature-status page. For what is
 > actually reachable, see
 > [`13-implementation-status.md`](13-implementation-status.md).
+>
+> **Amendment (2026-12-17):** §1/§7's "future server edition" now has a
+> concrete shape — the repo-root `career-web/` connect kit (PostgreSQL/Supabase
+> migrations + company config done and verified on real PostgreSQL 18; Rust
+> server + React frontend in the current milestone), sequenced in
+> [`22-postgres-supabase-migration.md`](22-postgres-supabase-migration.md).
+> That folder, not the desktop install and not the legacy Node harness in
+> `tools/career-web/`, is where candidate accounts/portals live. The desktop
+> boundary below is otherwise unchanged. Separately, the Bahasa Indonesia UI
+> has since shipped (2,761 keys); the native-speaker review remains a human
+> gate in the external-gates programme.
 
 ## 1. What this product is
 

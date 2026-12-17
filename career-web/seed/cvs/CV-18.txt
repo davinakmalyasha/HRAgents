@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Eko Prasetyo
+Email: eko.prasetyo18@example.com
+Telepon: 0812-2662-5183
+Alamat: Jl. Ahmad Yani No. 188, Jakarta Barat
+Headline: Staf HR umum dan administrasi kepegawaian
+
+Ringkasan
+Staf HR umum dan administrasi kepegawaian
+
+Pendidikan
+Jurusan: Manajemen
+Universitas: Universitas Sebelas Maret
+Akreditasi: B
+IPK: 3.00
+S1 Manajemen, Universitas Sebelas Maret (Akreditasi B), IPK 3.00/4.00.
+
+Pengalaman
+Pengalaman: 3 bulan
+- Menangani rekrutmen dan seleksi selama 3 bulan pengalaman: menyusun kebutuhan posisi, menyaring CV, menjadwalkan wawancara, membantu onboarding karyawan baru, dan mengadministrasikan dokumen HR.
+
+Keahlian
+- Rekrutmen, Administrasi HR, Seleksi kandidat, Penilaian kinerja, Orientasi karyawan, Komunikasi

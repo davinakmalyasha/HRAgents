@@ -53,7 +53,8 @@ after all slices land, then re-runs the whole gate.
    all webhook routes hosted on the portal HTTPS boundary
    (`/api/webhooks/twilio`, `/api/webhooks/meta`,
    `/api/webhooks/psych-provider`).
-3. Desktop commands + UI: 15 commands added (313 total): `replace_document`,
+3. Desktop commands + UI: 15 commands added (313 total at Wave 2 landing;
+   314 after `export_candidate_packet` in §6ab): `replace_document`,
    `export_job_board_feed`, `messaging_config`, `save_messaging_config`,
    `list_messaging_outbox`, `retry_messaging_outbox`,
    `dispatch_messaging_outbox`, `send_candidate_message_messaging`,
@@ -65,9 +66,14 @@ after all slices land, then re-runs the whole gate.
    panel, "Send via WhatsApp" on candidate messages, vault "Replace file",
    optional `expires_on` on the FPPK form. Background drain also delivers
    the messaging outbox.
-4. Parity: 313 registered = 313 invoked = 313 mocked; i18n 2,757 keys;
-   495 backend error codes covered (545 error keys); full Rust + UI gates
-   re-run (see `13-implementation-status.md` §6aa).
+4. Parity at Wave 2 landing: 313 registered = 313 invoked = 313 mocked;
+   i18n 2,757 keys then; 495 backend error codes covered (545 error
+   keys); full Rust + UI gates re-run (see
+   `13-implementation-status.md` §6aa). Superseded counts (§6ab,
+   2026-12-17): 314 commands, 2,761 i18n keys. The §6ab
+   `check:error-codes` failure on `E_EMAIL_BLOCKED` no longer reproduces:
+   re-verified during the 2026-12-17 docs overhaul (`i18n:verify` and
+   `check:error-codes` green, 502 backend codes covered / 545 error keys).
 5. Docs: master plan + status counts updated; external-gates packs updated
    (schema v31, catalog hash, mirror counts, chained-adjustment checklist).
 

@@ -100,9 +100,12 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
   });
   const [exportPath, setExportPath] = useState("audit-export.json");
   const [exportResult, setExportResult] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [diagnosticPath, setDiagnosticPath] = useState("hragents-diagnostics.json");
   const [diagnosticResult, setDiagnosticResult] = useState<string | null>(null);
+  const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const [backupResult, setBackupResult] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [companyOpen, setCompanyOpen] = useState(false);
   const [legalName, setLegalName] = useState("");
@@ -297,6 +300,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
     if (readOnly) return;
     setBusy(true);
     setBackupResult(null);
+    setBackupError(null);
     try {
       let target = backupPath;
       if (isDesktop) {
@@ -318,7 +322,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
       const stamp = `${businessToday()}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
       setBackupPath(`hragents-backup-${stamp}.hrbackup`);
     } catch (caught) {
-      setBackupResult(message(caught));
+      setBackupError(message(caught));
     } finally {
       setBusy(false);
     }
@@ -413,6 +417,8 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
               <button
                 className="btn sm"
                 style={{ marginLeft: "auto" }}
+                disabled={!canAdminRole}
+                title={!canAdminRole ? t("role_payroll_lane_note") : undefined}
                 onClick={() => {
                   setLegalName(company.data?.legal_name ?? info.data?.company ?? "");
                   setCompanyNpwp(company.data?.npwp ?? "");
@@ -425,6 +431,21 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
               </button>
             </div>
             <div className="card-pad detail-grid">
+              {company.isError || info.isError ? (
+                <ErrorBox>
+                  {errorMessage(company.error ?? info.error)}{" "}
+                  <button
+                    className="btn sm"
+                    type="button"
+                    onClick={() => {
+                      void company.refetch();
+                      void info.refetch();
+                    }}
+                  >
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              ) : null}
               <Fact k={t("settings_legal_name")} v={company.data?.legal_name ?? info.data?.company ?? t("common_this_installation")} />
               <Fact k={t("settings_npwp")} v={company.data?.npwp ?? t("common_not_set")} />
               <Fact k={t("settings_address")} v={company.data?.address ?? t("common_not_set")} />
@@ -469,6 +490,19 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                 <Plus size={13} /> {t("settings_add_operator")}
               </button>
             </div>
+            {operators.isLoading ? (
+              <div className="card-pad small muted">{t("common_loading")}</div>
+            ) : null}
+            {operators.isError ? (
+              <div className="card-pad">
+                <ErrorBox>
+                  {errorMessage(operators.error)}{" "}
+                  <button className="btn sm" type="button" onClick={() => void operators.refetch()}>
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              </div>
+            ) : null}
             {(operators.data ?? []).map((operator) => (
               <div className="list-row" key={operator.id}>
                 <span className="icon-box"><KeyRound size={15} /></span>
@@ -594,6 +628,14 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                 </div>
               ) : null}
               {verifyError ? <ErrorBox>{verifyError}</ErrorBox> : null}
+              {anchor.isError ? (
+                <ErrorBox>
+                  {errorMessage(anchor.error)}{" "}
+                  <button className="btn sm" type="button" onClick={() => void anchor.refetch()}>
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              ) : null}
               <AnchorStatusCard
                 status={anchor.data}
                 username={currentUsername}
@@ -602,6 +644,14 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                   void queryClient.invalidateQueries({ queryKey: ["audit-recent"] });
                 }}
               />
+              {effects.isError ? (
+                <ErrorBox>
+                  {errorMessage(effects.error)}{" "}
+                  <button className="btn sm" type="button" onClick={() => void effects.refetch()}>
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              ) : null}
               {effects.data && effects.data.dead.length > 0 ? (
                 <div className="notice">
                   <AlertTriangle size={15} />
@@ -667,6 +717,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                   onClick={async () => {
                     setBusy(true);
                     setDiagnosticResult(null);
+                    setDiagnosticError(null);
                     try {
                       const picked = await pickFreshPath(diagnosticPath, "json", "JSON");
                       if (!picked) return;
@@ -674,7 +725,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                       const size = await command<number>("export_diagnostics", { path: picked });
                       setDiagnosticResult(t("settings_diagnostics_wrote", { size: (size / 1024).toFixed(1), path: picked }));
                     } catch (caught) {
-                      setDiagnosticResult(message(caught));
+                      setDiagnosticError(message(caught));
                     } finally {
                       setBusy(false);
                     }
@@ -683,7 +734,8 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                   {t("settings_diagnostics_export")}
                 </button>
               </div>
-              {diagnosticResult ? <div className="small muted">{diagnosticResult}</div> : null}
+              {diagnosticResult ? <div className="small muted" role="status">{diagnosticResult}</div> : null}
+              {diagnosticError ? <ErrorBox>{diagnosticError}</ErrorBox> : null}
               <div className="row" style={{ gap: 8 }}>
                 <input
                   value={exportPath}
@@ -706,6 +758,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                   onClick={async () => {
                     setBusy(true);
                     setExportResult(null);
+                    setExportError(null);
                     try {
                       const picked = await pickFreshPath(exportPath, "json", "JSON");
                       if (!picked) return;
@@ -713,7 +766,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                       const size = await command<number>("export_audit", { path: picked, limit: null });
                       setExportResult(t("settings_audit_export_wrote", { size: (size / 1024).toFixed(1), path: picked }));
                     } catch (caught) {
-                      setExportResult(
+                      setExportError(
                         errorMessage(caught),
                       );
                     } finally {
@@ -724,7 +777,8 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                   {t("settings_audit_export")}
                 </button>
               </div>
-              {exportResult ? <div className="small muted">{exportResult}</div> : null}
+              {exportResult ? <div className="small muted" role="status">{exportResult}</div> : null}
+              {exportError ? <ErrorBox>{exportError}</ErrorBox> : null}
               <div className="row" style={{ gap: 8 }}>
                 <input
                   value={auditFilter}
@@ -754,7 +808,9 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                     <span className="mono faint">{entry.entry_hash.slice(0, 12)}…</span>
                   </div>
                 ))}
-                {audit.isError ? (
+                {audit.isLoading ? (
+                  <div className="card-pad small muted">{t("common_loading")}</div>
+                ) : audit.isError ? (
                   <div className="card-pad">
                     <ErrorBox>
                       {errorMessage(audit.error)}{" "}
@@ -826,7 +882,16 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
               <button className="btn" onClick={backup} disabled={busy || readOnly || !backupPath}>
                 {t("settings_create_backup")}
               </button>
-              {backupResult ? <div className="small muted">{backupResult}</div> : null}
+              {backupResult ? <div className="small muted" role="status">{backupResult}</div> : null}
+              {backupError ? <ErrorBox>{backupError}</ErrorBox> : null}
+              {backupHealth.isError ? (
+                <ErrorBox>
+                  {errorMessage(backupHealth.error)}{" "}
+                  <button className="btn sm" type="button" onClick={() => void backupHealth.refetch()}>
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              ) : null}
               {backupHealth.data?.last_success_at ? (
                 <div className="small muted">
                   {t("settings_backup_last_ok", { when: formatDateTime(new Date(backupHealth.data.last_success_at).toISOString()) })}
@@ -857,7 +922,19 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
               <h2>{t("settings_tables")}</h2>
               <span className="sub">{t("settings_tables_verified", { verified: verifiedRequired })} · {t("settings_tables_reviewed", { reviewed: reviewedRequired })}</span>
             </div>
-            {tables.isError ? (
+            {tableReviews.isError ? (
+              <div className="card-pad">
+                <ErrorBox>
+                  {errorMessage(tableReviews.error)}{" "}
+                  <button className="btn sm" type="button" onClick={() => void tableReviews.refetch()}>
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              </div>
+            ) : null}
+            {tables.isLoading ? (
+              <div className="card-pad small muted">{t("common_loading")}</div>
+            ) : tables.isError ? (
               <div className="card-pad">
                 <ErrorBox>
                   {errorMessage(tables.error)}{" "}
@@ -971,6 +1048,14 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
             <div className="small faint">
               {t("settings_reauth_fresh", { value: session.reauth_fresh ? t("common_yes") : t("common_no") })}
             </div>
+            {idle.isError ? (
+              <ErrorBox>
+                {errorMessage(idle.error)}{" "}
+                <button className="btn sm" type="button" onClick={() => void idle.refetch()}>
+                  {t("retry")}
+                </button>
+              </ErrorBox>
+            ) : null}
             <form onSubmit={saveIdle} className="row" style={{ marginTop: 10, gap: 8, alignItems: "end" }}>
               <Field label={t("settings_auto_lock")} hint={t("settings_auto_lock_hint")}>
                 <input
@@ -978,7 +1063,7 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
                   min={1}
                   max={120}
                   value={idleMinutes}
-                  disabled={idleBusy || readOnly}
+                  disabled={idleBusy || readOnly || idle.isLoading}
                   onChange={(event) => setIdleMinutes(Number(event.target.value))}
                 />
               </Field>
@@ -998,6 +1083,14 @@ export function Settings({ session, focusId }: { session: SessionView; focusId?:
               <div className="small muted" style={{ marginTop: 4 }}>
                 {t("settings_workweek_hint")}
               </div>
+              {workweek.isError ? (
+                <ErrorBox>
+                  {errorMessage(workweek.error)}{" "}
+                  <button className="btn sm" type="button" onClick={() => void workweek.refetch()}>
+                    {t("retry")}
+                  </button>
+                </ErrorBox>
+              ) : null}
               <form onSubmit={saveWorkweek} className="grid" style={{ marginTop: 10, gap: 10 }}>
                 <div className="weekday-picker" role="group" aria-label={t("settings_workweek")}>
                   {WEEKDAY_OPTIONS.map((day) => {
@@ -1198,8 +1291,13 @@ function AskRetentionCard({ readOnly = false }: { readOnly?: boolean }) {
     queryKey: ["ask-retention"],
     queryFn: () => command<number | null>("setting_get", { key: "ask.retention_days" }),
   });
+  // Adopt the saved value exactly once: refetches must never clobber an
+  // unsaved edit (the messaging/psych card pattern).
+  const adopted = useRef(false);
   useEffect(() => {
-    if (current.data != null) setDays(String(current.data));
+    if (adopted.current || current.data == null) return;
+    adopted.current = true;
+    setDays(String(current.data));
   }, [current.data]);
 
   async function submit(event: React.FormEvent) {
@@ -1224,6 +1322,19 @@ function AskRetentionCard({ readOnly = false }: { readOnly?: boolean }) {
     }
   }
 
+  if (current.isLoading) {
+    return (
+      <section className="card" id="settings-ask-retention" aria-busy="true">
+        <div className="card-head">
+          <ShieldCheck size={15} />
+          <h2>{t("settings_ask_retention")}</h2>
+          <span className="sub">{t("settings_ask_retention_hint")}</span>
+        </div>
+        <div className="card-pad small muted">{t("common_loading")}</div>
+      </section>
+    );
+  }
+
   return (
     <section className="card" id="settings-ask-retention">
       <div className="card-head">
@@ -1232,6 +1343,14 @@ function AskRetentionCard({ readOnly = false }: { readOnly?: boolean }) {
         <span className="sub">{t("settings_ask_retention_hint")}</span>
       </div>
       <div className="card-pad">
+        {current.isError ? (
+          <ErrorBox>
+            {errorMessage(current.error)}{" "}
+            <button className="btn sm" type="button" onClick={() => void current.refetch()}>
+              {t("retry")}
+            </button>
+          </ErrorBox>
+        ) : null}
         <form onSubmit={submit} className="grid" style={{ gap: 10, maxWidth: 420 }}>
           <Field label={t("settings_ask_retention_days")}>
             <input
@@ -1240,6 +1359,7 @@ function AskRetentionCard({ readOnly = false }: { readOnly?: boolean }) {
               max={3650}
               value={days}
               onChange={(event) => setDays(event.target.value)}
+              disabled={readOnly || current.isError}
               required
             />
           </Field>
@@ -1248,7 +1368,7 @@ function AskRetentionCard({ readOnly = false }: { readOnly?: boolean }) {
           </Field>
           {error ? <ErrorBox>{error}</ErrorBox> : null}
           <div>
-            <button className="btn primary" type="submit" disabled={busy || !password || !days}>
+            <button className="btn primary" type="submit" disabled={busy || !password || !days || readOnly}>
               {busy ? t("common_saving") : t("common_save_changes")}
             </button>
           </div>
@@ -1392,23 +1512,33 @@ function HolidayCard({ readOnly = false }: { readOnly?: boolean }) {
         <span className="sub">{t("settings_holidays_sub")}</span>
       </div>
       <div className="card-pad grid" style={{ gap: 10 }}>
-        {(holidays.data ?? []).length === 0 ? (
-          <div className="small muted">{t("settings_no_holidays")}</div>
-        ) : (
-          (holidays.data ?? []).map((holiday) => (
+        <QueryState
+          isLoading={holidays.isLoading}
+          isError={holidays.isError}
+          error={holidays.error}
+          onRetry={() => void holidays.refetch()}
+          empty={(holidays.data ?? []).length === 0}
+          emptyTitle={t("settings_no_holidays")}
+        >
+          {(holidays.data ?? []).map((holiday) => (
             <div className="list-row" key={holiday.date}>
               <div className="grow">
                 <div className="title">{holiday.name}</div>
                 <div className="meta">{holiday.date}</div>
               </div>
-              <button className="btn ghost sm" onClick={() => setRemoveFor(holiday)} disabled={busy}>
+              <button
+                className="btn ghost sm"
+                onClick={() => setRemoveFor(holiday)}
+                disabled={busy || readOnly}
+                title={readOnly ? t("role_readonly_note") : undefined}
+              >
                 {t("common_remove")}
               </button>
             </div>
-          ))
-        )}
+          ))}
+        </QueryState>
         <form className="row" style={{ gap: 8, flexWrap: "wrap" }} onSubmit={add}>
-          <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label={t("settings_holiday_date_aria")} required />
+          <input type="date" value={date} onChange={(event) => setDate(event.target.value)} aria-label={t("settings_holiday_date_aria")} required disabled={readOnly} />
           <input
             value={name}
             onChange={(event) => setName(event.target.value)}
@@ -1416,8 +1546,9 @@ function HolidayCard({ readOnly = false }: { readOnly?: boolean }) {
             aria-label={t("settings_holiday_name")}
             style={{ flex: 1, minWidth: 180 }}
             required
+            disabled={readOnly}
           />
-          <button className="btn sm" type="submit" disabled={busy || !date || !name.trim()}>
+          <button className="btn sm" type="submit" disabled={busy || !date || !name.trim() || readOnly}>
             {t("settings_add_holiday")}
           </button>
         </form>
@@ -1633,6 +1764,7 @@ function ProviderCard({ readOnly = false }: { readOnly?: boolean }) {
         queryClient.invalidateQueries({ queryKey: ["provider-config"] }),
         queryClient.invalidateQueries({ queryKey: ["provider-last-check"] }),
       ]);
+      setConfirmDisable(false);
     } catch (caught) {
       setError(message(caught));
     } finally {
@@ -1656,6 +1788,22 @@ function ProviderCard({ readOnly = false }: { readOnly?: boolean }) {
   const modelOptions = models.length > 0 ? models : fallbackModels;
   const canSave = Boolean(preset) && Boolean(model) && consent && (apiKey.trim() !== "" || savedKey);
 
+  // Show the editable form only after the saved config and presets have
+  // loaded, so the one-time adoption effect can never overwrite values
+  // typed before it ran (the messaging/psych card pattern).
+  if (config.isLoading || presets.isLoading) {
+    return (
+      <section className="card" aria-busy="true">
+        <div className="card-head">
+          <ShieldCheck size={15} />
+          <h2>{t("settings_provider")}</h2>
+          <span className="sub">{t("settings_provider_sub")}</span>
+        </div>
+        <div className="card-pad small muted">{t("common_loading")}</div>
+      </section>
+    );
+  }
+
   return (
     <section className="card">
       <div className="card-head">
@@ -1664,6 +1812,22 @@ function ProviderCard({ readOnly = false }: { readOnly?: boolean }) {
         <span className="sub">{t("settings_provider_sub")}</span>
       </div>
       <div className="card-pad grid" style={{ gap: 10 }}>
+        {config.isError || presets.isError || lastCheck.isError ? (
+          <ErrorBox>
+            {errorMessage(config.error ?? presets.error ?? lastCheck.error)}{" "}
+            <button
+              className="btn sm"
+              type="button"
+              onClick={() => {
+                void config.refetch();
+                void presets.refetch();
+                void lastCheck.refetch();
+              }}
+            >
+              {t("retry")}
+            </button>
+          </ErrorBox>
+        ) : null}
         <div className="small muted">
           {t("settings_provider_current", {
             value: config.data
@@ -1765,14 +1929,19 @@ function ProviderCard({ readOnly = false }: { readOnly?: boolean }) {
             )}
             {error ? <ErrorBox>{error}</ErrorBox> : null}
             <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-              <button className="btn sm" type="submit" disabled={busy || !canSave}>
+              <button
+                className="btn sm"
+                type="submit"
+                disabled={busy || !canSave || readOnly}
+                title={readOnly ? t("role_readonly_note") : undefined}
+              >
                 {t("settings_save_provider")}
               </button>
               <button className="btn ghost sm" type="button" onClick={testConnection} disabled={testing || !config.data}>
                 {testing ? t("settings_testing") : t("settings_test_connection")}
               </button>
               {config.data ? (
-                <button className="btn ghost sm" type="button" onClick={() => setConfirmDisable(true)} disabled={busy}>
+                <button className="btn ghost sm" type="button" onClick={() => setConfirmDisable(true)} disabled={busy || readOnly}>
                   {t("settings_disable_provider")}
                 </button>
               ) : null}
@@ -1805,6 +1974,7 @@ function LegacyImportCard({ readOnly = false }: { readOnly?: boolean }) {
   const [result, setResult] = useState<ImportOutcome | null>(null);
 
   async function pick() {
+    if (readOnly) return;
     setBusy(true);
     setError(null);
     setResult(null);
@@ -1847,7 +2017,7 @@ function LegacyImportCard({ readOnly = false }: { readOnly?: boolean }) {
         <div className="small muted">
           {t("settings_legacy_body")}
         </div>
-        <button className="btn sm" type="button" onClick={pick} disabled={busy || !isDesktop}>
+        <button className="btn sm" type="button" onClick={pick} disabled={busy || !isDesktop || readOnly}>
           {t("settings_choose_export")}
         </button>
         {!isDesktop ? <div className="small faint">{t("settings_file_picking")}</div> : null}
@@ -1939,10 +2109,18 @@ function StaySignedIn() {
               : t("settings_stay_signed_in_hint", { days: status.data?.window_days ?? 90 })}
           </div>
         </div>
-        <button className="btn sm" type="button" onClick={() => setOpen(true)} disabled={status.isLoading}>
+        <button className="btn sm" type="button" onClick={() => setOpen(true)} disabled={status.isLoading || status.isError}>
           {enabled ? t("settings_stay_signed_in_disable") : t("settings_stay_signed_in_enable")}
         </button>
       </div>
+      {status.isError ? (
+        <ErrorBox>
+          {errorMessage(status.error)}{" "}
+          <button className="btn sm" type="button" onClick={() => void status.refetch()}>
+            {t("retry")}
+          </button>
+        </ErrorBox>
+      ) : null}
       {enabled ? (
         <div className="small faint" style={{ marginTop: 6 }}>
           {t("settings_stay_signed_in_note")}
@@ -2283,6 +2461,7 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
   const [outboxBusyId, setOutboxBusyId] = useState<string | null>(null);
   const [outboxError, setOutboxError] = useState<string | null>(null);
   const [dispatchBusy, setDispatchBusy] = useState(false);
+  const [reauthOpen, setReauthOpen] = useState(false);
   const adopted = useRef(false);
 
   const emailConfig = useQuery({
@@ -2306,34 +2485,41 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
     adopted.current = true;
   }, [emailConfig.data]);
 
+  async function performSave() {
+    if (emailPassword.trim()) {
+      await command("reauth", { password: emailPassword });
+    }
+    const saved = await command<EmailConfigView>("save_email_config", {
+      input: {
+        from_name: fromName.trim(),
+        from_email: fromEmail.trim(),
+        reply_to: replyTo.trim() || null,
+        enabled,
+        automation_enabled: automationEnabled,
+        api_key: apiKey.trim() || null,
+        clear_key: clearKey,
+      },
+    });
+    queryClient.setQueryData(["email-config"], saved);
+    setApiKey("");
+    setClearKey(false);
+    setEmailPassword("");
+    toast.ok(t("email_saved_toast"));
+    await queryClient.invalidateQueries({ queryKey: ["email-config"] });
+  }
+
   async function save(event: React.FormEvent) {
     if (readOnly) return;
     event.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      if (emailPassword.trim()) {
-        await command("reauth", { password: emailPassword });
-      }
-      const saved = await command<EmailConfigView>("save_email_config", {
-        input: {
-          from_name: fromName.trim(),
-          from_email: fromEmail.trim(),
-          reply_to: replyTo.trim() || null,
-          enabled,
-          automation_enabled: automationEnabled,
-          api_key: apiKey.trim() || null,
-          clear_key: clearKey,
-        },
-      });
-      queryClient.setQueryData(["email-config"], saved);
-      setApiKey("");
-      setClearKey(false);
-      setEmailPassword("");
-      toast.ok(t("email_saved_toast"));
-      await queryClient.invalidateQueries({ queryKey: ["email-config"] });
+      await performSave();
     } catch (caught) {
-      setError(errorMessage(caught));
+      // Same reauth recovery as the messaging/psych cards: an expired
+      // reauth window re-prompts instead of dead-ending the save.
+      if (isReauthError(caught)) setReauthOpen(true);
+      else setError(errorMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -2396,6 +2582,22 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
     return t("email_status_queued");
   }
 
+  // Same guard as the messaging card: render the editable form only after
+  // the saved config has loaded, so the one-time adoption effect can never
+  // overwrite values typed before it ran.
+  if (emailConfig.isLoading) {
+    return (
+      <section className="card" aria-busy="true">
+        <div className="card-head">
+          <Mail size={15} />
+          <h2>{t("email_title")}</h2>
+          <span className="sub">{t("email_sub")}</span>
+        </div>
+        <div className="card-pad small muted">{t("common_loading")}</div>
+      </section>
+    );
+  }
+
   return (
     <div className="grid" style={{ gap: 16 }}>
       <section className="card">
@@ -2411,7 +2613,14 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
               label={configured ? t("settings_configured") : t("email_not_configured")}
             />
           </div>
-          {emailConfig.isError ? <ErrorBox>{errorMessage(emailConfig.error)}</ErrorBox> : null}
+          {emailConfig.isError ? (
+            <ErrorBox>
+              {errorMessage(emailConfig.error)}{" "}
+              <button className="btn sm" type="button" onClick={() => void emailConfig.refetch()}>
+                {t("retry")}
+              </button>
+            </ErrorBox>
+          ) : null}
           <form onSubmit={save} className="grid" style={{ gap: 10 }}>
             <div className="form-grid">
               <Field label={t("email_from_name")}>
@@ -2613,6 +2822,9 @@ function EmailCard({ readOnly = false }: { readOnly?: boolean }) {
           </div>
         </QueryState>
       </section>
+      {reauthOpen ? (
+        <ReauthModal onClose={() => setReauthOpen(false)} onConfirmed={performSave} />
+      ) : null}
     </div>
   );
 }
@@ -2881,7 +3093,12 @@ function MessagingCard({ readOnly = false }: { readOnly?: boolean }) {
             />
           </div>
           {messagingConfig.isError ? (
-            <ErrorBox>{errorMessage(messagingConfig.error)}</ErrorBox>
+            <ErrorBox>
+              {errorMessage(messagingConfig.error)}{" "}
+              <button className="btn sm" type="button" onClick={() => void messagingConfig.refetch()}>
+                {t("retry")}
+              </button>
+            </ErrorBox>
           ) : null}
           <form onSubmit={save} className="grid" style={{ gap: 10 }}>
             <div className="form-grid">
@@ -3239,7 +3456,14 @@ function PsychProviderCard({ readOnly = false }: { readOnly?: boolean }) {
             label={secretConfigured ? t("psych_secret_configured") : t("psych_secret_missing")}
           />
         </div>
-        {psychConfig.isError ? <ErrorBox>{errorMessage(psychConfig.error)}</ErrorBox> : null}
+        {psychConfig.isError ? (
+          <ErrorBox>
+            {errorMessage(psychConfig.error)}{" "}
+            <button className="btn sm" type="button" onClick={() => void psychConfig.refetch()}>
+              {t("retry")}
+            </button>
+          </ErrorBox>
+        ) : null}
         <form onSubmit={save} className="grid" style={{ gap: 10 }}>
           <div className="form-grid">
             <Field label={t("psych_provider_id")}>

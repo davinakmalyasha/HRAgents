@@ -201,7 +201,9 @@ impl AppService {
             failed_attempts: 0,
             locked_until: None,
             last_login_at: existing.as_ref().and_then(|item| item.last_login_at),
-            created_at: existing.map(|item| item.created_at).unwrap_or(now),
+            // A fresh PIN is a fresh credential generation: portal sessions
+            // bind to this timestamp so a reset invalidates live tokens.
+            created_at: now,
         };
         let actor = self.actor()?;
         let credential_for_tx = credential.clone();
@@ -352,7 +354,7 @@ impl AppService {
         credential.failed_attempts = 0;
         credential.locked_until = None;
         credential.last_login_at = Some(now);
-        let actor = self.actor()?;
+        let actor = portal_actor();
         self.store_mut().transact(|tx| {
             tx.save_employee_portal_credential(&credential)?;
             tx.append_audit(
@@ -383,7 +385,11 @@ impl AppService {
         accuracy_m: Option<f64>,
     ) -> AppResult<PortalPunchResult> {
         let now = UtcInstant::now();
-        if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+        if !latitude.is_finite()
+            || !longitude.is_finite()
+            || !(-90.0..=90.0).contains(&latitude)
+            || !(-180.0..=180.0).contains(&longitude)
+        {
             return Err(validation("E_PORTAL_GEO", "koordinat lokasi tidak valid"));
         }
         if let Some(accuracy) = accuracy_m {
@@ -421,19 +427,30 @@ impl AppService {
                 "portal absensi belum diaktifkan HR",
             ));
         }
-        if config.locations.is_empty() {
+        // Stored config is re-validated here: a tampered/legacy row with
+        // non-finite or out-of-range fence coordinates must never yield a
+        // NaN distance that slips past the radius comparison below.
+        let valid_locations: Vec<_> = config
+            .locations
+            .into_iter()
+            .filter(|location| location.validate().is_ok())
+            .collect();
+        if valid_locations.is_empty() {
             return Err(conflict(
                 "E_PORTAL_GEOFENCE",
                 "HR belum mengatur lokasi kantor untuk absensi",
             ));
         }
-        let Some((location, distance)) = nearest_geofence(&config.locations, latitude, longitude)
+        let Some((location, distance)) = nearest_geofence(&valid_locations, latitude, longitude)
         else {
             return Err(conflict(
                 "E_PORTAL_GEOFENCE",
                 "HR belum mengatur lokasi kantor untuk absensi",
             ));
         };
+        if !distance.is_finite() {
+            return Err(validation("E_PORTAL_GEO", "koordinat lokasi tidak valid"));
+        }
         if distance > f64::from(location.radius_m) {
             return Err(validation(
                 "E_OUTSIDE_GEOFENCE",
@@ -467,6 +484,30 @@ impl AppService {
                 } else {
                     "Anda sudah check-out hari ini"
                 },
+            ));
+        }
+        // State machine: a check-in at/after an existing check-out can
+        // never form a valid day, and a check-out before a recorded
+        // check-in is out-before-in. Rejected punches do not block a
+        // corrected retry. (A lone check-out stays allowed: HR may
+        // still approve it as evidence when check-in was missed.)
+        let now_minute = business_minute_of_day(now);
+        let order_violation = match kind {
+            PunchKind::In => today.iter().any(|punch| {
+                punch.kind == PunchKind::Out
+                    && punch.status != PunchStatus::Rejected
+                    && punch.minute <= now_minute
+            }),
+            PunchKind::Out => today.iter().any(|punch| {
+                punch.kind == PunchKind::In
+                    && punch.status != PunchStatus::Rejected
+                    && punch.minute > now_minute
+            }),
+        };
+        if order_violation {
+            return Err(conflict(
+                "E_PUNCH_ORDER",
+                "urutan absensi tidak valid untuk hari ini; check-in harus sebelum check-out",
             ));
         }
         let punch = PortalPunch {
@@ -533,23 +574,30 @@ impl AppService {
             .portal_punches_for_employee(employee_id, from, today)?)
     }
 
-    /// True when the employee's portal session is still entitled to act:
-    /// portal enabled, employee not exited, credential active.
-    pub(crate) fn portal_session_allowed(&self, employee_id: EmployeeId) -> AppResult<bool> {
+    /// Current credential generation for session binding: `Some(created_at)`
+    /// only while the session is entitled to act (portal enabled, employee
+    /// present and not exited, credential active). A PIN issue/reset stamps
+    /// a new `created_at`, so tokens issued under an older generation fail
+    /// re-validation on their next request.
+    pub(crate) fn portal_session_epoch(
+        &self,
+        employee_id: EmployeeId,
+    ) -> AppResult<Option<UtcInstant>> {
         let config = self.read_portal_config()?;
         if !config.enabled {
-            return Ok(false);
+            return Ok(None);
         }
         let Ok(employee) = self.store().employee(employee_id) else {
-            return Ok(false);
+            return Ok(None);
         };
         if employee.status == EmploymentStatus::Exited {
-            return Ok(false);
+            return Ok(None);
         }
         Ok(self
             .store()
             .portal_credential(employee_id)?
-            .is_some_and(|credential| credential.active))
+            .filter(|credential| credential.active)
+            .map(|credential| credential.created_at))
     }
 
     pub fn portal_employee(&self, employee_id: EmployeeId) -> AppResult<PortalEmployeeView> {

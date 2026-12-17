@@ -32,7 +32,7 @@ rcgen = "0.13"
 
 [features]
 default = []
-# The desktop app enables this; the Python/Rust test workspace stays plain so
+# The desktop app enables this; the test workspace stays plain so
 # it does not need an OpenSSL toolchain on every developer machine.
 sqlcipher = ["hragents-store/sqlcipher"]
 

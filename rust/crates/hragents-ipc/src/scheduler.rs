@@ -223,20 +223,14 @@ async fn run_loop(
     ] {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     }
-    // Defer the first run of every job past first paint. `interval` ticks
-    // immediately, which would run retention/offer/reminder/outbox and a
-    // full audit verify against the single SQLite connection while the window
-    // is still opening. Consuming that tick schedules real work after the
-    // configured interval instead.
-    for tick in [
-        &mut retention,
-        &mut offers,
-        &mut backup,
-        &mut reminders,
-        &mut outbox,
-    ] {
-        tick.tick().await;
-    }
+    // Catch-up split: `interval` ticks immediately on creation. Cheap
+    // sweeps (retention, offers, reminders, outbox) keep that first tick so
+    // work left overdue by downtime runs at startup instead of waiting out
+    // a full interval (hours) — they still serialize on the backend lock
+    // and run on blocking threads, never concurrently. Only the expensive
+    // backup job (full backup set + audit verify) consumes its first tick,
+    // deferring it a full interval past startup.
+    backup.tick().await;
     // One in-flight gate per job kind: a tick that finds its previous run
     // still executing skips (like `MissedTickBehavior::Skip`) instead of
     // queueing unbounded blocking jobs behind a stuck one.

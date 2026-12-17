@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Karier">
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="#0f766e"/>
+  <path d="M186 128v256M330 128 210 256l126 128M222 250l-12 12 12 12" fill="none" stroke="#ffffff" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

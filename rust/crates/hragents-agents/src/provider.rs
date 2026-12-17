@@ -16,7 +16,8 @@ use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
-    /// "openai", "openai_compatible", or "opencode_go". Anything else is
+    /// "openai", "openai_compatible", "anthropic", "gemini", or
+    /// "opencode_go". Anything else is
     /// rejected, not guessed. "opencode_go" routes through the OpenCode Go
     /// gateway (catalog-owned Chat-vs-Responses routing, session header
     /// handled by rig) and forbids `base_url`.

@@ -54,8 +54,9 @@ pub struct SessionPolicy {
 impl Default for SessionPolicy {
     fn default() -> Self {
         Self {
-            // No automatic idle lock: the operator stays signed in until they
-            // lock, sign out, or the 12-hour absolute cap is reached.
+            // No automatic idle lock in core policy (the desktop shell
+            // enforces idle lock separately): the operator stays signed in
+            // until they lock, sign out, or the 12-hour cap is reached.
             idle_timeout_seconds: 0,
             absolute_timeout_seconds: 12 * 60 * 60,
             reauth_window_seconds: 5 * 60,

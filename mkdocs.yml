@@ -55,6 +55,7 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Changelog: https://github.com/davinakmalyasha/HRAgents/blob/main/CHANGELOG.md
   - Quickstart: quickstart.md
   - Decisions:
       - ADR index: adr/README.md
@@ -91,9 +92,10 @@ nav:
       - Restore drill: plan/desktop-migration/16-restore-drill.md
       - Automatic updates: plan/desktop-migration/17-updates.md
       - HR acceptance walkthrough: plan/desktop-migration/18-hr-acceptance.md
+      - Hiring self-test: plan/desktop-migration/21-hiring-self-test.md
+      - PostgreSQL/Supabase migration: plan/desktop-migration/22-postgres-supabase-migration.md
       - External gates packs: plan/desktop-migration/19-external-gates/README.md
       - External gates programme: plan/desktop-migration/20-external-gates-programme.md
-      - Hiring self-test: plan/desktop-migration/21-hiring-self-test.md
   - Archive:
       - Python server: archive/python-server/README.md
       - Desktop design drafts: archive/desktop-plan/README.md

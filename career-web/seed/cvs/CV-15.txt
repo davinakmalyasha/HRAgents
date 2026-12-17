@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Ratna Sari
+Email: ratna.sari15@example.com
+Telepon: 0812-5305-5479
+Alamat: Jl. Diponegoro No. 88, Jakarta Timur
+Headline: Sarjana hukum dengan fokus hubungan industrial
+
+Ringkasan
+Sarjana hukum dengan fokus hubungan industrial
+
+Pendidikan
+Jurusan: Hukum
+Universitas: Universitas Padjadjaran
+Akreditasi: B
+IPK: 3.35
+S1 Hukum, Universitas Padjadjaran (Akreditasi B), IPK 3.35/4.00.
+
+Pengalaman
+Pengalaman: 12 bulan
+- Menangani rekrutmen dan seleksi selama 12 bulan pengalaman: menyusun kebutuhan posisi, menyaring CV, menjadwalkan wawancara, membantu onboarding karyawan baru, dan mengadministrasikan dokumen HR.
+
+Keahlian
+- Penilaian kinerja, Onboarding, Administrasi HR, Komunikasi, BPJS Kesehatan dan Ketenagakerjaan, Wawancara kerja

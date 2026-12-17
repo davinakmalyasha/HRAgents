@@ -213,7 +213,13 @@ impl RateTable {
     }
 
     pub fn is_usable(&self, date: BusinessDate) -> bool {
-        self.verified && self.is_effective_on(date) && !self.entries.is_empty()
+        // The verified flag alone must not paper over out-of-range entries
+        // (a share above 100%, a negative cap): stored or legacy tables
+        // that bypassed `verify` still in the set gate every compute.
+        self.verified
+            && self.is_effective_on(date)
+            && !self.entries.is_empty()
+            && self.entries.iter().all(|entry| entry.validate().is_ok())
     }
 
     pub fn verify(
@@ -777,10 +783,14 @@ impl PayrollRun {
             (
                 left.code.as_str(),
                 left.employee_id.map(|id| id.to_string()),
+                left.severity,
+                left.detail.as_str(),
             )
                 .cmp(&(
                     right.code.as_str(),
                     right.employee_id.map(|id| id.to_string()),
+                    right.severity,
+                    right.detail.as_str(),
                 ))
         });
         let mut table_ids = self.rate_table_ids.clone();
@@ -814,6 +824,9 @@ impl PayrollRun {
 
     /// Sign-off requires a computed run, no blocking anomaly, and a fresh
     /// re-authentication enforced by the command layer before this is called.
+    /// The payable content is re-validated here as the last line of defence:
+    /// a run whose lines were edited, duplicated, or un-stamped after
+    /// compute must not become approved on the strength of its status alone.
     pub fn approve(&mut self, operator_id: OperatorId, now: UtcInstant) -> DomainResult<()> {
         if self.status != RunStatus::Computed {
             return Err(DomainError::conflict(
@@ -828,6 +841,56 @@ impl PayrollRun {
                     "{} blocking anomaly(ies) must be resolved before sign-off",
                     self.blocking_count()
                 ),
+            ));
+        }
+        if self.lines.is_empty() {
+            return Err(DomainError::conflict(
+                "E_RUN_EMPTY",
+                "a payroll run with no lines cannot be approved",
+            ));
+        }
+        let mut seen_employees = BTreeSet::new();
+        for line in &self.lines {
+            if !seen_employees.insert(line.employee_id) {
+                return Err(DomainError::conflict(
+                    "E_RUN_DUPLICATE_EMPLOYEE",
+                    format!(
+                        "employee {} appears more than once in this run",
+                        line.employee_id
+                    ),
+                ));
+            }
+            match self.kind {
+                PayrollKind::Adjustment => line.check_delta_invariants()?,
+                _ => line.check_invariants()?,
+            }
+        }
+        match (self.kind, self.baseline_run_id) {
+            (PayrollKind::Adjustment, None) => {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_NO_BASELINE",
+                    "an adjustment run without a stamped baseline predecessor cannot be approved",
+                ));
+            }
+            (PayrollKind::Adjustment, Some(baseline)) if baseline == self.id => {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_CHAIN_CYCLE",
+                    "an adjustment run cannot be its own baseline",
+                ));
+            }
+            (PayrollKind::Adjustment, Some(_)) => {}
+            (_, Some(_)) => {
+                return Err(DomainError::conflict(
+                    "E_ADJUSTMENT_BASELINE_KIND",
+                    "only an adjustment run may carry a baseline predecessor stamp",
+                ));
+            }
+            (_, None) => {}
+        }
+        if PayrollTotals::from_lines(&self.lines)? != self.totals {
+            return Err(DomainError::conflict(
+                "E_RUN_TOTALS",
+                "run totals do not match the sum of its lines; recompute before sign-off",
             ));
         }
         self.status = RunStatus::Approved;
@@ -1038,6 +1101,7 @@ fn compute_annual_pph21(table: &RateTable, taxable: Money) -> DomainResult<Money
             message: "the pph21_annual table has no income brackets".into(),
         });
     }
+    validate_bracket_sequence(&brackets)?;
     let mut tax = Money::ZERO;
     for entry in &brackets {
         let lower = entry.lower_bound.unwrap_or(Money::ZERO);
@@ -1160,6 +1224,7 @@ fn compute_pph21_ter(
         return Ok(None);
     }
     brackets.sort_by_key(|entry| entry.lower_bound.map(|value| value.sen()).unwrap_or(0));
+    validate_bracket_sequence(&brackets)?;
     for entry in brackets {
         let lower = entry.lower_bound.unwrap_or(Money::ZERO);
         let within = gross >= lower && entry.upper_bound.is_none_or(|upper| gross <= upper);
@@ -1199,6 +1264,7 @@ pub fn compute_pph21(table: &RateTable, gross: Money, exemption: Money) -> Domai
             ),
         });
     }
+    validate_bracket_sequence(&brackets)?;
     let mut tax = Money::ZERO;
     for entry in &brackets {
         let lower = entry.lower_bound.unwrap_or(Money::ZERO);
@@ -1356,10 +1422,56 @@ fn ptkp_status_anomalies(
     anomalies
 }
 
+/// Income-tax brackets (already sorted by lower bound) must start at zero
+/// and be contiguous: a gap leaves a slab untaxed and an overlap taxes it
+/// twice. The IPC layer enforces this shape when a table is saved; the
+/// compute functions re-check it so a stored or legacy table that bypassed
+/// that gate still fails closed with `E_RATE_TABLE_UNVERIFIED`.
+fn validate_bracket_sequence(brackets: &[&RateEntry]) -> DomainResult<()> {
+    let invalid = || DomainError::RateTableUnverified {
+        message: "income-tax brackets must start at zero and be contiguous and \
+                  non-overlapping; complete and verify the rate table before paying"
+            .to_owned(),
+    };
+    match brackets.first() {
+        Some(first) if first.lower_bound == Some(Money::ZERO) => {}
+        _ => return Err(invalid()),
+    }
+    for entry in brackets {
+        if let Some(upper) = entry.upper_bound
+            && upper <= entry.lower_bound.unwrap_or(Money::ZERO)
+        {
+            return Err(invalid());
+        }
+    }
+    for pair in brackets.windows(2) {
+        if pair[0].upper_bound != pair[1].lower_bound {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 /// Compute one monthly line. This is the port of
 /// `src/hr_agents/services/payroll.py::_compute_line`, with the known gaps fixed
 /// rather than copied (see `FINAL` below).
 pub fn compute_monthly_line(
+    input: &PayrollInput,
+    employee: Option<&Employee>,
+    tables: &RateTableSet,
+    on: BusinessDate,
+) -> DomainResult<(PayrollLine, Vec<PayrollAnomaly>)> {
+    let (line, anomalies) = compute_monthly_line_unchecked(input, employee, tables, on)?;
+    line.check_invariants()?;
+    Ok((line, anomalies))
+}
+
+/// Monthly pricing without the final invariant gate. Final settlement
+/// prices the monthly component through this so a negative intermediate
+/// monthly net (deductions exceeding the wage component) can be covered
+/// by severance/leave payout instead of failing before it is added; the
+/// final line is invariant-checked after those components land.
+fn compute_monthly_line_unchecked(
     input: &PayrollInput,
     employee: Option<&Employee>,
     tables: &RateTableSet,
@@ -1706,7 +1818,6 @@ pub fn compute_monthly_line(
         leave_payout: Money::ZERO,
         notes: input.note.iter().cloned().collect(),
     };
-    line.check_invariants()?;
     Ok((line, anomalies))
 }
 
@@ -1886,7 +1997,7 @@ pub fn compute_final_line(
     tables: &RateTableSet,
     on: BusinessDate,
 ) -> DomainResult<(PayrollLine, Vec<PayrollAnomaly>)> {
-    let (mut line, mut anomalies) = compute_monthly_line(input, employee, tables, on)?;
+    let (mut line, mut anomalies) = compute_monthly_line_unchecked(input, employee, tables, on)?;
     let monthly_wage = input.base_salary.checked_add(input.fixed_allowances)?;
     let leave_days = i64::from(input.unused_leave_days_x2);
     let per_day = if input.leave_payout_per_day.is_zero() && leave_days > 0 {
@@ -1948,6 +2059,12 @@ pub fn compute_final_line(
         .checked_add(severance)?
         .checked_add(leave_payout)?;
     line.net = line.gross.checked_sub(line.total_deductions)?;
+    // The monthly component alone may be underwater (deductions past the
+    // wage) yet payable once severance/leave land; only a negative FINAL
+    // net blocks, via the invariant check below.
+    if !line.net.is_negative() {
+        anomalies.retain(|anomaly| anomaly.code != "negative_net");
+    }
     line.check_invariants()?;
     anomalies.push(PayrollAnomaly::warning(
         "final_tax_review_required",
@@ -1994,6 +2111,25 @@ pub fn compute_adjustment_line(
         ));
         return Ok((corrected, anomalies));
     };
+    if baseline.employee_id != input.employee_id {
+        return Err(DomainError::validation(
+            "E_ADJUSTMENT_EMPLOYEE_MISMATCH",
+            format!(
+                "adjustment baseline line for employee {} cannot correct employee {}",
+                baseline.employee_id, input.employee_id
+            ),
+        ));
+    }
+    if baseline.thr_months_bp.is_some()
+        || !baseline.severance_pay.is_zero()
+        || !baseline.leave_payout.is_zero()
+    {
+        return Err(DomainError::conflict(
+            "E_ADJUSTMENT_BASELINE_KIND",
+            "an adjustment baseline must be an approved monthly line, not a THR or \
+             final-settlement line",
+        ));
+    }
     let sub = |a: Money, b: Money| a.checked_sub(b);
     let delta = PayrollLine {
         employee_id: corrected.employee_id,
@@ -2120,6 +2256,11 @@ pub fn effective_baseline_line(
             .bpjs_jkm_employer
             .checked_add(delta.bpjs_jkm_employer)?;
         effective.employer_cost = effective.employer_cost.checked_add(delta.employer_cost)?;
+        // Each delta must reconcile on its own: compensating tampering on
+        // two deltas cancels in the sum but must not pass as a chain. The
+        // check runs after the checked additions above so an overflowing
+        // delta still surfaces E_MONEY rather than E_INVARIANT.
+        delta.check_delta_invariants()?;
     }
     effective.check_delta_invariants()?;
     Ok(effective)
@@ -2230,8 +2371,20 @@ pub fn validate_adjustment_chain(
             }
             let previous = &chain[index - 1];
             if link.baseline_run_id != Some(previous.run_id) {
+                // Pointing at an earlier link that already has a successor
+                // in this chain is a divergent branch (two adjustments
+                // built on the same predecessor), not a missing link.
+                let divergent = link.baseline_run_id.is_some_and(|baseline| {
+                    chain[..index - 1]
+                        .iter()
+                        .any(|earlier| earlier.run_id == baseline)
+                });
                 return Err(DomainError::conflict(
-                    "E_ADJUSTMENT_CHAIN_MISSING_PREDECESSOR",
+                    if divergent {
+                        "E_ADJUSTMENT_CHAIN_DIVERGENT"
+                    } else {
+                        "E_ADJUSTMENT_CHAIN_MISSING_PREDECESSOR"
+                    },
                     format!(
                         "adjustment {} baseline {:?} does not point at the previous \
                          chain link {}",
@@ -2299,6 +2452,18 @@ pub fn compute_run_with_baseline(
     now: UtcInstant,
 ) -> DomainResult<PayrollRun> {
     let mut run = PayrollRun::new(kind, period, now);
+    if kind == PayrollKind::Monthly && period.day() != 1 {
+        return Err(DomainError::validation(
+            "E_PAYROLL_PERIOD",
+            format!("a monthly payroll period must be the first of the month, not {period}"),
+        ));
+    }
+    if kind != PayrollKind::Adjustment && baseline_run_id.is_some() {
+        return Err(DomainError::conflict(
+            "E_ADJUSTMENT_BASELINE_KIND",
+            "only an adjustment run may carry a baseline predecessor stamp",
+        ));
+    }
     if inputs.is_empty() {
         return Err(DomainError::validation(
             "E_PAYROLL_EMPTY",
@@ -3617,8 +3782,17 @@ mod tests {
 
     #[test]
     fn sign_off_refuses_blocking_anomalies() {
-        let mut run = PayrollRun::new(PayrollKind::Monthly, day(), now());
-        run.status = RunStatus::Computed;
+        let input = input();
+        let employees = BTreeMap::from([(input.employee_id, employee(&input))]);
+        let mut run = compute_run(
+            PayrollKind::Monthly,
+            day(),
+            std::slice::from_ref(&input),
+            &employees,
+            &tables(),
+            now(),
+        )
+        .unwrap();
         run.anomalies
             .push(PayrollAnomaly::error("x", None, "something is wrong"));
         assert!(run.approve(OperatorId::new(), now()).is_err());

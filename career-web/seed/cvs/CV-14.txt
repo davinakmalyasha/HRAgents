@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Bambang Sutrisno
+Email: bambang.sutrisno14@example.com
+Telepon: 0812-7163-7935
+Alamat: Jl. Ahmad Yani No. 40, Jakarta Barat
+Headline: Spesialis HR dengan pengalaman pengelolaan karyawan
+
+Ringkasan
+Spesialis HR dengan pengalaman pengelolaan karyawan
+
+Pendidikan
+Jurusan: Manajemen
+Universitas: Universitas Gadjah Mada
+Akreditasi: Unggul
+IPK: 3.40
+S1 Manajemen, Universitas Gadjah Mada (Akreditasi Unggul), IPK 3.40/4.00.
+
+Pengalaman
+Pengalaman: 18 bulan
+- Menangani rekrutmen dan seleksi selama 18 bulan pengalaman: menyusun kebutuhan posisi, menyaring CV, menjadwalkan wawancara, membantu onboarding karyawan baru, dan mengadministrasikan dokumen HR.
+
+Keahlian
+- Microsoft Excel, Komunikasi, Dokumentasi SOP, Rekrutmen, Orientasi karyawan, Seleksi kandidat

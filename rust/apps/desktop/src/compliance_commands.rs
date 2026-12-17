@@ -1,4 +1,4 @@
-//! Tauri commands for compliance: retention, erasure, breach.
+//! Tauri commands for compliance: employee retention, erasure, breach.
 
 use super::{AppState, CmdResult, parse_id, with_service};
 use hragents_core::compliance::{

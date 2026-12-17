@@ -1,0 +1,262 @@
+[
+  {
+    "external_id": "WEB-0001",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": true
+  },
+  {
+    "external_id": "WEB-0002",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": true
+  },
+  {
+    "external_id": "WEB-0003",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": true
+  },
+  {
+    "external_id": "WEB-0004",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": false,
+      "major_ok": true,
+      "gpa_ok": false,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": null
+  },
+  {
+    "external_id": "WEB-0005",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": false,
+      "major_ok": false,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": null
+  },
+  {
+    "external_id": "WEB-0006",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": false,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": false
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": false
+  },
+  {
+    "external_id": "WEB-0007",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": false,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": false,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": null
+  },
+  {
+    "external_id": "WEB-0008",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": false
+  },
+  {
+    "external_id": "WEB-0009",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": false,
+    "psikotes_passed_expected": null
+  },
+  {
+    "external_id": "WEB-0010",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": false,
+    "psikotes_passed_expected": true
+  },
+  {
+    "external_id": "WEB-0011",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": false,
+      "major_ok": true,
+      "gpa_ok": false,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": false,
+    "psikotes_passed_expected": null
+  },
+  {
+    "external_id": "WEB-0012",
+    "job_id": "job-seed-001",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": null
+  },
+  {
+    "external_id": "WEB-0013",
+    "job_id": "job-seed-002",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": true
+  },
+  {
+    "external_id": "WEB-0014",
+    "job_id": "job-seed-002",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": true
+  },
+  {
+    "external_id": "WEB-0015",
+    "job_id": "job-seed-002",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": false
+  },
+  {
+    "external_id": "WEB-0016",
+    "job_id": "job-seed-002",
+    "fad_expected": {
+      "eligible": false,
+      "major_ok": true,
+      "gpa_ok": false,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": null
+  },
+  {
+    "external_id": "WEB-0017",
+    "job_id": "job-seed-002",
+    "fad_expected": {
+      "eligible": false,
+      "major_ok": false,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": null
+  },
+  {
+    "external_id": "WEB-0018",
+    "job_id": "job-seed-002",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": true
+  },
+  {
+    "external_id": "WEB-0019",
+    "job_id": "job-seed-002",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": false
+  },
+  {
+    "external_id": "WEB-0020",
+    "job_id": "job-seed-002",
+    "fad_expected": {
+      "eligible": true,
+      "major_ok": true,
+      "gpa_ok": true,
+      "accreditation_ok": true,
+      "experience_ok": true
+    },
+    "dck_complete": true,
+    "psikotes_passed_expected": true
+  }
+]

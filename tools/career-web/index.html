@@ -3,139 +3,533 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Karir — HRAgents (Halaman Uji)</title>
+  <title>Karir — Perusahaan Contoh</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Lewati ke konten utama</a>
   <header class="site-header">
-    <h1>Karir di Perusahaan Contoh</h1>
-    <p class="notice">Halaman uji lokal untuk simulasi rekrutmen. Bukan situs karir produksi — data hanya disimpan di komputer ini (localhost).</p>
+    <div class="header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">K</span>
+        <span>
+          <strong>Karir di Perusahaan Contoh</strong>
+          <small>Harness uji lokal — data hanya di komputer ini</small>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="Navigasi utama">
+        <a href="/" data-route="home">Lowongan</a>
+        <span id="authNav" class="auth-nav"></span>
+      </nav>
+    </div>
   </header>
 
-  <main>
-    <section aria-labelledby="jobs-heading">
-      <h2 id="jobs-heading">Lowongan Terbuka</h2>
-      <p id="jobsStatus" role="status">Memuat lowongan…</p>
-      <div id="jobs" class="job-grid"></div>
+  <main id="main-content" tabindex="-1">
+    <!-- ======================= BERANDA / DAFTAR LOWONGAN ======================= -->
+    <section data-view="home" aria-labelledby="jobs-heading">
+      <div class="hero">
+        <h1 id="jobs-heading">Temukan lowongan yang sesuai untuk Anda</h1>
+        <p>Telusuri posisi yang terbuka, buka detailnya, lalu klik <strong>Lamar Posisi Ini</strong>.
+           Formulir lamaran hanya muncul di halaman detail posisi — dan Anda dapat mengisi sebagian
+           isian secara otomatis dari CV, lalu meninjau hasilnya sebelum mengirim.</p>
+        <p class="hero-cta">
+          <a class="btn big hero-cta-btn" href="#jobsListSection">Lihat Lowongan</a>
+        </p>
+        <ul class="hero-chips" aria-label="Ringkasan lowongan">
+          <li class="chip-stat"><strong id="heroOpenJobsCount">…</strong> lowongan terbuka</li>
+          <li class="chip-stat"><strong id="heroLocationCount">…</strong> lokasi</li>
+        </ul>
+      </div>
+
+      <section class="steps" aria-labelledby="cara-melamar-heading">
+        <h2 id="cara-melamar-heading">Cara Melamar</h2>
+        <ol class="steps-grid">
+          <li class="card step-card">
+            <span class="step-number" aria-hidden="true">1</span>
+            <h3>Pilih posisi</h3>
+            <p>Temukan lowongan yang sesuai, buka detailnya, lalu klik <strong>Lamar Posisi Ini</strong>
+               untuk menuju halaman posisi tersebut.</p>
+          </li>
+          <li class="card step-card">
+            <span class="step-number" aria-hidden="true">2</span>
+            <h3>Isi formulir lamaran</h3>
+            <p>Klik <strong>Lamar</strong>, isi formulirnya, dan unggah CV. Anda juga dapat mengisi
+               formulir otomatis dari CV — hasilnya selalu ditinjau dulu sebelum dikirim.</p>
+          </li>
+          <li class="card step-card">
+            <span class="step-number" aria-hidden="true">3</span>
+            <h3>Masuk &amp; kerjakan psikotes</h3>
+            <p>Masuk ke akun Anda, buka <strong>Dashboard</strong>, lalu kerjakan psikotes dari
+               lamaran yang sudah terkirim agar hasilnya melekat pada lamaran Anda.</p>
+          </li>
+        </ol>
+      </section>
+
+      <div class="toolbar" id="jobsListSection" role="search">
+        <div class="field grow">
+          <label for="jobSearch">Cari lowongan</label>
+          <input id="jobSearch" type="search" placeholder="mis. Software Engineer, Jakarta…" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="filterLocation">Lokasi</label>
+          <select id="filterLocation"><option value="">Semua lokasi</option></select>
+        </div>
+        <div class="field">
+          <label for="filterType">Jenis</label>
+          <select id="filterType"><option value="">Semua jenis</option></select>
+        </div>
+        <div class="field">
+          <label for="sortJobs">Urutkan</label>
+          <select id="sortJobs">
+            <option value="title-asc" selected>Judul A-Z</option>
+            <option value="location-asc">Lokasi A-Z</option>
+          </select>
+        </div>
+      </div>
+
+      <p id="jobsStatus" class="status-line" role="status">Memuat lowongan…</p>
+      <div id="jobs" class="job-grid" aria-busy="true" aria-label="Memuat lowongan">
+        <article class="job-card skeleton-card" aria-hidden="true"><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line short"></div><div class="skeleton skeleton-btn"></div></article>
+        <article class="job-card skeleton-card" aria-hidden="true"><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line short"></div><div class="skeleton skeleton-btn"></div></article>
+        <article class="job-card skeleton-card" aria-hidden="true"><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line short"></div><div class="skeleton skeleton-btn"></div></article>
+        <article class="job-card skeleton-card" aria-hidden="true"><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line short"></div><div class="skeleton skeleton-btn"></div></article>
+        <article class="job-card skeleton-card" aria-hidden="true"><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line short"></div><div class="skeleton skeleton-btn"></div></article>
+        <article class="job-card skeleton-card" aria-hidden="true"><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line short"></div><div class="skeleton skeleton-btn"></div></article>
+      </div>
+      <div id="jobsEmpty" class="empty-state" hidden>
+        <h3 id="jobsEmptyTitle">Tidak ada lowongan yang cocok</h3>
+        <p id="jobsEmptyText">Coba ubah kata kunci atau filter di atas.</p>
+        <button type="button" id="clearFiltersBtn" class="btn ghost">Hapus filter</button>
+      </div>
+      <div id="jobsError" class="empty-state" hidden>
+        <h3>Lowongan gagal dimuat</h3>
+        <p id="jobsErrorText"></p>
+        <button type="button" id="retryJobsBtn" class="btn">Coba lagi</button>
+      </div>
     </section>
 
-    <section aria-labelledby="apply-heading">
-      <h2 id="apply-heading">Formulir Lamaran</h2>
-      <form id="applyForm" novalidate>
-        <div class="field">
-          <label for="job_id">Posisi yang dilamar *</label>
-          <select id="job_id" name="job_id" required>
-            <option value="">— Pilih posisi —</option>
-          </select>
-        </div>
+    <!-- ======================= DETAIL LOWONGAN + LAMAR ======================= -->
+    <section data-view="job" aria-labelledby="jobDetailTitle" hidden>
+      <p><a href="/" class="back-link">← Kembali ke daftar lowongan</a></p>
+      <div id="jobDetailError" class="empty-state" hidden>
+        <h3>Lowongan tidak ditemukan</h3>
+        <p>Posisi ini mungkin sudah ditutup.</p>
+        <a class="btn" href="/">Lihat lowongan lain</a>
+      </div>
+      <div id="jobDetailBody" class="detail-layout" hidden>
+        <article class="detail-main card">
+          <h1 id="jobDetailTitle"></h1>
+          <ul id="jobDetailMeta" class="job-meta"></ul>
+          <p id="jobDetailClosed" class="closed-note" hidden>
+            <span class="badge closed"><span aria-hidden="true">⛔</span> Lowongan ditutup</span>
+            <span id="jobDetailClosedText"></span>
+          </p>
+          <p id="jobDetailDesc"></p>
+          <h2>Persyaratan</h2>
+          <ul id="jobDetailRequirements" class="requirements"></ul>
+        </article>
 
-        <div class="field">
-          <label for="full_name">Nama lengkap *</label>
-          <input id="full_name" name="full_name" type="text" autocomplete="name" required>
-        </div>
+        <aside class="detail-aside">
+          <div class="card apply-card">
+            <h2>Tertarik dengan posisi ini?</h2>
+            <dl id="jobSummary" class="summary-list"></dl>
+            <button type="button" id="applyNowBtn" class="btn big">Lamar</button>
+            <p class="hint" id="applyNowHint">Klik untuk menampilkan formulir lamaran.</p>
+            <p id="applyHintSignedIn" class="hint" hidden>Anda masuk sebagai <strong id="applyHintName"></strong> — profil Anda akan terisi otomatis dan dapat diubah.</p>
+          </div>
+        </aside>
+      </div>
 
-        <div class="field">
-          <label for="email">Email *</label>
-          <input id="email" name="email" type="email" autocomplete="email" required>
-        </div>
+      <div id="applySection" class="card apply-section" hidden>
+        <h2 id="apply-heading">Formulir Lamaran</h2>
+        <p class="hint">Posisi: <strong id="applyJobTitle"></strong></p>
+        <form id="applyForm" novalidate>
+          <input type="hidden" id="job_id" name="job_id">
+          <div class="form-grid">
+            <div class="field">
+              <label for="full_name">Nama lengkap *</label>
+              <input id="full_name" name="full_name" type="text" autocomplete="name" required>
+            </div>
+            <div class="field">
+              <label for="email">Email *</label>
+              <input id="email" name="email" type="email" autocomplete="email" required>
+            </div>
+            <div class="field">
+              <label for="phone">Telepon</label>
+              <input id="phone" name="phone" type="tel" autocomplete="tel">
+            </div>
+            <div class="field">
+              <label for="major">Jurusan</label>
+              <input id="major" name="major" type="text" placeholder="mis. Informatika">
+            </div>
+            <div class="field">
+              <label for="university">Universitas</label>
+              <input id="university" name="university" type="text">
+            </div>
+            <div class="field">
+              <label for="accreditation">Akreditasi</label>
+              <select id="accreditation" name="accreditation">
+                <option value="">— Pilih akreditasi —</option>
+                <option value="Unggul">Unggul</option>
+                <option value="A">A</option>
+                <option value="B">B</option>
+                <option value="C">C</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="gpa">IPK</label>
+              <input id="gpa" name="gpa" type="number" step="0.01" min="0" max="4" placeholder="mis. 3.75">
+            </div>
+            <div class="field">
+              <label for="experience_months">Pengalaman (bulan)</label>
+              <input id="experience_months" name="experience_months" type="number" step="1" min="0" placeholder="mis. 24">
+            </div>
+            <div class="field">
+              <label for="address">Alamat</label>
+              <input id="address" name="address" type="text" autocomplete="street-address">
+            </div>
+            <div class="field">
+              <label for="headline">Headline singkat</label>
+              <input id="headline" name="headline" type="text" placeholder="mis. Insinyur perangkat lunak dengan fokus API web">
+            </div>
+            <div class="field">
+              <label for="source">Sumber</label>
+              <select id="source" name="source">
+                <option value="Web Karir">Web Karir</option>
+                <option value="Jobstreet">Jobstreet</option>
+                <option value="LinkedIn">LinkedIn</option>
+                <option value="Lainnya">Lainnya</option>
+              </select>
+            </div>
+          </div>
 
-        <div class="field">
-          <label for="phone">Telepon</label>
-          <input id="phone" name="phone" type="tel" autocomplete="tel">
-        </div>
+          <div class="field">
+            <label for="cv_file">Unggah CV (.txt / .pdf) *</label>
+            <input id="cv_file" name="cv_file" type="file" accept=".txt,.pdf" required>
+            <p class="hint">Teks CV otomatis ditranskripsikan dari berkas (PDF memakai lapisan teksnya).
+               Gunakan tombol di bawah untuk mengisi formulir dari CV — Anda tetap meninjau sebelum mengirim.</p>
+            <p id="cvFileInfo" class="hint" role="status"></p>
+            <button type="button" id="applyAutofillBtn" class="btn ghost" hidden>Isi formulir dari CV ini</button>
+            <div id="applyAutofillPreview" class="autofill-preview" hidden></div>
+          </div>
 
-        <div class="field">
-          <label for="major">Jurusan</label>
-          <input id="major" name="major" type="text" placeholder="mis. Informatika">
-        </div>
+          <div class="field checkbox-field">
+            <input id="consent" name="consent" type="checkbox" required>
+            <label for="consent">Saya menyetujui data saya diproses untuk rekrutmen *</label>
+          </div>
 
-        <div class="field">
-          <label for="university">Universitas</label>
-          <input id="university" name="university" type="text">
-        </div>
-
-        <div class="field">
-          <label for="accreditation">Akreditasi</label>
-          <select id="accreditation" name="accreditation">
-            <option value="">— Pilih akreditasi —</option>
-            <option value="Unggul">Unggul</option>
-            <option value="A">A</option>
-            <option value="B">B</option>
-            <option value="C">C</option>
-          </select>
-        </div>
-
-        <div class="field">
-          <label for="gpa">IPK</label>
-          <input id="gpa" name="gpa" type="number" step="0.01" min="0" max="4" placeholder="mis. 3.75">
-        </div>
-
-        <div class="field">
-          <label for="experience_months">Pengalaman (bulan)</label>
-          <input id="experience_months" name="experience_months" type="number" step="1" min="0" placeholder="mis. 24">
-        </div>
-
-        <div class="field">
-          <label for="address">Alamat</label>
-          <input id="address" name="address" type="text" autocomplete="street-address">
-        </div>
-
-        <div class="field">
-          <label for="headline">Headline singkat</label>
-          <input id="headline" name="headline" type="text" placeholder="mis. Insinyur perangkat lunak dengan fokus API web">
-        </div>
-
-        <div class="field">
-          <label for="source">Sumber</label>
-          <select id="source" name="source">
-            <option value="Web Karir">Web Karir</option>
-            <option value="Jobstreet">Jobstreet</option>
-            <option value="LinkedIn">LinkedIn</option>
-            <option value="Lainnya">Lainnya</option>
-          </select>
-        </div>
-
-        <div class="field">
-          <label for="cv_file">Unggah CV (.txt / .pdf) *</label>
-          <input id="cv_file" name="cv_file" type="file" accept=".txt,.pdf" required>
-          <p class="hint">Berkas dibaca sebagai teks di browser. Untuk PDF, teks yang terbaca bisa tidak sempurna — gunakan .txt untuk hasil terbaik pada harness uji ini.</p>
-          <p id="cvFileInfo" class="hint" role="status"></p>
-        </div>
-
-        <div class="field checkbox-field">
-          <input id="consent" name="consent" type="checkbox" required>
-          <label for="consent">Saya menyetujui data saya diproses untuk rekrutmen *</label>
-        </div>
-
-        <button type="submit" id="submitButton">Kirim Lamaran</button>
-        <p id="formMessage" class="message" role="alert" aria-live="polite"></p>
-      </form>
+          <button type="submit" id="submitButton" class="btn big">Kirim Lamaran</button>
+          <p id="formMessage" class="message" role="alert" aria-live="polite"></p>
+        </form>
+        <div id="applySuccess" hidden></div>
+      </div>
     </section>
 
-    <section id="psikotesPanel" class="psikotes-panel" aria-labelledby="psikotes-heading" hidden>
-      <h2 id="psikotes-heading">Psikotes Simulasi</h2>
-      <p id="psikotesIntro" role="status"></p>
+    <!-- ======================= DASHBOARD PELAMAR ======================= -->
+    <section data-view="dashboard" aria-labelledby="dashboard-heading" hidden>
+      <h1 id="dashboard-heading">Dashboard Pelamar</h1>
+      <p id="dashboardGreeting" class="hint">Ringkasan lamaran dan psikotes Anda.</p>
 
-      <form id="psikotesForm" novalidate>
-        <fieldset>
-          <legend>Bagian 1 — Gaya kerja (pilih satu pada setiap baris)</legend>
-          <p class="hint">Pilih kata yang paling menggambarkan diri Anda.</p>
-          <div id="discQuestions"></div>
-        </fieldset>
+      <div id="dashboardNeedLogin" class="empty-state card" hidden>
+        <h2>Silakan masuk terlebih dahulu</h2>
+        <p>Dashboard menampilkan kelengkapan profil, lamaran Anda, dan status psikotes. Masuk untuk melihat ringkasan Anda.</p>
+        <p class="row-actions">
+          <a class="btn" href="/login" data-next="/dashboard">Masuk</a>
+          <a class="btn ghost" href="/register" data-next="/dashboard">Daftar akun</a>
+        </p>
+      </div>
 
-        <fieldset>
-          <legend>Bagian 2 — Deret angka (isi satu angka untuk setiap soal)</legend>
-          <div id="aptitudeQuestions"></div>
-        </fieldset>
+      <div id="dashboardBody" hidden>
+        <p id="dashboardLoading" class="status-line" role="status">Memuat ringkasan dashboard…</p>
 
-        <button type="submit" id="psikotesButton">Kirim Hasil Psikotes</button>
-        <p id="psikotesMessage" class="message" role="alert" aria-live="polite"></p>
-      </form>
+        <div id="dashboardError" class="empty-state card" hidden>
+          <h2>Gagal memuat ringkasan dashboard</h2>
+          <p id="dashboardErrorText">Ringkasan dashboard belum dapat dimuat. Coba lagi sebentar lagi.</p>
+          <button type="button" id="retryDashboardBtn" class="btn">Coba lagi</button>
+        </div>
+
+        <div id="dashboardContent" aria-busy="false" hidden>
+          <div class="dashboard-grid">
+            <article class="card">
+              <h2>Kelengkapan profil</h2>
+              <p class="stat-number"><span id="dashboardCompletenessPct">0%</span></p>
+              <div class="progress" role="progressbar" aria-label="Kelengkapan profil" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="dashboardProgressBar">
+                <div class="progress-fill" id="dashboardProgressFill"></div>
+              </div>
+              <p id="dashboardCompletenessDone" class="hint" hidden>Profil Anda sudah lengkap. Isian ini membantu formulir lamaran terisi otomatis.</p>
+              <p class="row-actions">
+                <a class="btn small" id="dashboardCompletenessCta" href="/profile">Lengkapi profil</a>
+              </p>
+            </article>
+
+            <article class="card">
+              <h2>Total lamaran</h2>
+              <p class="stat-number" id="dashboardApplicationsTotal">0</p>
+              <p class="hint">Lamaran yang sudah Anda kirim dan tertaut ke akun ini.</p>
+              <p class="row-actions">
+                <a class="btn small" href="/my-applications">Lihat Lamaran Saya</a>
+              </p>
+            </article>
+
+            <article class="card">
+              <h2>Psikotes</h2>
+              <p class="stat-line">
+                <strong id="dashboardPsikotesPending">0</strong> belum dikerjakan ·
+                <strong id="dashboardPsikotesDone">0</strong> sudah dikerjakan
+              </p>
+              <p id="dashboardPsikotesHint" class="hint">Kerjakan psikotes dari lamaran Anda agar hasilnya melekat pada lamaran tersebut.</p>
+              <p class="row-actions">
+                <a class="btn small" href="/psikotes">Kerjakan Psikotes</a>
+              </p>
+            </article>
+          </div>
+
+          <article class="card dashboard-latest">
+            <h2>Lamaran terakhir</h2>
+            <div id="dashboardLatestFilled" hidden>
+              <h3 id="dashboardLatestTitle"></h3>
+              <p id="dashboardLatestMeta" class="hint"></p>
+              <p><span id="dashboardLatestBadge" class="badge neutral"></span></p>
+              <p class="row-actions">
+                <a class="btn small" id="dashboardLatestPsikotesLink" href="/psikotes">Kerjakan Psikotes</a>
+                <a class="btn ghost small" href="/my-applications">Lihat Lamaran Saya</a>
+              </p>
+            </div>
+            <div id="dashboardLatestEmpty" hidden>
+              <h3>Belum ada lamaran</h3>
+              <p class="hint">Anda belum mengirim lamaran. Mulai dari daftar lowongan, lalu klik “Lamar Posisi Ini” pada posisi yang Anda inginkan.</p>
+              <p class="row-actions">
+                <a class="btn small" href="/">Lihat Lowongan</a>
+              </p>
+            </div>
+          </article>
+
+          <article class="card dashboard-actions">
+            <h2>Menu cepat</h2>
+            <p class="row-actions">
+              <a class="btn ghost" href="/profile">Profil</a>
+              <a class="btn ghost" href="/my-applications">Lamaran Saya</a>
+              <a class="btn ghost" href="/psikotes">Psikotes</a>
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= MASUK ======================= -->
+    <section data-view="login" aria-labelledby="login-heading" hidden>
+      <div class="narrow card">
+        <h1 id="login-heading">Masuk</h1>
+        <p class="hint">Masuk untuk melihat lamaran Anda, mengedit profil, dan mengerjakan psikotes.</p>
+        <form id="loginForm" novalidate>
+          <div class="field">
+            <label for="login_email">Email</label>
+            <input id="login_email" name="email" type="email" autocomplete="email" required>
+          </div>
+          <div class="field">
+            <label for="login_password">Kata sandi</label>
+            <input id="login_password" name="password" type="password" autocomplete="current-password" required>
+          </div>
+          <button type="submit" id="loginSubmit" class="btn big">Masuk</button>
+          <p id="loginMessage" class="message" role="alert" aria-live="polite"></p>
+        </form>
+        <p class="hint">Belum punya akun? <a href="/register" id="registerLink">Daftar</a></p>
+      </div>
+    </section>
+
+    <!-- ======================= DAFTAR ======================= -->
+    <section data-view="register" aria-labelledby="register-heading" hidden>
+      <div class="narrow card">
+        <h1 id="register-heading">Daftar akun pelamar</h1>
+        <p class="hint">Satu akun untuk melamar, melacak lamaran, mengedit profil, dan mengerjakan psikotes.
+           Lamaran yang sudah Anda kirim dengan email yang sama otomatis tertaut ke akun ini.</p>
+        <form id="registerForm" novalidate>
+          <div class="field">
+            <label for="reg_full_name">Nama lengkap *</label>
+            <input id="reg_full_name" name="full_name" type="text" autocomplete="name" required>
+          </div>
+          <div class="field">
+            <label for="reg_email">Email *</label>
+            <input id="reg_email" name="email" type="email" autocomplete="email" required>
+          </div>
+          <div class="field">
+            <label for="reg_password">Kata sandi *</label>
+            <input id="reg_password" name="password" type="password" autocomplete="new-password" required>
+            <p class="hint">Minimal 8 karakter.</p>
+          </div>
+          <div class="field">
+            <label for="reg_password_confirm">Konfirmasi kata sandi *</label>
+            <input id="reg_password_confirm" name="password_confirm" type="password" autocomplete="new-password" required>
+          </div>
+          <button type="submit" id="registerSubmit" class="btn big">Daftar</button>
+          <p id="registerMessage" class="message" role="alert" aria-live="polite"></p>
+        </form>
+        <p class="hint">Sudah punya akun? <a href="/login">Masuk</a></p>
+      </div>
+    </section>
+
+    <!-- ======================= PROFIL ======================= -->
+    <section data-view="profile" aria-labelledby="profile-heading" hidden>
+      <div class="card">
+        <h1 id="profile-heading">Profil Pelamar</h1>
+        <div id="profileNeedLogin" class="empty-state" hidden>
+          <h3>Silakan masuk terlebih dahulu</h3>
+          <p>Profil hanya tersedia untuk pelamar yang sudah masuk.</p>
+          <a class="btn" href="/login" data-next="/profile">Masuk</a>
+        </div>
+        <form id="profileForm" novalidate hidden>
+          <div class="completeness">
+            <div class="completeness-head">
+              <span>Kelengkapan profil</span>
+              <strong id="profileCompletenessPct">0%</strong>
+            </div>
+            <div class="progress" role="progressbar" aria-label="Kelengkapan profil" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="profileProgressBar">
+              <div class="progress-fill" id="profileProgressFill"></div>
+            </div>
+            <p id="profileMissingHint" class="hint" role="status">Belum terisi: —</p>
+          </div>
+
+          <fieldset>
+            <legend>Data Pribadi</legend>
+            <div class="form-grid">
+              <div class="field">
+                <label for="pf_full_name">Nama lengkap *</label>
+                <input id="pf_full_name" name="full_name" type="text" autocomplete="name" required>
+              </div>
+              <div class="field">
+                <label for="pf_email">Email *</label>
+                <input id="pf_email" name="email" type="email" autocomplete="email" required>
+              </div>
+              <div class="field">
+                <label for="pf_phone">Telepon</label>
+                <input id="pf_phone" name="phone" type="tel" autocomplete="tel">
+              </div>
+              <div class="field">
+                <label for="pf_address">Alamat</label>
+                <input id="pf_address" name="address" type="text" autocomplete="street-address">
+              </div>
+              <div class="field">
+                <label for="pf_headline">Headline singkat</label>
+                <input id="pf_headline" name="headline" type="text" placeholder="mis. Insinyur perangkat lunak dengan fokus API web">
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Pendidikan</legend>
+            <div class="form-grid">
+              <div class="field">
+                <label for="pf_major">Jurusan</label>
+                <input id="pf_major" name="major" type="text" placeholder="mis. Informatika">
+              </div>
+              <div class="field">
+                <label for="pf_university">Universitas</label>
+                <input id="pf_university" name="university" type="text">
+              </div>
+              <div class="field">
+                <label for="pf_accreditation">Akreditasi</label>
+                <select id="pf_accreditation" name="accreditation">
+                  <option value="">— Pilih akreditasi —</option>
+                  <option value="Unggul">Unggul</option>
+                  <option value="A">A</option>
+                  <option value="B">B</option>
+                  <option value="C">C</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pf_gpa">IPK</label>
+                <input id="pf_gpa" name="gpa" type="number" step="0.01" min="0" max="4" placeholder="mis. 3.75">
+              </div>
+              <div class="field">
+                <label for="pf_experience_months">Pengalaman (bulan)</label>
+                <input id="pf_experience_months" name="experience_months" type="number" step="1" min="0" placeholder="mis. 24">
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset class="cv-import">
+            <legend>Isi profil otomatis dari CV</legend>
+            <p class="hint">Unggah CV (.txt / .pdf). Sistem mentranskripsikan teksnya dan mengusulkan isian
+               profil — tidak ada yang tersimpan sebelum Anda meninjau dan menekan “Terapkan”.</p>
+            <div class="field">
+              <label for="pf_cv_file">Berkas CV</label>
+              <input id="pf_cv_file" type="file" accept=".txt,.pdf">
+            </div>
+            <p id="pfCvInfo" class="hint" role="status"></p>
+            <div id="pfAutofillPreview" class="autofill-preview" hidden></div>
+          </fieldset>
+
+          <button type="submit" id="profileSubmit" class="btn big">Simpan Profil</button>
+          <p id="profileMessage" class="message" role="alert" aria-live="polite"></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- ======================= LAMARAN SAYA ======================= -->
+    <section data-view="applications" aria-labelledby="applications-heading" hidden>
+      <h1 id="applications-heading">Lamaran Saya</h1>
+      <div id="applicationsNeedLogin" class="empty-state card" hidden>
+        <h3>Silakan masuk terlebih dahulu</h3>
+        <p>Setelah masuk, lamaran Anda, status psikotes, dan tombol pengerjaannya muncul di sini.</p>
+        <a class="btn" href="/login" data-next="/my-applications">Masuk</a>
+      </div>
+      <div id="applicationsFilters" class="filter-chips" role="group" aria-label="Filter lamaran berdasarkan status psikotes" hidden>
+        <button type="button" class="chip is-active" data-app-filter="all" aria-pressed="true">Semua</button>
+        <button type="button" class="chip" data-app-filter="pending" aria-pressed="false">Belum psikotes</button>
+        <button type="button" class="chip" data-app-filter="done" aria-pressed="false">Sudah psikotes</button>
+      </div>
+      <p id="applicationsCount" class="status-line" role="status"></p>
+      <div id="applicationsList"></div>
+      <div id="applicationsEmpty" class="empty-state card" hidden>
+        <h3>Belum ada lamaran</h3>
+        <p>Mulai dari daftar lowongan, lalu klik “Lamar Posisi Ini” pada posisi yang Anda inginkan.</p>
+        <a class="btn" href="/">Lihat lowongan</a>
+      </div>
+      <div id="applicationsFilteredEmpty" class="empty-state card" hidden>
+        <h3 id="applicationsFilteredEmptyTitle">Tidak ada lamaran pada filter ini</h3>
+        <p id="applicationsFilteredEmptyText"></p>
+        <button type="button" id="clearAppFilterBtn" class="btn ghost">Tampilkan semua lamaran</button>
+      </div>
+      <p id="applicationsMessage" class="message" role="alert" aria-live="polite"></p>
+    </section>
+
+    <!-- ======================= PSIKOTES ======================= -->
+    <section data-view="psikotes" aria-labelledby="psikotes-heading" hidden>
+      <div id="psikotesNeedLogin" class="empty-state card" hidden>
+        <h2>Psikotes hanya untuk pelamar yang masuk</h2>
+        <p>Masuk atau daftar, lalu kerjakan psikotes dari halaman Lamaran Saya. Hasil tersimpan pada lamaran Anda.</p>
+        <p>
+          <a class="btn" href="/login" data-next="/psikotes">Masuk</a>
+          <a class="btn ghost" href="/register" data-next="/psikotes">Daftar</a>
+        </p>
+      </div>
+      <div id="psikotesBody" class="card psikotes-panel" hidden>
+        <h2 id="psikotes-heading">Psikotes Simulasi</h2>
+        <p id="psikotesIntro" role="status"></p>
+        <div class="field">
+          <label for="psikotesApplication">Lamaran</label>
+          <select id="psikotesApplication"></select>
+        </div>
+        <form id="psikotesForm" novalidate>
+          <fieldset>
+            <legend>Bagian 1 — Gaya kerja (pilih satu pada setiap baris)</legend>
+            <p class="hint">Pilih kata yang paling menggambarkan diri Anda.</p>
+            <div id="discQuestions"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Bagian 2 — Deret angka (isi satu angka untuk setiap soal)</legend>
+            <div id="aptitudeQuestions"></div>
+          </fieldset>
+          <button type="submit" id="psikotesButton" class="btn big">Kirim Hasil Psikotes</button>
+          <p id="psikotesMessage" class="message" role="alert" aria-live="polite"></p>
+        </form>
+      </div>
     </section>
   </main>
 
   <footer>
-    <p>Harness uji career-web — localhost saja, data sintetis/contoh, bukan aplikasi produksi.</p>
+    <p>Harness uji career-web — localhost saja, data sintetis/contoh, bukan aplikasi produksi.
+       Ekspor untuk aplikasi desktop: <a href="/api/export">unduh JSON lamaran</a>.</p>
   </footer>
 
   <script src="/app.js"></script>

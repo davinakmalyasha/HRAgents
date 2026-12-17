@@ -6,7 +6,7 @@ export interface Page<T> {
   limit: number;
   offset: number;
 }
-export type Money = number; // integer sen (1/100 IDR), never a float
+export type Money = number; // integer sen; format from sen (never a rupiah float)
 
 export interface AppInfo {
   name: string;
@@ -199,6 +199,12 @@ export interface DckField {
 export interface DckReport {
   fields: DckField[];
   complete: boolean;
+}
+
+export interface CandidatePacketExport {
+  filename: string;
+  base64: string;
+  file_count: number;
 }
 
 export interface Assessment {

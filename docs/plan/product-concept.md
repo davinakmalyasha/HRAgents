@@ -254,7 +254,7 @@ executes externally. HRAgents never touches bank files.
 ### 7.1 Monochrome cool gray, light default
 
 Color is **signal**, not decoration. A calm grayscale interface means a single amber dot
-screams "you have something to do."
+screams "you have something awaiting action."
 
 **Neutral ramp (light):**
 

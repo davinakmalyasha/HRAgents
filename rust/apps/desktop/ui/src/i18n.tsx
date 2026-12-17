@@ -2279,6 +2279,16 @@ const STRINGS = {
   },
   hire_dck_complete: { en: "Complete", id: "Lengkap" },
   hire_dck_incomplete: { en: "Incomplete", id: "Belum lengkap" },
+  hire_packet_title: { en: "Candidate packet (ZIP)", id: "Paket kandidat (ZIP)" },
+  hire_packet_desc: {
+    en: "One ZIP with the complete candidate data, CV and documents, FAD and DCK reports, assessments, and evaluation.",
+    id: "Satu ZIP berisi data kandidat lengkap, CV dan dokumen, laporan FAD dan DCK, penilaian, dan evaluasi.",
+  },
+  hire_packet_download: { en: "Download packet", id: "Unduh paket" },
+  hire_packet_done: {
+    en: "Candidate packet downloaded ({count} files).",
+    id: "Paket kandidat terunduh ({count} berkas).",
+  },
   hire_present: { en: "Present", id: "Ada" },
   hire_missing: { en: "Missing", id: "Belum ada" },
   hire_psikotes_title: { en: "Psychological test (psikotes)", id: "Tes psikologi (psikotes)" },

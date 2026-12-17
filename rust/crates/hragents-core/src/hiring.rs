@@ -1217,6 +1217,8 @@ pub fn parse_cv_profile(text: &str) -> CvProfile {
 
 /// Format identifier of the generic JSON job-board feed.
 pub const JSON_JOB_BOARD_FORMAT: &str = "hragents-job-boards/1";
+/// Format identifier of a career-web applications export file.
+pub const WEB_APPLICATIONS_FORMAT: &str = "hragents-web-applications/1";
 /// Maximum length of a board source tag (see `validate_board_source_tag`).
 pub const MAX_BOARD_SOURCE_TAG_LEN: usize = 32;
 /// Maximum length of the company display name used in feeds.

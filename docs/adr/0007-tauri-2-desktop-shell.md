@@ -2,6 +2,11 @@
 
 **Status:** accepted · **Date:** 2026-11-01
 
+> **Version note (2026-12-17):** the shell has since moved within the pinned
+> Tauri 2 line to **2.13** (see README/master plan). The decision — Tauri 2
+> with the OS webview, not Electron and not Tauri 3 — is unchanged; "2.12.x"
+> below is the version at decision time.
+
 ## Context
 
 The desktop edition replaces a FastAPI/Postgres server with one signed application that a

@@ -1,0 +1,25 @@
+# career-web — contoh config.toml (TOML). Salin: cp config.example.toml config.toml
+# Presedensi: env proses > .env > berkas TOML ini > default bawaan server.
+# Berkas .env dan config.toml TIDAK PERNAH masuk git (lihat .gitignore).
+# Semua nilai di sini contoh — kata sandi asli hanya di .env/environment perusahaan.
+
+[server]
+bind = "127.0.0.1:18741"          # setara BIND
+config = ""                       # setara CAREER_WEB_CONFIG (path berkas ini bila di-override)
+data_dir = "./data"               # setara DATA_DIR
+frontend_dist = "./frontend/dist" # setara FRONTEND_DIST
+session_secret = "ganti-dengan-string-acak-panjang-minimal-32-karakter" # setara SESSION_SECRET
+
+[store]
+backend = "json"                  # setara CAREER_WEB_STORE: "json" (dev) | "postgres"
+database_url = "postgresql://postgres@127.0.0.1:5432/career_web" # setara DATABASE_URL
+
+[auth]
+provider = "local"                # setara AUTH_PROVIDER: "local" | "supabase"
+supabase_url = "https://<project-ref>.supabase.co"
+supabase_anon_key = "<anon-key-milik-perusahaan>"
+supabase_service_key = "<service-role-key-milik-perusahaan>" # HANYA server, jangan ke frontend
+
+[storage]
+cv_backend = "pg"                 # setara CV_STORAGE: "pg" | "fs" | "supabase"
+supabase_bucket = "career-cvs"    # setara SUPABASE_STORAGE_BUCKET

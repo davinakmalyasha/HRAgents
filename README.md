@@ -11,19 +11,69 @@
 [![CodeQL](https://github.com/davinakmalyasha/HRAgents/actions/workflows/codeql.yml/badge.svg)](https://github.com/davinakmalyasha/HRAgents/actions/workflows/codeql.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**Status:** desktop free edition — a local, single-company HR cockpit built with
-Tauri 2.13, Rust 2024, encrypted SQLite, and React. No cloud server, no account, no
-telemetry (an embedded HTTPS employee portal runs on the office LAN while the app is open). The Python/FastAPI product was deleted at the Gate 5 cut; its frozen
-parity corpus is `parity/`.
+**Status (2026-12-17):** desktop edition at schema **v31** with **314 Tauri
+commands** (parity-guarded: registered = invoked = mocked) and **2,761**
+i18n keys (CI workflows above) — a local, single-company HR cockpit built with Tauri 2.13, Rust 2024,
+encrypted SQLite, and React, with an embedded HTTPS employee portal on the office
+LAN while the app is open and no telemetry. The one-folder production
+`career-web/` connect kit at the repo root is the current milestone: its
+PostgreSQL/Supabase migrations and company-configuration templates are in place
+and were verified applied on a real PostgreSQL 18; its Rust axum server and
+React frontend are in the current milestone and are not claimed finished until
+the final gate confirms them. The earlier Python/FastAPI product was deleted at
+the Gate 5 cut; its frozen parity corpus is `parity/`.
 
-The honest, current inventory is
+The honest, current desktop inventory is
 [`13-implementation-status.md`](docs/plan/desktop-migration/13-implementation-status.md).
 It is deliberately stricter than this page: a feature is “done” there only when
-the UI reaches it and the tests prove it.
+the UI reaches it and the tests prove it. Genuine future work lives in exactly
+one roadmap — the [docs roadmap](docs/index.md#roadmap), which links the phased
+desktop→Postgres plan in
+[`22-postgres-supabase-migration.md`](docs/plan/desktop-migration/22-postgres-supabase-migration.md)
+and the external-gates packs; this page keeps no separate task list.
+
+## The concept in one paragraph
+
+Agents extract and communicate; **deterministic code decides**; a **named human
+gates** every consequential outcome. A language model may transcribe a CV or
+select verbatim evidence, but pure Rust code scores it, policy code bounds what
+may happen next (no auto-rejection, merit-floor sign-off, maker–checker), and
+payroll is prepare → verify → export only — never payment execution. Every
+consequential action is written to a SHA-256 hash-chained audit log that can be
+re-verified after restart.
+
+## The three deliverables
+
+| Deliverable | Path | What it is | Status |
+|---|---|---|---|
+| **Desktop app** | `rust/apps/desktop/` | Tauri 2.13 shell + Rust backend + React UI; one company per install, encrypted SQLite/SQLCipher (schema v31), 314 commands, embedded LAN employee attendance portal while the app is open | Shipped edition; inventory in [`13-implementation-status.md`](docs/plan/desktop-migration/13-implementation-status.md) |
+| **Career-web connect kit** | `career-web/` | The folder a company connects for candidate-facing hiring: PostgreSQL/Supabase migrations, company config templates (`.env`/`config.toml`, gitignored), seed jobs; Rust axum server reusing `hragents-core`/`hragents-agents` and a React/Vite/TypeScript PWA frontend in the current milestone | Migrations + connect-kit README done and verified on real PostgreSQL 18; server + frontend in the current milestone — see [`career-web/README.md`](career-web/README.md) and the [roadmap](docs/index.md#roadmap) |
+| **Legacy test harness** | `tools/career-web/` | Zero-dependency Node harness (`eval.mjs` fixture + live-export generator) used to prove the desktop import contract end-to-end, including its candidate accounts/dashboard flow for local testing | Test fixture, **not** the production career web and not a product server |
+
+Modular seams designed for `career-web/`: `CareerStore` Json | Postgres,
+`AuthProvider` Local | Supabase, and `CvStorage` Fs | Pg | Supabase.
+The desktop→Postgres migration after P0 is phased **P0→P3** in
+[`22-postgres-supabase-migration.md`](docs/plan/desktop-migration/22-postgres-supabase-migration.md);
+the desktop SQLite default does not change in P0.
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Desktop shell | Tauri 2.13 (Rust 2024) |
+| Rust workspace | `hragents-core` (pure domain), `hragents-store` (SQLite/SQLCipher store), `hragents-ipc` (services/portal), `hragents-agents` (extractors/providers), `hragents-cli` |
+| Desktop UI | React 19 + Vite + TypeScript |
+| Career-web server (current milestone) | Rust axum + sqlx, reusing `hragents-core`/`hragents-agents` |
+| Career-web frontend (current milestone) | React + Vite + TypeScript, PWA shell |
+| Career-web database | PostgreSQL / Supabase (migrations under `career-web/migrations/`) |
+| Test harness only | Node (zero-dependency) under `tools/career-web/` — no product code depends on it |
+| Docs | MkDocs Material (`mkdocs build --strict`) |
 
 ---
 
 ## Quickstart
+
+### Desktop app (end users)
 
 One Windows laptop, no cloud key, no admin rights. Full guide:
 [docs/quickstart.md](docs/quickstart.md).
@@ -44,6 +94,20 @@ Windows) and never shows it again. Do not use a shell environment variable or
 a `.env` file for the desktop provider key — the app does not read either for
 provider configuration. The offline keyword extractor is the default and the
 CI path.
+
+### Career-web connect kit (companies)
+
+Start at [`career-web/README.md`](career-web/README.md): copy the config
+template, choose JSON dev / local PostgreSQL / Supabase, apply
+`migrations/0001_init.sql` then `0002_seed_jobs.sql`, build, and connect.
+Company `.env`/`config.toml` files are gitignored and must never be committed.
+
+### Hiring self-test (the harness fixture path)
+
+[`21-hiring-self-test.md`](docs/plan/desktop-migration/21-hiring-self-test.md)
+walks the whole hire flow on your own machine using the legacy Node harness as
+the test fixture. The production intake path is the `career-web/` folder above;
+the walkthrough labels its harness steps as fixture steps.
 
 ---
 
@@ -100,8 +164,12 @@ At a glance:
   1721-A1 review, leave calendar, notifications,
   audit anchoring, and the core hiring/leave/payroll receipts are covered by
   tests.
-- **Absent by design:** manager logins, candidate portal, bank-file payment execution,
-  bank files, qualified/third-party e-sign, and any phone-home. Signed automatic
+- **Absent by design (desktop app):** manager logins, a candidate portal inside
+  the desktop edition, bank-file payment execution, qualified/third-party e-sign,
+  and any phone-home. Candidate accounts and applications belong to the
+  candidate-facing side: the production `career-web/` folder (in the current
+  milestone, above) and, for local fixture testing only, the legacy harness in
+  `tools/career-web/` — neither is part of the desktop product. Signed automatic
   updates are delivered from GitHub Releases; the app never uploads company data.
   The offer acceptance is a local typed attestation, not a qualified e-signature.
 
@@ -125,15 +193,19 @@ extract or calculate, show the evidence, let a human decide, write the receipt.
 ## Repository layout
 
 ```
+career-web/         company connect kit: PG/Supabase migrations, config templates,
+                    Rust server + React frontend (current milestone), seed jobs
+tools/career-web/   legacy Node test harness: eval fixture + live-export generator
+rust/
+  crates/           hragents-core, -store, -ipc, -agents, -cli
+  apps/desktop/     Tauri 2.13 shell + React UI (schema v31, 314 commands)
 docs/               current docs, ADRs, archive, research
 parity/             frozen Python-oracle fixtures + FROZEN.md
-rust/
-  crates/           hragents-core, store, ipc, agents, cli
-  apps/desktop/     Tauri 2.13 shell + React UI
 landing/            public Next.js marketing site
 skills/             HR runbook content (not loaded by the desktop runtime)
-ops/                future server-edition observability assets
-docker/             future server-edition database bootstrap
+ops/                server-edition observability assets
+docker/             server-edition database bootstrap assets
+CHANGELOG.md        release history (Keep a Changelog; Unreleased = current round)
 ```
 
 The deleted Python product left only `parity/` and the archive under
@@ -164,14 +236,21 @@ cargo check -p hragents-desktop
 
 ## Documentation
 
+- [Docs home + roadmap](docs/index.md) — reading path: Overview → Desktop app →
+  Career-web connect kit → Hiring self-test → Migration ADR → External gates → Archive
 - [Quickstart](docs/quickstart.md)
 - [Implementation status](docs/plan/desktop-migration/13-implementation-status.md)
+- [Career-web connect kit](career-web/README.md) (company configuration; outside the MkDocs site)
+- [PostgreSQL/Supabase migration ADR — phases P0→P3](docs/plan/desktop-migration/22-postgres-supabase-migration.md)
+- [Hiring self-test](docs/plan/desktop-migration/21-hiring-self-test.md) (legacy harness fixture path, labelled)
+- [External gates programme](docs/plan/desktop-migration/20-external-gates-programme.md)
 - [Master build plan](docs/plan/master-build-plan.md)
 - [Architecture decisions](docs/adr/README.md)
 - [Product scope](docs/plan/desktop-migration/00-product-scope.md)
 - [HR domain guide](docs/plan/hr-domain-guide.md)
 - [Problem statement](docs/plan/problem-statement.md)
 - [Literature review](docs/research/literature-review.md)
+- [Changelog](CHANGELOG.md)
 - [Archive: Python server](docs/archive/python-server/README.md) (history only)
 
 ## License

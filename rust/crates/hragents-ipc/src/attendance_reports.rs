@@ -193,7 +193,12 @@ impl AppService {
             "attendance.checkin_recorded",
             "checkin",
             &subject_id,
-            serde_json::json!({"employee": employee_id.to_string(), "date": date.to_string()}),
+            serde_json::json!({
+                "employee": employee_id.to_string(),
+                "date": date.to_string(),
+                "in_minute": in_minute,
+                "out_minute": out_minute,
+            }),
             now,
             |tx| {
                 tx.save_checkin(&checkin)?;
@@ -215,6 +220,8 @@ impl AppService {
         let now = UtcInstant::now();
         self.require_active_pub()?;
         let mut checkin = self.store().checkin(checkin_id)?;
+        let previous_in_minute = checkin.in_minute;
+        let previous_out_minute = checkin.out_minute;
         let updated = hragents_core::attendance::Checkin::record(
             checkin.employee_id,
             checkin.date,
@@ -237,6 +244,8 @@ impl AppService {
                 "date": checkin.date.to_string(),
                 "in_minute": checkin.in_minute,
                 "out_minute": checkin.out_minute,
+                "previous_in_minute": previous_in_minute,
+                "previous_out_minute": previous_out_minute,
             }),
             now,
             |tx| {
@@ -332,6 +341,9 @@ impl AppService {
             .map(|employee| (employee.employee_no, employee.id))
             .collect();
         let mut checkins = Vec::new();
+        // Parsed candidates awaiting the existing-check-in classification,
+        // which runs as ONE range query after the loop (not per row).
+        let mut candidates: Vec<(usize, String, hragents_core::attendance::Checkin)> = Vec::new();
         let mut skipped = 0usize;
         let mut errors = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -392,30 +404,46 @@ impl AppService {
                 None,
                 now,
             ) {
-                Ok(checkin) => {
-                    // Never silently overwrite an existing check-in (the
-                    // manual path refuses this too): identical rows are
-                    // idempotent skips on re-import, different times
-                    // refuse the whole import.
-                    let existing = self
-                        .store()
-                        .list_checkins(&employee_id, date, date)
-                        .ok()
-                        .and_then(|rows| rows.into_iter().find(|row| row.date == date));
-                    match existing {
-                        Some(row)
-                            if row.in_minute == in_minute && row.out_minute == out_minute =>
-                        {
-                            skipped += 1;
-                        }
-                        Some(_) => errors.push(format!(
-                            "line {}: a check-in already exists for {employee_no} {date} with different times; correct it in Attendance instead of re-importing",
-                            line_number + 2
-                        )),
-                        None => checkins.push(checkin),
-                    }
-                }
+                Ok(checkin) => candidates.push((line_number + 2, employee_no, checkin)),
                 Err(error) => errors.push(format!("line {}: {error}", line_number + 2)),
+            }
+        }
+        if !candidates.is_empty() {
+            // Never silently overwrite an existing check-in (the manual
+            // path refuses this too): identical rows are idempotent skips
+            // on re-import, different times refuse the whole import. One
+            // range query classifies every candidate.
+            let fallback = now.business_date();
+            let min_date = candidates
+                .iter()
+                .map(|(_, _, c)| c.date)
+                .min()
+                .unwrap_or(fallback);
+            let max_date = candidates
+                .iter()
+                .map(|(_, _, c)| c.date)
+                .max()
+                .unwrap_or(fallback);
+            let existing: std::collections::HashMap<(EmployeeId, BusinessDate), (i64, i64)> = self
+                .store()
+                .list_checkins_in_range(min_date, max_date)?
+                .into_iter()
+                .filter(|row| seen.contains(&(row.employee_id, row.date)))
+                .map(|row| ((row.employee_id, row.date), (row.in_minute, row.out_minute)))
+                .collect();
+            for (line, employee_no, checkin) in candidates {
+                match existing.get(&(checkin.employee_id, checkin.date)) {
+                    Some(&(in_minute, out_minute))
+                        if in_minute == checkin.in_minute && out_minute == checkin.out_minute =>
+                    {
+                        skipped += 1;
+                    }
+                    Some(_) => errors.push(format!(
+                        "line {line}: a check-in already exists for {employee_no} {} with different times; correct it in Attendance instead of re-importing",
+                        checkin.date
+                    )),
+                    None => checkins.push(checkin),
+                }
             }
         }
         if !errors.is_empty() {
@@ -1003,13 +1031,11 @@ impl AppService {
         self.require_session_pub()?;
         let shifts = self.store().list_shifts()?;
         // Explicit override wins; otherwise the employee's assigned
-        // shift; otherwise the company default (first defined).
-        let requested = shift_id.or_else(|| {
-            self.store()
-                .employee(employee_id)
-                .ok()
-                .and_then(|employee| employee.shift_id)
-        });
+        // shift; otherwise the company default (first defined). The
+        // employee must exist: a summary for a bogus id is an error,
+        // not a default-shift report for nobody.
+        let employee = self.store().employee(employee_id)?;
+        let requested = shift_id.or(employee.shift_id);
         let shift = match requested {
             Some(id) => shifts
                 .into_iter()

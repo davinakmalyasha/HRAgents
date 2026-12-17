@@ -15,7 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { loadDocumentBytes } from "./Documents";
-import { businessToday, command, downloadText, formatDate, formatDateTime, formatIdr } from "../api";
+import { businessToday, command, downloadBase64, downloadText, formatDate, formatDateTime, formatIdr } from "../api";
 import type {
   Application,
   ApprovalRequest,
@@ -25,6 +25,7 @@ import type {
   CandidateInterviewInviteView,
   CandidateInterviewView,
   CandidateMessage,
+  CandidatePacketExport,
   DckReport,
   Document,
   Employee,
@@ -34,6 +35,7 @@ import type {
   InterviewSlot,
   JobBoardExportView,
   MessageTemplate,
+  MessagingConfigView,
   Offer,
   RecommendationView,
   RecordAssessmentInput,
@@ -41,6 +43,18 @@ import type {
 } from "../types";
 import { ConfirmDialog, ErrorBox, Field, Modal, ReasonDialog, StatusPill, errorMessage, PasswordField, useToast } from "../components/ui";
 import { useT } from "../i18n";
+import { useStatusLabel } from "../status";
+
+/** Candidate consent for an application, shared under the same
+ *  ["candidate", id] key the offer panel already uses. Most hiring
+ *  mutations refuse unless consent is granted, so panels gate on this
+ *  instead of mounting an enabled form that always fails. */
+function useCandidateForApplication(application: Application) {
+  return useQuery({
+    queryKey: ["candidate", application.candidate_id],
+    queryFn: () => command<Candidate>("candidate", { candidate_id: application.candidate_id }),
+  });
+}
 
 function message(caught: unknown): string {
   return errorMessage(caught);
@@ -69,10 +83,13 @@ export function ScheduleSection({
   openSignal?: number;
 }) {
   const t = useT();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [declineFor, setDeclineFor] = useState<ScheduleProposal | null>(null);
+  const candidateQuery = useCandidateForApplication(application);
+  const consentGranted = candidateQuery.data?.consent === "granted";
 
   // The "Schedule" button in the application header opens this dialog.
   useEffect(() => {
@@ -96,11 +113,13 @@ export function ScheduleSection({
 
   async function act(action: () => Promise<unknown>) {
     if (readOnly) { onError(t("role_readonly_note")); return; }
+    if (busy) return;
     setBusy(true);
     onError(null);
     try {
       await action();
       await refresh();
+      toast.ok(t("ui_action_done"));
     } catch (caught) {
       onError(message(caught));
     } finally {
@@ -109,18 +128,33 @@ export function ScheduleSection({
   }
 
   const list = proposals.data ?? [];
+  const consentTitle = t("hire_consent_status", { status: candidateQuery.data?.consent ?? "pending" });
 
   return (
-    <div>
+    <div aria-busy={busy || proposals.isLoading}>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
         <div style={{ fontWeight: 620 }}>
           {t("schedule_interviews")} <span className="pill">{list.length}</span>
         </div>
-        <button className="btn sm" disabled={busy} onClick={() => setOpen(true)}>
+        <button
+          className="btn sm"
+          disabled={busy || readOnly || !consentGranted}
+          title={readOnly ? t("role_readonly_note") : !consentGranted ? consentTitle : undefined}
+          onClick={() => setOpen(true)}
+        >
           <CalendarDays size={13} /> {t("schedule_propose")}
         </button>
       </div>
-      {list.length === 0 ? (
+      {proposals.isLoading ? (
+        <div className="small muted" aria-busy="true">{t("common_loading")}</div>
+      ) : proposals.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(proposals.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void proposals.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : list.length === 0 ? (
         <div className="small muted">{t("schedule_none")}</div>
       ) : (
         <div className="grid" style={{ gap: 8 }}>
@@ -149,7 +183,8 @@ export function ScheduleSection({
                     {proposal.status === "proposed" ? (
                       <button
                         className="btn sm"
-                        disabled={busy}
+                        disabled={busy || readOnly || !consentGranted}
+                        title={!consentGranted ? consentTitle : undefined}
                         onClick={() =>
                           act(() => command("confirm_schedule", { proposal_id: proposal.id, index }))
                         }
@@ -198,6 +233,7 @@ export function ScheduleSection({
           onSubmit={async (reason) => {
             await command("decline_schedule", { proposal_id: declineFor.id, reason });
             await refresh();
+            toast.ok(t("ui_action_done"));
           }}
         />
       ) : null}
@@ -253,13 +289,22 @@ function ScheduleDialog({
     setSlots((current) => current.map((slot, i) => (i === index ? { ...slot, ...patch } : slot)));
   }
 
+  const durationInvalid = slots.some((slot) => {
+    const minutes = Number(slot.duration);
+    return !Number.isFinite(minutes) || minutes < 15 || minutes > 480;
+  });
+  const locationMissing = slots.some((slot) => slot.mode === "onsite" && !slot.location.trim());
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
       const valid = slots.filter((slot) => slot.startsAt);
       if (valid.length === 0) throw new Error(t("schedule_at_least_one"));
+      if (durationInvalid) throw new Error(`${t("schedule_duration")}: 15–480`);
+      if (locationMissing) throw new Error(t("schedule_location_hint"));
       await command("propose_schedule", {
         application_id: application.id,
         slots: valid.map((slot) => ({
@@ -283,12 +328,12 @@ function ScheduleDialog({
     <Modal
       title={t("schedule_dialog_title")}
       subtitle={t("schedule_dialog_subtitle")}
-      onClose={onClose}
+      onClose={() => { if (!busy) onClose(); }}
       wide
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn primary" form="schedule-form" type="submit" disabled={busy || slots.some((slot) => !slot.startsAt)}>
+          <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
+          <button className="btn primary" form="schedule-form" type="submit" disabled={busy || durationInvalid || locationMissing || slots.some((slot) => !slot.startsAt)}>
             {busy ? t("schedule_proposing") : t("schedule_propose_slot")}
           </button>
         </>
@@ -303,6 +348,7 @@ function ScheduleDialog({
                 <button
                   className="btn ghost sm"
                   type="button"
+                  disabled={busy}
                   onClick={() => setSlots((current) => current.filter((_, i) => i !== index))}
                 >
                   {t("schedule_remove_option")}
@@ -315,6 +361,7 @@ function ScheduleDialog({
                   type="datetime-local"
                   value={slot.startsAt}
                   onChange={(event) => updateSlot(index, { startsAt: event.target.value })}
+                  disabled={busy}
                   required
                 />
               </Field>
@@ -324,11 +371,12 @@ function ScheduleDialog({
                   min="15"
                   max="480"
                   value={slot.duration}
+                  disabled={busy}
                   onChange={(event) => updateSlot(index, { duration: event.target.value })}
                 />
               </Field>
               <Field label={t("schedule_mode")}>
-                <select value={slot.mode} onChange={(event) => updateSlot(index, { mode: event.target.value as InterviewSlot["mode"] })}>
+                <select value={slot.mode} disabled={busy} onChange={(event) => updateSlot(index, { mode: event.target.value as InterviewSlot["mode"] })}>
                   <option value="remote">{t("schedule_remote")}</option>
                   <option value="onsite">{t("schedule_onsite")}</option>
                   <option value="phone">{t("schedule_phone")}</option>
@@ -336,7 +384,7 @@ function ScheduleDialog({
               </Field>
               {slot.mode === "onsite" ? (
                 <Field label={t("schedule_location")} span hint={t("schedule_location_hint")}>
-                  <input value={slot.location} onChange={(event) => updateSlot(index, { location: event.target.value })} placeholder={t("schedule_location_placeholder")} />
+                  <input value={slot.location} disabled={busy} onChange={(event) => updateSlot(index, { location: event.target.value })} placeholder={t("schedule_location_placeholder")} />
                 </Field>
               ) : null}
             </div>
@@ -346,7 +394,7 @@ function ScheduleDialog({
           <button
             className="btn sm"
             type="button"
-            disabled={slots.length >= 5}
+            disabled={busy || slots.length >= 5}
             onClick={() =>
               setSlots((current) => [
                 ...current,
@@ -371,17 +419,20 @@ export function OfferSection({
   application,
   jobTitle,
   jobMeta = "",
+  jobStatus,
   onError,
   readOnly = false,
 }: {
   application: Application;
   jobTitle: string;
   jobMeta?: string;
+  jobStatus?: string;
   onError: (error: string | null) => void;
   readOnly?: boolean;
 }) {
   const t = useT();
   const toast = useToast();
+  const statusLabel = useStatusLabel();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [approveFor, setApproveFor] = useState<Offer | null>(null);
@@ -402,6 +453,16 @@ export function OfferSection({
     queryFn: () => command<Candidate>("candidate", { candidate_id: application.candidate_id }),
   });
   const candidateName = candidateQuery.data?.full_name ?? "";
+  // D4E gate mirror: the backend refuses a draft unless the latest
+  // (newest-first) final review passed. Same query key the final-review
+  // panel uses, so recording a review refreshes this gate for free.
+  const assessments = useQuery({
+    queryKey: ["assessments", application.id],
+    queryFn: () => command<Assessment[]>("assessments_for", { application_id: application.id }),
+  });
+  const d4ePassed =
+    (assessments.data ?? []).find((item) => item.kind === "final_review")?.passed_standard === true;
+  const consentGranted = candidateQuery.data?.consent === "granted";
 
   async function downloadLetterFor(offer: Offer) {
     if (!offer.letter_document_id) return;
@@ -429,13 +490,15 @@ export function OfferSection({
     ]);
   }
 
-  async function act(action: () => Promise<unknown>) {
+  async function act(action: () => Promise<unknown>, announce = true) {
     if (readOnly) { onError(t("role_readonly_note")); return; }
+    if (busy) return;
     setBusy(true);
     onError(null);
     try {
       await action();
       await refresh();
+      if (announce) toast.ok(t("ui_action_done"));
     } catch (caught) {
       onError(message(caught));
     } finally {
@@ -444,23 +507,54 @@ export function OfferSection({
   }
 
   const list = offers.data ?? [];
+  const activeOffer = list.find((offer) =>
+    ["draft", "approved", "sent"].includes(offer.status),
+  );
+  // First blocker wins, in backend-check order (stage → job open →
+  // active offer → consent → passing D4E), so the explanation names the
+  // earliest thing the operator must fix.
+  const newOfferBlock: string | undefined = readOnly
+    ? t("role_readonly_note")
+    : application.stage !== "offer"
+      ? t("offer_move_first")
+      : jobStatus !== undefined && jobStatus !== "open"
+        ? `${t("hire_job_status_label")}: ${statusLabel(jobStatus)}`
+        : activeOffer
+          ? `${t("offer_title")} · ${statusLabel(activeOffer.status)}`
+          : !consentGranted
+            ? t("hire_consent_status", { status: candidateQuery.data?.consent ?? "pending" })
+            : !d4ePassed
+              ? `${t("hire_final_title")} · ${t("hire_pass")}`
+              : undefined;
 
   return (
-    <div>
+    <div aria-busy={busy || offers.isLoading}>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
         <div style={{ fontWeight: 620 }}>
           {t("offer_title")} <span className="pill">{list.length}</span>
         </div>
         <button
           className="btn sm"
-          disabled={busy || application.stage !== "offer"}
-          title={application.stage === "offer" ? undefined : t("offer_move_first")}
+          disabled={busy || newOfferBlock !== undefined || assessments.isLoading}
+          title={newOfferBlock}
           onClick={() => setOpen(true)}
         >
           <WalletIcon size={13} /> {t("offer_new")}
         </button>
       </div>
-      {list.length === 0 ? (
+      {newOfferBlock && application.stage === "offer" && !readOnly ? (
+        <div className="small muted" style={{ marginBottom: 8 }}>{newOfferBlock}</div>
+      ) : null}
+      {offers.isLoading ? (
+        <div className="small muted" aria-busy="true">{t("common_loading")}</div>
+      ) : offers.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(offers.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void offers.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : list.length === 0 ? (
         <div className="small muted">{t("offer_none")}</div>
       ) : (
         <div className="grid" style={{ gap: 8 }}>
@@ -495,7 +589,12 @@ export function OfferSection({
                   </button>
                 ) : null}
                 {offer.status === "approved" ? (
-                  <button className="btn sm" disabled={busy} onClick={() => setSendFor(offer)}>
+                  <button
+                    className="btn sm"
+                    disabled={busy || (offer.expires_on != null && offer.expires_on < businessToday())}
+                    title={offer.expires_on != null && offer.expires_on < businessToday() ? `${t("offer_expires", { date: formatDate(offer.expires_on) })} · ${t("status_expired")}` : undefined}
+                    onClick={() => setSendFor(offer)}
+                  >
                     {t("offer_mark_sent")}
                   </button>
                 ) : null}
@@ -511,7 +610,7 @@ export function OfferSection({
                 {offer.letter_document_id ? (
                   <>
                     <span className="pill">{t("offer_letter_ready")}</span>
-                    <button className="btn sm" disabled={busy} onClick={() => act(() => downloadLetterFor(offer))}>
+                    <button className="btn sm" disabled={busy} onClick={() => act(() => downloadLetterFor(offer), false)}>
                       <Download size={13} /> {t("offer_download_letter")}
                     </button>
                   </>
@@ -520,8 +619,8 @@ export function OfferSection({
                   <>
                     <button
                       className="btn sm primary"
-                      disabled={busy || !offer.letter_document_id}
-                      title={!offer.letter_document_id ? t("offer_sign_needs_letter") : undefined}
+                      disabled={busy || !offer.letter_document_id || (offer.expires_on != null && offer.expires_on < businessToday())}
+                      title={!offer.letter_document_id ? t("offer_sign_needs_letter") : offer.expires_on != null && offer.expires_on < businessToday() ? `${t("offer_expires", { date: formatDate(offer.expires_on) })} · ${t("status_expired")}` : undefined}
                       onClick={() => setSignFor(offer)}
                     >
                       {t("offer_sign")}
@@ -580,6 +679,7 @@ export function OfferSection({
           onSubmit={async (reason) => {
             await command("decline_offer", { offer_id: declineFor.id, reason });
             await refresh();
+            toast.ok(t("ui_action_done"));
           }}
         />
       ) : null}
@@ -595,7 +695,6 @@ export function OfferSection({
             setSendFor(null);
             void act(async () => {
               await command("send_offer", { offer_id: offer.id });
-              toast.ok(t("ui_action_done"));
             });
           }}
         />
@@ -698,10 +797,10 @@ function OfferDialog({
           ? `${candidateName}${jobMeta ? ` · ${jobMeta}` : ""}`
           : t("offer_draft_subtitle")
       }
-      onClose={onClose}
+      onClose={() => { if (!busy) onClose(); }}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
+          <button className="btn" onClick={onClose} type="button" disabled={busy}>{t("cancel")}</button>
           <button className="btn primary" form="offer-form" type="submit" disabled={busy || !title || salaryInvalid || datesInvalid}>
             {busy ? t("common_saving") : t("offer_save_draft")}
           </button>
@@ -815,9 +914,16 @@ function SignOfferDialog({
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Backend parity: the typed name is normalized and must equal the
+  // recorded candidate name exactly. Mirror that here so a mismatch is
+  // caught inline instead of after a refused submission round-trip.
+  const normalizeName = (value: string) =>
+    value.split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+  const nameMismatch = candidateName !== "" && normalizeName(name) !== normalizeName(candidateName);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy || nameMismatch) return;
     setBusy(true);
     setError(null);
     try {
@@ -844,7 +950,7 @@ function SignOfferDialog({
       footer={
         <>
           <button className="btn" onClick={onClose} type="button">{t("cancel")}</button>
-          <button className="btn primary" form="sign-offer-form" type="submit" disabled={busy || !consent || !name.trim()}>
+          <button className="btn primary" form="sign-offer-form" type="submit" disabled={busy || !consent || !name.trim() || !candidateName || nameMismatch}>
             {busy ? t("hire_recording") : t("offer_record_acceptance")}
           </button>
         </>
@@ -857,7 +963,10 @@ function SignOfferDialog({
             {t("offer_sign_notice")}
           </div>
         </div>
-        <Field label={t("offer_legal_name")}>
+        <Field
+          label={t("offer_legal_name")}
+          error={nameMismatch ? `${t("offer_legal_name")} · ${t("status_mismatch")}` : undefined}
+        >
           <input value={name} onChange={(event) => setName(event.target.value)} autoFocus required />
         </Field>
         {candidateName ? (
@@ -909,6 +1018,20 @@ export function MessageSection({
     queryKey: ["messages", application.id],
     queryFn: () => command<CandidateMessage[]>("list_messages", { application_id: application.id }),
   });
+  // WhatsApp send mirrors the gateway backend: only WhatsApp-channel
+  // outbound messages to a consenting candidate with a phone, and only
+  // when the gateway is enabled with its provider token configured.
+  // Same ["messaging-config"] key Settings writes, so saving there
+  // updates this gate without a reload.
+  const messagingConfig = useQuery({
+    queryKey: ["messaging-config"],
+    queryFn: () => command<MessagingConfigView>("messaging_config"),
+  });
+  const gateway = messagingConfig.data;
+  const gatewayReady = Boolean(
+    gateway?.config.enabled &&
+      (gateway.config.provider === "meta" ? gateway.meta_configured : gateway.twilio_configured),
+  );
 
   async function refresh() {
     await Promise.all([
@@ -919,6 +1042,7 @@ export function MessageSection({
 
   async function act(action: () => Promise<unknown>) {
     if (readOnly) { onError(t("role_readonly_note")); return; }
+    if (busy) return;
     setBusy(true);
     onError(null);
     try {
@@ -932,25 +1056,48 @@ export function MessageSection({
   }
 
   const list = messages.data ?? [];
+  const consentGranted = candidate.consent === "granted";
+  const consentTitle = t("hire_consent_status", { status: candidate.consent });
   const canSendWhatsApp = (item: CandidateMessage) =>
     item.direction === "outbound" &&
-    (item.channel === "whatsapp" || item.channel === "note") &&
+    item.channel === "whatsapp" &&
+    consentGranted &&
+    gatewayReady &&
     Boolean(candidate.phone && candidate.phone.trim());
 
   return (
-    <div>
+    <div aria-busy={busy || messages.isLoading}>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
         <div style={{ fontWeight: 620 }}>
           {t("message_title")} <span className="pill">{list.length}</span>
         </div>
-        <button className="btn sm" disabled={busy} onClick={() => setOpen(true)}>
+        <button
+          className="btn sm"
+          disabled={busy || readOnly || !consentGranted}
+          title={readOnly ? t("role_readonly_note") : !consentGranted ? consentTitle : undefined}
+          onClick={() => setOpen(true)}
+        >
           <Mail size={13} /> {t("message_draft")}
         </button>
-        <button className="btn sm" disabled={busy} onClick={() => setReplyOpen(true)}>
+        <button
+          className="btn sm"
+          disabled={busy || readOnly}
+          title={readOnly ? t("role_readonly_note") : undefined}
+          onClick={() => setReplyOpen(true)}
+        >
           {t("message_record_reply")}
         </button>
       </div>
-      {list.length === 0 ? (
+      {messages.isLoading ? (
+        <div className="small muted" aria-busy="true">{t("common_loading")}</div>
+      ) : messages.isError ? (
+        <div className="row small" style={{ gap: 6 }}>
+          <span style={{ color: "var(--danger)" }}>{message(messages.error)}</span>
+          <button className="btn ghost sm" type="button" onClick={() => void messages.refetch()}>
+            {t("retry")}
+          </button>
+        </div>
+      ) : list.length === 0 ? (
         <div className="small muted">
           {t("message_none")}
         </div>
@@ -983,7 +1130,8 @@ export function MessageSection({
                     <button
                       className="btn sm"
                       style={{ marginTop: 8, marginLeft: 6 }}
-                      disabled={busy}
+                      disabled={busy || !consentGranted}
+                      title={!consentGranted ? consentTitle : undefined}
                       onClick={() =>
                         act(async () => {
                           await command("send_candidate_message_email", { message_id: item.id });
@@ -1049,7 +1197,8 @@ export function MessageSection({
                     <button
                       className="btn sm"
                       style={{ marginTop: 8, marginLeft: 6 }}
-                      disabled={busy}
+                      disabled={busy || !consentGranted}
+                      title={!consentGranted ? consentTitle : undefined}
                       onClick={() =>
                         act(async () => {
                           await command("send_candidate_message_email", { message_id: item.id });
@@ -1110,6 +1259,7 @@ export function MessageSection({
           onClose={() => setQueueFor(null)}
           onQueued={async () => {
             setQueueFor(null);
+            toast.ok(t("ui_action_done"));
             await refresh();
           }}
           onError={onError}
@@ -1137,6 +1287,7 @@ export function MessageSection({
           onSubmit={async (reason) => {
             await command("cancel_message", { message_id: cancelFor.id, reason });
             await refresh();
+            toast.ok(t("ui_action_done"));
           }}
         />
       ) : null}
@@ -1159,9 +1310,32 @@ function SendWhatsAppDialog({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Config-load gate: the send form must not mount (or accept a
+  // password) until the messaging gateway config has resolved and
+  // shows an enabled gateway with its provider token configured —
+  // the backend refuses the send otherwise.
+  const config = useQuery({
+    queryKey: ["messaging-config"],
+    queryFn: () => command<MessagingConfigView>("messaging_config"),
+  });
+  const gateway = config.data;
+  const tokenConfigured = gateway
+    ? gateway.config.provider === "meta"
+      ? gateway.meta_configured
+      : gateway.twilio_configured
+    : false;
+  const gatewayReady = Boolean(gateway?.config.enabled && tokenConfigured);
+  const gatewayBlock = !gateway
+    ? null
+    : !gateway.config.enabled
+      ? `${t("msg_enabled")} · ${t("status_closed")}`
+      : !tokenConfigured
+        ? t(gateway.config.provider === "meta" ? "msg_meta_token_missing" : "msg_twilio_token_missing")
+        : null;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy || !gatewayReady) return;
     setBusy(true);
     setError(null);
     try {
@@ -1187,34 +1361,54 @@ function SendWhatsAppDialog({
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose} type="button">
+          <button className="btn" onClick={onClose} type="button" disabled={busy}>
             {t("cancel")}
           </button>
-          <button
-            className="btn primary"
-            form="send-whatsapp-form"
-            type="submit"
-            disabled={busy || !password}
-          >
-            {busy ? t("common_saving") : t("message_send_whatsapp")}
-          </button>
+          {gatewayReady ? (
+            <button
+              className="btn primary"
+              form="send-whatsapp-form"
+              type="submit"
+              disabled={busy || !password}
+            >
+              {busy ? t("common_saving") : t("message_send_whatsapp")}
+            </button>
+          ) : null}
         </>
       }
     >
-      <form id="send-whatsapp-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
-        <div className="small muted" style={{ whiteSpace: "pre-wrap" }}>
-          {message.body}
+      {config.isLoading ? (
+        <div className="small muted" aria-busy="true">{t("common_loading")}</div>
+      ) : config.isError ? (
+        <div className="grid" style={{ gap: 8 }}>
+          <ErrorBox>{errorMessage(config.error)}</ErrorBox>
+          <div>
+            <button className="btn sm" type="button" onClick={() => void config.refetch()}>
+              {t("retry")}
+            </button>
+          </div>
         </div>
-        <Field label={t("offboarding_confirm_password")} hint={t("message_send_whatsapp_hint")}>
-          <PasswordField
-            value={password}
-            onChange={setPassword}
-            autoFocus
-            autoComplete="current-password"
-          />
-        </Field>
-        {error ? <ErrorBox>{error}</ErrorBox> : null}
-      </form>
+      ) : !gatewayReady ? (
+        <div className="notice">
+          <AlertTriangle size={15} />
+          <div>{gatewayBlock ?? t("msg_title")}</div>
+        </div>
+      ) : (
+        <form id="send-whatsapp-form" onSubmit={submit} className="grid" style={{ gap: 12 }}>
+          <div className="small muted" style={{ whiteSpace: "pre-wrap" }}>
+            {message.body}
+          </div>
+          <Field label={t("offboarding_confirm_password")} hint={t("message_send_whatsapp_hint")}>
+            <PasswordField
+              value={password}
+              onChange={setPassword}
+              autoFocus
+              autoComplete="current-password"
+            />
+          </Field>
+          {error ? <ErrorBox>{error}</ErrorBox> : null}
+        </form>
+      )}
     </Modal>
   );
 }
@@ -1851,6 +2045,58 @@ export function DckSection({
       ) : (
         <div className="small muted">{t("empty")}</div>
       )}
+    </div>
+  );
+}
+
+export function CandidatePacketSection({
+  application,
+  readOnly = false,
+}: {
+  application: Application;
+  readOnly?: boolean;
+}) {
+  const t = useT();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function download() {
+    if (busy || readOnly) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const packet = await command<CandidatePacketExport>("export_candidate_packet", {
+        candidate_id: application.candidate_id,
+      });
+      downloadBase64(packet.filename, packet.base64, "application/zip");
+      toast.ok(t("hire_packet_done", { count: packet.file_count }));
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div aria-busy={busy}>
+      <div style={{ fontWeight: 620, marginBottom: 8 }}>{t("hire_packet_title")}</div>
+      <div className="small muted" style={{ marginBottom: 8 }}>
+        {t("hire_packet_desc")}
+      </div>
+      <div className="row" style={{ gap: 8 }}>
+        <button
+          className="btn sm"
+          type="button"
+          disabled={busy || readOnly}
+          title={readOnly ? t("role_readonly_note") : undefined}
+          onClick={() => void download()}
+        >
+          <Download size={13} /> {t("hire_packet_download")}
+        </button>
+        {readOnly ? <span className="small muted">{t("role_readonly_note")}</span> : null}
+      </div>
+      {error ? <ErrorBox>{error}</ErrorBox> : null}
     </div>
   );
 }

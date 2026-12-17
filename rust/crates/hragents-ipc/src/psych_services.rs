@@ -89,7 +89,7 @@ pub struct PsychProviderConfigView {
     pub secret_configured: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PsychProviderConfigInput {
     pub provider_id: String,
     #[serde(default)]
@@ -101,6 +101,21 @@ pub struct PsychProviderConfigInput {
     pub provider_secret: Option<String>,
     #[serde(default)]
     pub clear_secret: bool,
+}
+
+impl std::fmt::Debug for PsychProviderConfigInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PsychProviderConfigInput")
+            .field("provider_id", &self.provider_id)
+            .field("min_aptitude_bp", &self.min_aptitude_bp)
+            .field("required_scale_minimums", &self.required_scale_minimums)
+            .field(
+                "provider_secret",
+                &self.provider_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("clear_secret", &self.clear_secret)
+            .finish()
+    }
 }
 
 impl AppService {

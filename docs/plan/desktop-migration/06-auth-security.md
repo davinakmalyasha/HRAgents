@@ -6,6 +6,12 @@ This page separates what the app does **today** from the accepted target in
 [ADR 0017](../../adr/0017-password-bound-key-custody.md). The target is being
 implemented; do not read it as shipped.
 
+> **Currency note (2026-12-17):** §1's single-role table predates the RBAC
+> and multi-operator lanes that later shipped (1–3 local operators, four
+> seats). For the current operator/role inventory, `13-implementation-status.md`
+> §1–§2 is the status source; this page remains the key-custody/session model
+> reference.
+
 Security has three jobs: keep HR data confidential at rest, bind every
 consequential action to a named human, and leave tamper-evident evidence.
 
@@ -55,8 +61,11 @@ chain compensate for the absence of segregation of duties.
   run on setup/unlock when the newest set is older than 24 hours, keep seven,
   and include documents. Restore verifies the archive with the recovery key,
   snapshots the current data, rebases document paths, and writes a receipt.
-- There is still no OS suspend hook, no explicit Windows DACL for `keys.json`,
-  and no guaranteed secure erase of the retired legacy key file.
+- `keys.json` is written atomically and locked down with an explicit
+  current-user DACL via `protect_path` on every vault save (see
+  `13-implementation-status.md` §3). There is still no OS suspend hook, and
+  no guaranteed OS-level secure erase of the retired legacy key file — that
+  residual is recorded once in the [docs roadmap](../../index.md#roadmap).
 
 **Threat model.** SQLCipher and the vault protect a stolen disk, a copied
 database, or a backup without the password or recovery key. They do not defend
@@ -185,6 +194,12 @@ head hash in the manifest.
       blobs.
 - [x] Password change rewraps the vault; the recovery key is unchanged.
 - [x] Multi-operator add/disable UI and last-operator protection.
-- [ ] Audit write and domain write are one transaction.
-- [ ] Retention purge execution.
-- [ ] Explicit Windows DACL and secure erase of the retired key file.
+- [x] Audit write and domain write are one transaction for domain writes
+      (`Store::transact`/`StoreTx`; filesystem export receipts follow the
+      completed export — `13-implementation-status.md` §2).
+- [x] Retention purge execution (candidate purge and employee
+      archive+anonymize, gated and audited — `13-implementation-status.md` §2).
+- [x] Explicit current-user Windows DACL on `keys.json` (`protect_path` on
+      every vault save). OS-level secure erase of the retired legacy key file
+      is not guaranteed; that honest residual lives in the
+      [docs roadmap](../../index.md#roadmap), not as an open checklist item.

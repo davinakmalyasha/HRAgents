@@ -1,6 +1,6 @@
-//! Tauri 2.12 command surface. Every command delegates to `hragents-ipc`; no
-//! business rule lives here. The state is a single `AppService`, which owns the
-//! only SQLite connection and the unlocked operator session.
+//! Tauri 2.13 command surface. Every command delegates to `hragents-ipc`; no
+//! business rule lives here. Writes go through the single `AppService` (the
+//! only SQLite writer); reads may use a separate read-path `Store`.
 
 mod session_guard;
 
@@ -6025,6 +6025,7 @@ pub fn run() {
             list_schedule_proposals,
             create_offer,
             export_job_board_feed,
+            export_candidate_packet,
             psych_provider_config,
             save_psych_provider_config,
             create_candidate_interview,

@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Agus Salim
+Email: agus.salim16@example.com
+Telepon: 0812-3706-2297
+Alamat: Jl. Diponegoro No. 113, Jakarta Selatan
+Headline: Psikolog asisten rekrutmen
+
+Ringkasan
+Psikolog asisten rekrutmen
+
+Pendidikan
+Jurusan: Psikologi
+Universitas: Universitas Diponegoro
+Akreditasi: A
+IPK: 2.90
+S1 Psikologi, Universitas Diponegoro (Akreditasi A), IPK 2.90/4.00.
+
+Pengalaman
+Pengalaman: 24 bulan
+- Menangani rekrutmen dan seleksi selama 24 bulan pengalaman: menyusun kebutuhan posisi, menyaring CV, menjadwalkan wawancara, membantu onboarding karyawan baru, dan mengadministrasikan dokumen HR.
+
+Keahlian
+- Seleksi kandidat, Dokumentasi SOP, Penilaian kinerja, Rekrutmen, Wawancara kerja, Administrasi HR

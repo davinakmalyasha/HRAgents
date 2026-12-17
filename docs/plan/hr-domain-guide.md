@@ -284,7 +284,7 @@ easier, not harder. (Details: `skills/platform/compliance/knowledge/uu-pdp-summa
 ## 7. How to use this guide
 
 - Building a workspace? Read its §3 subsection first; the board must match the real
-  artifact (a leave calendar behaves like leave, not like a todo list).
+  artifact (a leave calendar behaves like leave, not like a task list).
 - Writing a skill? The vocabulary in §5 and the gates in §3 are the source of truth.
 - Claiming compliance? Check §4.2 — if the number is not verified from the official
   source, it does not ship.

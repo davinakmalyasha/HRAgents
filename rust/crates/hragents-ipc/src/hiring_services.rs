@@ -12,9 +12,9 @@ use hragents_core::compliance::{ConsentPurpose, ConsentRecord, SubjectType};
 use hragents_core::error::DomainError;
 use hragents_core::hiring::{
     Assessment, AssessmentKind, Candidate, ConsentStatus, DckReport, Evaluation, FadReport, Job,
-    JobBoardConfig, JobStatus, Recommendation, Rubric, dck_completeness, eligible_syndication_jobs,
-    evaluate_fad, evaluate_policy, indeed_xml_feed, job_board_json_feed, job_postings_json_ld,
-    parse_cv_profile, recommendation_band, rss_feed,
+    JobBoardConfig, JobStatus, Recommendation, Rubric, WEB_APPLICATIONS_FORMAT, dck_completeness,
+    eligible_syndication_jobs, evaluate_fad, evaluate_policy, indeed_xml_feed, job_board_json_feed,
+    job_postings_json_ld, parse_cv_profile, recommendation_band, rss_feed,
 };
 use hragents_core::hiring_comms::{
     CandidateMessage, FeedbackReport, InterviewSlot, MessageChannel, MessageKind, MessageTemplate,
@@ -32,6 +32,58 @@ use hragents_core::people::{
 use hragents_core::time::{BusinessDate, UtcInstant};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+
+/// Result of `export_candidate_packet`: a .zip folder (full candidate data)
+/// encoded for transport to the desktop UI.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CandidatePacketExport {
+    pub filename: String,
+    pub base64: String,
+    pub file_count: usize,
+}
+
+fn sanitize_packet_filename(filename: &str) -> String {
+    let base = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(filename)
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('-').to_owned();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "document".to_owned()
+    } else {
+        cleaned.chars().take(100).collect()
+    }
+}
+
+fn slugify_packet_name(full_name: &str, fallback_id: &str) -> String {
+    let slug: String = full_name
+        .to_lowercase()
+        .chars()
+        .map(|ch| if ch.is_alphanumeric() { ch } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug: String = slug.chars().take(48).collect();
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() {
+        fallback_id.chars().take(8).collect()
+    } else {
+        slug
+    }
+}
 
 /// Write shape for `save_message_template` (desktop command + agent).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1898,6 +1950,141 @@ impl AppService {
         ))
     }
 
+    /// Downloadable full-data packet for one candidate: a .zip folder with
+    /// the candidate + application records, every stored document (the CV
+    /// first), the deterministic FAD/DCK reports for the newest
+    /// application, all assessments (psikotes included), the latest rubric
+    /// evaluation, and a manifest with per-file SHA-256. Evidence export
+    /// only — no decisions are recomputed or altered.
+    pub fn export_candidate_packet(
+        &mut self,
+        candidate_id: CandidateId,
+    ) -> AppResult<CandidatePacketExport> {
+        use std::io::Write as _;
+
+        let actor = self.require_hr_active_pub()?.actor();
+        let candidate = self.store().candidate(candidate_id)?;
+        let applications = self.store().applications_for_candidate(candidate_id)?;
+        let primary = applications.first();
+
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        entries.push((
+            "candidate.json".to_owned(),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "candidate": candidate,
+                "applications": applications,
+            }))
+            .map_err(|error| AppError::Export(error.to_string()))?,
+        ));
+
+        for (index, document_id) in candidate.document_ids.iter().enumerate() {
+            let document = self.store().document(*document_id)?;
+            let path = self.store().document_path(*document_id)?;
+            let bytes = self.verified_document_bytes(&document, &path)?;
+            let safe_name = sanitize_packet_filename(&document.filename);
+            entries.push((format!("documents/{index:02}-{safe_name}"), bytes));
+        }
+
+        if let Some(application) = primary {
+            entries.push((
+                "fad-report.json".to_owned(),
+                serde_json::to_vec_pretty(&self.fad_report(application.id)?)
+                    .map_err(|error| AppError::Export(error.to_string()))?,
+            ));
+            entries.push((
+                "dck-report.json".to_owned(),
+                serde_json::to_vec_pretty(&self.dck_report(application.id)?)
+                    .map_err(|error| AppError::Export(error.to_string()))?,
+            ));
+            let assessments = self.store().assessments_for_application(application.id)?;
+            entries.push((
+                "assessments.json".to_owned(),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "application_id": application.id,
+                    "assessments": assessments,
+                    "note": "psikotes results are assessments with kind psikotes; pending means no such assessment exists yet",
+                }))
+                .map_err(|error| AppError::Export(error.to_string()))?,
+            ));
+            if let Some(evaluation) = self.store().evaluation_for(application.id)? {
+                entries.push((
+                    "evaluation.json".to_owned(),
+                    serde_json::to_vec_pretty(&evaluation)
+                        .map_err(|error| AppError::Export(error.to_string()))?,
+                ));
+            }
+        }
+
+        let manifest = serde_json::json!({
+            "format": "hragents-candidate-packet/1",
+            "exported_at": UtcInstant::now().to_string(),
+            "candidate_id": candidate.id,
+            "primary_application_id": primary.map(|application| application.id),
+            "files": entries
+                .iter()
+                .map(|(name, bytes)| {
+                    let mut hasher = Sha256::new();
+                    hasher.update(bytes);
+                    serde_json::json!({
+                        "path": name,
+                        "bytes": bytes.len(),
+                        "sha256": hasher
+                            .finalize()
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect::<String>(),
+                    })
+                })
+                .collect::<Vec<_>>(),
+        });
+        entries.push((
+            "manifest.json".to_owned(),
+            serde_json::to_vec_pretty(&manifest)
+                .map_err(|error| AppError::Export(error.to_string()))?,
+        ));
+
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in &entries {
+            writer
+                .start_file(name, options)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+            writer
+                .write_all(bytes)
+                .map_err(|error| AppError::Export(error.to_string()))?;
+        }
+        let cursor = writer
+            .finish()
+            .map_err(|error| AppError::Export(error.to_string()))?;
+        let zip_bytes = cursor.into_inner();
+
+        self.store_mut().transact(|tx| {
+            tx.append_audit(
+                &actor,
+                "candidate.packet_exported",
+                "candidate",
+                &candidate_id.to_string(),
+                serde_json::json!({
+                    "files": entries.len(),
+                    "bytes": zip_bytes.len(),
+                    "primary_application_id": primary.map(|a| a.id.to_string()),
+                }),
+                UtcInstant::now(),
+            )
+        })?;
+
+        use base64::Engine as _;
+        Ok(CandidatePacketExport {
+            filename: format!(
+                "{}-candidate-packet.zip",
+                slugify_packet_name(&candidate.full_name, &candidate.id.to_string())
+            ),
+            base64: base64::engine::general_purpose::STANDARD.encode(zip_bytes),
+            file_count: entries.len(),
+        })
+    }
+
     /// Confirm a FAD rejection as a named human (reauth + reason ≥10).
     /// FAD failure alone never rejects: this is the explicit act.
     pub fn confirm_fad_reject(
@@ -3292,10 +3479,10 @@ impl AppService {
         let bytes = std::fs::read(path.as_ref()).map_err(|e| AppError::Export(e.to_string()))?;
         let file: WebApplicationImportFile = serde_json::from_slice(&bytes)
             .map_err(|e| AppError::Export(format!("parse web applications: {e}")))?;
-        if file.format != "hragents-web-applications/1" {
+        if file.format != WEB_APPLICATIONS_FORMAT {
             return Err(AppError::Domain(DomainError::validation(
                 "E_WEB_IMPORT",
-                "not a hragents-web-applications/1 export file",
+                format!("not a {WEB_APPLICATIONS_FORMAT} export file"),
             )));
         }
         self.import_web_applications(file.applications)

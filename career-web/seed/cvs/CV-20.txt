@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Hadi Kurniawan
+Email: hadi.kurniawan20@example.com
+Telepon: 0812-8677-6915
+Alamat: Jl. Sudirman No. 58, Bogor
+Headline: Psikolog dengan pengalaman asesmen kandidat
+
+Ringkasan
+Psikolog dengan pengalaman asesmen kandidat
+
+Pendidikan
+Jurusan: Psikologi
+Universitas: Universitas Brawijaya
+Akreditasi: A
+IPK: 3.55
+S1 Psikologi, Universitas Brawijaya (Akreditasi A), IPK 3.55/4.00.
+
+Pengalaman
+Pengalaman: 30 bulan
+- Menangani rekrutmen dan seleksi selama 30 bulan pengalaman: menyusun kebutuhan posisi, menyaring CV, menjadwalkan wawancara, membantu onboarding karyawan baru, dan mengadministrasikan dokumen HR.
+
+Keahlian
+- Komunikasi, Seleksi kandidat, Penilaian kinerja, Onboarding, Rekrutmen, Administrasi HR

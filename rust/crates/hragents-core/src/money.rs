@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 /// Exact money, stored as **sen** (1/100 IDR) in an `i64`.
 ///
-/// The current Python product quantises every monetary value to two decimal
+/// The former Python oracle (frozen parity corpus) quantised every monetary value to two decimal
 /// places with `ROUND_HALF_UP`. Representing that as integer sen preserves the
 /// exact bits end to end: additions are exact, percentages round once with the
 /// same rule, and no float ever touches a payslip.

@@ -1,0 +1,23 @@
+DATA CONTOH — SINTETIS (bukan orang nyata)
+Nama: Andi Pratama
+Email: andi.pratama03@example.com
+Telepon: 0812-0374-0513
+Alamat: Jl. Gatot Subroto No. 120, Jakarta Timur
+Headline: Lulusan teknik komputer yang tertarik pengembangan perangkat lunak
+
+Ringkasan
+Lulusan teknik komputer yang tertarik pengembangan perangkat lunak
+
+Pendidikan
+Jurusan: Teknik Komputer
+Universitas: Universitas Gadjah Mada
+Akreditasi: B
+IPK: 3.00
+S1 Teknik Komputer, Universitas Gadjah Mada (Akreditasi B), IPK 3.00/4.00.
+
+Pengalaman
+Pengalaman: 12 bulan
+- Bekerja dalam tim pengembang selama 12 bulan pengalaman: membangun dan memelihara fitur aplikasi web, memperbaiki bug, menulis unit test, serta berkolaborasi menggunakan Git dan REST API.
+
+Keahlian
+- Agile/Scrum, SQL, Debugging, Unit testing, JavaScript, Git

@@ -1,16 +1,18 @@
 //! Agent-facing contracts that are deliberately smaller than an LLM.
 //!
 //! The product rule is: agents extract and communicate; deterministic code
-//! decides. This crate therefore exposes two pure interfaces:
+//! decides. This crate therefore exposes pure interfaces:
 //!
 //! * [`KeywordExtractor`] turns document text into evidence and per-dimension
 //!   scores. It is deterministic, offline, and cannot decide anything.
 //! * [`answer_question`] retrieves policy excerpts and returns citations. It
 //!   never invents an answer when the corpus has no match.
 //!
-//! A provider-backed extractor belongs behind the same [`Extractor`] trait. The
-//! offline implementation is the default and the test double, so the product
-//! works without a model key and tests never make a network call.
+//! A provider-backed extractor sits behind the same [`Extractor`] trait
+//! ([`ProviderExtractor`]), and [`documents_text`] exposes document-text
+//! extraction (PDF/DOCX/TXT) used by CV import. The offline implementation
+//! is the default and the test double, so the product works without a model
+//! key and tests never make a network call.
 
 use hragents_core::hiring::{Dimension, Evidence, RunScores};
 use hragents_core::ids::DocumentId;

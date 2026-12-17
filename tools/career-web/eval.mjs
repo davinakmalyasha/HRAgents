@@ -11,6 +11,7 @@
 // mid-run must take effect without a server restart — asserted below.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import zlib from "node:zlib";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,12 +108,36 @@ async function main() {
       });
       return { response, body: await response.json().catch(() => ({})) };
     }
+    let authCookie = "";
     async function postPsikotes(id, payload) {
+      const headers = { "Content-Type": "application/json" };
+      if (authCookie) headers.Cookie = authCookie;
       const response = await fetch(`${BASE}/api/apply/${encodeURIComponent(id)}/psikotes`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: typeof payload === "string" ? payload : JSON.stringify(payload),
       });
+      return { response, body: await response.json().catch(() => ({})) };
+    }
+    async function postAuth(pathname, payload) {
+      const headers = { "Content-Type": "application/json" };
+      if (authCookie) headers.Cookie = authCookie;
+      const response = await fetch(`${BASE}${pathname}`, {
+        method: "POST",
+        headers,
+        body: typeof payload === "string" ? payload : JSON.stringify(payload),
+      });
+      const body = await response.json().catch(() => ({}));
+      const setCookie = response.headers.get("set-cookie") || "";
+      if (setCookie && !setCookie.startsWith("cw_session=;")) {
+        authCookie = setCookie.split(";")[0];
+      }
+      return { response, body };
+    }
+    async function authedFetch(pathname, options = {}) {
+      const headers = { ...(options.headers || {}) };
+      if (authCookie) headers.Cookie = authCookie;
+      const response = await fetch(`${BASE}${pathname}`, { ...options, headers });
       return { response, body: await response.json().catch(() => ({})) };
     }
     async function getExport() {
@@ -195,6 +220,96 @@ async function main() {
       applyResult.response.ok && Boolean(applyResult.body.id) && Boolean(externalId),
       `status=${applyResult.response.status} body=${JSON.stringify(applyResult.body)}`);
     check("assigned external_id looks like WEB-0001", /^WEB-\d{4,}$/.test(externalId), externalId);
+
+    // 2b) Psikotes now requires a candidate session. Guests get 401;
+    //     registering with the application's email claims the application.
+    const guestPsikotes = await postPsikotes(externalId,
+      { dominant_bucket: "D", aptitude_bp: 8000 });
+    check("POST psikotes without login -> 401 (login required)",
+      guestPsikotes.response.status === 401, `status=${guestPsikotes.response.status}`);
+
+    const guestOverview = await fetch(`${BASE}/api/me/overview`);
+    check("GET /api/me/overview without login -> 401",
+      guestOverview.status === 401, `status=${guestOverview.status}`);
+
+    const malformedCookie = await fetch(`${BASE}/api/auth/me`, {
+      headers: { Cookie: "cw_session=%E0%A4%A" },
+    });
+    check("malformed session cookie value -> 401 (not 500)",
+      malformedCookie.status === 401, `status=${malformedCookie.status}`);
+
+    const shortPasswordRegister = await postAuth("/api/auth/register", {
+      full_name: "Edge Kata Sandi Pendek",
+      email: "edge.shortpw@example.com",
+      password: "pendek",
+    });
+    check("POST /api/auth/register with password shorter than 8 chars -> 400",
+      shortPasswordRegister.response.status === 400, `status=${shortPasswordRegister.response.status}`);
+
+    const registerResult = await postAuth("/api/auth/register", {
+      full_name: candidate01.full_name,
+      email: candidate01.email,
+      password: "eval-password-1",
+    });
+    check("POST /api/auth/register -> 201 with session cookie and account",
+      registerResult.response.status === 201
+      && Boolean(registerResult.body.account && registerResult.body.account.id)
+      && Boolean(authCookie),
+      `status=${registerResult.response.status} body=${JSON.stringify(registerResult.body)}`);
+
+    const overviewAfterRegister = await authedFetch("/api/me/overview");
+    const overview1 = overviewAfterRegister.body || {};
+    check("GET /api/me/overview shape has exactly the contract fields (top level, latest_application, profile)",
+      overviewAfterRegister.response.ok
+      && JSON.stringify(Object.keys(overview1).sort()) === JSON.stringify([
+        "applications_total", "latest_application", "profile",
+        "profile_completeness_pct", "psikotes_done", "psikotes_pending",
+      ])
+      && Boolean(overview1.latest_application)
+      && JSON.stringify(Object.keys(overview1.latest_application).sort()) === JSON.stringify([
+        "external_id", "has_psikotes", "job_title", "submitted_at",
+      ])
+      && Boolean(overview1.profile)
+      && JSON.stringify(Object.keys(overview1.profile).sort()) === JSON.stringify([
+        "accreditation", "address", "email", "experience_months", "full_name",
+        "gpa", "headline", "major", "phone", "university",
+      ]),
+      `status=${overviewAfterRegister.response.status} body=${JSON.stringify(overview1)}`);
+    check("GET /api/me/overview after register -> completeness >0 and claimed application counted",
+      overviewAfterRegister.response.ok
+      && Number.isInteger(overview1.profile_completeness_pct)
+      && overview1.profile_completeness_pct > 0
+      && overview1.applications_total === 1
+      && overview1.psikotes_done === 0
+      && overview1.psikotes_pending === 1
+      && Boolean(overview1.latest_application)
+      && overview1.latest_application.external_id === externalId
+      && overview1.latest_application.has_psikotes === false
+      && Boolean(overview1.profile)
+      && overview1.profile.full_name === candidate01.full_name
+      && overview1.profile.email === candidate01.email,
+      `status=${overviewAfterRegister.response.status} body=${JSON.stringify(overview1)}`);
+
+    const dashboardResponse = await fetch(`${BASE}/dashboard`);
+    const dashboardText = await dashboardResponse.text().catch(() => "");
+    check("GET /dashboard serves SPA shell (200, contains data-view=\"dashboard\")",
+      dashboardResponse.status === 200 && dashboardText.includes('data-view="dashboard"'),
+      `status=${dashboardResponse.status}`);
+
+    const duplicateRegister = await postAuth("/api/auth/register", {
+      full_name: candidate01.full_name,
+      email: candidate01.email,
+      password: "eval-password-1",
+    });
+    check("duplicate register with same email -> 409",
+      duplicateRegister.response.status === 409, `status=${duplicateRegister.response.status}`);
+
+    const wrongLogin = await postAuth("/api/auth/login", {
+      email: candidate01.email,
+      password: "wrong-password",
+    });
+    check("login with wrong password -> 401 generic error",
+      wrongLogin.response.status === 401, `status=${wrongLogin.response.status}`);
 
     // 3) POST psikotes for that application (happy path ceiling value, kept).
     const psikotesResult = await postPsikotes(externalId,
@@ -427,6 +542,192 @@ async function main() {
     check("exported application without psikotes has psikotes null",
       Boolean(byId(noGpaId)) && byId(noGpaId).psikotes === null);
 
+    // 8b) Account surfaces: my-applications (claimed by email), profile
+    //     round-trip, and CV transcription reused for profile auto-fill.
+    const mineResult = await authedFetch("/api/my-applications");
+    const mineIds = (mineResult.body.applications || []).map((app) => app.external_id);
+    check("GET /api/my-applications lists the claimed CV-01 application",
+      mineResult.response.ok && mineIds.includes(externalId),
+      `status=${mineResult.response.status} ids=${mineIds.join(",")}`);
+
+    const profilePut = await authedFetch("/api/profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: candidate01.full_name,
+        email: candidate01.email,
+        phone: candidate01.phone,
+        major: candidate01.major,
+        university: candidate01.university,
+        accreditation: candidate01.accreditation,
+        gpa: candidate01.gpa_centi === null ? null : candidate01.gpa_centi / 100,
+        experience_months: candidate01.experience_months,
+        address: candidate01.address,
+        headline: "Headline dari profil eval",
+      }),
+    });
+    check("PUT /api/profile round-trips headline",
+      profilePut.response.ok
+      && profilePut.body.account
+      && profilePut.body.account.profile.headline === "Headline dari profil eval",
+      `status=${profilePut.response.status} body=${JSON.stringify(profilePut.body)}`);
+
+    const badEmailPut = await authedFetch("/api/profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "" }),
+    });
+    check("PUT /api/profile with empty email -> 400 (stored account email preserved)",
+      badEmailPut.response.status === 400, `status=${badEmailPut.response.status}`);
+
+    const overviewFull = await authedFetch("/api/me/overview");
+    const overview2 = overviewFull.body || {};
+    check("GET /api/me/overview after full profile PUT -> completeness 100 and counts owned applications",
+      overviewFull.response.ok
+      && overview2.profile_completeness_pct === 100
+      && overview2.applications_total === 4
+      && overview2.psikotes_done === 4
+      && overview2.psikotes_pending === 0
+      && Boolean(overview2.latest_application)
+      && overview2.latest_application.external_id === cv02Id
+      && overview2.latest_application.has_psikotes === true
+      && Boolean(overview2.profile)
+      && overview2.profile.headline === "Headline dari profil eval"
+      && overview2.profile.email === candidate01.email
+      && overview2.profile.gpa === candidate01.gpa_centi / 100
+      && overview2.profile.accreditation === candidate01.accreditation
+      && overview2.profile.experience_months === candidate01.experience_months,
+      `status=${overviewFull.response.status} body=${JSON.stringify(overview2)}`);
+
+    const guestProfile = await fetch(`${BASE}/api/profile`);
+    check("GET /api/profile without login -> 401",
+      guestProfile.status === 401, `status=${guestProfile.status}`);
+
+    const cvExtract = await authedFetch("/api/cv/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: "CV-01.txt", cv_text: cv01Text }),
+    });
+    const extracted = cvExtract.body.fields || {};
+    check("POST /api/cv/extract transcribes CV-01 identity + study fields",
+      cvExtract.response.ok
+      && extracted.full_name === candidate01.full_name
+      && extracted.email === candidate01.email
+      && extracted.major === candidate01.major
+      && extracted.university === candidate01.university,
+      `status=${cvExtract.response.status} fields=${JSON.stringify(extracted)}`);
+    check("POST /api/cv/extract transcribes GPA 3.75, accreditation Unggul, 36 months",
+      extracted.gpa === 3.75
+      && extracted.accreditation === "Unggul"
+      && extracted.experience_months === 36,
+      JSON.stringify(extracted));
+
+    const cvBadType = await authedFetch("/api/cv/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: "foto.png", cv_text: "bukan cv" }),
+    });
+    check("POST /api/cv/extract unsupported extension -> 400",
+      cvBadType.response.status === 400, `status=${cvBadType.response.status}`);
+
+    const cvEmptyPdf = await authedFetch("/api/cv/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "kosong.pdf",
+        cv_base64: Buffer.from("%PDF-1.4 kosong", "utf8").toString("base64"),
+      }),
+    });
+    check("POST /api/cv/extract unreadable PDF -> 422 (not crash)",
+      cvEmptyPdf.response.status === 422, `status=${cvEmptyPdf.response.status}`);
+
+    const bombPayload = `BT (${"x".repeat(9 * 1024 * 1024)}) Tj ET`;
+    const bombStream = zlib.deflateSync(Buffer.from(bombPayload, "utf8"));
+    const bombPdf = Buffer.concat([
+      Buffer.from("%PDF-1.4\n1 0 obj\n<< /Length 1 >>\nstream\n", "utf8"),
+      bombStream,
+      Buffer.from("\nendstream\nendobj\n", "utf8"),
+    ]);
+    const bombExtract = await authedFetch("/api/cv/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: "bom.pdf", cv_base64: bombPdf.toString("base64") }),
+    });
+    check("POST /api/cv/extract PDF stream inflating past the 8MB cap -> 422 (bounded inflate, stream skipped)",
+      bombExtract.response.status === 422 && (await healthOk()),
+      `status=${bombExtract.response.status}`);
+
+    const oversizedCvApply = await postApply({
+      ...validPayload,
+      cv_text: "x".repeat(250_000),
+    });
+    const oversizedCvId = oversizedCvApply.body.external_id || "";
+    check("POST /api/apply with cv_text over 200000 chars -> accepted (201, server-side truncation)",
+      oversizedCvApply.response.status === 201 && Boolean(oversizedCvId),
+      `status=${oversizedCvApply.response.status}`);
+
+    const { body: truncExportBody } = await getExport();
+    const truncApps = Array.isArray(truncExportBody.applications) ? truncExportBody.applications : [];
+    const truncApp = truncApps.find((app) => app.external_id === oversizedCvId);
+    check("exported oversized cv_text is capped at 200000 chars",
+      Boolean(truncApp) && truncApp.cv_text.length <= 200_000 && truncApp.cv_text.length === 200_000,
+      truncApp ? `len=${truncApp.cv_text.length}` : "not found");
+
+    const logoutResult = await postAuth("/api/auth/logout", {});
+    const meAfterLogout = await fetch(`${BASE}/api/auth/me`, { headers: { Cookie: authCookie } });
+    authCookie = "";
+    check("logout clears the session (me -> 401 afterwards)",
+      logoutResult.response.ok && meAfterLogout.status === 401,
+      `logout=${logoutResult.response.status} me=${meAfterLogout.status}`);
+
+    const relogin = await postAuth("/api/auth/login", {
+      email: candidate01.email,
+      password: "eval-password-1",
+    });
+    check("login again with same credentials -> 200",
+      relogin.response.status === 200 && Boolean(relogin.body.account),
+      `status=${relogin.response.status}`);
+
+    const cookieBeforeRotation = authCookie;
+    const rotationLogin = await postAuth("/api/auth/login", {
+      email: candidate01.email,
+      password: "eval-password-1",
+    });
+    const previousTokenMe = await fetch(`${BASE}/api/auth/me`, {
+      headers: { Cookie: cookieBeforeRotation },
+    });
+    check("login rotates the session token and invalidates the previously presented token (fixation-safe)",
+      rotationLogin.response.status === 200
+      && Boolean(cookieBeforeRotation)
+      && authCookie !== cookieBeforeRotation
+      && previousTokenMe.status === 401,
+      `status=${rotationLogin.response.status} previous=${previousTokenMe.status}`);
+
+    const cvFileOnDisk = path.join(tempDataDir, "cvs", `${externalId}-cv.txt`);
+    check("submitted CV is saved as a file under data/cvs for selection use",
+      fs.existsSync(cvFileOnDisk)
+      && fs.readFileSync(cvFileOnDisk, "utf8") === cv01Text,
+      cvFileOnDisk);
+
+    const guestCvDownload = await fetch(`${BASE}/api/apply/${encodeURIComponent(externalId)}/cv`);
+    check("GET saved CV without login -> 401",
+      guestCvDownload.status === 401, `status=${guestCvDownload.status}`);
+
+    const ownerCvDownload = await fetch(`${BASE}/api/apply/${encodeURIComponent(externalId)}/cv`, {
+      headers: { Cookie: authCookie },
+    });
+    const ownerCvText = await ownerCvDownload.text();
+    check("owner downloads own saved CV (200, content matches submission)",
+      ownerCvDownload.status === 200 && ownerCvText === cv01Text,
+      `status=${ownerCvDownload.status} bytes=${ownerCvText.length}`);
+
+    const traversalCvDownload = await fetch(
+      `${BASE}/api/apply/${encodeURIComponent("../../etc/passwd")}/cv`,
+      { headers: { Cookie: authCookie } },
+    );
+    check("GET saved CV with traversal external_id -> 404 (no path traversal)",
+      traversalCvDownload.status === 404, `status=${traversalCvDownload.status}`);
+
     // 9) data/jobs.json present: server reads jobs per request, so writing
     //    the override mid-run (no restart) must change /api/jobs — and
     //    job validation must follow the new list too.
@@ -470,6 +771,14 @@ async function main() {
     const seedNowUnknown = await postApply(validPayload);
     check("after data/jobs.json override, former seed job_id is unknown -> 400",
       seedNowUnknown.response.status === 400, `status=${seedNowUnknown.response.status}`);
+
+    const expiredJob = { ...customJob, id: "job-expired-001", title: "Expired Role", expires_on: "2000-01-01" };
+    fs.writeFileSync(
+      path.join(tempDataDir, "jobs.json"),
+      `${JSON.stringify([expiredJob], null, 2)}\n`, "utf8");
+    const expiredApply = await postApply({ ...validPayload, job_id: "job-expired-001" });
+    check("POST /api/apply to expired job -> 400 (server-side expiry enforcement)",
+      expiredApply.response.status === 400, `status=${expiredApply.response.status}`);
 
     const { body: finalExportBody } = await getExport();
     const finalApps = Array.isArray(finalExportBody.applications) ? finalExportBody.applications : [];

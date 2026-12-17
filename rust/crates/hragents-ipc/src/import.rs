@@ -7,6 +7,7 @@
 //! store transaction.
 
 use crate::{AppError, AppResult};
+use hragents_core::error::DomainError;
 use hragents_core::ids::{EmployeeId, LeaveRequestId, LeaveTypeId, OperatorId};
 use hragents_core::leave::{LeaveRequest, LeaveStatus, LeaveType};
 use hragents_core::money::Money;
@@ -24,6 +25,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const SUPPORTED_FORMAT: &str = "hragents-export/1";
+/// Legacy import size cap, enforced from file metadata BEFORE the file is
+/// read or parsed. Matches the desktop command gate (100 MB) so the IPC
+/// layer never allocates an unbounded read behind it.
+const MAX_IMPORT_FILE_BYTES: u64 = 100 * 1024 * 1024;
 pub const KNOWN_TABLES: &[&str] = &[
     "org_units",
     "employees",
@@ -390,9 +395,27 @@ fn map_leave_request(
 }
 
 fn prepare(store: &Store, path: &Path) -> AppResult<PreparedImport> {
+    // Size cap from metadata, before any read/parse allocation: an
+    // oversized (or non-JSON) file must fail with the size error, never a
+    // misleading parse error from a bounded-out-of-control read.
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        AppError::Export(format!("read import file {}: {error}", path.display()))
+    })?;
+    if metadata.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(AppError::Domain(DomainError::validation(
+            "E_IMPORT_SIZE",
+            "the legacy import is larger than 100 MB",
+        )));
+    }
     let raw = std::fs::read(path).map_err(|error| {
         AppError::Export(format!("read import file {}: {error}", path.display()))
     })?;
+    if raw.len() as u64 > MAX_IMPORT_FILE_BYTES {
+        return Err(AppError::Domain(DomainError::validation(
+            "E_IMPORT_SIZE",
+            "the legacy import is larger than 100 MB",
+        )));
+    }
     let source_hash = {
         use sha2::Digest;
         let digest = sha2::Sha256::digest(&raw);
@@ -471,10 +494,26 @@ fn prepare(store: &Store, path: &Path) -> AppResult<PreparedImport> {
     let now = UtcInstant::now();
     let mut employees = Vec::new();
     let mut errors = Vec::new();
+    let mut duplicates_skipped = 0usize;
     if let Some(table) = file.data.get("employees") {
+        // Duplicate rows (same preserved id or employee_number twice) are
+        // reported as skipped, first row wins: forwarding both to the
+        // store would abort the whole slice on the id primary key.
+        let mut seen_ids = std::collections::BTreeSet::new();
+        let mut seen_numbers = std::collections::BTreeSet::new();
         for row in &table.rows {
             match map_employee(row, &org_names, now) {
-                Ok(employee) => employees.push(employee),
+                Ok(employee) => {
+                    if seen_ids.contains(&employee.id)
+                        || seen_numbers.contains(&employee.employee_no)
+                    {
+                        duplicates_skipped += 1;
+                    } else {
+                        seen_ids.insert(employee.id);
+                        seen_numbers.insert(employee.employee_no.clone());
+                        employees.push(employee);
+                    }
+                }
                 Err(error) => errors.push(error),
             }
         }
@@ -482,7 +521,7 @@ fn prepare(store: &Store, path: &Path) -> AppResult<PreparedImport> {
             table: "employees".into(),
             rows: table.rows.len(),
             inserted: 0,
-            skipped: 0,
+            skipped: duplicates_skipped,
             errors,
         });
     }
@@ -526,12 +565,21 @@ fn prepare(store: &Store, path: &Path) -> AppResult<PreparedImport> {
     let mut payroll_errors = Vec::new();
     if let Some(table) = file.data.get("payroll_runs") {
         let mut runs = BTreeMap::new();
+        // Runs present in the export but non-final (draft/pending/rejected):
+        // their lines skip with the run below, never as dangling errors.
+        // Only a run id absent from the export entirely is an error.
+        let mut non_final_run_ids = std::collections::BTreeSet::new();
         for row in &table.rows {
             match map_payroll_run(row, now) {
                 Ok(Some(run)) => {
                     runs.insert(run.id.to_string(), run);
                 }
-                Ok(None) => non_final_skipped += 1,
+                Ok(None) => {
+                    non_final_skipped += 1;
+                    if let Some(id) = row.get("id").and_then(|item| item.as_str()) {
+                        non_final_run_ids.insert(id.to_owned());
+                    }
+                }
                 Err(error) => payroll_errors.push(error),
             }
         }
@@ -558,6 +606,12 @@ fn prepare(store: &Store, path: &Path) -> AppResult<PreparedImport> {
                                 ))
                             })?;
                         payroll.push((run, lines));
+                    }
+                    None if non_final_run_ids.contains(&run_id) => {
+                        // Lines of a skipped non-final run skip with it and
+                        // are counted alongside the run, mirroring how
+                        // draft leave requests count beside their table.
+                        non_final_skipped += lines.len();
                     }
                     None => {
                         payroll_errors.push(format!("payroll lines reference unknown run {run_id}"))
@@ -1037,7 +1091,8 @@ pub fn commit(
     for table in &mut tables {
         if table.table == "employees" {
             table.inserted = report.inserted;
-            table.skipped = report.skipped;
+            // Prepare-side duplicate skips plus store-side conflicts.
+            table.skipped += report.skipped;
         }
     }
     let leave_report: LeaveImportReport = if want_leave {

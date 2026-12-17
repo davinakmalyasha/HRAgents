@@ -1,6 +1,6 @@
 [package]
 name = "hragents-desktop"
-description = "HRAgents Desktop — Tauri 2.12 shell"
+description = "HRAgents Desktop — Tauri 2.13 shell"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

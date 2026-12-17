@@ -649,7 +649,7 @@ fn print_import_outcome(outcome: &hragents_ipc::import::ImportOutcome) {
     }
     for skipped in &outcome.skipped_tables {
         println!(
-            "  {}: {} rows (not imported in this slice)",
+            "  {}: {} rows (unsupported table — not imported)",
             skipped.table, skipped.rows
         );
     }

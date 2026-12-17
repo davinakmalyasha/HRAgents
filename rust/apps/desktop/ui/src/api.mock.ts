@@ -85,7 +85,7 @@ const mockReplacedDocumentIds = new Set<string>();
 const mockDocumentBase64 = new Map<string, string>();
 
 // Browser preview adapter. The packaged app always goes through Tauri IPC; this
-// exists so the five surfaces can be reviewed and tested without a webview
+// exists so every surface can be reviewed and tested without a webview
 // runtime. It returns the same shapes and enforces the same gates.
 // ---------------------------------------------------------------------------
 
@@ -1195,6 +1195,16 @@ export async function mock<T>(name: string, args: Record<string, unknown>): Prom
       const found = state.candidates.find((item) => item.id === String(args.candidate_id));
       if (!found) throw { code: "E_NOT_FOUND", message: "Candidate not found" };
       return found as T;
+    }
+    case "export_candidate_packet": {
+      requireSession();
+      const found = state.candidates.find((item) => item.id === String(args.candidate_id));
+      if (!found) throw { code: "E_NOT_FOUND", message: "Candidate not found" };
+      return {
+        filename: "candidate-packet.zip",
+        base64: btoa("PK\x05\x06" + "\0".repeat(18)),
+        file_count: 2,
+      } as T;
     }
     case "application": {
       requireSession();
