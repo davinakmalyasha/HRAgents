@@ -13,7 +13,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 pdf-extract = "0.12"
 zip = "9"
-quick-xml = "0.42"
+quick-xml = "0.43"
 # Explicit features (== facade defaults today): agent builder + derive
 # macros + reqwest/rustls transport. Providers are unconditional modules
 # in rig-core 0.46, so no per-provider features exist to trim; pinning
